@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2.4
+# Causeway 2.5
 
 **A launcher and compatibility layer for the Xbox Series build**
 
@@ -33,9 +33,9 @@ Use an x86-64-v3 CPU with AVX2 and FMA, a Direct3D 12 GPU and several GB free fo
 
 [Portable ZIP](docs/install.md#the-zip-no-installer) · [Quick start in nine languages](docs/quick-start.md) · [Release notes](docs/release-notes.md) · [Switch reference](docs/switches.md)
 
-Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.4](docs/release-notes.md).
+Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.5](docs/release-notes.md).
 
-![Causeway 2.4 in Lagoon with profile and frame cap choices, direct settings shortcuts and a recent session. Example data.](docs/images/launcher-home.png)
+![Causeway 2.5 in Lagoon with profile and frame cap choices, direct settings shortcuts and a recent session. Example data.](docs/images/launcher-home.png)
 
 ## macOS on Apple Silicon
 
@@ -147,7 +147,8 @@ Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the ga
 | Borrow a graphics setup | In **Profiles → Share graphics** choose **Review export** or **Open file**. An import creates a new profile. Review it before switching. Your paths, display, controls and mods stay local. |
 | Rule out a mod issue | Open the menu next to **Play** and choose **Play once without VISE or native mods**. This starts solo with the same graphics settings. External graphics add-ons can still load. |
 | Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |
-| Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. |
+| Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. Open an add-on's name to see its source and files. |
+| Remove an add-on | Open **Settings → Game files and add-ons** and choose **Remove**. Causeway asks first and keeps settings such as `VarIableWeather.ini` unless you tick the box to delete them. |
 | Send an advanced settings code | Open **Support** to preview a settings code. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
 | Replay the tour or make a shortcut | **Settings → Appearance** includes the V2 welcome and [Quick Play](launcher/README.md#desktop-shortcut-quick-play). |
 
@@ -177,9 +178,16 @@ Start in **Play → Game settings → Graphics**. On supported RTX hardware, **S
 
 On supported RTX 50 cards, **30 × 4** and **40 × 3** both aim for 120 FPS. Switching to 40 × 3 alone can lower output if the GPU cannot render 40 FPS. A lighter DLSS mode helped on our test route, at a cost in image quality. Enable **Reflex PC latency** in the launcher’s FPS monitor to see the time from simulation start to GPU completion. Repeat the same stretch of road after a warm start. [Read the comparison and its limits](docs/performance.md).
 
-If rendered FPS is low, try a lower render scale, the Fast ray tracing preset or Series S. Try FSR on AMD or Intel. On supported RTX hardware, DLSS Super Resolution and Ray Reconstruction are available. Start with 2× generation on RTX 40 or 50. RTX 50 also supports 3× and 4×. Alternate A, B, A, B with a warm cache, changing one setting at a time.
+| Hardware or goal | Starting point |
+| --- | --- |
+| Lower frame rates | Try a lower render scale, the Fast ray tracing preset or the Series S profile. |
+| NVIDIA RTX | DLSS Super Resolution and Ray Reconstruction where supported. Try 2× generation on RTX 40 or 50. RTX 50 can also use 3× and 4×. |
+| AMD or Intel | Start with the Direct3D 12 path and FSR. Results on these cards are less well tested. |
+| 16∶9 or 16∶10 | Choose the monitor's native resolution and enable HDR if supported. |
+| 21∶9 or 32∶9 | Try the optional HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). In the VI-Ultrawide editor, check which component sets the output size. On a wide screen with a known resolution, **16∶9 range** or **21∶9 range** brings the HUD in from the edges and shows its width in pixels. Disabling the add-on keeps `uw-options.ini`. |
+| Sharper textures | Try a minimum of 2×, 4×, 8× or 16× anisotropic filtering. Original keeps the game's choice. |
 
-For 16∶9 or 16∶10, start with native resolution and HDR where supported. For 21∶9 or 32∶9, try the HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). In the VI-Ultrawide editor, check which component sets the output size. On a wide screen with a known resolution, **Center 16∶9** brings the HUD in from the edges. Disabling the add-on keeps `uw-options.ini`. For sharper textures try anisotropic filtering from 2× to 16×. [Optional files and providers](docs/install.md#optional-files)
+[Optional files](docs/install.md#optional-files) include Streamline, the Reflex 2 Frame Warp runtime, SDL3, VISE, NativeSettings, Variable Weather Everywhere and sixm. These are separate downloads from their makers.
 
 ![Windows Switches with search, filters and favorites. All values are examples.](docs/images/launcher-switches.png)
 
@@ -211,9 +219,9 @@ Hold both stick buttons to cycle F9. **Gyro aim** is optional. Pick a strength u
 
 ### Compare two runs
 
-1. In **FPS monitor → Design the F9 panel**, enable **Frame intervals**. If you have a supported NVIDIA card, you can also add temperature and board power. Open the F9 monitor in game. Check the source beside the percentiles. A render interval measures game frames. A submission interval measures calls to present frames. The display can still show different timing.
-2. After the run, open **Play → Session history**. Reports use focused samples at 85% GPU load or higher after the first minute of monitoring. Short sessions can have no report. Compare the same route with one change at a time. Look at p95 and p99, where lower values mean shorter delays among the slowest frames. Check the smallest recorded video memory margin as well.
-3. Choose **Image** in the report or comparison to preview a PNG. Copy it or save it locally. Run names, paths, chat and free-form log text stay out of the image. Missing measurements stay blank.
+1. In **FPS monitor → Design the F9 panel**, enable **Frame intervals**. If you have a supported NVIDIA card, you can also add temperature and board power. Set **Graph history** to **6**, **12** or **30 seconds** for a fixed time span. Open the F9 monitor in game. Check the source beside the percentiles. A render interval measures game frames. A submission interval measures calls to present frames. The display can still show different timing.
+2. After the run, open **Play → Session history**. Reports use focused samples at 85% GPU load or higher after the first minute of monitoring. Short sessions now say which condition was missing. Compare the same route with one change at a time. Look at p95 and p99, where lower values mean shorter delays among the slowest frames. Switch the timeline between load, base FPS, frame time, spacing, Reflex and VRAM. **Spacing** compares neighbouring submission intervals inside one batch; lower is steadier. Check the smallest recorded video memory margin as well.
+3. Choose **Image** in the report or comparison to preview a PNG. It keeps the chart view you selected. Copy it or save it locally. Run names, paths, chat and free-form log text stay out of the image. Missing measurements stay blank.
 
 If the report shows a smaller window than the output, the game is drawing a larger image than the window can show. Check your window mode and desktop size, especially if you play through a remote connection. The two sizes alone cannot tell you how many frames reached your display.
 

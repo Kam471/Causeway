@@ -244,6 +244,8 @@ struct Snapshot {
     payload_status: Option<String>,
     /// a bundled layer update waiting for a Yes/No choice (pipelines) or a manual click
     layer_pending: Option<PendingLayer>,
+    /// A custom script and executable are managed outside the release zip.
+    manual_layer: bool,
 }
 
 fn snapshot(app: &App) -> Snapshot {
@@ -326,6 +328,7 @@ fn snapshot(app: &App) -> Snapshot {
         payload_note: app.payload_note.lock().unwrap().clone(),
         payload_status: app.payload_status.lock().unwrap().clone(),
         layer_pending: app.payload_pending.lock().unwrap().clone(),
+        manual_layer: !update::layer_updates_supported(p),
     }
 }
 
@@ -1476,8 +1479,8 @@ fn addon_install(app: State<'_, App>, handle: tauri::AppHandle, id: String) -> R
 
 /// Deletes an add-on's own files (the ones its manifest entry lists).
 #[tauri::command(async)]
-fn addon_remove(app: State<'_, App>, id: String) -> Reply<String> {
-    reply(deps::remove(&app.paths, &id))
+fn addon_remove(app: State<'_, App>, id: String, clear_settings: Option<bool>) -> Reply<String> {
+    reply(deps::remove(&app.paths, &id, clear_settings.unwrap_or(false)))
 }
 
 /// The home's "Variable weather" row.

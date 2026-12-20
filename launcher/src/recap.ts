@@ -3,12 +3,13 @@
 
 import { redact } from './wins.ts'
 import { memoryTrailLine, type MemoryTrail } from './memory-trail.ts'
-import { healthLine, type SessionPerf } from './run-health.ts'
+import { healthLine, monitorNote, type MonitorCoverage, type SessionPerf } from './run-health.ts'
 
 /** the backend's last-session recap, field for field (serde camelCase) */
 export interface SessionRecap {
   memoryTrail?: MemoryTrail
   perf?: SessionPerf
+  monitorCoverage?: MonitorCoverage
   partial?: boolean
   sourceName: string
   exists: boolean
@@ -312,6 +313,8 @@ export function recapSummaryText(r: SessionRecap, secrets: string[] = []): strin
   const out: string[] = ['Last session recap']
   const memory = memoryTrailLine(r.memoryTrail)
   if (memory) out.push(memory)
+  const coverage = monitorNote(r)
+  if (coverage) out.push('No frame report. ' + coverage)
   if (r.perf) out.push(healthLine(r.perf, r.frameCap) + ' (in focus, GPU at least 85%, after the first minute)')
   out.push(`When: ${formatWhen(r.started) || 'unknown'} · ${formatDuration(r.seconds)} · ${r.outcome === 'clean' ? 'closed cleanly' : r.outcome}`)
   const parts: string[] = []

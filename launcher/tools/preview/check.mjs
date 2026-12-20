@@ -69,9 +69,24 @@ try {
       ...runs[0].perf, lowestMarginMib: null, baseFps: 46, reportedFps: 92, frames: 2760,
       singleMs: 0, overMs: 0, singleOverMs: 0, longestSingleMs: 0, bands: [],
     }
+    runs[0].perf.reflex = { windows: 3, medianUs: 156000, p95Us: 189000 }
+    Object.assign(runs[0].perf.bands[0], {
+      frames: 1500, frameUs: 30000000, reportedFrames: 3000, over50: 1, longestUs: 54000,
+      gaps: { count: 21, short: 0, long: 1, peakUs: 17400, pairs: 20, changeUs: 34000 },
+      reflex: { windows: 3, medianUs: 156000, p95Us: 189000 },
+    })
+    Object.assign(runs[0].perf.bands[1], {
+      frames: 1740, frameUs: 30000000, reportedFrames: 3060, over50: 0, longestUs: 36000,
+    })
+    runs[2].monitorCoverage = {
+      samples: 52, lastSecond: 51, afterWarmup: 0, knownFocus: 0, focused: 0, knownGpu: 0, peakGpu: 0,
+      window: { last: [5120, 1440, 1024, 768], samples: 47, scaledDown: 46, changed: true },
+    }
     window.sessionRequests = []
     window.writes = []
     let ultrawide = 'installed'
+    window.removals = []
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { window.packageCopy = t } } })
     const uwOriginal = { revision: '1', resolution: { mode: 'layer' }, fields: { safezone_min_x: '0.5625', loading_art: 'fit' }, canUndo: false }
     let uw = uwOriginal
     window.uwWrites = []
@@ -89,7 +104,19 @@ try {
         return [...await invoke(command, args), {
           id: 'vi-ultrawide', name: 'VI-Ultrawide', why: 'Keeps uw-options.ini', size: 433152, optional: true,
           needed: false, byGame: false, removable: ultrawide === 'installed', status: ultrawide,
+        }, {
+          id: 'variable-weather', name: 'Variable Weather', why: '', size: 128, needed: false, byGame: false,
+          removable: true, status: 'installed',
+          package: {
+            source: 'https://github.com/example/Weather/releases/download/v2/test.zip', target: 'mods-weather',
+            selected: ['w.dll', 'w.ini'], preserved: ['w.ini', '<img src=x>'], sha256: 'a'.repeat(64),
+            removable: ['w.dll', 'w.log'], settings: ['w.ini'], signer: null,
+          },
         }]
+      }
+      if (command === 'addon_remove' && args?.id === 'variable-weather') {
+        window.removals.push(args.clearSettings)
+        return 'Removed'
       }
       if (args?.id === 'vi-ultrawide') {
         if (command === 'addon_remove') ultrawide = 'disabled'
@@ -131,6 +158,42 @@ try {
   assert.ok(!await page.evaluate(() => window.__MOCK_CALLS.includes('session_history')))
   await action('open-addons').click()
   await page.waitForSelector('#cw-addons-section h3:focus')
+  // The local package review stays intact over list refreshes. Never touch
+  // the desktop clipboard or let confirmation spill into the next review.
+  const pkg = action => page.locator('[data-cw-package="' + action + '"][data-id="variable-weather"]')
+  const removeWeather = page.locator('[data-cw-addon="remove"][data-id="variable-weather"]')
+  await pkg('details').click()
+  assert.match(await page.innerText('.cw-package'), /example\/Weather.*v2/)
+  assert.match(await page.innerText('.cw-package'), /Keeps on update/)
+  assert.equal(await page.locator('.cw-package img').count(), 0)
+  await pkg('link').click()
+  assert.equal(await page.evaluate(() => window.packageCopy), 'https://github.com/example/Weather/releases/tag/v2')
+  await pkg('hash').click()
+  assert.equal(await page.evaluate(() => window.packageCopy), 'a'.repeat(64))
+  await fits()
+  await page.keyboard.press('Escape')
+  assert.equal(await pkg('details').getAttribute('aria-expanded'), 'false')
+  await removeWeather.click()
+  assert.ok(await pkg('cancel').evaluate(e => document.activeElement === e))
+  assert.equal(await pkg('clear').isChecked(), false)
+  assert.match(await page.innerText('.cw-package-remove'), /settings will stay/)
+  await pkg('clear').check()
+  assert.match(await pkg('confirm').innerText(), /delete settings/)
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('cw-addons-changed')))
+  await page.waitForFunction(() => document.querySelector('[data-cw-package="clear"]')?.checked)
+  await pkg('cancel').click()
+  assert.ok(await removeWeather.evaluate(e => document.activeElement === e))
+  assert.deepEqual(await page.evaluate(() => window.removals), [])
+  await removeWeather.click()
+  assert.equal(await pkg('clear').isChecked(), false)
+  await pkg('confirm').click()
+  await removeWeather.waitFor()
+  await removeWeather.click()
+  await pkg('clear').check()
+  await pkg('confirm').click()
+  await page.waitForFunction(() => window.removals.length === 2)
+  assert.deepEqual(await page.evaluate(() => window.removals), [false, true])
+  await page.evaluate(() => { delete navigator.clipboard })
   const wideButton = page.locator('[data-cw-addon][data-id="vi-ultrawide"]')
   await wideButton.waitFor()
   assert.equal(await wideButton.innerText(), 'Disable')
@@ -155,11 +218,24 @@ try {
   assert.equal(await page.getAttribute('#uw-fov_scale', 'aria-valuetext'), 'Default')
   assert.equal(await safeX.inputValue(), '56.25')
   assert.equal(await uw('apply').isDisabled(), true)
+  const safeY = page.locator('#uw-safezone_min_y')
+  const initialY = await safeY.inputValue()
+  assert.equal(await uw('cinema').getAttribute('aria-pressed'), 'false')
+  await uw('cinema').click()
+  assert.equal(await uw('cinema').getAttribute('aria-pressed'), 'true')
+  assert.equal(await safeX.inputValue(), '65.63')
+  assert.equal(await safeY.inputValue(), initialY)
+  assert.match(await page.innerText('#uw-width'), /3360 px.*880 px per side/)
   await uw('center').click()
+  assert.equal(await uw('cinema').getAttribute('aria-pressed'), 'false')
+  assert.equal(await uw('center').getAttribute('aria-pressed'), 'true')
+  assert.match(await page.innerText('#uw-width'), /2560 px.*1280 px per side/)
+  assert.match(await page.innerText('#uw-help'), /in the game/)
   await page.locator('[data-uw-art]').selectOption('fill')
   assert.equal(await safeX.inputValue(), '50')
   await safeX.press('ArrowLeft')
   assert.equal(await safeX.inputValue(), '49')
+  assert.equal(await uw('center').getAttribute('aria-pressed'), 'false')
   await safeX.press('ArrowRight')
   assert.equal(await safeX.inputValue(), '50')
   await page.evaluate(() => { window.rejectWide = true })
@@ -305,12 +381,40 @@ try {
   assert.ok(calls[0][1] > 0)
   await page.locator('[data-recap] .rh-memory [data-health-jump]').click()
   assert.equal(await page.inputValue('[data-recap] [data-health-range]'), '1')
-  assert.match(await page.innerText('[data-recap] .run-health output'), /256 MiB over at 01:42/)
+  const timeline = page.locator('[data-recap] .run-health')
+  const pressed = () => timeline.locator('button[data-health-view][aria-pressed=true]').getAttribute('data-health-view')
+  const view = name => timeline.locator('button[data-health-view="' + name + '"]')
+  const output = () => timeline.locator('output').innerText()
+  assert.match(await output(), /256 MiB over at 01:42/)
+  assert.equal(await pressed(), 'memory')
+  await view('spacing').click()
+  assert.match(await output(), /Spacing · No sample/)
+  assert.equal(await timeline.locator('.rh-bars [data-empty]').count(), 1)
+  await timeline.getByRole('button', { name: 'Most uneven spacing' }).click()
+  assert.equal(await pressed(), 'spacing')
+  assert.match(await output(), /1\.7 ms mean gap change/)
+  await timeline.locator('[data-health-range]').press('ArrowRight')
+  assert.match(await output(), /No sample/)
+  assert.equal(await timeline.locator('[data-health-range]').getAttribute('aria-valuetext'), await output())
+  await view('fps').click()
+  assert.match(await output(), /58\.0 base FPS/)
+  await timeline.getByRole('button', { name: 'Slowest frame' }).click()
+  assert.equal(await pressed(), 'frame')
+  assert.match(await output(), /54\.0 ms slowest frame/)
+  await view('reflex').click()
+  assert.match(await output(), /52\.0 ms/)
+  await timeline.locator('.rh-bars span').last().click()
+  assert.equal(await pressed(), 'reflex')
+  assert.match(await output(), /No sample/)
+  await view('load').click()
+  assert.match(await output(), /256 MiB over at 01:42/)
+  assert.equal(await timeline.locator('.rh-legend').count(), 1)
   await fits()
   const snapshots = page.locator('[data-recap] .cw-memory-trail')
   await snapshots.locator('summary').click()
   assert.match(await snapshots.innerText(), /1,356 MiB/)
   await snapshots.locator('summary').click()
+  await view('spacing').click()
   for (const [button, filename, width] of [
     [page.locator('[data-recap] [data-action="health-image"]'), 'causeway-session.png', 970],
     [action('compare-image'), 'causeway-comparison.png', 1584],
@@ -328,7 +432,8 @@ try {
     const raw = readFileSync(await saved.path())
     assert.equal(raw.slice(1, 4).toString(), 'PNG')
     assert.equal(raw.readUInt32BE(16), width)
-    assert.equal(raw.readUInt32BE(20), 1116)
+    assert.equal(raw.readUInt32BE(20), width === 970 ? 1197 : 1116)
+    if (width === 970) assert.match(alt, /Mean gap change by time window/)
     await page.keyboard.press('Escape')
     await modal.waitFor({ state: 'detached' })
     assert.ok(await button.evaluate(node => document.activeElement === node))
@@ -344,6 +449,10 @@ try {
   assert.match(await page.innerText('.run-metrics'), /-8\.0/)
   await page.selectOption('#compare-baseline', { index: 2 })
   assert.match(await page.innerText('.run-metrics'), /\+4\.0/)
+  await page.locator('[data-action="history-toggle"]').last().click()
+  assert.match(await page.innerText('.cw-history-detail .rh-coverage'), /51 s.*60 s.*5120×1440.*46 of 47/)
+  assert.equal(await page.locator('.cw-history-detail [data-action="health-image"]').count(), 0)
+  await page.locator('[data-action="history-toggle"]').last().click()
   const names = page.locator('[data-session-label]')
   await action('history-toggle').first().click()
   await names.first().fill('City 30×4 <b>local</b>')
@@ -878,6 +987,28 @@ try {
   assert.match(await full.innerText('#monitor-metrics'), /28\.4/)
   assert.doesNotMatch(await full.innerText('#monitor-metrics'), /117\.0/)
   assert.doesNotMatch(await full.innerText('#monitor-details'), /49\.9 ms/)
+  // A large read of short lines must advance both the meter and
+  // Console. An expired match must leave even with a filter active.
+  await full.click('#tab-console')
+  await full.fill('#log-search', 'pulse')
+  await full.evaluate(() => {
+    const meter = new Date().toISOString() + '  INFO larp_gpu::host::meter: 39.2 fps, 25.5 ms/frame (1.1 ms preparing)'
+    const lines = new Array(200000).fill('sample')
+    lines[0] = meter
+    lines[100] = 'pulse outside'
+    lines[lines.length - 8000] = 'pulse expires'
+    lines[lines.length - 1] = 'pulse recent'
+    window.logBatches.push({ reset: true, lines })
+  })
+  const stream = full.locator('#log-console')
+  await stream.getByText('expires', { exact: false }).first().waitFor()
+  assert.doesNotMatch(await stream.innerText(), /outside/)
+  assert.match(await stream.innerText(), /recent/)
+  await full.evaluate(() => window.logBatches.push({ reset: false, lines: ['unrelated'] }))
+  await full.waitForFunction(() => !document.querySelector('#log-console').textContent.includes('expires'))
+  assert.match(await stream.innerText(), /recent/)
+  await full.click('#tab-monitor')
+  assert.match(await full.innerText('#monitor-metrics'), /39\.2/)
   await full.evaluate(() => window.logBatches.push({ reset: true, lines: [] }))
   await full.waitForSelector('.monitor-blank')
   assert.ok(await monitor('copy').isDisabled())

@@ -275,7 +275,7 @@ export const META: Record<string, Meta> = {
   LARP_READBACK_UPLOAD_SNAPSHOT: ['Consistent readback uploads', 'performance', 'On by default. Readback bytes and hash are taken under the seqlock', INV],
   LARP_THIN_LIST_RELEASE: ['Idle list cleanup', 'performance', 'On by default. A finished list lets go of its card-copy notes (Vodka)', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
-  LARP_SL_BUFFERS: ['Streamline buffers', 'frames', 'Number of buffers Streamline may use. 2 is the tested value', num('', { step: 1 })],
+  LARP_SL_BUFFERS: ['Swap chain buffers', 'frames', '2 to 8 on every presentation path. The bundled script uses 2.', num('', { min: 2, max: 8, step: 1, unset: 'Auto' })],
   LARP_CORES: ['CPU cores', 'performance', 'Off: free gave no gain', pick(is('Free', 'free'), unset('Game decides'))],
   LARP_SHADER_FAST: ['Fast shaders', 'frames', 'Off: rebuilds the shader cache, not measured', B],
   LARP_HOST_FLOAT: ['Host float math', 'frames', 'Off: rebuilds the shader cache, not measured', B],
@@ -471,6 +471,9 @@ export const META: Record<string, Meta> = {
   LARP_OVERLAY_DIRECT: ['Lighter overlay updates', 'performance', 'Skip redundant pixel copies and scaling work when redrawing F9 or F10.', INV],
   LARP_OVERLAY_FIT: ['Fit F9 and F10 to the window', 'display', 'Keep text and mouse clicks aligned when a display changes shape.', INV],
   LARP_PROXY_REPORT: ['Game libraries in PC setup', 'game', 'List common mod library names that remain in place during solo play.', INV],
+  LARP_F10_SETTLE: ['Apply the last F10 choice', 'game', 'Save every step. Reset the picture once you stop adjusting or close F10.', INV],
+  LARP_MAP_KEYS: ['Keyboard map navigation', 'input', 'Press a direction key after using the map cursor to regain keyboard control.', INV],
+  LARP_PANEL_SECONDS: ['F9 graph history', 'frames', 'Plot rendered frame times over a fixed interval. Amber marks slow peaks.', pick(unset('120 frames'), is('6 seconds', '6'), is('12 seconds', '12'), is('30 seconds', '30'))],
   LARP_F10_ORDER: ['F10 settings editor', 'game', 'Review saved F10 choices on Play and respect the last setting in each file.', INV],
   LARP_DS_RELEASE_RETRY: ['Retry DualSense release', 'input', 'Try once more after a missed DualSense trigger reset.', INV],
   LARP_WINDOW_REPORT: ['Window size in reports', 'frames', 'Include output and window sizes in session reports. Needs the FPS monitor.', INV],
@@ -482,7 +485,7 @@ export const META: Record<string, Meta> = {
   LARP_SAMPLER_FILL: ['Texture filtering fallback', 'performance', 'Keep the fallback filter and trim temporary sampler storage.', INV],
   LARP_WHEEL_RELEASE: ['Separate scroll steps', 'input', 'Keep fast scroll steps distinct after a late input check.', INV],
   LARP_PAD_POLL_MS: ['Active controller polling', 'input', 'Check active controllers more often. Shorter intervals use more CPU.', pick(unset('Standard · 8 ms'), is('Quick · 4 ms','4'), is('Fast · 2 ms','2'))],
-  LARP_WARM_SESSION: ['Keep warm starts across sessions', 'performance', 'Keep the pipeline index across audio, controller and pacing changes.', INV],
+  LARP_WARM_SESSION: ['Keep warm starts across sessions', 'performance', 'Keep the pipeline index across sound, input, pacing and buffer count changes.', INV],
   LARP_SETTINGS_REREAD: ['Keep game screen changes', 'game', 'Settings changed in the game screen are not overwritten', INV],
   LARP_VISE: ['Plugin host (VISE)', 'game', 'Loads VISE from bin\\vise when its files are there', INV],
   LARP_VISE_WAIT_ATTACH: ['Wait for VISE to attach', 'game', 'Holds the title start until VISE has finished attaching (15 s max)', INV],
@@ -819,8 +822,8 @@ export function numberOp(name: string, c: Extract<Control, { kind: 'number' }>, 
   if (!/^\d+(\.\d+)?$/.test(t)) return null
   let n = Number(t)
   if (!Number.isFinite(n)) return null
+  if ((name === 'LARP_SL_BUFFERS' || name === 'LARP_FRAME_SPIN') && !Number.isInteger(n)) return null
   if (name === 'LARP_FRAME_SPIN') {
-    if (!Number.isInteger(n)) return null
     if (n > 0) n = Math.max(n, 100)
   }
   // The two integer endpoints have special meanings to GameInput.

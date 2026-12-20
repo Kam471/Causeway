@@ -279,7 +279,7 @@ base fps before frame generation, 12-10 to 12-13). Change the value to try the o
 | `LARP_SCOPED_COPY_BARRIER` | on: 1 | with land split: not worse |
 | `LARP_PATCH_INSERTQ` | on: 1 | 31.6 vs 30.7-33.3 fps, no crash |
 | `LARP_BCPACK_AVX2` | on: 1 | the same texture bytes as the scalar decoder, faster |
-| `LARP_SL_BUFFERS` | on: 2 | 35.3 vs 33.2 fps, latency 44 vs 49 ms |
+| `LARP_SL_BUFFERS` | on: 2 | Swap chain buffers for all paths. Integers from 2 to 8. Unset gives Streamline 4 and other paths 2. Original test with 2 gave 35.3 vs 33.2 FPS, latency 44 vs 49 ms. |
 | `LARP_SUBMIT_AHEAD` | off: 0 | no gain (33.4 vs 33.3); stutter felt in play |
 | `LARP_JOIN_WAKE` | off: 0 | 31.6 on vs 33.6 off, latency 51 vs 48 ms |
 | `LARP_BARRIER_MERGE`, `LARP_RT_BUILD_BARRIERS` | off: 0 | 31.6 on vs 33.6 off together |
@@ -801,4 +801,12 @@ editor is open, reopen the editor before saving.
 | `LARP_DS_NOTCH` | Off | `1` adds a throttle bump near 70% of R2 in a vehicle. A supported controller and active DualSense triggers are required. This exposes an existing layer option. |
 | `LARP_WHEEL_RELEASE` | On | Measure the gap between scroll presses from the poll that released the previous step. A late poll can no longer merge successive notches. This includes high-resolution Rosetta wheel input. On Mac, use Wine → Mouse → Separate scroll steps. Set to `0` to time the gap from the planned release. |
 | `LARP_SAMPLER_FILL` | On | Keep the linear fallback for indices beyond the requested sampler count. Initialize unwritten owned slots with the usual point sampler. Stage only as many entries as needed, up to 65,536. Set to `0` for the old full-heap fill. |
-| `LARP_WARM_SESSION` | On | Reuse the warm pipeline index across 53 named input, sound, frame timing, presentation and read-cache switches. Resolution, shader translation and replacement choices remain separate. Set to `0` to put those runtime switches back into the index identity. This changes the warm index, leaving compiled shader keys intact. |
+| `LARP_WARM_SESSION` | On | Reuse the warm pipeline index across 56 named runtime switches. These include input, sound, frame timing, presentation, DLSS jitter, command batching and read-cache size. Resolution, shader translation and replacement choices remain separate. Set to `0` to put those runtime switches back into the index identity. This changes the warm index, leaving compiled shader keys intact. |
+
+## Layer v57
+
+| Switch | Default | What it changes |
+|---|---|---|
+| `LARP_F10_SETTLE` | On | Wait for 240 ms without another adjustment and release of the direction keys before applying live changes that need a picture reset. Closing the menu applies them immediately. Each step still saves. Returning to the current value skips the reset. Set to `0` to apply every step. |
+| `LARP_MAP_KEYS` | On | While using the map cursor, press a stick or D-pad binding on the keyboard to take over navigation. Held keys and mouse drags do not compete. `0` restores the earlier mouse behavior. |
+| `LARP_PANEL_SECONDS` | 120 frames | The F9 monitor starts with one point per rendered frame. Choose `6`, `12` or `30` seconds for a fixed time scale. Each column averages completed frames and keeps its slowest frame visible. Empty periods stay blank. P95 still uses the latest 120 rendered frames. The lows and submission gap statistics are unchanged. Unset restores the original view. |

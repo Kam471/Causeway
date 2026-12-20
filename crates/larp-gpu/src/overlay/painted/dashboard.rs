@@ -1,10 +1,11 @@
 //! The F9 monitor, painted on the panel thread. The large rates share
-//! one interval. The plot is one point per rendered frame, never one per
-//! generated picture. Inspired by Kelvaroq's performance panel.
+//! one interval. The plot uses rendered frames alone. Inspired by
+//! Kelvaroq's panel and the time axis in FUNK 1.8.0.
 
 use super::canvas::{Align, Canvas};
 use super::sensors::{Readings, Sensors};
 use super::paint::Snapshot;
+use super::trend::{self, Trend};
 use crate::overlay::{cadence, panels, perf};
 
 pub(super) const POINTS: usize = 120;
@@ -50,6 +51,10 @@ impl Rows {
     }
 }
 
+pub(super) fn graph_seconds() -> Option<u32> {
+    if Rows::active() == Rows::Rates { None } else { trend::selected() }
+}
+
 #[derive(Clone)]
 pub(super) struct Details {
     pub since: std::time::Instant,
@@ -58,6 +63,7 @@ pub(super) struct Details {
     pub seconds: u32,
     pub tenth: Option<f32>,
     pub times: Vec<f32>,
+    pub trend: Option<Box<Trend>>,
 }
 
 /// Optional readings belong on this worker. In particular, the CPU
@@ -191,7 +197,7 @@ impl Card {
         }
     }
 
-    fn plot(&mut self, times: &[f32]) -> Option<f32> {
+    fn plot(&mut self, times: &[f32], trend: Option<&Trend>) -> Option<f32> {
         // A fixed baseline makes a stutter visible even after a long stall.
         // The ceiling is 50 ms. Mark a clipped outlier at the top edge.
         const LEFT: f32 = 14.;
@@ -215,7 +221,19 @@ impl Card {
         let k = self.0.k;
         let step = W / (POINTS - 1) as f32;
         let mut previous = None;
-        for (i, &ms) in times.iter().rev().take(POINTS).enumerate() {
+        let count = if trend.is_some() { POINTS } else { times.len().min(POINTS) };
+        for i in 0..count {
+            let (ms, peak) = if let Some(t) = trend {
+                let b = t.buckets[i];
+                let Some(ms) = b.mean() else {
+                    previous = None;
+                    continue;
+                };
+                (ms, b.peak)
+            } else {
+                let ms = times[times.len() - 1 - i];
+                (ms, ms)
+            };
             let x = ((LEFT + W - step * i as f32) * k).round() as i32;
             let y = (BOTTOM - ms.clamp(0., 50.) * H / 50.) * k;
             let color = if ms > hitch || ms > 50. { AMBER } else { MINT };
@@ -229,6 +247,22 @@ impl Card {
                     }
                     for row in (yi.min(next) - 0.7 * k).round() as i32..=edge {
                         self.0.put(xi, row, color, 0.98);
+                    }
+                }
+            }
+            if trend.is_some() {
+                // Show isolated columns, even when there were no completed
+                // frames immediately before or after this one.
+                self.0.put(x, y.round() as i32, color, 1.);
+                let top = (BOTTOM - peak.clamp(0., 50.) * H / 50.) * k;
+                let spike = peak > hitch || peak > 50.;
+                let tint = if spike { AMBER } else { MINT };
+                for yi in top.round() as i32..y.round() as i32 {
+                    self.0.put(x, yi, tint, if spike { 0.85 } else { 0.38 });
+                }
+                if spike {
+                    for xi in x - 1..=x + 1 {
+                        self.0.put(xi, top.round() as i32, AMBER, 1.);
                     }
                 }
             }
@@ -279,6 +313,9 @@ fn paint_rows(
     } else if let Some(label) = issue {
         c.text(222., 9., 11., AMBER, label);
     } else {
+        if rows != Rows::Rates && let Some(t) = &d.trend {
+            c.text(246., 9., 11., MINT, &format!("{} s", t.seconds));
+        }
         c.text(288., 9., 11., CORAL, "F9");
     }
     c.rate(14., "Rendered", s.fps, PAPER);
@@ -294,7 +331,7 @@ fn paint_rows(
             None
         }
     } else {
-        let p95 = c.plot(&d.times);
+        let p95 = c.plot(&d.times, d.trend.as_deref());
         c.figure(14., "Frame (ms)", Some(s.frame_ms));
         c.figure(
             119.,
@@ -475,6 +512,13 @@ mod tests {
                     provider: "Streamline",
                     seconds: if known { 60 } else { 0 },
                     tenth: known.then_some(17.6),
+                    trend: graph_seconds().filter(|_| known).map(|seconds| {
+                        let now = f64::from(seconds) * 1000.;
+                        trend::collect(seconds, now, (0..seconds * 30).map(|i| {
+                            let single = i == seconds * 10 || i == seconds * 24;
+                            (now - f64::from(i) * 1000. / 30., if single { 83. } else { 31. + (i * 5 % 7) as f32 })
+                        }))
+                    }),
                     times: if known {
                         (0..POINTS)
                             .map(|i| {

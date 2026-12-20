@@ -121,6 +121,7 @@ const INVERTED = [
   'LARP_FENCE_TARGET', 'LARP_URGENT_READS', 'LARP_STREAMED_RANGES', 'LARP_UPLOAD_CURSOR',
   'LARP_SHADOW_EDGES', 'LARP_NGX_OVERLAP',
   'LARP_WC_CHARGES', 'LARP_HISTORY_BOM',
+  'LARP_F10_SETTLE', 'LARP_MAP_KEYS',
   'LARP_F10_ORDER', 'LARP_DS_RELEASE_RETRY', 'LARP_SHORT_SPIN', 'LARP_SAMPLER_FILL', 'LARP_WHEEL_RELEASE', 'LARP_WARM_SESSION', 'LARP_WINDOW_REPORT',
   'LARP_ALIAS_HEADROOM', 'LARP_ALIAS_SWEEP', 'LARP_RT_DECODE_POOL', 'LARP_MIPS_CPU_DETILE_ONCE', 'LARP_DSTORAGE_DIRECT_MIP',
   'LARP_BUFFER_SEQ_ISOLATE', 'LARP_IA_DEDUP', 'LARP_RR_FEATURE_RESET', 'LARP_RT_INSTANCE_SANITIZE',
@@ -641,6 +642,17 @@ test('frame warp with FG: unset is On by default, Off writes an explicit 0', () 
   const aoff = withEff(as, { on: true, val: '"0"' })
   assert.equal(choicesOf(aoff, featureOf(aoff).control)[choiceIndex(choicesOf(aoff, featureOf(aoff).control), aoff.eff)].label, 'Off')
   assert.equal(stateText(aoff, featureOf(aoff), aoff.eff), 'Off')
+})
+
+test('swap chain buffers use whole numbers on both generation paths', () => {
+  const name = 'LARP_SL_BUFFERS'
+  const c = META[name][3] as Extract<Control, { kind: 'number' }>
+  assert.equal(c.kind, 'number')
+  for (const [n, value] of [['0', '2'], ['2', '2'], ['4', '4'], ['8', '8'], ['12', '8']]) {
+    assert.deepEqual(numberOp(name, c, n), { name, on: true, val: '"' + value + '"' })
+  }
+  for (const v of ['2.5', '6,25', '-1', 'NaN']) assert.equal(numberOp(name, c, v), null)
+  assert.deepEqual(numberOp(name, c, ''), { name, on: false })
 })
 
 test('the frame wait accepts the same integral microseconds as the clock', () => {

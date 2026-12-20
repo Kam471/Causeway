@@ -16,7 +16,7 @@ function setup() {
   if (location.search.includes('savedFrames')) {
     rows.push(
       { row: 'frame_generator', var: 'LARP_FRAME_GENERATOR', iniValue: 'dlss', launcherVal: '"streamline"' },
-      { row: 'frame_generation', var: 'LARP_FRAME_GENERATION', iniValue: '3', launcherVal: '"4"' },
+      { row: 'frame_generation', var: 'LARP_FRAME_GENERATION', iniValue: '3x', launcherVal: '"4"' },
     )
   }
   let settings = original
@@ -136,10 +136,16 @@ export async function verifyIniReview(browser, url, mock) {
   const saved = new URL(url)
   saved.searchParams.set('savedFrames', '1')
   await page.goto(saved.href)
+  const cap = page.locator('.quick-hint:has([data-ini-focus="frame_rate"])').first()
+  await cap.waitFor()
+  assert.match(await cap.innerText(), /F10 · 40 FPS · 25\.0 ms per base frame · Up to 120 FPS at 3×/)
+  assert.equal(await page.locator('[data-frame-pair]').count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.iniEdits), [])
   await page.click('[data-action="home-more"]')
   await page.click('#game-graphics')
   const review = page.locator('[data-ini-focus="frame_generator"]').first()
   await review.waitFor()
+  assert.equal(await page.locator('[data-frame-pair]').count(), 0)
   await page.evaluate(() => document.fonts.ready)
   assert.ok(await page.evaluate(() => {
     const foot = document.querySelector('.actionbar').getBoundingClientRect().top

@@ -37,8 +37,15 @@
 .uw-screen i { bottom: 7%; left: 4%; height: 24%; aspect-ratio: 1; border-radius: 50%; }
 .uw-screen b { top: 10%; right: 4%; height: 5%; width: 17%; border-radius: 2px; }
 #uw-editor p.uw-caption { text-align: center; margin: 5px 0; }
+.uw-quick .btn[aria-pressed="true"] {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-elevated));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
 .uw-quick, .uw-actions, .uw-art { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
-.uw-quick { justify-content: center; }
+.uw-quick { justify-content: center; gap: 5px; }
+#uw-width { display: block; font-variant-numeric: tabular-nums; }
+.uw-quick button[hidden] { display: none; }
 .uw-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; }
 .uw-grid > div > .uw-row + .uw-row { margin-top: 12px; }
 .uw-row output { text-align: right; font-weight: 620; color: var(--fg); font-variant-numeric: tabular-nums; }

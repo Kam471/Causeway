@@ -17,6 +17,36 @@ export interface Addon {
   byGame: boolean
   /** it has a remove button: installed, and its own files are listed (deps.rs `uninstall`) */
   removable?: boolean
+  package?: AddonPackage | null
+}
+
+/** The launcher build's catalog, independent of what was installed manually. */
+export interface AddonPackage {
+  source: string
+  target: string
+  signer: string | null
+  sha256: string
+  selected: string[]
+  preserved: string[]
+  removable: string[]
+  settings: string[]
+}
+
+export function packageSource(p: AddonPackage): { title: string; asset: string; release: string } {
+  try {
+    const url = new URL(p.source)
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.search && !url.hash) {
+      const parts = url.pathname.split('/').slice(1)
+      const asset = parts.at(-1) || ''
+      if (['github.com', 'git.gtahub.st'].includes(url.hostname) && parts.length === 6 &&
+        parts[2] === 'releases' && parts[3] === 'download' && parts.every(s => /^[a-z0-9_.+-]+$/i.test(s))) {
+        const [owner, repo, , , tag] = parts
+        return { title: owner + '/' + repo + ' · ' + tag, asset, release: url.origin + '/' + owner + '/' + repo + '/releases/tag/' + tag }
+      }
+      if (url.hostname === 'aka.ms' && p.signer) return { title: url.hostname, asset, release: '' }
+    }
+  } catch { /* optional metadata */ }
+  return { title: 'Source unavailable', asset: '', release: '' }
 }
 
 /** Keep the order stable when an install finishes or a required setting changes. */

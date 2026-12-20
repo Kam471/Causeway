@@ -6,12 +6,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-import { STATUS_TEXT, addonGuide, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError } from './addons-data'
+import { STATUS_TEXT, addonGuide, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, packageSource, percent, plainError } from './addons-data'
 import type { Addon, GameReport, GuideContext } from './addons-data'
 import { setBannerNote } from './update'
 import { initVise, refreshVise, viseHtml } from './vise'
 import { initUltrawide, uwButton, uwEditor } from './ultrawide'
 import './addons.css'
+import './addon-package.css'
 
 let list: Addon[] = []
 let listError = ''
@@ -61,6 +62,63 @@ function bar(p: number | null): string {
   return `<div class="cw-addon-bar${p === null ? ' is-unknown' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${p === null ? '' : ` aria-valuenow="${p}"`}><span style="width:${p ?? 100}%"></span></div>`
 }
 
+// Show one panel at a time. A routine refresh must not dismiss a review,
+// or turn a second click on the row into a confirmation.
+let packageId = ''
+let confirming = ''
+let clearSettings = false
+let sourceNote = ''
+
+function packageTitle(a: Addon): string {
+  if (!a.package) return `<span class="setting-label">${esc(a.name)}</span>`
+  return `<button type="button" class="setting-label cw-package-title" data-cw-package="details"
+    data-id="${esc(a.id)}" aria-label="Source and files for ${esc(a.name)}" aria-expanded="${packageId === a.id}"
+    title="Source and files">${esc(a.name)}<span aria-hidden="true">⌄</span></button>`
+}
+
+function packagePanel(a: Addon): string {
+  if (confirming === a.id) {
+    const items = a.package?.removable ?? []
+    const settings = a.package?.settings ?? []
+    const list = clearSettings ? [...items, ...settings] : items
+    const clear = settings.length ? `<label><input type="checkbox" data-cw-package="clear" data-id="${esc(a.id)}"${clearSettings ? ' checked' : ''}>
+      Also delete ${esc(settings.join(', '))}</label>` : ''
+    return `<section class="cw-package cw-package-remove" aria-label="Review removal">
+      <strong>Remove ${esc(a.name)}?</strong>
+      <p aria-live="polite">${list.length ? 'Deletes ' + esc(list.join(', ')) + '.' : 'Removes the listed add-on files.'}
+        ${settings.length && !clearSettings ? 'Your settings will stay in place.' : ''}</p>
+      ${clear}
+      <div class="cw-package-buttons">
+        <button type="button" class="btn sm ghost" data-cw-package="cancel" data-id="${esc(a.id)}">Cancel</button>
+        <button type="button" class="btn sm" data-cw-package="confirm" data-id="${esc(a.id)}"${busy ? ' disabled' : ''}>Remove${clearSettings ? ' and delete settings' : ' add-on'}</button>
+      </div>
+    </section>`
+  }
+  const pkg = a.package
+  if (!pkg || packageId !== a.id) return ''
+  const src = packageSource(pkg)
+  const target = a.byGame ? 'Managed by co-op' : pkg.target || 'Windows installer'
+  const check = pkg.signer ? 'Windows signature · ' + pkg.signer : pkg.sha256 ? 'SHA-256 · ' + pkg.sha256.slice(0, 12) + '…' : 'Individual file checks'
+  const keep = a.id === 'vi-ultrawide' ? ['uw-options.ini'] : pkg.preserved
+  const body = (label: string, value: string) => value ? `<dt>${label}</dt><dd>${esc(value)}</dd>` : ''
+  return `<section class="cw-package" aria-label="Source and files">
+    <dl>
+      ${body('Source', src.title)}
+      ${body('Package', src.asset)}
+      ${body('Destination', target)}
+      ${body('Download check', check)}
+      ${body('Selected files', pkg.selected.join(', '))}
+      ${body('Keeps on update', keep.join(', '))}
+    </dl>
+    ${a.id === 'vise' || a.id === 'native-settings' ? '<p>Disabled plugins stay disabled during updates.</p>' : ''}
+    <div class="cw-package-buttons">
+      ${src.release ? `<button type="button" class="btn sm ghost" data-cw-package="link" data-id="${esc(a.id)}">Copy release link</button>` : ''}
+      ${pkg.sha256 ? `<button type="button" class="btn sm ghost" data-cw-package="hash" data-id="${esc(a.id)}">Copy SHA-256</button>` : ''}
+      <span aria-live="polite">${esc(sourceNote)}</span>
+    </div>
+  </section>`
+}
+
 function addonRow(a: Addon): string {
   const prog = progress.get(a.id)
   const err = errors.get(a.id)
@@ -82,13 +140,13 @@ function addonRow(a: Addon): string {
   return `
     <div class="setting-row cw-addon cw-addon-item" data-status="${esc(a.status)}" data-needed="${a.needed}">
       <div class="setting-info">
-        <span class="setting-label">${esc(a.name)}</span>
+        ${packageTitle(a)}
         <p class="setting-desc">${esc(addonHint(a))}${size ? ` · ${size}` : ''}</p>
         ${note}
       </div>
       <span class="cw-addon-state">${esc(addonState(a))}</span>
       <div class="setting-control-cell">${control}</div>
-    </div>${uw ? uwEditor() : ''}`
+    </div>${packagePanel(a)}${uw ? uwEditor() : ''}`
 }
 
 function gameRow(): string {
@@ -223,7 +281,8 @@ function redraw(): void {
     const active = document.activeElement
     const prev = active instanceof HTMLElement && s.contains(active) ? active.dataset : undefined
     s.innerHTML = sectionInner()
-    if (prev?.cwAddon || prev?.cwSixm) {
+    if (prev?.cwPackage && prev.id) focusRow(prev.id, prev.cwPackage)
+    else if (prev?.cwAddon || prev?.cwSixm) {
       const controls = s.querySelectorAll<HTMLElement>('[data-cw-addon], [data-cw-sixm]')
       Array.from(controls).find(c => c.dataset.id === prev.id && c.dataset.cwAddon === prev.cwAddon &&
         c.dataset.cwSixm === prev.cwSixm)?.focus({ preventScroll: true })
@@ -238,6 +297,7 @@ function redraw(): void {
 async function loadList(): Promise<void> {
   try {
     list = await invoke<Addon[]>('addons_list')
+    if (confirming && !list.some(a => a.id === confirming && canRemove(a))) closePanel()
     listError = ''
     loaded = true
   } catch (error) {
@@ -286,14 +346,14 @@ function changed(): void {
   window.dispatchEvent(new CustomEvent('cw-addons-changed', { detail: { from: 'addons' } }))
 }
 
-async function removeOne(id: string): Promise<void> {
+async function removeOne(id: string, wipe: boolean): Promise<void> {
   if (busy) return
   busy = id
   errors.delete(id)
   done.delete(id)
   redraw()
   try {
-    done.set(id, plainError(await invoke<string>('addon_remove', { id })))
+    done.set(id, plainError(await invoke<string>('addon_remove', { id, clearSettings: wipe })))
   } catch (error) {
     errors.set(id, plainError(error))
   } finally {
@@ -367,11 +427,11 @@ async function setSixm(which: string, on: boolean): Promise<void> {
   redraw()
 }
 
-async function changeAddon(btn: HTMLElement, id: string, installRequested: boolean): Promise<void> {
+async function changeAddon(btn: HTMLElement, id: string, installRequested: boolean, wipe = false): Promise<void> {
   const section = btn.closest('#cw-addons')
   const returnFocus = section && btn === document.activeElement
   if (installRequested) await install([id])
-  else await removeOne(id)
+  else await removeOne(id, wipe)
   // The action may have changed, e.g. Disable is now Enable. Never pull
   // focus back if the user moved elsewhere while the installer was busy.
   if (returnFocus && section.isConnected && document.activeElement === document.body) {
@@ -380,7 +440,63 @@ async function changeAddon(btn: HTMLElement, id: string, installRequested: boole
   }
 }
 
+function closePanel(): void {
+  confirming = packageId = sourceNote = ''
+  clearSettings = false
+}
+
+function focusRow(id: string, action: string): void {
+  const root = document.getElementById('cw-addons')
+  if (!root) return
+  Array.from(root.querySelectorAll<HTMLElement>('[data-cw-addon],[data-cw-package]')).find(el =>
+    el.dataset.id === id && (el.dataset.cwAddon || el.dataset.cwPackage) === action)?.focus({ preventScroll: true })
+}
+
+async function packageAction(button: HTMLElement): Promise<void> {
+  const { id, cwPackage: action } = button.dataset
+  const a = list.find(item => item.id === id)
+  if (!a || !id) return
+  if (action === 'details') {
+    const open = packageId !== id
+    closePanel()
+    if (open) packageId = id
+    redraw()
+    return
+  }
+  if (action === 'link' || action === 'hash') {
+    if (id !== packageId || !a.package) return
+    const value = action === 'link' ? packageSource(a.package).release : a.package.sha256
+    if (!value) return
+    let note = action === 'link' ? 'Release link copied.' : 'SHA-256 copied.'
+    try { await navigator.clipboard.writeText(value) }
+    catch { note = 'Could not copy. Check clipboard permissions.' }
+    if (id === packageId) {
+      sourceNote = note
+      redraw()
+    }
+    return
+  }
+  if (confirming !== id) return
+  if (action === 'clear' && button instanceof HTMLInputElement) {
+    clearSettings = button.checked
+    redraw()
+  } else if (action === 'cancel') {
+    closePanel()
+    redraw()
+    focusRow(id, 'remove')
+  } else if (action === 'confirm' && !busy && canRemove(a)) {
+    const wipe = clearSettings && !!a.package?.settings.length
+    closePanel()
+    await changeAddon(button, id, false, wipe)
+  }
+}
+
 function onClick(event: MouseEvent): void {
+  const pkg = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-cw-package]')
+  if (pkg) {
+    void packageAction(pkg)
+    return
+  }
   const box = (event.target as HTMLElement | null)?.closest<HTMLInputElement>('input[data-cw-sixm]')
   if (box) {
     void setSixm(box.dataset.cwSixm ?? '', box.checked)
@@ -390,7 +506,17 @@ function onClick(event: MouseEvent): void {
   if (!btn) return
   event.preventDefault()
   const what = btn.dataset.cwAddon
-  if ((what === 'install' || what === 'remove') && btn.dataset.id) void changeAddon(btn, btn.dataset.id, what === 'install')
+  if (what === 'remove' && btn.dataset.id && btn.dataset.id !== 'vi-ultrawide') {
+    const id = btn.dataset.id
+    if (busy || !list.some(a => a.id === id && canRemove(a))) return
+    closePanel()
+    confirming = id
+    redraw()
+    focusRow(id, 'cancel')
+  } else if ((what === 'install' || what === 'remove') && btn.dataset.id) {
+    closePanel()
+    void changeAddon(btn, btn.dataset.id, what === 'install')
+  }
   else if (what === 'install-missing') void install(missingNeeded(list).map(a => a.id))
   else if (what === 'verify') void fullCheck()
   else if (what === 'verify-stop') void invoke('game_check_cancel')
@@ -431,6 +557,17 @@ export function initAddons(context: () => GuideContext): void {
   initVise()
   initUltrawide(() => helpContext().output)
   document.addEventListener('click', onClick)
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || (!confirming && !packageId)) return
+    if (!(event.target instanceof Element) || !event.target.closest('.cw-package, .cw-package-title')) return
+    const id = confirming || packageId
+    const action = confirming ? 'remove' : 'details'
+    event.preventDefault()
+    event.stopPropagation()
+    closePanel()
+    redraw()
+    focusRow(id, action)
+  }, true)
   window.addEventListener('cw-addons-changed', e => {
     if ((e as CustomEvent).detail?.from !== 'addons') void loadList()
   })

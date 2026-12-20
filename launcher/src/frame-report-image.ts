@@ -6,11 +6,12 @@ const ink = '#f6f7ff', muted = '#b5c5dd', navy = '#0e1627', line = '#2b3950'
 const coral = '#ff9a83', aqua = '#69dccd'
 const ms = (n: number | null) => n == null ? '—' : n.toFixed(1) + ' ms'
 const seconds = (v: number) => v < 1 ? '<1 s' : v < 90 ? Math.round(v) + ' s' : Math.round(v / 60) + ' min'
-const metrics = (r: FrameReport, sizes: boolean) => [
+const metrics = (r: FrameReport, sizes: boolean, change: boolean) => [
   ['Render p95 / p99', ms(r.render95) + ' / ' + ms(r.render99)],
   ['Base frames over 50 ms', r.slow == null ? '—' : r.slow.toFixed(2) + '%'],
   ['Submission p95 / p99', r.output95 == null ? '—' : ms(r.output95) + ' / ' + ms(r.output99)],
   ['Gaps over 1½ intervals', r.late ? r.late.fraction.toFixed(2) + '%  (> ' + Number(r.late.ms.toFixed(2)) + ' ms)' : '—'],
+  ...(change ? [['Gap change median / p95', r.change ? ms(r.change.median) + ' / ' + ms(r.change.p95) : '—']] : []),
   ['Reflex PC', r.pcMs == null ? '—' : ms(r.pcMs) + '  ·  ' + r.pcWindows + (r.pcWindows === 1 ? ' window' : ' windows')],
   ['Least VRAM headroom', r.headroom == null ? '—' : r.headroom.toLocaleString('en-US') + ' MiB'],
   ...(sizes ? [
@@ -24,8 +25,9 @@ export function paintFrameReport(reports: FrameReport[]): HTMLCanvasElement {
   const canvas = document.createElement('canvas')
   const compare = reports.length === 2
   const sizes = reports.some(r => r.sizes)
-  const extra = sizes ? 108 : 0
-  const width = compare ? 1584 : 970, height = 1116 + extra, pad = 48, gutter = 30
+  const change = reports.some(r => r.change || r.chart === 'Mean gap change')
+  const extra = (sizes ? 108 : 0) + (change ? 54 : 0)
+  const width = compare ? 1584 : 970, height = 1116 + extra + (change ? 27 : 0), pad = 48, gutter = 30
   canvas.width = width
   canvas.height = height
   canvas.setAttribute('aria-label', reportCaption(reports))
@@ -68,8 +70,10 @@ export function paintFrameReport(reports: FrameReport[]): HTMLCanvasElement {
   box(pad, 137, width - pad * 2, 1, line)
 
   const w = (width - 2 * pad - gutter * (reports.length - 1)) / reports.length
-  const max = Math.max(...reports.flatMap(s => s.trend.map(v => v ?? 0)), ...reports.map(r => r.base))
-  const limit = Math.ceil(max / 10) * 10
+  // A comparison always uses the same scale for both runs.
+  const max = Math.max(...reports.flatMap(s => s.trend.map(v => v ?? 0)), 1)
+  const step = max <= 10 ? 1 : max <= 50 ? 5 : 10
+  const limit = Math.max(reports[0].unit === '%' ? 100 : 1, Math.ceil(max / step) * step)
   reports.forEach((r, i) => {
     const x = pad + i * (w + gutter), end = x + w, accent = i === 0 ? coral : aqua
     const lane = compare ? (i ? 'B   /   COMPARISON' : 'A   /   BASELINE') : 'UNDER LOAD'
@@ -85,22 +89,22 @@ export function paintFrameReport(reports: FrameReport[]): HTMLCanvasElement {
       text(val.toFixed(1), at, 352, 62, j ? ink : accent, 700, 'left', w / 2 - 50)
       text(j ? 'Reported FPS' : 'Base FPS', at, 391, 24, muted)
     }
-    text('Base FPS by time window', x, 476, 24, ink, 600)
+    text(r.chart + ' by time window', x, 476, 24, ink, 600, 'left', w - 165)
     const slices = r.trend
     const hasTrend = slices.length > 0 && slices.some(v => v != null)
     if (hasTrend) {
-      text('0 – ' + limit + ' FPS', end, 476, 20, muted, 500, 'right')
+      text('0 – ' + limit + r.unit, end, 476, 20, muted, 500, 'right')
       box(x, 503, w, 1, line)
       box(x, 559, w, 1, line)
       const unit = w / slices.length
       for (const [k, v] of slices.entries()) {
         if (v == null) continue
-        const h = Math.min(112, 112 * v / limit)
+        const h = Math.max(2, Math.min(112, 112 * v / limit))
         box(x + k * unit, 615 - h, unit - Math.min(4, unit * 0.18), h, accent, Math.min(3, unit / 5, h / 2))
       }
     } else text('Per-window readings unavailable', x, 559, 23, muted)
     box(x, 615, w, 1, line)
-    metrics(r, sizes).forEach(([label, value], j) => {
+    metrics(r, sizes, change).forEach(([label, value], j) => {
       const y = 666 + 54 * j
       text(label, x, y, 23, muted, 500, 'left', w * .49)
       text(value, end, y, 24, ink, 600, 'right', w * .5)
@@ -108,9 +112,10 @@ export function paintFrameReport(reports: FrameReport[]): HTMLCanvasElement {
     })
   })
   const lines = [
-    'Focused samples after 1 min at ≥85% GPU. Empty windows have no loaded readings.',
+    'Focused samples after 1 min at ≥85% GPU. Empty columns have no usable samples.',
     'Reported FPS includes generated frames. Direct gaps use CPU submission times.',
     'Gap thresholds use the starting cap and multiplier. Reflex averages window medians.',
+    ...(change ? ['Gap change compares neighbouring submission intervals. Smaller is steadier.'] : []),
     compare ? 'Routes may differ. Display and input device delays are outside the measurements.' :
       'Display and input device delays are outside the measurements.',
   ]

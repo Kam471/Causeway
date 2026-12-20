@@ -105,8 +105,8 @@ import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, 
 import type { CoopRecap } from './coop-recap.ts'
 import type { RecapFix, SessionRecap } from './recap.ts'
 import { memoryTrail } from './memory-trail.ts'
-import { currentHealth, healthCsv, memoryGauge, runHealth, scrubHealth, spanText } from './run-health.ts'
-import { availableModes, frameBudget, framePairs, renderGrid, scaleModes, scaleNumber, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
+import { changeTimeline, currentHealth, healthCsv, memoryGauge, monitorHint, runHealth, scrubHealth, spanText } from './run-health.ts'
+import { availableModes, consoleScale, frameBudget, framePairs, profilePicture, renderGrid, requestedFrames, scaleModes, scaleNumber, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
 import { gpuAppsHtml, gpuCheck } from './gpu-apps'
 import { canTry, copyName, isTrial, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
@@ -198,6 +198,7 @@ import { comparisonCsv, comparisonHtml, comparisonRuns, resolvePair, sessionId, 
 import { SESSION_MARKS, MARK_LENGTH, readMarks, changeMark, restoreHidden, sessionView, markId, isLiveLog, type SessionMark } from './session-tools'
 import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './favorites'
 import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
+import { appendLog, MAX_LOG_LINES } from './log-window.ts'
 import { monitorHtml, readMonitor, refreshMonitor, wireMonitor } from './monitor'
 import { basicPanelKeys, readLayout } from './panel-layout'
 import { panelHtml, wirePanel } from './panel-editor'
@@ -300,7 +301,6 @@ const SPEED_STOPS: { id: SpeedId; label: string; hint: string; icon: string }[] 
   { id: 'prettier', label: 'Prettier', hint: 'Sharper shadows, fewer frames', icon: icons.gem },
 ]
 
-const MAX_LOG_LINES = 8000
 const MAX_HISTORY_LINES = 80000
 const MODE_KEY = 'causeway.mode'
 const GROUPED_KEY = 'causeway.grouped'
@@ -936,7 +936,7 @@ async function reload(): Promise<void> {
   snap = state
   primaryScreen = screen
   tidySnap()
-  setBundledPending(snap?.layerPending ?? null)
+  setBundledPending(snap?.layerPending ?? null, !!snap?.manualLayer)
   if (snap.error) setNotice(snap.error, true)
   else noteState()
 }
@@ -1526,14 +1526,14 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
 }
 
 /** a row of the home. `info` names a switch: its label then opens the details view */
-function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string; review?: string } = {}): string {
+function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string; review?: string; savedHint?: string } = {}): string {
   const key = opts.review ?? opts.info
   const priority = key && gameChoice(key)
   const link = priority ? `<button type="button" class="cw-ini-link" data-action="ini-focus" data-ini-focus="${esc(priority.row)}" aria-label="Review ${esc(label)} in F10 settings">Review</button>` : ''
   const message = priority
-    ? priority.var === 'LARP_FRAME_GENERATOR'
+    ? opts.savedHint ?? (priority.var === 'LARP_FRAME_GENERATOR'
       ? generatorNotice(frameSetup().current, priority.iniValue)
-      : `F10 uses ${priority.iniValue}.`
+      : `F10 uses ${priority.iniValue}.`)
     : hint
   const mod = `<span class="cw-mod" title="Changed from usual"></span>`
   const head = opts.info && sw(opts.info)
@@ -1803,7 +1803,11 @@ function displayRow() {
     (chosen && !list.includes(chosen) ? option(chosen, 'Custom · ' + chosen, true) : '') +
     list.map(v => option(v, v.replace('x', ' × ') + (v === desktop ? ' · Desktop' : ''))).join('')
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Output size" data-display-mode${running() || starting ? ' disabled' : ''}>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
-  return quickRow('Output size', screenInfo(primaryScreen, chosen), control, { info: name, mod: !!s.overridden })
+  const saved = selectedValue(name)
+  return quickRow('Output size', screenInfo(primaryScreen, chosen), control, {
+    info: name, mod: !!s.overridden,
+    savedHint: list.includes(saved) ? `F10 · ${saved.replace('x', ' × ')} · ${screenInfo(primaryScreen, saved)}` : undefined,
+  })
 }
 
 function scaleRow() {
@@ -1815,10 +1819,14 @@ function scaleRow() {
   const numeric = scaleNumber(value, names)
   const current = scaleModes.find(m => Math.fround(Number(m.value)) === Math.fround(numeric ?? 0))
   const tiles = !['0', 'off'].includes(selectedValue('LARP_LIT_TILES'))
-  const size = renderGrid(selectedValue('LARP_RESOLUTION'), numeric, tiles)
+  const saved = gameChoice(name)
+  const asked = saved ? scaleNumber(saved.iniValue) : numeric
+  const effective = consoleScale(asked, !!snap?.seriesS)
+  const size = renderGrid(selectedValue('LARP_RESOLUTION'), effective, tiles)
+  const source = effective !== asked ? 'Series S uses Quality' : 'DLSS / FSR'
   const hint = ['off', '0'].includes(selectedValue('LARP_UPSCALER')) ? 'Applies with DLSS or FSR. The game upscaler is selected.' :
-    size ? `DLSS / FSR · ${size.width} × ${size.height} · ${size.percent}% of output pixels${size.limited ? ' · 4096 px limit' : ''}` :
-    'Lower scales trade picture detail for speed with DLSS or FSR.'
+    size ? `${source} · ${size.width} × ${size.height} · ${size.percent}% of output pixels${size.limited ? ' · 4096 px limit' : ''}` :
+    effective !== asked ? source : 'Lower scales trade picture detail for speed with DLSS or FSR.'
   const options = scaleModes.map(m => {
     const percent = Math.round(Number(m.value) * 1000) / 10
     const label = m.name ? `${m.name} · ${percent}%` : `${percent}%`
@@ -1827,7 +1835,10 @@ function scaleRow() {
   const custom = value && !current ? `<option selected disabled>Custom · ${esc(value)}</option>` : ''
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Render scale" data-render-scale${running() || starting ? ' disabled' : ''}>
     <option value=""${value ? '' : ' selected'}>Game / F10</option>${custom}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
-  return quickRow('Render scale', hint, control, { info: name, mod: !!s.overridden })
+  return quickRow('Render scale', hint, control, {
+    info: name, mod: !!s.overridden,
+    savedHint: saved && asked != null ? `F10 · ${saved.iniValue} · ${hint}` : undefined,
+  })
 }
 
 function currentPairs() {
@@ -1847,11 +1858,15 @@ function framePairRow() {
 
 function capRow(): string {
   const fps = snap?.frameRate ?? ''
+  const saved = gameChoice('LARP_FRAME_RATE')?.iniValue.trim()
+  const cap = saved ?? fps
+  const budget = frameBudget(cap, selectedValue('LARP_FRAME_GENERATION'), primaryScreen,
+    selectedValue('LARP_UPSCALER'), selectedValue('LARP_FRAME_GENERATOR'))
   return quickRow(
     'Frame cap',
-    frameBudget(fps, selectedValue('LARP_FRAME_GENERATION'), primaryScreen),
+    budget,
     segmented('fps', fps, [['30', '30'], ['40', '40'], ['60', '60']], running()),
-    { review: 'LARP_FRAME_RATE' },
+    { review: 'LARP_FRAME_RATE', savedHint: saved && validProfileCap(saved) ? `F10 · ${saved} FPS · ${budget}` : undefined },
   )
 }
 
@@ -2076,7 +2091,18 @@ function profileRow(plain: boolean): string {
   const active = list.find(p => p.active)
   const lock = running() || starting
   const label = trialProfile ? 'Next start' : 'Profile'
-  const desc = trialProfile ? `Playing ${trialProfile.name} once` : active ? profileDesc(active) : ''
+  const route = savedGenerator(selectedValue('LARP_FRAME_GENERATOR'))
+  const upscaler = selectedValue('LARP_UPSCALER')
+  const ratio = selectedValue('LARP_UPSCALER_SCALE')
+  const named = !!gameChoice('LARP_UPSCALER_SCALE') ||
+    (!!sw('LARP_SCALE_NAMES') && !['0', 'off'].includes(selectedValue('LARP_SCALE_NAMES')))
+  const scale = consoleScale(scaleNumber(ratio, named), !!snap?.seriesS)
+  const picture = profilePicture(upscaler, scale)
+  const request = selectedValue('LARP_FRAME_GENERATION')
+  const frames = requestedFrames(request, upscaler) ? route : ''
+  const summary = [picture, frames].filter(Boolean).join(' · ')
+  const desc = trialProfile ? `Playing ${trialProfile.name} once` :
+    active ? (active.missing ? profileDesc(active) : summary || profileDesc(active)) : ''
   if (list.length > 3 || list.reduce((n, p) => n + p.name.length, 0) > 38) {
     const options = list.map(p => `<option value="${esc(p.name)}"${p === active ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
     return quickRow(label, desc || 'Choose a saved set of choices',
@@ -3057,7 +3083,7 @@ function historyCardHtml(): string {
       row.hitches > 0 ? `<span>${row.hitches} hitch${row.hitches === 1 ? '' : 'es'}</span>` : '',
     ].join('')
     const detail = open
-      ? `<div class="cw-history-detail">${editSessionHtml(r, label)}${runHealth(r.perf, source, r.frameCap)}${memoryTrail(r.memoryTrail)}${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
+      ? `<div class="cw-history-detail">${editSessionHtml(r, label)}${runHealth(r.perf, source, r.frameCap)}${monitorHint(r)}${memoryTrail(r.memoryTrail)}${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
       : ''
     return `<div class="cw-history-rowwrap"><button type="button" class="cw-history-row" data-action="history-toggle" data-history-key="${esc(key)}" aria-expanded="${open}" title="${open ? 'Hide detail' : 'Show detail'}">${bits}</button>${detail}</div>`
   }).join('')
@@ -3136,6 +3162,7 @@ function recapCardHtml(): string {
     </div>
     ${stats ? `<p class="cw-recap-stats">${esc(stats)}</p>` : ''}
     ${runHealth(r.perf, -1, r.frameCap)}
+    ${monitorHint(r)}
     ${memoryTrail(r.memoryTrail)}
     ${primaryHtml}
     ${panel}
@@ -4750,6 +4777,7 @@ function renderMonitor(): string {
       return row?.eff.on ? row.eff.val.replace(/"/g, '') : ''
     }), selectedValue('LARP_PERF_OVERLAY'), !!quick, controlOn('LARP_LATENCY_REPORT'),
     !enabled || controlOn('LARP_FPS_MONITOR'), panelLocked(), !!choices.next('undo'), !!sw('LARP_PANEL_PACING'), !!sw('LARP_PANEL_SENSORS'),
+    !!sw('LARP_PANEL_SECONDS'),
   ) : ''
   return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing, layout)
 }
@@ -4783,7 +4811,6 @@ async function pollLog(): Promise<void> {
       if (detail) detail.textContent = padDetails(pad)
     }
     if (chunk.reset) {
-      logLines = []
       fgIssue = null
       fgNotified = false
     }
@@ -4799,8 +4826,7 @@ async function pollLog(): Promise<void> {
       void invoke('notify', { title: 'Causeway · Check frame generation', body: frameWarning(fgIssue) }).catch(() => undefined)
       if (tab === 'play') redrawPreservingFocus()
     }
-    logLines.push(...parsed)
-    if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES)
+    const { replace, expired, added } = appendLog(logLines, parsed, chunk.reset)
     if (running()) {
       // The newest local sample, falling back to the legacy meter on earlier layers.
       const next = reading && isFresh(reading, Date.now()) ? reading : null
@@ -4822,7 +4848,16 @@ async function pollLog(): Promise<void> {
     if (tab === 'monitor') refreshMonitor(running())
     if ((chunk.reset || parsed.length) && logSource === 'live') {
       updateConsoleCounts()
-      if (tab === 'console' && mode === 'advanced') appendConsole(chunk.reset ? logLines : parsed, chunk.reset)
+      if (tab === 'console' && mode === 'advanced') {
+        // A filter can hide an entire new batch. Retire any matches
+        // which just left the history even if there are no new ones.
+        const output = el('log-console')
+        if (!replace && output) {
+          for (const line of expired) if (inFilter(line)) output.firstElementChild?.remove()
+        }
+        const redraw = replace || !output?.childElementCount
+        appendConsole(redraw ? logLines : added, redraw)
+      }
     }
   } catch {
     // the next tick tries again
@@ -7395,7 +7430,8 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     }
     case 'health-image': {
       const host = btn.closest<HTMLElement>('[data-summary]')
-      const report = host && frameReport(currentHealth(host, lookupHealth), Number(host.dataset.startCap))
+      const metric = host?.querySelector<HTMLElement>('[data-health-metric]')?.dataset.healthMetric
+      const report = host && frameReport(currentHealth(host, lookupHealth), Number(host.dataset.startCap), metric)
       if (!report) setNotice('This session has no usable high-load readings.', true)
       else previewFrameReport([report], btn)
       break
@@ -8309,11 +8345,17 @@ function wireEvents(): void {
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
     if (target.closest('.controller-test, .f10-editor')) return
+    const chart = target.closest<HTMLElement>('button[data-health-view]')
+    if (chart) {
+      changeTimeline(chart, chart.dataset.healthView ?? '', lookupHealth)
+      return
+    }
     const jump = target.closest<HTMLElement>('[data-health-jump]')
     if (jump) {
       const range = jump.closest('[data-summary]')?.querySelector<HTMLInputElement>('[data-health-range]')
       if (range) {
         range.value = jump.dataset.healthJump ?? '0'
+        if (jump.dataset.jumpView) changeTimeline(jump, jump.dataset.jumpView, lookupHealth)
         scrubHealth(range, lookupHealth)
         range.focus({ preventScroll: true })
       }

@@ -68,6 +68,8 @@
 #pe-sample:active { cursor: grabbing; }
 #pe-sample * { pointer-events: none; }
 .pe-shade { position: absolute; inset: 0; z-index: -1; background: var(--pe-color); border-radius: inherit; opacity: var(--pe-alpha); }
+#pe-history[hidden], #pe-period[hidden], #pe-sample:not([data-timed=true]) .pe-peaks { display: none; }
+#pe-period { color: #76ebcb; }
 .pe-plot > span { font-size: .97em; }
 #pe-sample b, #pe-sample strong { color: #f7f9ff; font-weight: 650; }
 #pe-sample i { color: #ff9a7e; font-style: normal; }

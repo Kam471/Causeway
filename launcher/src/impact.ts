@@ -1150,10 +1150,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: 'With 50 µs on 12-10: 30.4 vs 36.6 base FPS. Off.',
   },
   LARP_SL_BUFFERS: {
-    fps: '2: better', risk: 'safe', why: '2: better than the older setting on the test rig.',
+    fps: '2 tested', risk: 'safe', why: '2 worked best in the original test. Try Auto if another GPU needs more room.',
     speed: 'good', ...SAME,
-    simple: 'How many frame generation buffers Streamline may use. 2 is the tested value.',
-    detail: '2 on 12-11: 35.3 vs 33.2 base FPS and 44 vs 49 ms latency against the older setting. The older value 6 gave no gain.',
+    simple: 'Buffers available for presenting pictures with Streamline, NGX or the layer alone.',
+    detail: 'Set a whole number from 2 to 8. Auto gives Streamline 4 and other paths 2. The included script uses 2. The original test measured 35.3 vs 33.2 base FPS and 44 vs 49 ms with the earlier setting.',
   },
   LARP_CORES: {
     fps: 'no gain', risk: 'safe', why: 'Off: no gain.',

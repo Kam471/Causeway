@@ -26,6 +26,8 @@ pub struct SessionRecap {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub perf: Option<crate::session_perf::SessionPerf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) monitor_coverage: Option<crate::session_perf::Coverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) memory_trail: Option<memory_trail::MemoryTrail>,
     /// The file exceeded the bounded history reader. Do not call it an interrupted run.
     pub partial: bool,
@@ -329,6 +331,7 @@ impl Acc {
 
     fn finish(mut self, source_name: &str) -> SessionRecap {
         let r = &mut self.r;
+        r.monitor_coverage = self.perf.incomplete();
         r.perf = self.perf.finish();
         r.source_name = source_name.to_owned();
         r.outcome = if r.clean_end {

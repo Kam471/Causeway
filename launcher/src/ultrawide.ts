@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { plainError } from './addons-data'
-import { adjustments, percentage, uwSliders, widePreview, type Options, type SliderName, type OutputPlan, type OutputHint } from './ultrawide-options'
+import { adjustments, horizontalGuide, percentage, uwSliders, widePreview, type Options, type SliderName, type OutputPlan, type OutputHint } from './ultrawide-options'
 import './ultrawide.css'
 
 interface View { revision: string; fields: Options; canUndo: boolean; resolution?: OutputPlan }
@@ -22,6 +22,10 @@ export function uwButton() {
 
 function planView() {
   return widePreview(current?.resolution, display())
+}
+
+function selectedRange(data: Options, ratio: string | null | undefined): boolean {
+  return !!ratio && Number(data.safezone_min_x) === Number(ratio)
 }
 
 function fovDefault(data: Options, key: SliderName) {
@@ -53,13 +57,16 @@ function contents() {
     <div class="uw-grid">
       <div>
         <div class="uw-screen" aria-hidden="true" style="aspect-ratio:${mode.w} / ${mode.h}"><div style="width:${x}%;height:${y}%"><i></i><b></b></div></div>
-        <p class="uw-caption">${mode.title} · HUD range</p>
-        <div class="uw-quick"><button type="button" class="btn sm ghost" data-uw="center"${mode.center ? '' : ' hidden'}>Center 16∶9</button>
-        <button type="button" class="btn sm ghost" data-uw="original">Original range</button></div>
+        <p class="uw-caption">${mode.title}<span id="uw-width">${horizontalGuide(mode, f)}</span></p>
+        <div class="uw-quick" role="group" aria-label="Safe zone slider limits">
+          <button type="button" class="btn sm ghost" data-uw="center" aria-pressed="${selectedRange(f, mode.center)}" aria-describedby="uw-help"${mode.center ? '' : ' hidden'}>16∶9 range</button>
+          <button type="button" class="btn sm ghost" data-uw="cinema" aria-pressed="${selectedRange(f, mode.cinema)}" aria-describedby="uw-help"${mode.cinema ? '' : ' hidden'}>21∶9 range</button>
+          <button type="button" class="btn sm ghost" data-uw="original">Original</button>
+        </div>
       </div>
       <div>${slider('safezone_min_x')}${slider('safezone_min_y')}</div>
     </div>
-    <p>These limits unlock room to move the HUD. On your next run, move the sliders under <strong>Settings → Display → Safe Zone</strong>.</p>
+    <p id="uw-help">To match this width, save and open <strong>Settings → Display → Safe Zone</strong> in the game. Move the horizontal slider all the way left.</p>
     <div class="uw-grid">${slider('fov_scale')}${slider('hud_scale', mode.layer)}</div>
     <p id="uw-mode">${mode.detail} The editor leaves resolution and upscaling alone.</p>
     <label class="uw-art">Loading artwork
@@ -99,6 +106,12 @@ function update(box: HTMLElement) {
   if (rect) {
     rect.style.width = percentage(data, 'safezone_min_x') + '%'
     rect.style.height = percentage(data, 'safezone_min_y') + '%'
+  }
+  const guide = box.querySelector<HTMLElement>('#uw-width')
+  const view = planView()
+  if (guide) guide.textContent = horizontalGuide(view, data)
+  for (const key of ['center', 'cinema'] as const) {
+    box.querySelector('[data-uw="' + key + '"]')?.setAttribute('aria-pressed', String(selectedRange(data, view[key])))
   }
   box.querySelectorAll<HTMLInputElement>('[data-uw-range]').forEach(input => {
     const value = percentage(data, input.dataset.uwRange as SliderName)
@@ -165,8 +178,8 @@ export function initUltrawide(getDisplay: () => OutputHint | undefined) {
     const box = btn.closest<HTMLElement>('#uw-editor')
     if (!box || !current) return
     if (op === 'reset' && Object.hasOwn(uwSliders, btn.dataset.key || '')) draft[btn.dataset.key as SliderName] = ''
-    if (op === 'center') {
-      const ratio = planView().center
+    if (op === 'center' || op === 'cinema') {
+      const ratio = planView()[op]
       if (ratio) draft.safezone_min_x = ratio
     }
     if (op === 'original') draft.safezone_min_x = draft.safezone_min_y = ''

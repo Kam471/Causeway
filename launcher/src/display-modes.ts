@@ -31,13 +31,23 @@ export function screenInfo(d: ScreenMode | null, chosen: string): string {
   return label + '. The output matches.'
 }
 
-export function frameBudget(cap: string, multiplier: string, d: ScreenMode | null) {
+// The script uses digits, F10 saves the multiplier as a label. Accept
+// exactly those forms (including the typographic multiplication sign).
+export function requestedFrames(raw: string, upscaler = '', generator = ''): string {
+  if (['0', 'off'].includes(upscaler)) return ''
+  const count = /^([234])(?:[x×])?$/i.exec(raw.trim())?.[1]
+  if (!count) return ''
+  return ['fsr', '2'].includes(generator) ? '2' : count
+}
+
+export function frameBudget(cap: string, multiplier: string, d: ScreenMode | null, upscaler = '', generator = '') {
   if (!['30', '40', '60'].includes(cap)) return 'Custom frame cap in options.ini'
   const rate = Number(cap)
   const ms = (1000 / rate).toFixed(1) + ' ms per base frame'
-  if (!['2', '3', '4'].includes(multiplier)) return ms
-  const target = rate * Number(multiplier)
-  const max = 'Up to ' + target + ' FPS at ' + multiplier + '×'
+  const count = requestedFrames(multiplier, upscaler, generator)
+  if (!count) return ms
+  const target = rate * Number(count)
+  const max = 'Up to ' + target + ' FPS at ' + count + '×'
   const monitor = d?.refresh && d.refresh > 1 && target > d.refresh + 1 ? ' · primary display ' + d.refresh + ' Hz' : ''
   return ms + ' · ' + max + monitor
 }
@@ -45,8 +55,11 @@ export function frameBudget(cap: string, multiplier: string, d: ScreenMode | nul
 /** Paired base cap + generation target. No silent change to upscaling,
  * picture settings or the frame-generation provider. */
 export function framePairs(upscaler: string, generator: string) {
-  if (upscaler === 'off') return []
-  const twoOnly = upscaler === 'fsr' || generator === 'fsr'
+  if (['off', '0'].includes(upscaler)) return []
+  // FSR as generator only inserts one frame. The upscaler is
+  // independent. Keep the conservative pair list on automatic FSR.
+  const twoOnly = ['fsr', '2'].includes(generator) ||
+    (['fsr', '2'].includes(upscaler) && !['dlss', 'ngx', 'streamline', '1', '4'].includes(generator))
   return [30, 40, 60].flatMap(base =>
     (twoOnly ? [2] : [2, 3, 4]).map(mult => ({ base, mult, target: base * mult, id: base + 'x' + mult })),
   ).sort((a, b) => a.target - b.target || a.base - b.base)
@@ -68,6 +81,17 @@ export function scaleNumber(raw: string, names = true) {
   if (!/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/.test(v)) return null
   const value = Number(v)
   return value >= 0.33 && value <= 1 ? value : null
+}
+
+export function profilePicture(upscaler: string, value: number | null) {
+  const name = upscaler === 'dlss' ? 'DLSS' : upscaler === 'dlss-rr' ? 'DLSS RR' : upscaler === 'fsr' ? 'FSR' : ''
+  return name && value ? `${name} · ${Math.round(value * 1000) / 10}% scale` : name
+}
+
+export function consoleScale(value: number | null, seriesS: boolean) {
+  if (value == null || value < .33 || value > 1 || !Number.isFinite(value)) return null
+  // dlss::asked_scale applies the same f32 threshold for all upscalers.
+  return seriesS && Math.fround(value) >= Math.fround(.98) ? 2 / 3 : value
 }
 
 // Match the GPU path's f32 scale, tile guard and 16-pixel grid. The

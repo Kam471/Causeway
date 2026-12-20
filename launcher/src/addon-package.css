@@ -1,0 +1,59 @@
+.cw-package-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--fg);
+  cursor: pointer;
+}
+.cw-package-title span {
+  font-size: 16px;
+  line-height: 1;
+  color: var(--fg-muted);
+  margin-top: -3px;
+}
+.cw-package-title[aria-expanded="true"] span { transform: rotate(180deg); margin-top: 4px; }
+.cw-package-title:is(:hover, [aria-expanded="true"]) { color: var(--accent); }
+.cw-package-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+.cw-package {
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 14px 18px;
+  margin: 4px 0 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.cw-package dl {
+  display: grid;
+  grid-template-columns: minmax(110px, auto) minmax(0, 1fr);
+  gap: 6px 18px;
+  margin: 0;
+}
+.cw-package dt, .cw-package p, .cw-package-buttons span { color: var(--fg-muted); }
+.cw-package dd { margin: 0; user-select: text; }
+.cw-package-buttons, .cw-package label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.cw-package label { width: fit-content; cursor: pointer; }
+.cw-package input { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
+.cw-package p { margin: 8px 0 0; }
+.cw-package-buttons:has(> span:only-child:empty) { display: none; }
+.cw-package-remove .cw-package-buttons { justify-content: flex-end; }
+@media (max-width: 640px) {
+  .cw-package dl { display: block; }
+  .cw-package dd + dt { margin-top: 8px; }
+}

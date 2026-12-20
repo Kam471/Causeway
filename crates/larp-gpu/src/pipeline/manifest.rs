@@ -107,6 +107,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_SHADOW_EDGES",
     "LARP_WC_CHARGES",
     "LARP_HISTORY_BOM",
+    "LARP_F10_SETTLE",
+    "LARP_MAP_KEYS",
+    "LARP_PANEL_SECONDS",
     "LARP_F10_ORDER",
     "LARP_DS_RELEASE_RETRY",
     "LARP_PANEL_PACING",
@@ -572,6 +575,11 @@ const RUNTIME_SESSION: &[&str] = &[
     "LARP_SHARPENING",
     "LARP_TDR_ADVICE",
     "LARP_TIMER_RES",
+    // VODKA #4759 (notgoodatstocks, 6ffa66e). Command-list batching,
+    // DLSS evaluation inputs and swap-chain size in buffers only.
+    "LARP_COALESCE_SENDS",
+    "LARP_DLSS_JITTER",
+    "LARP_SL_BUFFERS",
     // Read cache size
     "LARP_DSTORAGE_CACHE_GB",
 ];
@@ -1222,6 +1230,9 @@ mod tests {
             "LARP_FENCE_TARGET", "LARP_URGENT_READS", "LARP_STREAMED_RANGES", "LARP_UPLOAD_CURSOR",
             "LARP_SHADOW_EDGES", "LARP_NGX_OVERLAP",
             "LARP_WC_CHARGES", "LARP_HISTORY_BOM", "LARP_KEY_PROMPTS",
+            "LARP_F10_SETTLE",
+            "LARP_MAP_KEYS",
+            "LARP_PANEL_SECONDS",
             "LARP_F10_ORDER", "LARP_DS_RELEASE_RETRY", "LARP_PANEL_PACING", "LARP_PANEL_SENSORS", "LARP_MENU_SHORTCUT", "LARP_SHORT_SPIN", "LARP_DS_NOTCH", "LARP_SAMPLER_FILL", "LARP_WHEEL_RELEASE", "LARP_PAD_POLL_MS", "LARP_WARM_SESSION", "LARP_WINDOW_REPORT",
             "LARP_PAD_TUNE", "LARP_PAD_FACE", "LARP_DPAD_KEYS", "LARP_PAD_VIBRATION",
             "LARP_BUFFER_GUARD", "LARP_LIVE_MOUSE", "LARP_KEYBOARD", "LARP_BUILTIN_BINDINGS",
@@ -1342,6 +1353,9 @@ mod tests {
     /// longer name sharing a prefix, still change the identity.
     #[test]
     fn session_choices_reuse_the_same_manifest_with_an_exact_opt_out() {
+        for key in ["LARP_SL_BUFFERS", "LARP_DLSS_JITTER", "LARP_COALESCE_SENDS"] {
+            assert!(RUNTIME_SESSION.contains(&key), "{key}");
+        }
         let first = parts();
         let bytes = encode(&first.identity(), vec![(name(3), name(5))]);
         let mut seen = std::collections::HashSet::new();

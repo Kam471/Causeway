@@ -80,6 +80,16 @@ export async function verifyPanel(browser, url, mock, shipped) {
   await page.click('[data-tint="navy"]')
   await page.click('[data-rows="graph"]')
   assert.ok(await page.isVisible('.pe-guide .pe-stat'))
+  assert.equal(await page.inputValue('#pe-seconds'), '0')
+  assert.equal(await page.isVisible('#pe-period'), false)
+  await page.selectOption('#pe-seconds', '12')
+  assert.equal(await page.innerText('#pe-period'), '12 s')
+  assert.ok(await page.isVisible('#pe-span-hint'))
+  await page.click('[data-rows="rates"]')
+  assert.equal(await page.isVisible('#pe-history'), false)
+  assert.equal(await page.isVisible('#pe-period'), false)
+  await page.click('[data-rows="graph"]')
+  assert.equal(await page.inputValue('#pe-seconds'), '12')
   await page.check('#pe-pacing')
   assert.equal(await page.isVisible('.pe-guide .pe-stat'), false)
   assert.ok(await page.isVisible('.pe-guide .pe-slow'))
@@ -101,6 +111,7 @@ export async function verifyPanel(browser, url, mock, shipped) {
     { name: 'LARP_PANEL_ROWS', on: true, val: '"graph"' },
     { name: 'LARP_PANEL_PACING', on: true, val: '"1"' },
     { name: 'LARP_PANEL_SENSORS', on: true, val: '"1"' },
+    { name: 'LARP_PANEL_SECONDS', on: true, val: '"12"' },
   ] }
   await page.click('#pe-save')
   await page.waitForFunction(() => window.panelWrites.length === 1 && !document.querySelector('#pe-save').disabled)
