@@ -1,6 +1,6 @@
 import type { SessionRecap } from './recap.ts'
 import { formatDuration, formatWhen, singleShare } from './recap.ts'
-import { reflexTiming } from './run-health.ts'
+import { reflexTiming, slowShare } from './run-health.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
@@ -46,6 +46,9 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   const oneA = singleShare(a), oneB = singleShare(b)
   if (a.perf || b.perf) {
     const share = (r: SessionRecap) => r.perf?.generatingTargetMs ? 100 * r.perf.singleMs / r.perf.generatingTargetMs : null
+    if (slowShare(a.perf) !== null || slowShare(b.perf) !== null) {
+      metrics.push({ label: 'Loaded frames over 50 ms (%)', a: slowShare(a.perf), b: slowShare(b.perf), digits: 2 })
+    }
     metrics.push(
       { label: 'Base FPS under load', a: valid(a.perf?.baseFps ?? null), b: valid(b.perf?.baseFps ?? null), digits: 1 },
       { label: 'Loaded p95 (ms)', a: valid(a.perf?.p95Ms ?? null), b: valid(b.perf?.p95Ms ?? null), digits: 1 },

@@ -7412,6 +7412,16 @@ function wireEvents(): void {
   })
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
+    const jump = target.closest<HTMLElement>('[data-health-jump]')
+    if (jump) {
+      const range = jump.closest('[data-summary]')?.querySelector<HTMLInputElement>('[data-health-range]')
+      if (range) {
+        range.value = jump.dataset.healthJump ?? '0'
+        scrubHealth(range, lookupHealth)
+        range.focus({ preventScroll: true })
+      }
+      return
+    }
     if (target.id === 'drawer-backdrop') {
       if (infoName) setInfoOpen('')
       if (paletteOpen) setPaletteOpen(false)

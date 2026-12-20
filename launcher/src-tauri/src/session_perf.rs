@@ -10,6 +10,7 @@ const WARMUP: u32 = 60;
 const MIN_GPU: u8 = 85;
 const ONE_SECOND: u64 = 1_000_000;
 const CAP: usize = 10_000; // 0.1 ms histogram, final bin includes >= 1 s
+const LONG_FRAME_US: u32 = 50_000;
 
 // The driver exposes percentiles for a small, changing set of frames.
 // Keep the sums and a count so timelines can combine windows without
@@ -61,6 +62,13 @@ pub struct Band {
     busy_ms: u64,
     single_ms: u64,
     over_ms: u64,
+    // Keep the exact base frame totals through rebinning. Dividing a sum
+    // of FPS readings by the window length would bias short intervals.
+    frames: u64,
+    frame_us: u64,
+    reported_frames: f64,
+    over50: u64,
+    longest_us: u32,
     #[serde(skip_serializing_if = "Reflex::empty")]
     reflex: Reflex,
 }
@@ -70,6 +78,11 @@ impl Band {
         self.busy_ms += other.busy_ms;
         self.single_ms += other.single_ms;
         self.over_ms += other.over_ms;
+        self.frames += other.frames;
+        self.frame_us += other.frame_us;
+        self.reported_frames += other.reported_frames;
+        self.over50 += other.over50;
+        self.longest_us = self.longest_us.max(other.longest_us);
         self.reflex.merge(other.reflex);
     }
 }
@@ -89,6 +102,8 @@ pub struct SessionPerf {
     pub p95_ms: f64,
     pub p99_ms: f64,
     pub frames: u64,
+    pub over50: u64,
+    pub longest_us: u32,
     pub start_offset: u32,
     pub bin_width: u32,
     pub bands: Vec<Band>,
@@ -277,8 +292,13 @@ impl PerfAccumulator {
         self.elapsed_us += row.span;
         self.output += row.output * row.span as f64;
         s.frames += row.n as u64;
+        band.frames += row.n as u64;
+        band.frame_us += row.span;
+        band.reported_frames += row.output * row.span as f64 / ONE_SECOND as f64;
         for &us in &row.times[..row.n] {
             self.histogram[((us as usize + 50) / 100).min(CAP)] += 1;
+            band.over50 += u64::from(us > LONG_FRAME_US);
+            band.longest_us = band.longest_us.max(us);
         }
     }
 
@@ -289,6 +309,8 @@ impl PerfAccumulator {
         let mut s = self.summary;
         s.reported_fps = self.output / self.elapsed_us as f64;
         s.base_fps = s.frames as f64 * ONE_SECOND as f64 / self.elapsed_us as f64;
+        s.over50 = s.bands.iter().map(|b| b.over50).sum();
+        s.longest_us = s.bands.iter().map(|b| b.longest_us).max().unwrap_or(0);
         let percentile = |p: u64| {
             let k = (s.frames * p).div_ceil(100);
             let mut seen = 0;
@@ -421,6 +443,27 @@ mod tests {
     }
 
     #[test]
+    fn exact_totals_and_strict_fifty_ms_survive_rebinning() {
+        let mut p = PerfAccumulator::default();
+        p.push("2026-01-01T00:00:00", ONE);
+        let near = ONE
+            .replace("4.00", "20.00")
+            .replace("100000,200000,300000,400000", "50000,50001,49998,50001");
+        p.push("2026-01-01T00:01:00", &near);
+        p.push("2026-01-01T00:01:06", &ONE.replace("output=4", "output=16"));
+        p.push("2026-01-01T00:01:07", &ONE.replace("focus=1", "focus=0"));
+        p.push("2026-01-01T10:00:00", &near);
+        let s = p.finish().unwrap();
+        assert_eq!((s.frames, s.over50, s.longest_us), (12, 8, 400000));
+        let first = &s.bands[0];
+        assert_eq!((first.frames, first.frame_us), (8, 1_200_000));
+        assert_eq!(first.reported_frames, 20.0);
+        assert_eq!((first.over50, first.longest_us), (6, 400000));
+        assert_eq!(s.bands[1].frame_us, 0);
+        assert_eq!(s.bands.last().unwrap().longest_us, 50001);
+    }
+
+    #[test]
     fn time_buckets_preserve_counts_across_hours_and_gaps() {
         let mut p = PerfAccumulator::default();
         for i in 0..24 {
@@ -434,6 +477,8 @@ mod tests {
             s.single_ms
         );
         assert_eq!(s.bands.iter().map(|b| b.over_ms).sum::<u64>(), s.over_ms);
+        assert_eq!(s.bands.iter().map(|b| b.frames).sum::<u64>(), s.frames);
+        assert_eq!(s.over50, 92);
         assert_eq!(s.longest_single_ms, 1000);
     }
 }

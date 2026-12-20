@@ -245,7 +245,7 @@ test('traces share a scale and need at least two valid readings on both sides', 
   }
 })
 
-import { bandText, healthCsv, healthLine, notableBand, runHealth, spanText, type SessionPerf } from '../src/run-health.ts'
+import { bandText, healthCsv, healthLine, notableBand, runHealth, slowShare, spanText, windowFrames, type SessionPerf } from '../src/run-health.ts'
 
 const load: SessionPerf = {
   busyMs: 92000, generatingTargetMs: 80000, singleMs: 20000, longestSingleMs: 12000,
@@ -265,6 +265,32 @@ test('load timeline uses measured time, marks missing windows and exports number
   assert.equal(runHealth(undefined, 0), '')
   assert.match(runHealth(load, 0), /19s overlapped VRAM pressure/)
   assert.doesNotMatch(runHealth({ ...load, singleMs: 0, generatingTargetMs: 0 }, 0), /1× with generation/)
+})
+
+test('jump links and CSV use measured frame spans with no false zeros on older runs', () => {
+  const frames = { frames: 125, frameUs: 4000000, reportedFrames: 500, longestUs: 71234, over50: 3 }
+  const band = { ...load.bands[0], ...frames, busyMs: 4000, singleMs: 0, overMs: 0 }
+  const trace = { ...load, frames: 250, over50: 3, longestUs: 71234, bands: [
+    band, { busyMs: 0, singleMs: 0, overMs: 0 }, { ...band, over50: 0, longestUs: 40000 },
+  ] }
+  assert.deepEqual(windowFrames(band), { frames: 125, base: 31.25, output: 125, over50: 3, longest: 71.234 })
+  assert.equal(slowShare(trace), 1.2)
+  assert.equal(slowShare(load), null)
+  assert.equal(slowShare({ ...trace, over50: 0 }), 0)
+  assert.equal(windowFrames({ ...band, frameUs: 0 }), null)
+  assert.equal(windowFrames({ ...band, reportedFrames: Number.NaN }), null)
+  assert.equal(windowFrames({ ...band, over50: 126 }), null)
+  assert.equal(notableBand(trace), 0)
+  assert.equal(notableBand({ ...trace, bands: [...trace.bands].reverse() }), 2)
+  assert.match(bandText(trace, 0), /31\.3 base \/ 125\.0 reported FPS.*3 over 50 ms.*71\.2 ms max/)
+  assert.match(healthCsv(trace), /125,31\.250,125\.000,3,71\.234\r\n140,220,0,0,0,,,,,\r\n/)
+  assert.match(runHealth(trace, 1), /data-health-jump="0">Slowest frame/)
+  assert.match(runHealth(load, 1), /data-health-jump="1">Most time at 1×/)
+  assert.doesNotMatch(runHealth(load, 1), /Slowest frame/)
+  const comparisonResult = comparison(base({ perf: trace }), base({ sourceName: 'b.log', perf: load }))
+  const metric = comparisonResult.metrics.find(m => m.label.includes('over 50 ms'))
+  assert.equal(metric?.a, 1.2)
+  assert.equal(metric?.b, null)
 })
 
 test('Reflex windows are averaged as windows and absent readings stay absent', () => {

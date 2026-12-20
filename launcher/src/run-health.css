@@ -49,6 +49,7 @@
 .rh-bars { display: flex; gap: 1px; height: 62px; margin: 0 6px 16px; }
 .rh-bars span {
   position: relative;
+  cursor: pointer;
   flex: 1;
   background: color-mix(in srgb, var(--fg) 5%, transparent);
   border-radius: 2px;
@@ -56,6 +57,10 @@
 .rh-bars :is(i,b,em) { bottom: 0; position: absolute; width: 100%; left: 0; background: var(--ok); border-radius: 1px; }
 .rh-bars b { background: var(--warn); }
 .rh-bars em { background: var(--memory); bottom: -17px; }
+.rh-bars span:hover { outline: 1px solid var(--fg-muted); z-index: 1; }
+.rh-bars span.picked { outline: 2px solid var(--fg); outline-offset: 1px; z-index: 2; }
+.rh-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; color: var(--fg-muted); font-size: 12px; margin-top: 6px; }
+.rh-jumps .btn { font-size: 12px; padding-inline: 7px; }
 .rh-plot input[type=range] { width: 100%; margin: 0; height: 20px; accent-color: var(--fg); cursor: ew-resize; }
 .rh-plot input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .run-health output { display: block; color: var(--fg); font-size: 13px; line-height: 1.5; }
