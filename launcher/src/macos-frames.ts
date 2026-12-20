@@ -10,7 +10,7 @@ const set = (id: string, value: string) => {
 const fixed = (n?: number | null, unit = '') => n == null ? '—' : n.toFixed(1) + unit
 
 export function renderFrames(buffer: PlayFrames, running: boolean) {
-  const { latest, fresh, stats, excluded, frames, from, power, fps } = buffer.view()
+  const { latest, fresh, stats, excluded, frames, from, power, fps, pixels, gaps } = buffer.view()
   const mode = !running ? 'Final sample' : !fresh ? 'Last sample' : 'Live'
   const focus = latest?.focus === true ? 'foreground' : latest?.focus === false ? 'background' : 'unknown focus'
   const state = latest ? mode + ' · ' + focus : running ? 'Waiting for the first rendered frames' : 'No monitor samples received'
@@ -20,6 +20,14 @@ export function renderFrames(buffer: PlayFrames, running: boolean) {
   set('gpu', latest?.gpu != null ? latest.gpu + '%' : '—')
   set('memory', latest?.vram ? latest.vram.used + ' / ' + latest.vram.budget : '—')
   set('provider', !latest ? '—' : latest.provider === 'Off' ? 'Off' : latest.provider + ' · target ' + latest.target + '×')
+  const smaller = pixels && (pixels.width > pixels.clientWidth || pixels.height > pixels.clientHeight)
+  label('window').hidden = !pixels
+  label('window').classList.toggle('scaled', !!smaller)
+  set('window', pixels ? 'Output ' + pixels.width + ' × ' + pixels.height + ' · Window ' +
+    pixels.clientWidth + ' × ' + pixels.clientHeight + (smaller ? ' · Smaller window' : '') : '')
+  label('gaps').hidden = !gaps
+  set('gaps', gaps ? gaps.count + ' output intervals · Median ' + fixed(gaps.median, ' ms') +
+    ' · P95 ' + fixed(gaps.p95, ' ms') : '')
   set('power', power ? (running ? 'Mac' : 'Last Mac reading') + ' · Thermal state ' + power.thermal +
     ' · Low Power Mode ' + (power.lowPower ? 'on' : 'off') : 'Mac power state unavailable')
   label('power').classList.toggle('hot', power?.thermal === 'serious' || power?.thermal === 'critical')

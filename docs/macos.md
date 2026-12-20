@@ -1411,6 +1411,15 @@ sample** indicates a gap of more than four seconds. A dash means unavailable.
 - **GPU busy** and **DXGI used / budget** come from the Windows device.
   A Wine driver may omit either value. The budget can differ from the
   memory available to the Mac.
+- With layer v56, **Output** and **Window** show the last foreground swap chain
+  and client dimensions reported by Wine. **Smaller window** means at least one
+  client dimension is smaller. Check resolution and the presentation limit.
+  These sizes do not describe the internal render scale or macOS display points.
+- **Output intervals** show time between successful presentation calls for
+  supported frame generation paths. P95 needs 20 intervals. The app uses only
+  the latest continuous foreground sequence with a matching provider and target.
+  Returning to the launcher keeps the last foreground readings in view for up
+  to one minute of log time. Missing size or timing records hide that line.
 - The launcher reads **thermal state** and **Low Power Mode** from macOS
   during the session. These describe the system at the latest poll. Neither
   diagnoses the cause of a slow frame.

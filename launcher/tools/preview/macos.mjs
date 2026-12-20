@@ -134,6 +134,8 @@ try {
               session.power = { thermal: 'fair', lowPower: true }
               const at = new Date(Date.now() - 1000).toISOString()
               session.output = 'Private session text <img src=x>\n' + at +
+                '  INFO larp_gpu::window: v1 output=2560x1440 client=1280x720\r\n' + at +
+                '  INFO larp_gpu::pacing: v1 path=FSR target=2 us=' + Array(25).fill('10500').join(',') + '\r\n' + at +
                 '  INFO larp_gpu::monitor: v1 render=50.00 output=85.00 path=FSR target=2 focus=1 gpu=-1 vram=2500/4096 us=' +
                 Array(100).fill('20000').join(',') + '\r\n'
             }
@@ -1024,6 +1026,8 @@ try {
   await fits()
   assert.ok(await page.locator('#frames').evaluate(panel => panel.scrollWidth <= panel.clientWidth && panel.scrollHeight <= panel.clientHeight))
   assert.equal(await text('#frames-render'), '50.0')
+  assert.match(await text('#frames-window'), /Output 2560 × 1440 · Window 1280 × 720 · Smaller window/)
+  assert.match(await text('#frames-gaps'), /25 output intervals · Median 10.5 ms · P95 10.5 ms/)
   assert.equal(await text('#frames-output'), '85.0')
   assert.equal(await text('#frames-gpu'), '—')
   assert.equal(await text('#frames-memory'), '2500 / 4096')

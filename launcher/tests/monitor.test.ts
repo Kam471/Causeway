@@ -241,3 +241,57 @@ test('Mac frame statistics exclude unfocused and unknown batches, keep accepted 
   run.update(undefined, record(end), power, end)
   assert.equal(run.view(end).latest, undefined)
 })
+
+const detail = (ms: number, kind: string, value: string) =>
+  new Date(ms).toISOString().replace('Z', '123Z') + '  INFO larp_gpu::' + kind + ': v1 ' + value + '\r\n'
+const size = 'output=2560x1440 client=1280x720'
+const pacing = 'path=FSR target=2 us=' + Array(25).fill('8500').join(',')
+
+test('Mac foreground size and output timing pair once, survive an app switch and expire', () => {
+  const run = new PlayFrames()
+  const before = detail(end - 200, 'window', size) + detail(end - 2, 'pacing', pacing)
+  const tail = before + record(end)
+  for (let i = 0; i < 3; i++) run.update(7, tail, null, end)
+  const expected = { width: 2560, height: 1440, clientWidth: 1280, clientHeight: 720 }
+  assert.deepEqual(run.view(end).pixels, expected)
+  assert.equal(run.view(end).gaps?.count, 25)
+  assert.equal(run.view(end).gaps?.median, 8.5)
+  assert.equal(run.view(end).gaps?.p95, 8.5)
+  run.update(7, record(end + 1000, 0), null, end + 1000)
+  assert.deepEqual(run.view(end + 1000).pixels, expected)
+  assert.equal(run.view(end + 1000).gaps?.count, 25)
+  run.update(7, record(end + 60000, 0), null, end + 60000)
+  assert.equal(run.view(end + 60000).pixels, undefined)
+  assert.equal(run.view(end + 60000).gaps, undefined)
+  run.update(8, tail, null, end)
+  run.update(8, record(end + 1000), null, end + 1000)
+  assert.equal(run.view(end + 1000).pixels, undefined)
+  assert.equal(run.view(end + 1000).gaps, undefined)
+  run.update(9, tail, null, end)
+  run.update(10, '', null, end)
+  assert.equal(run.view(end).pixels, undefined)
+  assert.equal(run.view(end).gaps, undefined)
+})
+
+test('Mac size and output records reject stale, out-of-order, invalid and unmatched samples', () => {
+  const now = (v: string) => detail(end, 'window', v)
+  const gaps = detail(end, 'pacing', pacing)
+  const late = detail(end - 200, 'window', size).replace('800123Z', '800122Z')
+  const early = gaps.replace('000123Z', '000124Z')
+  for (const tail of [
+    late + early + record(end),
+    now(size) + gaps + record(end, 0),
+    now(size) + gaps + record(end, -1),
+    now(size) + gaps + record(end).replace('gpu=-1', 'gpu=150') + record(end),
+    now(size) + gaps + now('broken') + detail(end, 'pacing', 'broken') + record(end),
+    now('output=1x2 client=3x4') + gaps.replace('FSR', 'NGX') + record(end),
+    now(size.replace('2560', '32769')) + gaps.replace('target=2', 'target=4') + record(end),
+    now(size + ' private') + record(end),
+    now(size) + gaps + record(end).trimEnd(),
+  ]) {
+    const run = new PlayFrames()
+    run.update(1, tail, null, end)
+    assert.equal(run.view(end).pixels, undefined)
+    assert.equal(run.view(end).gaps, undefined)
+  }
+})
