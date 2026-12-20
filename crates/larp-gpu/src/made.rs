@@ -51,11 +51,12 @@ pub(crate) fn log(frames: f64) {
         .collect();
     let [placed, given, lost, heaps, released] = crate::heaps::counts();
     let [paged, refused, views_waited, queue_waits] = crate::residency::async_counts();
+    let slow_paging = crate::paging::slow_waits();
     tracing::debug!(
         "host objects made a frame: {:.1} ({:.2} MB) at {} places: {}; buffers placed in heaps of ours since the start: \
          {placed} ({given} given back, {lost} whose piece is lost), in {heaps} heaps ({released} released since the start); \
          textures made resident by the paging queue: {paged} ({refused} refused, {views_waited} views waited, \
-         {queue_waits} queue waits)",
+         {queue_waits} queue waits, {slow_paging} CPU waits of at least 50 ms)",
         all as f64 / frames,
         bytes as f64 / frames / 1e6,
         sites.len(),

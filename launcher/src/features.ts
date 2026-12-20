@@ -125,6 +125,7 @@ export const META: Record<string, Meta> = {
   LARP_PAGER_SLOT_REST: ['Wait for idle upload slots', 'performance', 'Avoid reusing a paging slot until its previous work has finished.', INV],
   LARP_SL_FRESH_OPTIONS: ['Retry after a refused pause', 'frames', 'Retry Streamline on resume after a refusal. Memory retries are rate limited.', INV],
   LARP_PRESSURE_RELIEF: ['Release VRAM under pressure', 'performance', 'At the VRAM limit, let texture drops through and release spare RT pages.', INV],
+  LARP_PAGING_SHED: ['Recover from slow paging', 'performance', 'After 50 ms of paging on a full card, release spare memory sooner.', INV],
   LARP_DESCRIPTOR_FAST: ['Faster descriptor copies', 'performance', 'Keep small graphics copies off the heap and reuse texture lookups.', INV],
   // display
   LARP_RESOLUTION: ['Resolution', 'display', 'Use Game settings → Graphics for supported sizes. Applies on restart.', { kind: 'text' }],

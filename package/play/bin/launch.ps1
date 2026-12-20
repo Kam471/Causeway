@@ -233,6 +233,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_PANEL_OPACITY = "35"  # v52 Shade strength for the compact and monitor views, 0 to 100. Unset uses 50.
 # $env:LARP_PANEL_SMALL_DETAIL = "0"  # v52 Hide frame time and 1% low on the compact strip.
 # $env:LARP_PANEL_ROWS = "graph"  # v52 Monitor layout. rates, graph or full. Also adjustable in FPS monitor.
+# $env:LARP_PAGING_SHED = "0"  # v53 on by default. Watch texture waits and release spare memory sooner on a full card.
 # $env:LARP_QUAD_FAINT_HIDE = "0"  # on by default (layer v47, Tequila 0.4.2 e39ba54/e3a51c1): a quad mask enabling at most one pixel hides the draw with empty scissors (vertices still store) or drops it storeless while its mask variant is made; uncomment for the old draw-whole fallback
 # $env:LARP_KEPT_HOLE_CREDIT = "0"  # on by default (layer v47, larp-more-better v0.7.0 / Tequila 0.4.0 f4227ff): below 15 GiB dedicated VRAM, texheap holes no longer count as free room for kept mips; uncomment to credit holes on every card again
 # $env:LARP_DROP_HOLD_MS = "0"  # auto (layer v47, ryuki-v1 v1.3.2): 2000 ms drop hold on cards with 15 GiB or more dedicated VRAM, off below; a number sets ms, 0 turns it off

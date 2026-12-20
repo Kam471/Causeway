@@ -397,12 +397,25 @@ static NEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 static NEAR_USED: AtomicU64 = AtomicU64::new(0);
 static NEAR_BUDGET: AtomicU64 = AtomicU64::new(0);
 static RELIEVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PAGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The planning allowance may exceed DXGI's local budget. Optional cached
 /// data can be relinquished at that boundary without changing the planner,
 /// forcing a drop, or touching resources owned by a live command list.
 fn should_relieve(enabled: bool, figures: Option<Figures>) -> bool {
     enabled && figures.is_some_and(|f| f.system != 0 && f.used >= f.system)
+}
+
+/// A CPU wait alone doesn't prove memory pressure. Only skip the spare
+/// grace period if DXGI agrees that the local card is short of room. Use
+/// the tighter of the Windows and planning limits even with budget fit.
+fn paging_tight(f: Figures) -> bool {
+    let limit = f.budget.min(f.system);
+    limit != 0 && f.used >= limit.saturating_sub((limit / 16).min(MARGIN_LEAST))
+}
+
+pub(crate) fn paging_pressure() -> bool {
+    PAGING.load(Relaxed)
 }
 
 /// Last sampled local pressure. The mip request path must never ask DXGI
@@ -414,7 +427,10 @@ pub fn relieve() -> bool {
 fn note_pressure(snapshot: Option<Snapshot>) {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     let enabled = crate::perf_flags::env_bool(&ENABLED, "LARP_PRESSURE_RELIEF", "release optional caches at the Windows VRAM budget");
-    RELIEVE.store(should_relieve(enabled, snapshot.map(|s| s.local)), Relaxed);
+    let figures = snapshot.map(|s| s.local);
+    let paging = figures.is_some_and(paging_tight) && crate::paging::recent();
+    PAGING.store(paging, Relaxed);
+    RELIEVE.store(should_relieve(enabled, figures) || (enabled && paging), Relaxed);
     match snapshot {
         Some(s) => {
             NEAR.store(s.is_pressed(), Relaxed);
@@ -765,6 +781,18 @@ fn since_line(c: &[u64; COUNTS], split: bool) -> String {
 mod kept_drop_tests {
     use super::*;
     use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn paging_needs_a_real_limit_and_very_little_free_space() {
+        let card = Figures { used: 11744 << 20, budget: 13000 << 20, system: 12000 << 20 };
+        assert!(paging_tight(card));
+        assert!(paging_tight(Figures { used: card.system, ..card }));
+        assert!(!paging_tight(Figures { used: card.used - 1, ..card }));
+        assert!(paging_tight(Figures { budget: 11000 << 20, ..card }));
+        assert!(!paging_tight(Figures { budget: 0, ..card }));
+        assert!(!paging_tight(Figures { system: 0, ..card }));
+        assert!(!paging_tight(Figures { used: 0, system: 1, ..card }));
+    }
 
     #[test]
     fn optional_retention_obeys_the_raw_windows_limit_even_with_budget_fit() {

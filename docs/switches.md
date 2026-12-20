@@ -684,3 +684,9 @@ These switches are read at launch. They do not change the shader cache key. If y
 | `LARP_NS_XML` | On | Generate the Causeway settings tab when NativeSettings is installed. The layer replaces only XML it generated. Set to 0 to manage it yourself. |
 | `LARP_NS_LIVE` | On | Check saved pause-menu changes once a second. Mouse speed, the performance panel and quick actions work during play. Other settings still use their documented apply times. Set to 0 to stop the watcher. |
 | `LARP_WARM` | Auto | On repeat starts with at least 1,024 previously used pipelines, queue pipelines requested or drawn during earlier play. First starts, full precompiles and explicit full residency keep the complete queue. Choose `all` for the old full queue, `used` for the requested list even with little history, or `0` to skip. Try All if an unfamiliar area stutters. |
+
+## Layer v53
+
+| Switch | Default | What changes |
+|---|---|---|
+| `LARP_PAGING_SHED` | On | Watch texture residency fences in 50 ms intervals and identify texture preparation waits in the stall report. A long residency wait within the last half second plus less than 256 MiB or one sixteenth of the tighter local limit remaining (whichever is smaller) lets the normal sweep release empty card heaps and eases optional retention. The existing heap and VRAM switches still apply. No timeout permits reading a pending texture. Set to 0 to restore the original waits and cache policy. |

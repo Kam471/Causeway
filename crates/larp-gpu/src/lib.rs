@@ -140,6 +140,7 @@ pub mod reflex;
 pub mod streamline;
 pub mod vendor;
 pub mod regions;
+mod paging;
 mod residency;
 mod residprio;
 pub mod resource;

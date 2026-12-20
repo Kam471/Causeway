@@ -1,4 +1,4 @@
-//! Controls present in the v47–52 layers that older play scripts can lack.
+//! Controls present since v47 that older play scripts can lack.
 //! Each entry mirrors a commented literal in the package. A missing line
 //! stays absent until selected. A rollback keeps the choice but suspends
 //! its generated assignment. Existing lines belong to the script author.
@@ -24,6 +24,7 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(53, "LARP_PAGING_SHED", r#""0""#),
     row(52, "LARP_SL_FRESH_OPTIONS", r#""0""#),
     row(52, "LARP_PRESSURE_RELIEF", r#""0""#),
     row(52, "LARP_DESCRIPTOR_FAST", r#""0""#),
@@ -195,7 +196,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 69);
+        assert_eq!(names.len(), 70);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
