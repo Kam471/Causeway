@@ -136,7 +136,7 @@ export function setupGamepads() {
   function stop() {
     serial++
     window.clearTimeout(timer)
-    if (last) void invoke('mac_gamepads_end').catch(() => {})
+    if (last || pending) void invoke('mac_gamepads_end').catch(() => {})
     present(null)
   }
 
@@ -165,14 +165,28 @@ export function setupGamepads() {
   }
 
   list.addEventListener('change', () => present(last))
-  dialog.addEventListener('close', () => {
+  function finish() {
     stop()
     selected = ''
+    dialog.close()
+  }
+
+  // The close event is queued. Revoke pending pulses synchronously on
+  // Escape and Done, before a new dialog can open in the same turn.
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault()
+    finish()
+  })
+  dialog.addEventListener('close', () => {
+    if (!dialog.open && last) {
+      stop()
+      selected = ''
+    }
   })
   window.addEventListener('blur', () => { if (dialog.open) stop() })
   window.addEventListener('focus', restart)
   document.addEventListener('visibilitychange', restart)
-  control('close').addEventListener('click', () => dialog.close())
+  control('close').addEventListener('click', finish)
   control('open').addEventListener('click', () => {
     dialog.showModal()
     restart()

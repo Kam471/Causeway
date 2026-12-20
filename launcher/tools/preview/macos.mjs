@@ -376,16 +376,20 @@ try {
   assert.equal(await page.locator('#pads-dialog img').count(), 0)
   await mock({ fail: null, pads: [held, null, null, null] })
   await page.waitForSelector('#pads-face[data-active=true]')
+  const priorStops = (await calls('mac_gamepads_end')).length
+  assert.ok(priorStops >= 1)
   await page.keyboard.press('Escape')
   await page.waitForSelector('#pads-dialog[open]', { state: 'detached' })
-  assert.ok((await calls('mac_gamepads_end')).length >= 2)
+  await page.waitForFunction(n => window.mock.calls.filter(c => c.name === 'mac_gamepads_end').length > n, priorStops)
   assert.equal((await calls('mac_test_vibration')).length, 2)
   const stoppedAt = (await calls('mac_gamepads')).length
   await click('#pads-open')
   await page.waitForSelector('#pads-face[data-active=true]')
   assert.ok((await calls('mac_gamepads')).length > stoppedAt)
+  const stoppedBeforeDone = (await calls('mac_gamepads_end')).length
   await click('#pads-close')
   assert.equal(await page.locator('#pads-dialog').isVisible(), false)
+  assert.equal((await calls('mac_gamepads_end')).length, stoppedBeforeDone + 1)
   const closedAt = (await calls('mac_gamepads')).length
   assert.equal((await calls('mac_rosetta')).length, 0)
   await click('#rosetta')
