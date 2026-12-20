@@ -1,5 +1,11 @@
 /* Coast. Use palette tokens everywhere except the illustrated title area. */
 :root[data-theme="coast"] { color-scheme: dark; }
+/* Short windows scroll the navigation inside its row. An implicit grid
+   minimum used to let both the rail and canvas cover part of Play. */
+#app-frame .shell { grid-template-rows: minmax(0, 1fr); }
+#app-frame .rail { min-height: 0; }
+#app-frame .quick-pair .cw-wide { width: 210px; }
+#app-frame.couch .quick-pair .cw-wide { width: 238px; }
 #app-frame:not(.rail-collapsed) .rail { width: var(--rail-width); }
 #app-frame .rail { border-right: 1px solid var(--border); }
 #app-frame .wordmark {

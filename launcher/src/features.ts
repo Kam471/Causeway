@@ -544,7 +544,7 @@ export const META: Record<string, Meta> = {
   LARP_RUMBLE: ['Pad motors', 'input', 'Also an F10 row', pick(unset('On'), is('Off', 'off'))],
   LARP_DS_PLAYER_INDEX: ['DualSense player lights', 'input', 'The player LEDs show the slot', INV],
   LARP_PAD_HIDES_CURSOR: ['Pad hides the cursor', 'input', 'Moving the mouse shows it again', B],
-  LARP_PAD_DEADZONE: ['Pad dead zone', 'input', 'Sticks and triggers. 1 = the XInput default, or 0 to 0.9', num('', { min: 0, max: 1, step: 0.05 })],
+  LARP_PAD_DEADZONE: ['Pad dead zone', 'input', '0 off, 1 XInput, up to 0.90 manual. Right stick min 26.5%, triggers 11.8%.', num('', { min: 0, max: 1, step: 0.05 })],
   LARP_PAD_WAKE: ['Resting pad stays quiet', 'input', 'A resting pad no longer steals control from keyboard and mouse', B],
   LARP_KBM_RETURN: ['Keyboard takes control back', 'input', '1.5 s after the pad goes idle', B],
   LARP_IGNORE_PADS: ['Hide pads from the game', 'input', 'Physical pads are hidden from the game', B],
@@ -742,6 +742,12 @@ export function numberOp(name: string, c: Extract<Control, { kind: 'number' }>, 
   if (!/^\d+(\.\d+)?$/.test(t)) return null
   let n = Number(t)
   if (!Number.isFinite(n)) return null
+  // The two integer endpoints have special meanings to GameInput.
+  // Never round a custom radius up into the XInput preset.
+  if (name === 'LARP_PAD_DEADZONE') {
+    if (n > 1) return null
+    if (n < 1) n = Math.min(n, 0.9)
+  }
   if (c.min !== undefined) n = Math.max(c.min, n)
   if (c.max !== undefined) n = Math.min(c.max, n)
   return { name, on: true, val: `"${n}"` }

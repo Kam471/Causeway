@@ -614,6 +614,18 @@ test('frame warp predictor: unset is Adaptive (v2), Legacy writes an explicit le
   assert.equal(stateText(absent, featureOf(absent), absent.def), 'Adaptive (v2)')
 })
 
+test('pad radius stays distinct from both the XInput and disabled presets', () => {
+  const c = META.LARP_PAD_DEADZONE[3]
+  assert.equal(c.kind, 'number')
+  const edit = (s: string) => numberOp('LARP_PAD_DEADZONE', c, s)
+  assert.equal(edit('0')?.val, '"0"')
+  assert.equal(edit('0,09')?.val, '"0.09"')
+  assert.equal(edit('0.90')?.val, '"0.9"')
+  assert.equal(edit('0.95')?.val, '"0.9"')
+  assert.equal(edit('1')?.val, '"1"')
+  assert.equal(edit('90'), null)
+})
+
 test('FSR pre-exposure is a number clamped to its range', () => {
   const c = META.LARP_FSR_PRE_EXPOSURE[3]
   assert.equal(c.kind, 'number')

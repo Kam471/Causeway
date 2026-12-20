@@ -13,9 +13,37 @@ function setup() {
     { row: 'resolution', var: 'LARP_RESOLUTION', iniValue: '<b>ignore</b>', launcherVal: '"3840x1080"' },
   ]
   const original = { path: 'settings.ini', stamp: 'first', canUndo: false, rows }
+  if (location.search.includes('savedFrames')) {
+    rows.push(
+      { row: 'frame_generator', var: 'LARP_FRAME_GENERATOR', iniValue: 'dlss', launcherVal: '"streamline"' },
+      { row: 'frame_generation', var: 'LARP_FRAME_GENERATION', iniValue: '3', launcherVal: '"4"' },
+    )
+  }
   let settings = original
   window.iniEdits = []
   api.invoke = async (cmd, args) => {
+    if (cmd === 'load' && location.search.includes('savedFrames') && !window.__MOCK_SWITCHES) {
+      const switches = structuredClone((await invoke('load')).switches)
+      const entry = (name, val, on = true) => ({
+        name, section: '# --- frames ---', note: '', overridden: false,
+        lines: [{ index: switches.length + 10, val, off: !on, note: '' }],
+        eff: { on, val }, def: { on, val },
+      })
+      for (const [name, value] of [['LARP_RESOLUTION', '"3840x1080"'], ['LARP_FRAME_GENERATION', '"4"'], ['LARP_RAY_TRACING', '"reduced"']]) {
+        switches.find(s => s.name === name).eff = { on: true, val: value }
+      }
+      switches.push(entry('LARP_FRAME_GENERATOR', '"streamline"'))
+      switches.push(entry('LARP_STREAMLINE_DIR', "Join-Path $bin 'streamline'"))
+      switches.push(entry('LARP_FRAME_WARP', '"on"', false))
+      window.__MOCK_SWITCHES = switches
+    }
+    if (cmd === 'set_switches' && args.ops?.[0]?.name === 'LARP_FRAME_GENERATOR') {
+      for (const op of args.ops) {
+        const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
+        row.eff = { on: op.on, val: op.val ?? row.def.val }
+      }
+      return { ...structuredClone(await invoke('load')), iniShadows: structuredClone(settings) }
+    }
     if (cmd === 'reset_ini_rows') {
       window.iniEdits.push(args)
       if (window.simulateStale) {
@@ -84,6 +112,45 @@ export async function verifyIniReview(browser, url, mock) {
   assert.ok(await btn('reset').isDisabled())
   await btn('dismiss').click()
   assert.equal(await btn('toggle').count(), 0)
+  const saved = new URL(url)
+  saved.searchParams.set('savedFrames', '1')
+  await page.goto(saved.href)
+  await page.click('[data-action="home-more"]')
+  await page.click('#game-graphics')
+  const review = page.locator('[data-ini-focus="frame_generator"]').first()
+  await review.waitFor()
+  await page.evaluate(() => document.fonts.ready)
+  assert.ok(await page.evaluate(() => {
+    const foot = document.querySelector('.actionbar').getBoundingClientRect().top
+    return ['.rail', '#canvas'].every(s => document.querySelector(s).getBoundingClientRect().bottom <= foot + 1)
+  }), 'the card and navigation cannot obscure Play at minimum window size')
+  assert.ok(await page.locator('[data-display-mode]').first().evaluate(el => {
+    const style = getComputedStyle(el)
+    const ctx = document.createElement('canvas').getContext('2d')
+    ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily
+    const content = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    return ctx.measureText(el.selectedOptions[0].text).width <= content
+  }), 'the current resolution is fully visible')
+  await page.getByText('Frame Warp pauses while NGX generates frames.', { exact: false }).first().waitFor()
+  await page.locator('[data-seg="fg"][data-val="ngx"]').first().click()
+  await page.locator('[data-seg="fg"][data-val="streamline"]').first().click()
+  await page.locator('#notice:has-text("F10 requests NGX")').waitFor()
+  await review.click()
+  const checked = page.locator('[data-ini-row]:checked')
+  assert.equal(await checked.count(), 1)
+  assert.equal(await checked.getAttribute('data-ini-row'), 'frame_generator')
+  assert.ok(await checked.evaluate(el => el === document.activeElement))
+  assert.deepEqual(await page.evaluate(() => window.iniEdits), [])
+  assert.match(await page.innerText('#ini-options'), /NGX\s+Streamline/)
+  await btn('reset').click()
+  await btn('undo').waitFor()
+  assert.equal(await review.count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.iniEdits[0].change), { op: 'reset', rows: ['frame_generator'] })
+  await btn('undo').click()
+  await review.waitFor()
+  await page.locator('[data-ini-focus="frame_generation"]').first().click()
+  assert.equal(await checked.getAttribute('data-ini-row'), 'frame_generation')
+  assert.ok(await page.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
   assert.deepEqual(errors, [])
   await page.close()
 }

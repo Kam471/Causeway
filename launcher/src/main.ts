@@ -47,7 +47,7 @@ import {
 } from './features'
 import type { Choice, Feature, Op, ShaderOpt } from './features'
 import { inputChanges, inputMode, guideRows } from './input-guide'
-import { frameLabels, framePaths, warpHint, type FramePath } from './frame-generation.ts'
+import { frameLabels, framePaths, generatorNotice, savedGenerator, warpHint, warpSource, type FramePath } from './frame-generation.ts'
 import { icons } from './icons'
 import { ONBOARD_KEY, WELCOME_KEY, HIGHLIGHTS, tourFor, tourStep } from './onboarding'
 import { WelcomeClock, preview as welcomePreview } from './welcome'
@@ -1428,7 +1428,15 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
 }
 
 /** a row of the home. `info` names a switch: its label then opens the details view */
-function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string } = {}): string {
+function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string; review?: string } = {}): string {
+  const key = opts.review ?? opts.info
+  const priority = key && gameChoice(key)
+  const link = priority ? `<button type="button" class="cw-ini-link" data-action="ini-focus" data-ini-focus="${esc(priority.row)}" aria-label="Review ${esc(label)} in F10 settings">Review</button>` : ''
+  const message = priority
+    ? priority.var === 'LARP_FRAME_GENERATOR'
+      ? generatorNotice(frameSetup().current, priority.iniValue)
+      : `F10 uses ${priority.iniValue}.`
+    : hint
   const mod = `<span class="cw-mod" title="Changed from usual"></span>`
   const head = opts.info && sw(opts.info)
     ? `<button type="button" class="quick-label cw-label-btn" data-info="${esc(opts.info)}" title="What this does">${esc(label)}${mod}</button>`
@@ -1437,7 +1445,7 @@ function quickRow(label: string, hint: string, control: string, opts: { dim?: bo
     <div class="quick-item${opts.dim ? ' is-dimmed' : ''}${opts.mod ? ' is-mod' : ''}"${opts.tip ? ` title="${esc(opts.tip)}"` : ''}>
       <div class="quick-copy">
         ${head}
-        <small class="quick-hint${opts.warn ? ' cw-warn' : ''}">${esc(hint)}</small>
+        <small class="quick-hint${opts.warn || priority ? ' cw-warn' : ''}">${esc(message)}${link}</small>
       </div>
       <div class="quick-pair">${control}</div>
     </div>`
@@ -1509,6 +1517,10 @@ function pillRow(label: string, hint: string, items: QuickToggle[], plain: boole
  * play page
  * ============================================================================ */
 
+function gameChoice(name: string) {
+  return snap?.iniShadows?.rows.find(row => row.var === name)
+}
+
 function frameSetup() {
   return framePaths(sw('LARP_FRAME_GENERATOR'), sw('LARP_STREAMLINE_DIR'), snap?.streamlineFiles)
 }
@@ -1526,12 +1538,14 @@ async function chooseFramePath(path: FramePath): Promise<void> {
     return
   }
   if (current === path) {
-    setNotice(`${label} is already selected.`)
+    const text = generatorNotice(current, gameChoice('LARP_FRAME_GENERATOR')?.iniValue)
+    setNotice(text || `${label} is already selected.`, !!text)
     return
   }
   await setSwitches(ops, () => {
     const latest = frameSetup()
-    if (latest.current === path) setNotice(`${label} selected for the next start.`)
+    const text = generatorNotice(latest.current, gameChoice('LARP_FRAME_GENERATOR')?.iniValue)
+    if (latest.current === path) setNotice(text || `${label} selected for the next start.`, !!text)
     else setNotice(latest.blocked[path] || 'Check your frame generation settings in All switches.', true)
   })
 }
@@ -1549,7 +1563,7 @@ function fgRowHtml(plain = false): string {
     'Frame generation',
     hint,
     `<div class="segmented" role="group" aria-label="Frame generation">${button('streamline')}${button('ngx')}</div>`,
-    { mod, dim: absent, tip: plain ? '' : 'LARP_FRAME_GENERATOR + LARP_STREAMLINE_DIR' },
+    { mod, dim: absent, review: 'LARP_FRAME_GENERATOR', tip: plain ? '' : 'LARP_FRAME_GENERATOR + LARP_STREAMLINE_DIR' },
   )
 }
 
@@ -1668,7 +1682,7 @@ function seriesRow(): string {
 }
 
 function selectedValue(name: string) {
-  const inGame = snap?.iniShadows?.rows.find(row => row.var === name)
+  const inGame = gameChoice(name)
   if (inGame) return inGame.iniValue.toLowerCase().trim()
   const s = sw(name)
   return s?.eff.on ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : ''
@@ -1683,7 +1697,6 @@ function displayRow() {
   const s = sw(name)
   if (!s) return ''
   const chosen = s.eff.on ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : ''
-  const inGame = snap?.iniShadows?.rows.find(r => r.var === name)
   const list = displayModes()
   const desktop = primaryScreen && primaryScreen.width + 'x' + primaryScreen.height
   const option = (v: string, label: string, readOnly = false) =>
@@ -1692,24 +1705,20 @@ function displayRow() {
     (chosen && !list.includes(chosen) ? option(chosen, 'Custom · ' + chosen, true) : '') +
     list.map(v => option(v, v.replace('x', ' × ') + (v === desktop ? ' · Desktop' : ''))).join('')
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Output size" data-display-mode${running() || starting ? ' disabled' : ''}>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
-  const hint = inGame ? 'The F10 value ' + inGame.iniValue + ' takes priority. Set it to Default to use this choice.' : screenInfo(primaryScreen, chosen)
-  return quickRow('Output size', hint, control, { info: name, mod: !!s.overridden, warn: !!inGame })
+  return quickRow('Output size', screenInfo(primaryScreen, chosen), control, { info: name, mod: !!s.overridden })
 }
 
 function scaleRow() {
   const name = 'LARP_UPSCALER_SCALE'
   const s = sw(name)
   if (!s) return ''
-  const ini = snap?.iniShadows?.rows.find(r => r.var === name)
   const value = s.eff.on ? unq(s.eff.val) : ''
   const names = !!sw('LARP_SCALE_NAMES') && !['0', 'off'].includes(selectedValue('LARP_SCALE_NAMES'))
   const numeric = scaleNumber(value, names)
   const current = scaleModes.find(m => Math.fround(Number(m.value)) === Math.fround(numeric ?? 0))
-  const active = ini ? scaleNumber(ini.iniValue) : numeric
   const tiles = !['0', 'off'].includes(selectedValue('LARP_LIT_TILES'))
-  const size = renderGrid(selectedValue('LARP_RESOLUTION'), active, tiles)
-  const hint = ini ? `F10 uses ${ini.iniValue}. Set it to Default to use your launcher scale.` :
-    ['off', '0'].includes(selectedValue('LARP_UPSCALER')) ? 'Applies with DLSS or FSR. The game upscaler is selected.' :
+  const size = renderGrid(selectedValue('LARP_RESOLUTION'), numeric, tiles)
+  const hint = ['off', '0'].includes(selectedValue('LARP_UPSCALER')) ? 'Applies with DLSS or FSR. The game upscaler is selected.' :
     size ? `DLSS / FSR · ${size.width} × ${size.height} · ${size.percent}% of output pixels${size.limited ? ' · 4096 px limit' : ''}` :
     'Lower scales trade picture detail for speed with DLSS or FSR.'
   const options = scaleModes.map(m => {
@@ -1720,7 +1729,7 @@ function scaleRow() {
   const custom = value && !current ? `<option selected disabled>Custom · ${esc(value)}</option>` : ''
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Render scale" data-render-scale${running() || starting ? ' disabled' : ''}>
     <option value=""${value ? '' : ' selected'}>Game / F10</option>${custom}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
-  return quickRow('Render scale', hint, control, { info: name, mod: !!s.overridden, warn: !!ini })
+  return quickRow('Render scale', hint, control, { info: name, mod: !!s.overridden })
 }
 
 function currentPairs() {
@@ -1742,10 +1751,9 @@ function capRow(): string {
   const fps = snap?.frameRate ?? ''
   return quickRow(
     'Frame cap',
-    snap?.iniShadows?.rows.some(r => r.var === 'LARP_FRAME_RATE')
-      ? 'The F10 cap takes priority. Set it to Default to use this choice.'
-      : frameBudget(fps, selectedValue('LARP_FRAME_GENERATION'), primaryScreen),
+    frameBudget(fps, selectedValue('LARP_FRAME_GENERATION'), primaryScreen),
     segmented('fps', fps, [['30', '30'], ['40', '40'], ['60', '60']], running()),
+    { review: 'LARP_FRAME_RATE' },
   )
 }
 
@@ -2051,10 +2059,12 @@ function iniShadowHtml(): string {
   const rows = show && open ? s.rows.map(r => {
     const view = sw(r.var)
     const title = r.var === 'LARP_FRAME_RATE' ? 'Frame cap' : view ? featureOf(view).label : r.row.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
-    const value = r.var === 'LARP_FRAME_RATE' && r.launcherVal?.includes('$opt') && snap?.frameRate
+    const path = r.var === 'LARP_FRAME_GENERATOR' ? frameSetup().current : null
+    const active = r.var === 'LARP_FRAME_GENERATOR' ? savedGenerator(r.iniValue) ?? r.iniValue : r.iniValue
+    const value = path ? frameLabels[path] : r.var === 'LARP_FRAME_RATE' && r.launcherVal?.includes('$opt') && snap?.frameRate
       ? snap.frameRate : r.launcherVal ? showVal(r.launcherVal) : 'Default'
     return `<label class="ini-row"><input type="checkbox" data-ini-row="${esc(r.row)}"${picked.has(r.row) ? ' checked' : ''}${disable}>
-      <span class="ini-key" title="${esc(r.var)}">${esc(title)}</span><span>${esc(r.iniValue)}</span><span>${esc(value)}</span></label>`
+      <span class="ini-key" title="${esc(r.var)}">${esc(title)}</span><span>${esc(active)}</span><span>${esc(value)}</span></label>`
   }).join('') : ''
   const options = show ? `<div id="ini-options"${open ? '' : ' hidden'}>
     <p>Choose which settings the launcher should control. Unchecked rows stay with F10.</p>
@@ -2587,7 +2597,8 @@ function frameWarpRowHtml(): string {
   if (!s) return ''
   const on = frameWarpOn()
   const dll = !!snap?.latewarpDll
-  const hint = warpHint(frameSetup().current, effVal('LARP_FRAME_GENERATOR'), effVal('LARP_FRAME_WARP_WITH_FG'), dll, on)
+  const source = warpSource(frameSetup().current, effVal('LARP_FRAME_GENERATOR'), gameChoice('LARP_FRAME_GENERATOR')?.iniValue)
+  const hint = warpHint(...source, effVal('LARP_FRAME_WARP_WITH_FG'), dll, on)
   const lock = running()
   return quickRow(
     'Reflex 2 Frame Warp',
@@ -7097,6 +7108,19 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')
       break
+    case 'ini-focus': {
+      const s = snap?.iniShadows
+      const row = s?.rows.find(r => r.row === btn.dataset.iniFocus)
+      if (!s || !row) return
+      storeSet(INI_WARN_DISMISS_KEY, null)
+      iniReview = { stamp: s.stamp, open: true, picked: new Set([row.row]) }
+      redrawPreservingFocus()
+      const target = document.querySelector<HTMLInputElement>('[data-ini-row]:checked')
+      target?.closest('.ini-review')?.scrollIntoView({ block: 'nearest' })
+      const focus = target && !target.disabled ? target : document.querySelector<HTMLButtonElement>('[data-action="ini-toggle"]')
+      focus?.focus({ preventScroll: true })
+      break
+    }
     case 'ini-toggle':
       iniReview.open = !iniReview.open
       redrawPreservingFocus()

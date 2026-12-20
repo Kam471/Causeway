@@ -51,7 +51,8 @@
   font-weight: 600;
 }
 
-.quick-item.is-dimmed {
+.quick-item.is-dimmed:not(:has(.cw-ini-link)),
+.quick-item.is-dimmed:has(.cw-ini-link) .quick-pair {
   opacity: 0.45;
 }
 
@@ -718,6 +719,25 @@
 .quick-hint.cw-warn {
   color: var(--warn);
   font-weight: 650;
+}
+
+.quick-hint .cw-ini-link {
+  display: inline-block;
+  margin-inline-start: 0.32em;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.quick-hint .cw-ini-link:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  outline: 1px solid currentColor;
 }
 
 .quick-pair .cw-shader-select {
