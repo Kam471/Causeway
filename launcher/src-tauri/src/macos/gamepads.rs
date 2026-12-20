@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use larp_core::apple_pad::{CHECKS, Frame, Pad, Pads, SIZE, SLOTS, Stream};
+use larp_core::apple_pressure::{self as pressure, Update};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
 use super::config::Action;
@@ -115,15 +116,30 @@ fn send(writer: &mut PipeWriter, packet: &[u8; SIZE]) -> io::Result<bool> {
     }
 }
 
-fn stream(mut pipe: PipeWriter, stopped: &AtomicBool, mut sample: impl FnMut() -> Pads) {
-    let interval = Duration::from_millis(8);
+fn stream(
+    mut pipe: PipeWriter,
+    stopped: &AtomicBool,
+    pads: bool,
+    pressure: bool,
+    mut sample: impl FnMut() -> Pads,
+) {
+    let interval = Duration::from_millis(if pads { 8 } else { 200 });
     for sequence in 0.. {
         if stopped.load(Ordering::Acquire) {
             break;
         }
         let start = Instant::now();
-        let frame = Frame::live(sequence, sample());
-        if send(&mut pipe, &frame.encode(Stream::Live)).is_err() {
+        let frame = Frame::live(sequence, if pads { sample() } else { [None; SLOTS] });
+        let packet = if pressure {
+            Update {
+                frame,
+                level: super::pressure::level(),
+            }
+            .encode(Stream::Live)
+        } else {
+            frame.encode(Stream::Live)
+        };
+        if send(&mut pipe, &packet).is_err() {
             break;
         }
         std::thread::park_timeout(interval.saturating_sub(start.elapsed()));
@@ -134,10 +150,33 @@ impl Feed {
     pub fn prepare(
         command: &mut Command,
         action: Action,
-        enabled: bool,
+        pads: bool,
+        pressure: bool,
         log: &mut impl Write,
     ) -> Result<Option<Self>> {
-        command.stdin(Stdio::null()).env_remove("CAUSEWAY_PAD_PIPE");
+        command
+            .stdin(Stdio::null())
+            .env_remove("CAUSEWAY_PAD_PIPE")
+            .env_remove("CAUSEWAY_PRESSURE_PIPE")
+            .env_remove("CAUSEWAY_PRESSURE_TEST");
+        if action == Action::Memory {
+            // Register the native event source, then use fixed levels for
+            // an isolated test. Never force memory pressure on the Mac.
+            let _ = super::pressure::level();
+            let mut pipe = writer(command)?;
+            command.env("CAUSEWAY_PRESSURE_TEST", "1");
+            for (i, level) in pressure::CHECKS.into_iter().enumerate() {
+                let update = Update {
+                    frame: Frame::check(i as u64),
+                    level,
+                };
+                ensure!(
+                    send(&mut pipe, &update.encode(Stream::Check))?,
+                    "Could not queue memory pressure test messages."
+                );
+            }
+            return Ok(None);
+        }
         if action == Action::Gamepads {
             // Only synthetic packets on a check. No background event
             // monitoring, physical button reads or rumble requests.
@@ -162,27 +201,38 @@ impl Feed {
             let _ = log;
             return Ok(None);
         }
-        if action != Action::Play || !enabled {
+        if action != Action::Play || !(pads || pressure) {
             return Ok(None);
         }
         let pipe = writer(command)?;
-        command
-            .env("LARP_APPLE_PADS", "1")
-            .env("CAUSEWAY_PAD_PIPE", "1");
+        if pressure {
+            // Arm before launching so an alert during startup is retained.
+            let _ = super::pressure::level();
+            command.env("CAUSEWAY_PRESSURE_PIPE", "1");
+        }
+        if pads {
+            command
+                .env("LARP_APPLE_PADS", "1")
+                .env("CAUSEWAY_PAD_PIPE", if pressure { "2" } else { "1" });
+        }
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
         let worker = std::thread::Builder::new()
-            .name("Apple gamepads".into())
+            .name("Mac session input".into())
             .spawn(move || {
                 #[cfg(target_os = "macos")]
                 {
-                    let mut monitor = native::Monitor::new();
-                    stream(pipe, &stop, || monitor.sample());
+                    let mut monitor = pads.then(native::Monitor::new);
+                    stream(pipe, &stop, pads, pressure, || {
+                        monitor
+                            .as_mut()
+                            .map_or([None; SLOTS], native::Monitor::sample)
+                    });
                 }
                 #[cfg(not(target_os = "macos"))]
-                stream(pipe, &stop, || [None; SLOTS]);
+                stream(pipe, &stop, pads, pressure, || [None; SLOTS]);
             })
-            .context("Cannot start the Mac controller sampler")?;
+            .context("Cannot start the Mac session sampler")?;
         Ok(Some(Self {
             stopped,
             worker: Some(worker),
@@ -240,7 +290,8 @@ mod tests {
         let (mut input, output) = io::pipe().unwrap();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
-        let worker = std::thread::spawn(move || stream(output, &stop, || Frame::check(7).pads));
+        let worker =
+            std::thread::spawn(move || stream(output, &stop, true, false, || Frame::check(7).pads));
         let feed = Feed {
             stopped,
             worker: Some(worker),
@@ -260,11 +311,64 @@ mod tests {
     }
 
     #[test]
+    fn pressure_stream_can_share_all_pads_or_avoid_sampling_them() {
+        for pads in [false, true] {
+            let (mut input, output) = io::pipe().unwrap();
+            let stopped = Arc::new(AtomicBool::new(false));
+            let stop = stopped.clone();
+            let worker = std::thread::spawn(move || {
+                stream(output, &stop, pads, true, || {
+                    assert!(pads, "a pressure-only sender must not read a controller");
+                    Frame::check(2).pads
+                })
+            });
+            let feed = Feed {
+                stopped,
+                worker: Some(worker),
+            };
+            let mut packet = [0; SIZE];
+            input.read_exact(&mut packet).unwrap();
+            drop(feed);
+            let update = Update::decode(packet, Stream::Live).unwrap();
+            assert_eq!(update.frame.sequence, 0);
+            assert_eq!(
+                update.frame.pads,
+                if pads {
+                    Frame::check(2).pads
+                } else {
+                    [None; SLOTS]
+                }
+            );
+            assert_eq!(Frame::decode(&packet, Stream::Live), None);
+            assert_eq!(Update::decode(packet, Stream::Check), None);
+        }
+    }
+
+    #[test]
+    fn memory_check_delivers_only_synthetic_pressure_even_with_both_options_off() {
+        let mut command = Command::new("cat");
+        let mut log = Vec::new();
+        assert!(
+            Feed::prepare(&mut command, Action::Memory, false, false, &mut log)
+                .unwrap()
+                .is_none()
+        );
+        let bytes = command.output().unwrap().stdout;
+        assert_eq!(bytes.len(), pressure::CHECKS.len() * SIZE);
+        for (i, packet) in bytes.as_chunks::<SIZE>().0.iter().enumerate() {
+            let update = Update::decode(*packet, Stream::Check).unwrap();
+            assert_eq!(update.level, pressure::CHECKS[i]);
+            assert_eq!(update.frame, Frame::check(i as u64));
+            assert!(Update::decode(*packet, Stream::Live).is_none());
+        }
+    }
+
+    #[test]
     fn a_check_never_starts_the_monitor_even_with_the_setting_on() {
         let mut command = Command::new("cat");
         let mut log = Vec::new();
         assert!(
-            Feed::prepare(&mut command, Action::Gamepads, true, &mut log)
+            Feed::prepare(&mut command, Action::Gamepads, true, true, &mut log)
                 .unwrap()
                 .is_none()
         );
@@ -285,9 +389,15 @@ mod tests {
         ] {
             let mut command = Command::new("cat");
             assert!(
-                Feed::prepare(&mut command, action, action != Action::Play, &mut log)
-                    .unwrap()
-                    .is_none()
+                Feed::prepare(
+                    &mut command,
+                    action,
+                    action != Action::Play,
+                    false,
+                    &mut log
+                )
+                .unwrap()
+                .is_none()
             );
             assert!(command.output().unwrap().stdout.is_empty());
         }

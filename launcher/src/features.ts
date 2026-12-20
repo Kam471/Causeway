@@ -396,6 +396,7 @@ export const META: Record<string, Meta> = {
   LARP_WINE_PCM: ['Stereo for spatial audio', 'audio', 'Mix static spatial objects to stereo if Wine playback cuts out', B],
   LARP_APPLE_PADS: ['Apple gamepads', 'input', 'Use the Mac launcher for controller input when Wine cannot see a pad', B],
   LARP_ROSETTA_FOCUS: ['Release input on app switch', 'input', 'Clear held controls and rumble while another Mac app is in front', INV],
+  LARP_APPLE_PRESSURE: ['Respond to memory pressure', 'performance', 'Release idle graphics memory when macOS warns about shared RAM', INV],
   LARP_WINE_PCM_FOLLOW: ['Follow default output', 'audio', 'Reopen the Wine stereo stream when the default output changes', INV],
   LARP_ROSETTA_AVX: ['Verify Rosetta AVX', 'performance', 'Check advertised vector instructions on Apple Silicon without OSXSAVE', INV],
   LARP_ROSETTA_STORES: ['Rosetta memory writes', 'performance', 'Use simpler writes on tracked pages to avoid Rosetta stalls', INV],

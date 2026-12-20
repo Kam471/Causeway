@@ -6,6 +6,7 @@ mod files;
 mod gamepads;
 mod hardware;
 mod prefix;
+mod pressure;
 mod probe;
 mod rosetta;
 mod saves;

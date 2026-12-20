@@ -441,6 +441,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Release held controls while using another Mac app.',
     detail: 'Only on Rosetta under Wine. After switching back, release held keys and controller buttons once to use them again.',
   },
+  LARP_APPLE_PRESSURE: {
+    fps: 'not measured', risk: 'watch', why: 'Recreating caches when memory is tight may add work.',
+    speed: 'meh', ...SAME,
+    simple: 'Let the Mac signal low memory even below the budget shown by Wine.',
+    detail: 'With the Mac launcher only. A warning reduces spare heaps and idle ray tracing pages. A critical alert allows requested texture drops if pressure relief is enabled. No hard cap or game quality change is imposed.',
+  },
   LARP_WINE_PCM_FOLLOW: {
     fps: 'not measured', risk: 'watch', why: 'Requires Stereo for spatial audio. Switching endpoints can interrupt playback briefly.',
     speed: 'meh', ...SAME,

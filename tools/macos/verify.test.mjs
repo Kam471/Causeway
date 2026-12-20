@@ -27,6 +27,11 @@ function trace(warmup = 32) {
   return rows.join('\n') + '\n'
 }
 
+const memoryFacts = {
+  pageBytes: 4096, aliases: true, partialCommit: true,
+  stores: 34, wideStores: 99, clears: 12, writeBacks: 20, pressureChecks: 8,
+}
+
 function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = false, loader = false, files = false, spatial = false) {
   const calls = []
   const call = (file, args, env) => {
@@ -54,6 +59,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
         result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true}\n' : ''
+        if (args[1] === 'memory') result.stdout = 'Guest facts: ' + JSON.stringify(memoryFacts) + '\n'
         if (args[1] === 'spatial') result.stdout = 'Guest facts: {"objects":2,"stereoMix":false,"outputRecovery":false,"sampleHz":48000,"maxFrames":480,"updates":48,"frames":23040}\n'
         if (args[1] === 'gamepads') result.stdout = 'Guest facts: {"nativePads":0,"snapshot":true,"slots":4,"packets":32}\n'
         if (args[1] === 'files') result.stdout = 'Guest facts: {"bytesPerFile":131109,"hostVerified":true}\n'
@@ -281,11 +287,12 @@ test('guest failures retain only typed facts from the current stage', t => {
   const { report } = fixture(home, true, (result, tool, [action, stage]) => {
     if (action !== '--test-layer') return
     const inputs = {
-      memory: { pageBytes: 16384, aliases: true, stores: 34, clears: 12, writeBacks: 20, cpuV3: false },
+      memory: { pageBytes: 16384, aliases: true, partialCommit: true, stores: 34, wideStores: 99, clears: 12, writeBacks: 20, pressureChecks: 8, cpuV3: false },
       devices: { xinput: true, controllers: 0, inputMasks: 16384, rosettaFocus: false, mice: 1, keyboards: 0, otherHid: 1, id: home },
       graphics: { mesh: false, shaderModel: '5.1', profile: 'D3DMetal', framePixels: 233576,
         present: true, frames: 4, meshLinked: true, indirectMode: home, wine: 1, driver: home },
     }
+    if (stage === 'memory') result.stdout = 'Guest test passed.'
     if (inputs[stage]) result.stdout = 'Guest facts: ' + JSON.stringify(inputs[stage]) + '\r\n' + result.stdout
     if (stage === 'graphics') {
       result.status = 1
@@ -300,7 +307,7 @@ test('guest failures retain only typed facts from the current stage', t => {
   assert.equal(report.steps['Wine devices'], 'pass')
   assert.deepEqual(report.guest.graphics, { mesh: false, shaderModel: '5.1', profile: 'D3DMetal',
     framePixels: 233576, present: true, frames: 4, meshLinked: true })
-  assert.deepEqual(report.guest.memory, { pageBytes: 16384, aliases: true, stores: 34, clears: 12, writeBacks: 20 })
+  assert.deepEqual(report.guest.memory, { pageBytes: 16384, aliases: true, partialCommit: true, stores: 34, wideStores: 99, clears: 12, writeBacks: 20, pressureChecks: 8 })
   assert.equal(report.guest.devices.controllers, 0)
   assert.equal(report.guest.devices.inputMasks, 16384)
   assert.equal(report.guest.devices.rosettaFocus, false)
@@ -317,7 +324,7 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
       result.stdout = 'Guest facts: {"mesh":true}\n' + result.stdout
     }
   })
-  assert.deepEqual(report.guest, { graphics: { mesh: true } })
+  assert.deepEqual(report.guest, { memory: memoryFacts, graphics: { mesh: true } })
   assert.equal(report.steps['Wine graphics'], 'fail')
   assert.equal(report.steps['Wine devices'], 'fail')
   assert.deepEqual(filterFacts('constructor', {}), {})
@@ -401,6 +408,16 @@ test('comparison CLI reads regular summaries only and never prints filenames or 
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /Could not compare/)
     assert.ok(!result.stderr.includes(home))
+  }
+})
+
+test('memory checks require split stores and all the simulated pressure transitions', t => {
+  for (const field of ['"pressureChecks":8', '"wideStores":99', '"partialCommit":true']) {
+    const { report } = fixture(sandbox(t), true, (r, tool, [, stage]) => {
+      if (stage === 'memory') r.stdout = r.stdout.replace(field, '"ignored":1')
+    })
+    assert.equal(report.steps['Wine memory'], 'fail')
+    assert.equal(report.steps['Wine devices'], 'pass')
   }
 })
 

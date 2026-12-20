@@ -444,6 +444,7 @@ version = "2.2.1"
 dependencies = [
  "anyhow",
  "chrono",
+ "dispatch2",
  "larp-core",
  "larp-gpu",
  "objc2",

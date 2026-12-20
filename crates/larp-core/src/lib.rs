@@ -9,6 +9,7 @@
 
 pub mod allocator;
 pub mod apple_pad;
+pub mod apple_pressure;
 pub mod commit;
 pub mod config;
 pub mod file_probe;

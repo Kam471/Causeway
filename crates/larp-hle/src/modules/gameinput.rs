@@ -36,6 +36,7 @@ pub(crate) mod mnk;
 pub(crate) mod tuning;
 mod apple;
 pub(crate) use apple::check_gamepads;
+pub use apple::{check_apple_memory, monitor_apple_memory};
 mod drop_pause;
 mod focus;
 pub(crate) use focus::verify_input;

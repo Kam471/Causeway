@@ -85,8 +85,9 @@ for test in paths runtime loader files memory devices gamepads audio spatial; do
     echo 'Missing native data and cache readback.' >&2
     exit 1
   fi
-  if [[ $test == memory && $summary != *'"writeBacks":20'* ]]; then
-    echo 'Missing translated write-back results.' >&2
+  if [[ $test == memory && ( $summary != *'"writeBacks":20'* || $summary != *'"wideStores":99'* ||
+        $summary != *'"pressureChecks":8'* ) ]]; then
+    echo 'Missing translated memory or simulated pressure results.' >&2
     exit 1
   fi
   if [[ $test == spatial && ( $summary != *'"updates":48'* || $summary != *'"objects":2'* ) ]]; then

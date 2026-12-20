@@ -211,6 +211,12 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
             const facts = filterFacts(name, JSON.parse(line.slice('Guest facts: '.length)))
             if (Object.keys(facts).length) report.guest[name] = facts
           }
+          if (name === 'memory') {
+            const m = report.guest.memory
+            if (!m?.aliases || !m.partialCommit || !m.pageBytes || m.stores !== 34 ||
+                m.wideStores !== 99 || m.clears !== 12 || m.writeBacks !== 20 ||
+                m.pressureChecks !== 8) return false
+          }
           if (name === 'spatial') {
             const s = report.guest.spatial
             if (s?.objects !== 2 || s.sampleHz !== 48000 || s.updates !== 48 ||

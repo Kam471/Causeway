@@ -93,6 +93,7 @@ pub struct Options {
     pub legacy_clwb: bool,
     pub split_wide: bool,
     pub legacy_focus: bool,
+    pub legacy_pressure: bool,
     pub legacy_output: bool,
     pub apple_pads: bool,
     pub stereo_mix: bool,
@@ -423,6 +424,9 @@ impl Profile {
         }
         if self.options.legacy_focus {
             command.env("LARP_ROSETTA_FOCUS", "0");
+        }
+        if self.options.legacy_pressure {
+            command.env("LARP_APPLE_PRESSURE", "0");
         }
         if self.options.legacy_output {
             command.env("LARP_WINE_PCM_FOLLOW", "0");

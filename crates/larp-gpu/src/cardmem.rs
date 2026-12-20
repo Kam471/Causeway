@@ -424,21 +424,24 @@ pub fn relieve() -> bool {
     RELIEVE.load(Relaxed)
 }
 
+pub mod apple;
+
 fn note_pressure(snapshot: Option<Snapshot>) {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     let enabled = crate::perf_flags::env_bool(&ENABLED, "LARP_PRESSURE_RELIEF", "release optional caches at the Windows VRAM budget");
     let figures = snapshot.map(|s| s.local);
     let paging = figures.is_some_and(paging_tight) && crate::paging::recent();
     PAGING.store(paging, Relaxed);
-    RELIEVE.store(should_relieve(enabled, figures) || (enabled && paging), Relaxed);
+    let apple = apple::current();
+    RELIEVE.store(should_relieve(enabled, figures) || (enabled && (paging || apple.critical())), Relaxed);
     match snapshot {
         Some(s) => {
-            NEAR.store(s.is_pressed(), Relaxed);
+            NEAR.store(s.is_pressed() || apple.pressed(), Relaxed);
             NEAR_USED.store(s.local.used, Relaxed);
             NEAR_BUDGET.store(s.local.budget, Relaxed);
         }
         None => {
-            NEAR.store(false, Relaxed);
+            NEAR.store(apple.pressed(), Relaxed);
             NEAR_USED.store(0, Relaxed);
             NEAR_BUDGET.store(0, Relaxed);
         }

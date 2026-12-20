@@ -49,7 +49,7 @@ pub enum Stream {
 }
 
 impl Stream {
-    fn header(self) -> &'static [u8; 8] {
+    pub(crate) fn header(self) -> &'static [u8; 8] {
         match self {
             Self::Live => b"CWPAD001",
             Self::Check => b"CWCHK001",

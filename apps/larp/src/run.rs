@@ -123,6 +123,7 @@ pub fn run(
     });
     println!("console        {}", larp_hle::console::current().name());
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
+    larp_hle::modules::gameinput::monitor_apple_memory();
     let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());

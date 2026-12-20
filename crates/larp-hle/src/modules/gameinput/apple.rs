@@ -3,8 +3,10 @@
 //! A dedicated reader owns stdin. The poll thread never waits for bytes.
 use super::{KeyState, LastInput, PADS, PadState, Rumbler, Source, host, lock, note_input};
 use larp_core::apple_pad::{AGE_MS, CHECKS, Frame, Pad, SIZE, SLOTS, Stream, millis};
+use larp_core::apple_pressure::{self as pressure, Level, Update};
+use larp_gpu::cardmem::apple as memory;
 use std::io::{self, Read};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
@@ -96,32 +98,92 @@ impl Source for Apple {
     }
 }
 
+fn managed() -> bool {
+    std::env::var("CAUSEWAY_PRESSURE_PIPE").as_deref() == Ok("1")
+}
+
+fn read_update(input: &mut impl Read, stream: Stream) -> io::Result<Update> {
+    let mut bytes = [0; SIZE];
+    input.read_exact(&mut bytes)?;
+    Update::decode(bytes, stream).ok_or_else(|| io::Error::other("Invalid Mac session packet"))
+}
+
+fn read_live(input: &mut impl Read, combined: bool) -> io::Result<Update> {
+    if combined {
+        read_update(input, Stream::Live)
+    } else {
+        Ok(Update {
+            frame: receive(input, Stream::Live)?,
+            level: Level::Normal,
+        })
+    }
+}
+
+fn reader() -> Option<Arc<Mutex<Latest>>> {
+    // Memory tracking starts before input initialization. GameInput may
+    // initialize more than once. Exactly one worker owns the inherited pipe.
+    static READER: OnceLock<Option<Arc<Mutex<Latest>>>> = OnceLock::new();
+    READER
+        .get_or_init(|| {
+            if !larp_gpu::on_wine() || !pipe() {
+                return None;
+            }
+            let combined = managed();
+            let alerts = combined && larp_core::switch_on("LARP_APPLE_PRESSURE");
+            let latest = Arc::new(Mutex::new(Latest::default()));
+            let reader = Arc::clone(&latest);
+            let started = std::thread::Builder::new()
+                .name("Mac session input".into())
+                .spawn(move || {
+                    let mut input = io::stdin().lock();
+                    let mut level = Level::Normal;
+                    while let Ok(update) = read_live(&mut input, combined) {
+                        if lock(&reader).publish(update.frame, Instant::now()).is_err() {
+                            break;
+                        }
+                        if alerts {
+                            let next = update.current(millis());
+                            memory::update(next);
+                            if level != next {
+                                level = next;
+                                tracing::info!(?level, "Mac memory pressure changed");
+                            }
+                        }
+                    }
+                    if alerts {
+                        memory::update(Level::Normal);
+                    }
+                    lock(&reader).last = None;
+                    tracing::warn!("Mac input pipe closed. Cleared host pressure and native pads.");
+                });
+            if started.is_err() {
+                tracing::warn!(
+                    "Could not start the Mac session reader. Using Wine input and budgets."
+                );
+                return None;
+            }
+            if alerts {
+                tracing::info!("Listening for Mac memory pressure");
+            }
+            Some(latest)
+        })
+        .clone()
+}
+
+/// Called at game startup even when Wine provides the controller input.
+pub fn monitor_apple_memory() {
+    if managed() && larp_core::switch_on("LARP_APPLE_PRESSURE") {
+        let _ = reader();
+    }
+}
+
 pub(super) fn start() -> Option<Box<dyn Source>> {
     if std::env::var("LARP_APPLE_PADS").as_deref() != Ok("1")
-        || std::env::var("CAUSEWAY_PAD_PIPE").as_deref() != Ok("1")
-        || !larp_gpu::on_wine()
-        || !pipe()
+        || std::env::var("CAUSEWAY_PAD_PIPE").as_deref() != Ok(if managed() { "2" } else { "1" })
     {
         return None;
     }
-    let latest = Arc::new(Mutex::new(Latest::default()));
-    let reader = Arc::clone(&latest);
-    let started = std::thread::Builder::new()
-        .name("Apple gamepads".into())
-        .spawn(move || {
-            let mut input = io::stdin().lock();
-            while let Ok(frame) = receive(&mut input, Stream::Live) {
-                if lock(&reader).publish(frame, Instant::now()).is_err() {
-                    break;
-                }
-            }
-            lock(&reader).last = None;
-            tracing::warn!("Mac controller pipe closed. Released native pads.");
-        });
-    if started.is_err() {
-        tracing::warn!("Could not start the Mac controller reader. Using Wine input.");
-        return None;
-    }
+    let latest = reader()?;
     tracing::info!("Using Apple Game Controller input. Rumble is unavailable on this path.");
     Some(Box::new(Apple {
         latest,
@@ -148,29 +210,78 @@ fn check(input: &mut impl Read) -> io::Result<()> {
     Ok(())
 }
 
-/// Only the test protocol is accepted here. Never request real controls.
-pub(crate) fn check_gamepads() -> io::Result<()> {
+fn run_check(test: fn(&mut dyn Read) -> io::Result<()>) -> io::Result<()> {
     if !pipe() {
-        return Err(io::Error::other(
-            "Run Apple controllers from the Mac launcher.",
-        ));
+        return Err(io::Error::other("Run this check from the Mac launcher."));
     }
     let (done, result) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
-        .name("Apple controller check".into())
+        .name("Mac input check".into())
         .spawn(move || {
-            let _ = done.send(check(&mut io::stdin().lock()));
+            let _ = done.send(test(&mut io::stdin().lock()));
         })?;
     result
         .recv_timeout(Duration::from_secs(15))
-        .map_err(|_| io::Error::other("Timed out reading the Mac controller test"))??;
+        .map_err(|_| io::Error::other("Timed out reading the Mac input test"))?
+}
+
+/// Only the test protocol is accepted here. Never request real controls.
+pub(crate) fn check_gamepads() -> io::Result<()> {
+    run_check(|mut input| check(&mut input))?;
     println!("Apple controllers: {CHECKS} synthetic packets matched across {SLOTS} slots.");
+    Ok(())
+}
+
+fn check_levels(input: &mut impl Read) -> io::Result<()> {
+    for (i, expected) in pressure::CHECKS.into_iter().enumerate() {
+        let update = read_update(input, Stream::Check)?;
+        if update.frame != Frame::check(i as u64)
+            || update.level != expected
+            || !memory::probe(update.level)
+        {
+            return Err(io::Error::other(
+                "Unexpected Mac memory pressure transition",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_apple_memory() -> io::Result<()> {
+    if std::env::var("CAUSEWAY_PRESSURE_TEST").as_deref() == Ok("1") {
+        let check = run_check(|mut input| check_levels(&mut input));
+        memory::update(Level::Normal);
+        check?;
+        println!(
+            "Memory: {} simulated Mac pressure levels matched.",
+            pressure::CHECKS.len()
+        );
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_combined_reader_keeps_pad_values_and_rejects_mixed_protocols() {
+        let frame = Frame::check(3);
+        let native = frame.encode(Stream::Live);
+        let check = Update {
+            frame,
+            level: Level::Critical,
+        };
+        let combined = check.encode(Stream::Live);
+        assert_eq!(read_live(&mut &combined[..], true).unwrap(), check);
+        let old = read_live(&mut &native[..], false).unwrap();
+        assert_eq!(old.frame, frame);
+        assert_eq!(old.level, Level::Normal);
+        assert!(read_live(&mut &combined[..], false).is_err());
+        assert!(read_live(&mut &native[..], true).is_err());
+        assert!(read_live(&mut &combined[..SIZE - 1], true).is_err());
+        assert!(read_live(&mut &check.encode(Stream::Check)[..], true).is_err());
+    }
 
     #[test]
     fn pipe_rejects_missing_reordered_and_live_packets() {

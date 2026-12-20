@@ -195,6 +195,7 @@ fn wine_guest_receives_the_mapped_mac_profile() {
                 assert!(status.output.contains("34 write-watch cases"));
                 assert!(status.output.contains("99 write-watch cases"));
                 assert_eq!(facts["wideStores"], 99);
+                assert_eq!(facts["pressureChecks"], 8);
                 assert!(status.output.contains("12 write-watch cases"));
             }
             if action == Action::Spatial {
@@ -352,6 +353,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_clwb
             && !old.split_wide
             && !old.legacy_focus
+            && !old.legacy_pressure
             && !old.legacy_output
             && !old.apple_pads
             && !old.stereo_mix
@@ -366,6 +368,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_ROSETTA_CLWB"
         || k == "LARP_ROSETTA_WIDE"
         || k == "LARP_ROSETTA_FOCUS"
+        || k == "LARP_APPLE_PRESSURE"
         || k == "LARP_WINE_PCM_FOLLOW"
         || k == "LARP_ROSETTA_AVX"
         || k == "LARP_ROSETTA_STORES"
@@ -418,6 +421,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_clwb: true,
         split_wide: true,
         legacy_focus: true,
+        legacy_pressure: true,
         legacy_output: true,
         apple_pads: true,
         stereo_mix: true,
@@ -477,6 +481,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_ROSETTA_CLWB"], "0");
         assert_eq!(env["LARP_ROSETTA_WIDE"], "1");
         assert_eq!(env["LARP_ROSETTA_FOCUS"], "0");
+        assert_eq!(env["LARP_APPLE_PRESSURE"], "0");
         assert_eq!(env["LARP_WINE_PCM_FOLLOW"], "0");
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");

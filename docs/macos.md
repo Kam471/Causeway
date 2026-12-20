@@ -282,7 +282,7 @@ one failure from hiding another.
 |---|---|
 | `--files` | Check temporary files with mixed-case Unicode names, Windows sharing rules, overlapped reads, mapped writes and replacement. |
 | `--loader` | Map a built-in x64 executable, bind its single test import, run its entry and check independent static TLS with callbacks on four workers. Available with the [guest build](#build-a-test-guest). |
-| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes), 99 split stores, 12 cache-line clears and 20 cache write-back cases on synthetic inputs. |
+| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes), 99 split stores, 12 cache-line clears and 20 cache write-back cases on synthetic inputs. The launcher adds eight [pressure checks](#when-the-mac-runs-low-on-memory). |
 | `--devices` | Default WASAPI playback format, Raw Input device counts, XInput slots and [simulated controls](#switching-apps-and-reconnecting-a-controller). No recording, playback, physical button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--gamepads` | Receive synthetic packets over the private [Apple gamepad](#apple-gamepads) pipe. Start this from the Mac launcher. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
@@ -803,6 +803,32 @@ is half the logical CPUs, rounded down and clamped to 1–8. These controls do n
 the entire process. Watch memory pressure in Activity Monitor. Switch them off to use
 the existing layer defaults. Macs with very little memory may run the probes and still
 be unable to fit the game.
+
+### When the Mac runs low on memory
+
+**Settings → Game → Respond to memory pressure** listens for macOS memory
+pressure notifications. It works with both Wine profiles, even without
+the static memory limits above. The Mac launcher sends the level to the
+guest over a private pipe. It does not send system statistics or sample
+controllers unless you enable Apple gamepads.
+
+- **Warning** reduces spare graphics allocations and idle ray tracing
+  decode pages, even if Wine reports room in its graphics budget.
+- **Critical** also stops retaining idle decode pages and allows pending
+  texture reductions through the layer's hold period. The guest still
+  decides which textures to reduce. Disabling `LARP_PRESSURE_RELIEF`
+  disables these extra measures.
+- **Normal** returns the guest to its existing graphics memory rules.
+  A disconnected pipe clears the alert. A stalled feed expires at the
+  next budget check after two seconds without an update.
+
+In-flight resources remain in use. Recreating caches can cause a hitch,
+and memory released to a driver may stay in the process for reuse.
+Turn off the option (`LARP_APPLE_PRESSURE=0`) to compare. The switch affects
+Play. **Test layer → Memory** always exercises eight simulated transitions
+without creating pressure on your Mac. Look for `pressureChecks` set to 8.
+Use the guest and launcher from the same build, especially with the
+combined controller and memory stream.
 
 ## Measure a synthetic transfer
 

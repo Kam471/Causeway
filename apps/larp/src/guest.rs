@@ -167,6 +167,7 @@ pub(super) fn run(checks: Checks) -> Result<()> {
             .map_err(anyhow::Error::msg)
             .context("Guest memory check")?;
         larp_loader::check_vector_stores().context("Translated vector stores")?;
+        larp_hle::modules::gameinput::check_apple_memory().context("Mac memory pressure")?;
     }
     if checks.graphics || checks.present {
         larp_gpu::guest::check(checks.present)?;

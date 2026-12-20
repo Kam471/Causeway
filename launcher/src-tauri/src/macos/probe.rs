@@ -114,6 +114,7 @@ impl Expectation {
                 "Memory: partial commit",
                 "Memory: translated vector stores matched all 34 write-watch cases.",
                 "Memory: split vector stores matched all 99 write-watch cases.",
+                "Memory: 8 simulated Mac pressure levels matched.",
                 "Memory: translated cache-line clears matched all 12 write-watch cases.",
                 "Memory: translated write-back loops matched all 20 cases.",
             ]),

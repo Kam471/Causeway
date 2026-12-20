@@ -12,7 +12,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyOutput: boolean; applePads: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -166,6 +166,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('rosetta-clwb').checked = !snapshot.options.legacyClwb
   $<HTMLInputElement>('rosetta-wide').checked = snapshot.options.splitWide
   $<HTMLInputElement>('rosetta-focus').checked = !snapshot.options.legacyFocus
+  $<HTMLInputElement>('apple-pressure').checked = !snapshot.options.legacyPressure
   $<HTMLInputElement>('follow-output').checked = !snapshot.options.legacyOutput
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   select('resolution').value = snapshot.options.resolution ?? ''
@@ -400,6 +401,7 @@ function saveOptions(baseline = false) {
     legacyClwb: !$<HTMLInputElement>('rosetta-clwb').checked,
     splitWide: $<HTMLInputElement>('rosetta-wide').checked,
     legacyFocus: !$<HTMLInputElement>('rosetta-focus').checked,
+    legacyPressure: !$<HTMLInputElement>('apple-pressure').checked,
     legacyOutput: !$<HTMLInputElement>('follow-output').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,

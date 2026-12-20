@@ -165,7 +165,13 @@ impl Session {
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
-        let gamepads = Feed::prepare(&mut command, action, profile.options.apple_pads, &mut log)?;
+        let gamepads = Feed::prepare(
+            &mut command,
+            action,
+            profile.options.apple_pads,
+            !profile.options.legacy_pressure,
+            &mut log,
+        )?;
         let child = command
             .stdout(log.try_clone()?)
             .stderr(log)
