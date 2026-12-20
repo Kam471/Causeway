@@ -2,6 +2,25 @@
 // intervals in the bounded Rust recap pass. No log text or paths in the CSV.
 // Both time fields are sums of the driver windows' respective percentiles.
 interface Reflex { windows: number; medianUs: number; p95Us: number }
+interface ModeTime { provider: string; target: number; busyMs: number }
+
+export function requestedMode(s?: SessionPerf): string {
+  const modes = s?.modes
+  if (!modes?.length || modes.length > 80) return ''
+  const keys = new Set<string>()
+  let total = 0
+  for (const m of modes) {
+    if (!['Off', 'Streamline', 'NGX', 'FSR', 'MVFG'].includes(m.provider) ||
+        !Number.isInteger(m.target) || m.target < 1 || m.target > 16 ||
+        !Number.isSafeInteger(m.busyMs) || m.busyMs < 1) return ''
+    keys.add(m.provider === 'Off' ? 'Off' : m.provider + ' ' + m.target + '×')
+    total += m.busyMs
+  }
+  if (!s || total !== s.busyMs) return ''
+  const labels = [...keys].sort()
+  return labels.length > 3 ? labels.slice(0, 3).join(' / ') + ' +' + (labels.length - 3) : labels.join(' / ')
+}
+
 interface Counts { count: number; short: number; long: number; peakUs: number }
 interface OutputGroup extends Counts {
   provider: 'NGX' | 'FSR' | 'MVFG'
@@ -71,6 +90,7 @@ export function reflexTiming(b?: Band): { windows: number; median: number; p95: 
   return { windows: t.windows, median: t.medianUs / (t.windows * 1000), p95: t.p95Us / (t.windows * 1000) }
 }
 export interface SessionPerf extends Band {
+  modes?: ModeTime[]
   generatingTargetMs: number
   longestSingleMs: number
   singleOverMs: number

@@ -1,6 +1,6 @@
 import type { SessionRecap } from './recap.ts'
 import { formatDuration, formatWhen, singleShare } from './recap.ts'
-import { reflexTiming, slowShare, submissionGroups } from './run-health.ts'
+import { reflexTiming, requestedMode, slowShare, spanText, submissionGroups } from './run-health.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
@@ -51,6 +51,7 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
     }
     metrics.push(
       { label: 'Base FPS under load', a: valid(a.perf?.baseFps ?? null), b: valid(b.perf?.baseFps ?? null), digits: 1 },
+      { label: 'Output FPS under load', a: valid(a.perf?.reportedFps ?? null), b: valid(b.perf?.reportedFps ?? null), digits: 1 },
       { label: 'Loaded p95 (ms)', a: valid(a.perf?.p95Ms ?? null), b: valid(b.perf?.p95Ms ?? null), digits: 1 },
       { label: 'Loaded p99 (ms)', a: valid(a.perf?.p99Ms ?? null), b: valid(b.perf?.p99Ms ?? null), digits: 1 },
       { label: 'Loaded time at 1× (%)', a: valid(share(a)), b: valid(share(b)), digits: 1 },
@@ -67,7 +68,25 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
     ['HDR', a.hdr, b.hdr],
     ['Last frames per present', a.fgPresentedEachLast?.toString(), b.fgPresentedEachLast?.toString()],
   ]
-  const changed = fields.filter(([, x, y]) => x && y && x !== y)
+  const modeA = requestedMode(a.perf), modeB = requestedMode(b.perf)
+  const configured = [
+    ['Starting cap', cap(a), cap(b)],
+    ['Generation target', modeA, modeB],
+  ]
+  const changed = [...fields, ...configured].filter(([, x, y]) => x && y && x !== y)
+  const modesDiffer = Boolean(modeA && modeB && modeA !== modeB)
+  const alerts: string[] = []
+  if (changed.some(([key]) => key !== 'Last frames per present' && key !== 'Generation target')) alerts.push('Different starting settings')
+  if (modesDiffer) alerts.push('Different generation targets')
+  if (a.perf && b.perf) {
+    const span = [a.perf.busyMs, b.perf.busyMs]
+    if (Math.min(...span) < 60000) alerts.push('Less than a minute under load')
+    if (Math.max(...span) > 1.25 * Math.min(...span) && Math.abs(span[0] - span[1]) >= 5000) alerts.push('Uneven time under load')
+  } else if (a.perf || b.perf) {
+    alerts.push('Only one run measured under load')
+  }
+  if (!a.cleanEnd || !b.cleanEnd) alerts.push('Incomplete session')
+  if (a.fgBackgroundReports || b.fgBackgroundReports) alerts.push('Background samples')
   const notes: string[] = []
   const first = submissionGroups(a.perf), second = submissionGroups(b.perf)
   if (first.length || second.length) {
@@ -101,7 +120,26 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   if (!a.cleanEnd || !b.cleanEnd) notes.push('One or both runs ended unexpectedly.')
   if (Math.min(a.seconds, b.seconds) < 60) notes.push('At least one run is shorter than a minute.')
   if (fields.some(([, x, y]) => !x || !y)) notes.push('Some graphics settings were not logged.')
-  return { metrics, changed, notes }
+  return { metrics, changed, notes, alerts }
+}
+
+const cap = (r: SessionRecap) => [30, 40, 60].includes(r.frameCap ?? 0) ? r.frameCap + ' FPS' : ''
+
+// Keep timestamps, paths, local labels and arbitrary log values out of the export.
+export function comparisonCsv(a: SessionRecap, b: SessionRecap): string {
+  const { metrics, alerts } = comparison(a, b)
+  const rows = [
+    ['Metric', 'Baseline', 'Comparison', 'Change'],
+    ['Starting cap', cap(a), cap(b), ''],
+    ['Generation target', requestedMode(a.perf), requestedMode(b.perf), ''],
+    ['Loaded seconds', ...[a, b].map(r => r.perf ? String(r.perf.busyMs / 1000) : ''), ''],
+    ...metrics.map(m => [
+      m.label, m.a?.toFixed(m.digits) ?? '', m.b?.toFixed(m.digits) ?? '',
+      m.a == null || m.b == null ? '' : (m.b - m.a).toFixed(m.digits),
+    ]),
+    ...alerts.map(v => ['Check', v, '', '']),
+  ]
+  return rows.map(row => row.join(',')).join('\r\n') + '\r\n'
 }
 
 export function deltaText(m: Metric): string {
@@ -137,6 +175,10 @@ function traceHtml(a: SessionRecap, b: SessionRecap): string {
 
 function runDetail(r: SessionRecap): string {
   const parts: string[] = []
+  if (r.perf?.busyMs && Number.isFinite(r.perf.busyMs)) parts.push(spanText(r.perf.busyMs) + ' loaded')
+  if (cap(r)) parts.push(cap(r) + ' cap')
+  const mode = requestedMode(r.perf)
+  if (mode) parts.push(mode)
   if (r.fpsSamples && Number.isSafeInteger(r.fpsSamples)) parts.push(`${r.fpsSamples} samples`)
   if (Number.isSafeInteger(r.hitches)) parts.push(`${r.hitches} hitches`)
   if (r.longestHitchMs != null && Number.isSafeInteger(r.severeHitches)) parts.push(`${r.severeHitches} ≥250 ms`)
@@ -149,11 +191,11 @@ export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: 
   const pair = resolvePair(runs, picked)
   if (!pair) return '<p class="cw-ro">Run comparison needs two logs with FPS samples. The active run is excluded.</p>'
   const { a, b } = pair
-  const { metrics, changed, notes } = comparison(a, b)
+  const { metrics, changed, notes, alerts } = comparison(a, b)
   const picker = (side: keyof Pair, title: string, selected: SessionRecap, other: SessionRecap) =>
     `<label><span>${title}</span><select class="input" id="compare-${side}" data-compare="${side}">
       ${runs.map((r, i) => `<option value="${esc(sessionId(r))}"${selected === r ? ' selected' : ''}${other === r ? ' disabled' : ''}>${i + 1}. ${esc([localName(r), label(r)].filter(Boolean).join(' · '))}</option>`).join('')}
-    </select><small>${runDetail(selected)}</small></label>`
+    </select><small>${esc(runDetail(selected))}</small></label>`
   const meter = (v: Value, max: number, digits: number) =>
     `<td><span>${number(v, digits)}</span><div aria-hidden="true"><i style="width:${max && v !== null ? 100 * v / max : 0}%"></i></div></td>`
   return `<div class="run-pickers">
@@ -161,6 +203,12 @@ export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: 
     <button class="btn sm" type="button" data-action="swap-runs" aria-label="Swap sessions" title="Swap sessions">⇄</button>
     ${picker('candidate', 'Comparison', b, a)}
   </div>
+  <div class="run-match">
+    <div>${alerts.length ? `<strong>Check before comparing</strong><span>${alerts.join(' · ')}</span>` :
+      '<strong>Compare the same route</strong><span>Settings alone cannot confirm a match.</span>'}</div>
+    <button type="button" class="btn sm ghost" data-action="compare-export">Export comparison</button>
+  </div>
+  ${changed.length ? `<ul class="run-differences">${changed.map(([key, x, y]) => `<li><strong>${esc(key)}</strong> ${esc(x)} → ${esc(y)}</li>`).join('')}</ul>` : ''}
   ${traceHtml(a, b)}
   <table class="run-metrics">
     <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Comparison</th><th scope="col">Change</th></tr></thead>
@@ -169,6 +217,5 @@ export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: 
       return `<tr><th scope="row">${m.label}</th>${meter(m.a, max, m.digits)}${meter(m.b, max, m.digits)}<td>${deltaText(m)}</td></tr>`
     }).join('')}</tbody>
   </table>
-  ${changed.length ? `<ul class="run-differences">${changed.map(([key, x, y]) => `<li><strong>${esc(key)}</strong> ${esc(x)} → ${esc(y)}</li>`).join('')}</ul>` : ''}
-  <p class="cw-ro run-caution">${notes.join(' ')} FPS is measured before frame generation. Compare the same route with a warm shader cache. Two runs alone cannot establish a cause.</p>`
+  <p class="cw-ro run-caution">${notes.join(' ')} Output FPS includes generated frames. Base FPS and the traces count rendered frames. Compare the same route with a warm shader cache. Two runs alone cannot establish a cause.</p>`
 }

@@ -178,7 +178,7 @@ test('collapse preference defaults to expanded', () => {
   assert.equal(historyCollapsedFrom('yes'), false)
 })
 
-import { comparison, comparisonHtml, comparisonRuns, deltaText, resolvePair, sessionId } from '../src/compare.ts'
+import { comparison, comparisonCsv, comparisonHtml, comparisonRuns, deltaText, resolvePair, sessionId } from '../src/compare.ts'
 
 test('session comparisons use log identities, exclude live and empty runs and survive rotation', () => {
   const a = base({ sourceName: 'one.log' })
@@ -245,7 +245,7 @@ test('traces share a scale and need at least two valid readings on both sides', 
   }
 })
 
-import { bandText, healthCsv, healthLine, memoryBudget, memoryGauge, notableBand, runHealth, slowShare, spanText, windowFrames, type SessionPerf } from '../src/run-health.ts'
+import { bandText, healthCsv, healthLine, memoryBudget, memoryGauge, notableBand, requestedMode, runHealth, slowShare, spanText, windowFrames, type SessionPerf } from '../src/run-health.ts'
 
 const load: SessionPerf = {
   busyMs: 92000, generatingTargetMs: 80000, singleMs: 20000, longestSingleMs: 12000,
@@ -365,4 +365,27 @@ test('DXGI gap history preserves exact thresholds, exports numeric bands and mat
   assert.equal(diff.metrics.find(x => x.label === 'NGX 4× gap p95 (ms)')?.b, null)
   assert.equal(diff.metrics.find(x => x.label === 'NGX 3× gap p95 (ms)')?.a, null)
   assert.match(diff.notes.join(' '), /Display timing is unavailable/)
+})
+
+test('comparison distinguishes a requested target from a 1× report, with no inferred matches', () => {
+  const mode = { provider: 'Streamline', target: 4, busyMs: load.busyMs }
+  const a = base({ frameCap: 30, fgPresentedEachLast: 1, perf: { ...load, modes: [mode] } })
+  const b = base({ sourceName: 'b.log', frameCap: 30, fgPresentedEachLast: 4, perf: { ...load, modes: [mode] } })
+  const same = comparison(a, b)
+  assert.ok(!same.alerts.some(k => k.startsWith('Different')))
+  assert.ok(!same.changed.some(([k]) => k === 'Generation target'))
+  const c = { ...b, frameCap: 40, perf: { ...load, busyMs: 2000, modes: [{ ...mode, target: 3, busyMs: 2000 }] } }
+  const diff = comparison(a, c)
+  assert.deepEqual(diff.changed.find(([k]) => k === 'Generation target'), ['Generation target', 'Streamline 4×', 'Streamline 3×'])
+  assert.ok(diff.alerts.includes('Different starting settings'))
+  assert.ok(diff.alerts.includes('Uneven time under load'))
+  const csv = comparisonCsv({ ...a, fpsLow: null, resolution: '=launch()' }, c)
+  assert.doesNotMatch(csv, /launch|\.log/)
+  assert.match(csv, /Starting cap,30 FPS,40 FPS,/)
+  assert.match(csv, /10th percentile FPS,,[\d.]+,\r\n/)
+  for (const row of csv.trim().split('\r\n')) assert.equal(row.split(',').length, 4)
+  const invalid = { ...load, modes: [{ ...mode, provider: '<b>oops</b>' }] }
+  assert.equal(requestedMode(invalid), '')
+  assert.equal(requestedMode({ ...load, modes: [{ ...mode, busyMs: 1 }] }), '')
+  assert.ok(comparison(a, base()).alerts.includes('Only one run measured under load'))
 })

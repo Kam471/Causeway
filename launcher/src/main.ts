@@ -179,7 +179,7 @@ import './coast.css'
 import './welcome.css'
 import { coastArt } from './coast'
 import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
-import { comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
+import { comparisonCsv, comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
 import { SESSION_MARKS, MARK_LENGTH, readMarks, changeMark, restoreHidden, sessionView, markId, isLiveLog, type SessionMark } from './session-tools'
 import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './favorites'
 import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
@@ -3666,18 +3666,26 @@ async function reviewGraphics(file?: File): Promise<void> {
   }
 }
 
+// Leave time for WebView to acquire the data even on a slow save dialog.
+function downloadText(name: string, text: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: type + ';charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  try {
+    link.click()
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+  }
+}
+
 async function saveGraphics(download: boolean): Promise<void> {
   const panel = filesPanel
   const r = panel?.request
   if (!panel || !snap || !r?.review || !fileCurrent(snap, panel) || download !== (r.mode === 'out')) return
   const text = JSON.stringify(r.review.graphics, null, 2) + '\n'
   if (download) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'causeway-graphics.json'
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    downloadText('causeway-graphics.json', text, 'application/json')
     return
   }
   const name = panel.name.trim().replace(/\s+/g, ' ')
@@ -6999,26 +7007,30 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         }
       }
       break
+    case 'compare-export': {
+      const runs = comparisonRuns(keptHistory().visible, running())
+      const selected = (id: string) => {
+        const picker = document.querySelector<HTMLSelectElement>('#compare-' + id)
+        return runs.find(r => sessionId(r) === picker?.value)
+      }
+      const a = selected('baseline'), b = selected('candidate')
+      if (!a || !b || a === b) {
+        setNotice('History changed. Select two sessions again.', true)
+        break
+      }
+      downloadText('causeway-comparison.csv', comparisonCsv(a, b), 'text/csv')
+      break
+    }
     case 'health-export': {
       const host = btn.closest<HTMLElement>('[data-summary]')
       const s = host && currentHealth(host, lookupHealth)
       if (!s) break
-      const url = URL.createObjectURL(new Blob([healthCsv(s)], { type: 'text/csv;charset=utf-8' }))
-      const link = document.createElement('a')
-      link.href = url
-      link.download = 'causeway-timeline.csv'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      downloadText('causeway-timeline.csv', healthCsv(s), 'text/csv')
       break
     }
     case 'recap-export':
       if (recap) {
-        const url = URL.createObjectURL(new Blob([recapSummaryText(recapShown() ?? recap, reportSecrets())], { type: 'text/plain' }))
-        const a = document.createElement('a')
-        a.href = url
-        a.download = 'causeway-last-session.txt'
-        a.click()
-        URL.revokeObjectURL(url)
+        downloadText('causeway-last-session.txt', recapSummaryText(recapShown() ?? recap, reportSecrets()), 'text/plain')
         setNotice('Last-session summary downloaded.')
       }
       break

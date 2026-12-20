@@ -41,6 +41,9 @@ pub struct SessionRecap {
     pub resolution: String,
     pub upscaler: String,
     pub upscaler_scale: String,
+    /// Launch choice only. A later live edit cannot be inferred.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_cap: Option<u32>,
     pub hdr: String,
     pub ray_tracing: String,
     /// median and 10th percentile of the meter lines (title frames, before frame generation)
@@ -97,7 +100,8 @@ pub const HISTORY_MAX_SESSIONS: usize = 12;
 pub const HISTORY_MAX_CANDIDATES: usize = 40;
 
 static SETTING_RX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(resolution|upscaler|upscaler_mode|ray_tracing)=([^\s,;()]+)").unwrap()
+    Regex::new(r"\b(resolution|upscaler|upscaler_mode|ray_tracing|frame_rate)=([^\s,;()]+)")
+        .unwrap()
 });
 static RES_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bresolution\s+(\d+x\d+)").unwrap());
 static FPS_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+(?:\.\d+)?) fps\b").unwrap());
@@ -141,6 +145,9 @@ impl Acc {
                 for c in SETTING_RX.captures_iter(&line) {
                     let v = &c[2];
                     match &c[1] {
+                        "frame_rate" if r.frame_cap.is_none() => {
+                            r.frame_cap = v.parse().ok().filter(|n| matches!(n, 30 | 40 | 60));
+                        }
                         "resolution" if r.resolution.is_empty() => r.resolution = v.to_owned(),
                         "upscaler" if r.upscaler.is_empty() => r.upscaler = v.to_owned(),
                         "upscaler_mode" if r.upscaler_scale.is_empty() => {
@@ -658,6 +665,24 @@ mod tests {
         "2026-01-02T10:06:00Z  WARN larp_gpu::dlssfg: frame warp: distortion field unavailable, leaving DLSS-G unwarped until resize\n",
         "2026-01-02T10:10:00Z  INFO larp_hle::modules::lifecycle: title: ending (suspended)\n",
     );
+
+    #[test]
+    fn requested_cap_requires_a_recognized_setting() {
+        for (raw, expected) in [
+            ("frame_rate=30", Some(30)),
+            ("frame_rate=40", Some(40)),
+            ("frame_rate=60", Some(60)),
+            ("frame_rate=60fps", None),
+            ("frame_rate=0", None),
+            ("desired_fps=60", None),
+        ] {
+            let mut acc = Acc::default();
+            acc.ingest(&format!(
+                "settings       fixed by the environment: {raw} (test)"
+            ));
+            assert_eq!(acc.r.frame_cap, expected);
+        }
+    }
 
     #[test]
     fn generation_windows_ignore_legacy_lines_and_invalid_counts() {

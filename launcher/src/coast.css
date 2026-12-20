@@ -190,6 +190,15 @@
 #cw-adjust-body .coast-sections { margin: 4px 0 12px; }
 .coast-comparison { padding: 18px; margin: 14px 0; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 14px; }
 .coast-comparison h3 { color: var(--fg); margin: 0 0 16px; font-size: 18px; }
+.run-match {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
+  padding: 10px 0; margin-top: 10px; border-block: 1px solid var(--border);
+  font-size: 13px; line-height: 1.45;
+}
+.run-match > div { flex: 1 1 240px; display: grid; gap: 2px; }
+.run-match span { color: var(--fg-muted); }
+.run-match strong { font-weight: 600; color: var(--fg); }
+.run-match button { margin-left: auto; }
 .run-pickers { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: start; }
 .run-pickers label { display: grid; gap: 6px; min-width: 0; }
 .run-pickers label span { color: var(--fg-muted); font-weight: 600; font-size: 13px; }

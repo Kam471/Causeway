@@ -146,8 +146,38 @@ pub struct SessionPerf {
     pub bands: Vec<Band>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     submissions: Vec<gaps::Group>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    modes: Vec<ModeTime>,
     #[serde(skip_serializing_if = "Reflex::empty")]
     reflex: Reflex,
+}
+
+/// Only count the mode requested by the matching monitor samples. A
+/// provider can report a single output during part of a multi-frame run.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModeTime {
+    provider: &'static str,
+    target: u32,
+    busy_ms: u64,
+}
+
+impl SessionPerf {
+    fn note_mode(&mut self, provider: &'static str, target: u32, ms: u64) {
+        if let Some(r) = self
+            .modes
+            .iter_mut()
+            .find(|r| r.provider == provider && r.target == target)
+        {
+            r.busy_ms += ms;
+        } else {
+            self.modes.push(ModeTime {
+                provider,
+                target,
+                busy_ms: ms,
+            });
+        }
+    }
 }
 
 #[derive(Default)]
@@ -173,8 +203,8 @@ fn at(stamp: &str) -> Option<i64> {
     )
 }
 
-struct Row<'a> {
-    path: &'a str,
+struct Row {
+    path: &'static str,
     base: f64,
     output: f64,
     target: u32,
@@ -185,14 +215,18 @@ struct Row<'a> {
     n: usize,
 }
 
-fn parse(msg: &str) -> Option<Row<'_>> {
+fn parse(msg: &str) -> Option<Row> {
     if msg.len() > 4096 {
         return None;
     }
     let mut fields = msg.strip_prefix("v1 ")?.split_ascii_whitespace();
     let base: f64 = fields.next()?.strip_prefix("render=")?.parse().ok()?;
     let output: f64 = fields.next()?.strip_prefix("output=")?.parse().ok()?;
-    let provider = fields.next()?.strip_prefix("path=")?;
+    // Intern the five labels once. At most 5 × 16 modes can occur.
+    let path = fields.next()?.strip_prefix("path=")?;
+    let provider = ["Off", "Streamline", "NGX", "FSR", "MVFG"]
+        .into_iter()
+        .find(|&name| name == path)?;
     let target: u32 = fields.next()?.strip_prefix("target=")?.parse().ok()?;
     let focus = fields.next()?.strip_prefix("focus=")?;
     let gpu: i16 = fields.next()?.strip_prefix("gpu=")?.parse().ok()?;
@@ -200,7 +234,6 @@ fn parse(msg: &str) -> Option<Row<'_>> {
     let (used, budget) = (used.parse::<u32>().ok()?, budget.parse::<u32>().ok()?);
     if !(base > 0. && base <= 5000.)
         || !(0.0..=20000.).contains(&output)
-        || !matches!(provider, "Streamline" | "NGX" | "FSR" | "MVFG" | "Off")
         || !(1..=16).contains(&target)
         || !matches!(focus, "-1" | "0" | "1")
         || !(-1..=100).contains(&gpu)
@@ -318,11 +351,12 @@ impl PerfAccumulator {
             s.bin_width *= 2;
         }
         let bin = (x / s.bin_width) as usize;
+        let ms = (row.span + 500) / 1000;
+        s.note_mode(row.path, row.target, ms);
         s.bands.resize(bin + 1, Band::default());
         let band = &mut s.bands[bin];
         self.submissions
             .record(stamp, row.path, row.target, &mut band.gaps);
-        let ms = (row.span + 500) / 1000;
         let single = row.target > 1 && (0.98..=1.02).contains(&(row.output / row.base));
         s.busy_ms += ms;
         band.busy_ms += ms;
@@ -396,6 +430,36 @@ mod tests {
     use super::*;
     const ONE: &str = "v1 render=4.00 output=4.00 path=Streamline target=4 focus=1 gpu=95 vram=6000/5700 us=100000,200000,300000,400000";
     const TIMING: &str = "Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 44100 us, p95 59000 us; sim start to present start median 30251 us, p95 48900 us; present end to GPU render end no samples";
+
+    #[test]
+    fn requested_modes_stay_separate_from_reported_output() {
+        let mut p = PerfAccumulator::default();
+        p.push("2026-01-01T00:00:00Z", ONE);
+        p.push("2026-01-01T00:01:00Z", ONE);
+        p.push("2026-01-01T00:01:01Z", &ONE.replace("4 focus", "3 focus"));
+        p.push("2026-01-01T00:01:02Z", &ONE.replace("focus=1", "focus=0"));
+        p.push("2026-01-01T00:01:03Z", &ONE.replace("Streamline", "NGX"));
+        p.push(
+            "2026-01-01T00:01:04Z",
+            &ONE.replace("output=4", "output=16"),
+        );
+        let s = p.finish().unwrap();
+        assert_eq!((s.busy_ms, s.single_ms), (4000, 3000));
+        assert_eq!(s.modes.len(), 3);
+        let got: Vec<_> = s
+            .modes
+            .iter()
+            .map(|m| (m.provider, m.target, m.busy_ms))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Streamline", 4, 2000),
+                ("Streamline", 3, 1000),
+                ("NGX", 4, 1000)
+            ]
+        );
+    }
 
     #[test]
     fn submission_batches_follow_focus_busy_provider_target_and_time() {

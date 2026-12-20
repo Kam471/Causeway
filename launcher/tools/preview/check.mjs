@@ -297,6 +297,13 @@ try {
   assert.equal(await page.innerText('.cw-session-name'), 'City 30×4 <b>local</b>')
   assert.equal(await page.locator('.cw-session-name b').count(), 0)
   assert.match(await page.innerText('#compare-baseline'), /City 30×4/)
+  const exportWait = page.waitForEvent('download')
+  await action('compare-export').click()
+  const exportFile = await exportWait
+  assert.equal(exportFile.suggestedFilename(), 'causeway-comparison.csv')
+  const comparison = readFileSync(await exportFile.path(), 'utf8')
+  assert.match(comparison, /Median FPS,[\d.]+,[\d.]+,4\.0/)
+  assert.doesNotMatch(comparison, /City|local|\.log/i)
   await action('session-hide').click()
   assert.equal(await page.locator('[data-graphics-memory] .rh-memory').count(), 0)
   assert.equal(await page.locator('.cw-history-row').count(), 2)
