@@ -1,8 +1,9 @@
 //! Only measured facts and fixed step keys are exported. Paths, native
 //! device labels, command lines, and all error text stay outside the file.
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::macos::hardware::{safe_chip, safe_os};
 use anyhow::Context;
-use regex::Regex;
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -13,13 +14,7 @@ pub(super) struct Report(Value);
 
 impl Report {
     pub fn new(options: Options) -> Self {
-        let revision = option_env!("CAUSEWAY_MAC_REVISION")
-            .filter(|value| value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit()));
-        let modified = revision.and(match option_env!("CAUSEWAY_MAC_MODIFIED") {
-            Some("0") => Some(false),
-            Some("1") => Some(true),
-            _ => None,
-        });
+        let (revision, modified) = crate::macos::hardware::source();
         Self(json!({
             "source": "launcher",
             "checkout": revision,
@@ -144,37 +139,4 @@ impl Report {
         drop(file);
         Ok(folder.keep().join("summary.json"))
     }
-}
-
-fn safe_os(os: Option<&str>) -> Option<&str> {
-    let re = Regex::new(r"^[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}$").unwrap();
-    os.filter(|s| re.is_match(s))
-}
-
-fn safe_chip(cpu: Option<&str>) -> Option<&str> {
-    let re = Regex::new(r"^M[0-9]{1,3}(?: Pro| Max| Ultra)?(?: \(Virtual\))?$").unwrap();
-    cpu?.strip_prefix("Apple ").filter(|s| re.is_match(s))
-}
-
-#[test]
-fn unrecognized_hardware_names_stay_private() {
-    for label in [
-        "Apple M2 Pro",
-        "Apple M5 Pro",
-        "Apple M1 (Virtual)",
-        "Apple M10 Ultra",
-    ] {
-        assert_eq!(safe_chip(Some(label)), label.strip_prefix("Apple "));
-    }
-    for label in [
-        "private",
-        "Apple M3 personal",
-        "Apple M2 Max\n",
-        "15.2\n",
-        "15.2 (build)",
-    ] {
-        assert_eq!(safe_chip(Some(label)), None);
-        assert_eq!(safe_os(Some(label)), None);
-    }
-    assert_eq!(safe_os(Some("15.8.3")), Some("15.8.3"));
 }

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { preview } from 'vite'
 import { checkProfiles, mockProfiles } from './macos-profiles.mjs'
+import { checkRunHistory } from './macos-history.mjs'
 import { checkHome } from './macos-home.mjs'
 import { checkSearch } from './macos-search.mjs'
 import { checkAppearance } from './macos-appearance.mjs'
@@ -63,6 +64,7 @@ try {
             overview.fsr_available = !!window.mock.fsrAvailable
             overview.f10_enabled = !window.mock.f10Disabled
             overview.shared_home = !window.mock.homeDisabled
+            overview.history_enabled = overview.shared_home && !window.mock.historyDisabled
             overview.profiles_enabled = overview.shared_home && !window.mock.profilesDisabled
             break
           case 'mac_status': return structuredClone(session)
@@ -158,7 +160,13 @@ try {
             if (args.expected !== overview.launch_revision) throw new Error('Stale launch')
             session = { trial: !!args.trial, id: session.id + 1, running: true, action: args.action, exit: null, output: 'loading <b>literal</b>' }
             if (args.action === 'play') {
-              session.monitoring = !overview.options.legacyMonitor
+              const requested = args.trial ? window.launchChoices(args.trial.name) : structuredClone(overview.options)
+              session.monitoring = !requested.legacyMonitor
+              if (overview.history_enabled) session.completed = {
+                system: { chip: 'M2 Pro', os: '15.8.3', memoryMib: 16384 }, version: '2.4.0', checkout: null, modified: null,
+                limits: requested.sharedLimits ? overview.hardware.limits : null,
+                at: Date.now() - 130000, seconds: 130, clean: false, crossover: !!overview.crossover, requested,
+              }
               session.power = { thermal: 'fair', lowPower: true }
               const at = new Date(Date.now() - 1000).toISOString()
               session.output = 'Private session text <img src=x>\n' + at +
@@ -234,6 +242,7 @@ try {
   await checkSearch({ page, click, text, menu, mock, calls, fits })
   await checkHome({ page, click, text, menu, mock, calls, fits })
   await checkProfiles({ page, click, text, menu, mock, calls, fits })
+  await checkRunHistory({ page, click, text, menu, mock, calls, fits })
   await fits()
 
   await click('[data-page=checks]')
@@ -1148,7 +1157,13 @@ try {
     await click('[data-page=play]')
   }
   assert.ok(await page.isHidden('#frames-output-tab'))
+  assert.equal(await active('#fps-monitor'), false)
   await click('#launch')
+  await click('#fps-monitor')
+  assert.equal(await page.getAttribute('#fps-monitor', 'aria-current'), 'page')
+  await click('[data-page=console]')
+  assert.equal(await page.getAttribute('[data-page=console]', 'aria-current'), 'page')
+  assert.ok(await page.isHidden('#frames'))
   await click('#frames-output-tab')
   await fits()
   assert.ok(await page.locator('#frames').evaluate(panel => panel.scrollWidth <= panel.clientWidth && panel.scrollHeight <= panel.clientHeight))
@@ -1192,6 +1207,11 @@ try {
   assert.match(await text('#frames-state'), /Final sample/)
   assert.match(await text('#frames-count'), /100 rendered frames/)
   assert.match(await text('#frames-power'), /Last Mac reading/)
+  await click('#console-history')
+  await page.waitForSelector('#run-table')
+  assert.equal(await page.locator('#run-a option').count(), 1)
+  assert.match(await text('#run-rows'), /50\.0/)
+  await click('#run-close')
   assert.equal((await calls('mac_gamepads')).length, closedAt)
   assert.deepEqual(errors, [])
   console.log('Mac preview passed. Checked layout, native menu events, controllers, Metal, batch checks, settings, saves, paths, launch and session logs.')

@@ -261,9 +261,24 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Accepted presents per second, generation mode, thermal state and Low Power Mode | | |
 | First failure and whether it repeats | | |
 
-For a Play comparison, keep the game in focus for a minute with matching settings.
-Open **Console → Frames** after the run. Record the foreground figures and note
-any missing data. Record rendered FPS and accepted presents separately.
+## 4. Compare Play on the two Macs
+
+With the checks complete and your own game files selected, start with
+[the smaller workload](macos.md#start-with-a-smaller-workload). Keep the
+game in focus for a minute on the same route with a warm cache. Quit normally.
+
+1. On the M5 Pro, open [**Play → Session history**](macos.md#compare-play-sessions).
+   Choose the run in A, select **Share A…**, review the summary and copy it.
+2. On the M2 Pro, choose its local run in A. Select **Paste B…**, paste the
+   M5 Pro summary and choose **Compare**. Confirm both chip names and builds.
+3. Check the requested resolution, frame cap, output dimensions and power
+   states before comparing the frame times. A missing value means unavailable.
+   Compare the same amount of sampled time. Rendered FPS and the last
+   accepted presents per second describe different measurements.
+
+You can also compare two runs on one Mac. Selecting a past run leaves the
+current profile alone. The separate **Checks → Compare summaries** view
+reads files from synthetic checks.
 
 For a change on one machine, compare A, B, A, B with a warm cache. The four default captures
 repeat a single configuration. See the [measurement guide](macos.md#measure-a-synthetic-transfer).

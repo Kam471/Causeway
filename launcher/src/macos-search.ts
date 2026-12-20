@@ -18,6 +18,7 @@ const shortcuts: [string, string, string][] = [
   ['settings-folders', 'Folders', 'finder cache data logs backups'],
   ['rosetta', 'Check Rosetta', 'translation processor compatibility'],
   ['checks-run', 'Run checks', 'diagnostics report'],
+  ['console-history', 'Session history', 'compare runs foreground FPS frame times'],
   ['frames-output-tab', 'Frames', 'monitor FPS performance'],
 ]
 const el = (id: string) => document.getElementById(id)!

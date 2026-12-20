@@ -25,6 +25,7 @@
       <button data-page="settings"><i data-icon="settings"></i>Settings<kbd>⌘,</kbd></button>
       <button data-page="profiles" hidden><i data-icon="stack"></i>Profiles</button>
       <button data-page="console"><i data-icon="console"></i>Console<kbd>⌘L</kbd></button>
+      <button id="fps-monitor" disabled hidden><i data-icon="monitor"></i>FPS monitor</button>
     </nav>
     <footer><span>macOS preview</span><span id="version"></span></footer>
   </aside>
@@ -84,6 +85,9 @@
             <button id="home-f10" aria-haspopup="dialog"><i data-icon="toggles"></i>In-game settings</button>
           </div>
         </div>
+        <button id="home-history" aria-haspopup="dialog" hidden>
+          <i data-icon="chevron"></i><strong>Session history</strong><span id="history-caption">Compare runs and review FPS</span>
+        </button>
         <div class="play-cards">
           <button id="home-session" data-jump="console">
             <i data-icon="console"></i><strong>Console</strong>
@@ -285,6 +289,47 @@
       <div class="group" id="checks-results" tabindex="0" role="region" aria-label="Check results" hidden></div>
       <p class="hint" id="checks-note">Each run saves a local summary. Review it before sharing. Keep session logs private.</p>
     </section>
+
+    <dialog id="run-dialog" aria-labelledby="run-title" aria-describedby="run-help">
+      <div class="compare-title">
+        <h2 id="run-title">Session history</h2>
+        <button class="suggested" id="run-close">Done</button>
+      </div>
+      <p id="run-help">Up to 20 Play sessions on this Mac. Compare the last 60 seconds of monitor data. The frame statistics use foreground intervals only.</p>
+      <p id="run-storage" role="alert" hidden>Storage unavailable. Changes may be lost when you quit.</p>
+      <div class="run-picks">
+        <label>Run A<select id="run-a"></select></label>
+        <label>Run B<select id="run-b"></select></label>
+      </div>
+      <div class="run-tools">
+        <button id="run-copy" aria-controls="run-transfer" aria-expanded="false">Share A…</button>
+        <button id="run-paste" aria-controls="run-transfer" aria-expanded="false">Paste B…</button>
+        <span id="run-message" role="status"></span>
+        <button id="run-forget" class="plain">Forget A</button>
+        <button id="run-clear" class="plain">Clear all</button>
+      </div>
+      <div id="run-transfer" hidden>
+        <p id="run-share"></p>
+        <textarea spellcheck="false" id="run-text" aria-label="Play summary" rows="3"></textarea>
+        <div>
+          <button id="run-cancel">Cancel</button>
+          <button id="run-read" class="suggested">Compare</button>
+        </div>
+      </div>
+      <div id="run-confirm" hidden>
+        <p id="run-question"></p>
+        <button id="run-keep">Cancel</button>
+        <button id="run-remove">Remove</button>
+      </div>
+      <div id="run-empty">Finish a Play session to see a summary here.</div>
+      <div id="run-table" class="compare-table" tabindex="0" role="region" aria-label="Play session results" hidden>
+        <table>
+          <thead><tr><th scope="col">Session</th><th scope="col">Run A</th><th scope="col">Run B</th></tr></thead>
+          <tbody id="run-rows"></tbody>
+        </table>
+      </div>
+      <p id="run-hint"></p>
+    </dialog>
 
     <dialog id="compare-dialog" aria-labelledby="compare-title" aria-describedby="compare-help">
       <div class="compare-title">
@@ -837,6 +882,7 @@
     <section id="console" aria-labelledby="console-title" hidden>
       <div class="heading">
         <h1 id="console-title" tabindex="-1">Console</h1>
+        <button id="console-history" aria-haspopup="dialog" hidden>Session history</button>
         <button data-folder="logs"><i data-icon="folder"></i>Show Logs in Finder</button>
       </div>
       <div class="heading console-tools">

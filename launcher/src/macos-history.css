@@ -1,0 +1,53 @@
+#home-history {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  justify-content: flex-start;
+  width: 100%;
+  gap: 10px;
+  padding: 9px 5px;
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: 15px;
+  margin: 0 0 17px;
+}
+#home-history:hover { background: var(--hover); }
+#home-history span { color: var(--muted); font-size: 14px; }
+#home-history i { width: 10px; transform: rotate(-90deg); }
+#console-title { margin-right: auto; }
+#console-history { margin-right: 8px; }
+#run-dialog { width: min(794px, 94vw); padding: 18px 20px; height: min(770px, 94vh); }
+#run-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+#run-help, #run-hint, #run-share { color: var(--muted); font-size: 12px; }
+#run-storage, #run-remove { color: var(--problem); }
+.run-picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.run-picks label { display: grid; gap: 4px; min-width: 0; }
+.run-picks select { width: 100%; min-width: 0; max-width: none; text-overflow: ellipsis; }
+.run-tools, #run-confirm, #run-transfer > div { display: flex; align-items: center; gap: 8px; }
+#run-message, #run-question { margin-right: auto; font-size: 12px; }
+#run-empty { display: grid; place-items: center; flex: 1; border: 1px dashed var(--rim); border-radius: 10px; color: var(--muted); }
+#run-confirm, #run-transfer { padding: 10px 12px; border-radius: 9px; background: var(--surface); }
+#run-transfer > div { justify-content: flex-end; }
+#run-text {
+  display: block;
+  width: 100%;
+  margin: 7px 0;
+  resize: none;
+  border: 1px solid var(--rim);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--group);
+  font: 12px/1.3 ui-monospace, monospace;
+  padding: 7px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#run-table thead th:first-child { width: 39%; }
+#run-rows tr[data-different] th { font-weight: 620; }
+@media (max-height: 660px) {
+  #home-history { margin: 0 0 10px; padding: 6px 4px; }
+  #home-history span { font-size: 12px; }
+  #run-dialog { padding: 13px 16px; }
+  #run-dialog[open] { gap: 7px; }
+  #run-dialog:has(#run-transfer:not([hidden])) :is(#run-help, #run-hint) { display: none; }
+}

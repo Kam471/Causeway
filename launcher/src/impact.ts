@@ -501,6 +501,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Stop before starting Wine when another window changed your setup.',
     detail: 'Protects Play, test and preparation commands from stale selections. Set LARP_APPLE_REVIEW=0 before opening the Mac launcher to use the current saved defaults.',
   },
+  LARP_APPLE_HISTORY: {
+    fps: 'not measured', risk: 'watch', why: 'Mac users can compare Wine settings and foreground frame samples after Play.',
+    speed: 'meh', ...SAME,
+    simple: 'Keep the last 20 Play summaries on this Mac.',
+    detail: 'The Mac launcher records the Wine run time and selected graphics choices. The frame summary covers the final monitor window. Clear saved summaries in Play or turn this off to skip history.',
+  },
   LARP_WINE_PCM_FOLLOW: {
     fps: 'not measured', risk: 'watch', why: 'Requires Stereo for spatial audio. Switching endpoints can interrupt playback briefly.',
     speed: 'meh', ...SAME,

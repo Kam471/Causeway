@@ -1,5 +1,6 @@
 //! A conservative, opt-in experiment for a machine where the guest, GPU,
 //! CPU translator and desktop all draw from the same physical memory.
+use regex::Regex;
 use serde::Serialize;
 use std::sync::OnceLock;
 
@@ -7,6 +8,16 @@ use std::sync::OnceLock;
 pub(super) struct Hardware {
     pub report: String,
     pub limits: Option<Limits>,
+    #[serde(skip)]
+    pub system: System,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct System {
+    chip: Option<String>,
+    os: Option<String>,
+    memory_mib: Option<u64>,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +33,7 @@ impl Hardware {
     pub fn for_profile(&self, legacy: bool) -> Self {
         Self {
             report: self.report.clone(),
+            system: self.system.clone(),
             limits: self.limits.map(|limits| limits.for_profile(legacy)),
         }
     }
@@ -69,12 +81,18 @@ pub(super) fn hardware() -> &'static Hardware {
             });
             Hardware {
                 report: info.to_string(),
+                system: System {
+                    chip: safe_chip(info.cpu.as_deref()).map(str::to_owned),
+                    os: safe_os(info.os.as_deref()).map(str::to_owned),
+                    memory_mib: info.memory_mib,
+                },
                 limits,
             }
         }
         #[cfg(not(target_os = "macos"))]
         Hardware {
             report: "Metal unavailable".into(),
+            system: System::default(),
             limits: None,
         }
     })
@@ -140,4 +158,48 @@ fn small_macs_never_force_a_stream_pool_below_the_pager_minimum() {
             .stream_mib,
         0
     );
+}
+
+pub(super) fn source() -> (Option<&'static str>, Option<bool>) {
+    let revision = option_env!("CAUSEWAY_MAC_REVISION")
+        .filter(|value| value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit()));
+    let modified = revision.and(match option_env!("CAUSEWAY_MAC_MODIFIED") {
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        _ => None,
+    });
+    (revision, modified)
+}
+
+pub(super) fn safe_os(os: Option<&str>) -> Option<&str> {
+    let re = Regex::new(r"^[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}$").unwrap();
+    os.filter(|s| re.is_match(s))
+}
+
+pub(super) fn safe_chip(cpu: Option<&str>) -> Option<&str> {
+    let re = Regex::new(r"^M[0-9]{1,3}(?: Pro| Max| Ultra)?(?: \(Virtual\))?$").unwrap();
+    cpu?.strip_prefix("Apple ").filter(|s| re.is_match(s))
+}
+
+#[test]
+fn unrecognized_hardware_names_stay_private() {
+    for label in [
+        "Apple M2 Pro",
+        "Apple M5 Pro",
+        "Apple M1 (Virtual)",
+        "Apple M10 Ultra",
+    ] {
+        assert_eq!(safe_chip(Some(label)), label.strip_prefix("Apple "));
+    }
+    for label in [
+        "private",
+        "Apple M3 personal",
+        "Apple M2 Max\n",
+        "15.2\n",
+        "15.2 (build)",
+    ] {
+        assert_eq!(safe_chip(Some(label)), None);
+        assert_eq!(safe_os(Some(label)), None);
+    }
+    assert_eq!(safe_os(Some("15.8.3")), Some("15.8.3"));
 }

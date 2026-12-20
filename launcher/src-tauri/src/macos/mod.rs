@@ -52,6 +52,7 @@ struct Overview {
     fsr_available: bool,
     f10_enabled: bool,
     shared_home: bool,
+    history_enabled: bool,
     profiles_enabled: bool,
     active_profile: Option<String>,
     launch_revision: Option<String>,
@@ -109,6 +110,7 @@ impl Desktop {
             f10_enabled: larp_core::switch_on("LARP_F10_ORDER"),
             shared_home: larp_core::switch_on("LARP_APPLE_HOME"),
             profiles_enabled: profiles::enabled(),
+            history_enabled: session::run::enabled(),
             launch_revision: profile.review()?,
             active_profile: profiles::matching(&self.dirs, &profile.options),
             resolutions: larp_core::display::OUTPUTS

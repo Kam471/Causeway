@@ -5,6 +5,7 @@ export function mockProfiles() {
   const entries = []
   let revision = 0
   const snapshot = active => ({ ...structuredClone(active), upscaler: 'layer', backupBeforePlay: false })
+  window.launchChoices = name => structuredClone(entries.find(p => p.name === name)?.options)
   window.profileName = options => entries.find(p => JSON.stringify(p.options) === JSON.stringify(snapshot(options)))?.name ?? null
   window.mockProfiles = (overview, request) => {
     if (request.kind === 'change') {

@@ -1577,6 +1577,37 @@ you need and keep the Wine log private. To turn off the extra per-second
 records, F9 monitor and power readings for the next Play, clear
 **Settings → Wine → Runtime → Frame monitor** (`LARP_FPS_MONITOR=0`).
 
+### Compare Play sessions
+
+After Play, choose **Session history** on the Play page or in Console.
+Choose runs A and B. The launcher highlights differences and flags short
+samples, unverified builds, changes in graphics settings and differences in
+power or thermal state. Read **Time in sampled frames** alongside rendered
+FPS. The measurement covers the foreground intervals present in the final
+minute of monitor data. The last reported accepted presents per second and
+last output dimensions come from the latest foreground reading.
+
+**Wine session length** starts when the launcher starts Wine and ends
+when it observes the process exit. This includes startup and time outside
+the game. Exit code zero only means Wine exited cleanly. A run without
+frame measurements can still tell you which setup was requested and
+whether the process reported a failure. The graphics choices come from the
+actual launch, including a one-time profile. Confirm the graphics libraries
+and Wine version separately in **Checks**.
+
+To compare two Macs, choose **Share A…**, review the summary and copy it.
+On the second Mac choose **Paste B…**, paste the summary and select **Compare**.
+The summary includes the chip family, macOS version, memory, launcher build,
+local launch timestamp, settings and measurements. It excludes logs, paths
+and profile names. The pasted column disappears on close. It cannot change
+a setting or start Wine. The operating system may sync the clipboard.
+
+The launcher keeps up to 20 summaries in local web storage. **Forget A**
+and **Clear all** affect only this list. Session logs remain on disk.
+Set `LARP_APPLE_HISTORY=0` before opening the launcher to skip recording
+and hide history and the sidebar **FPS monitor** shortcut. The separate
+frame monitor setting still controls log sampling and **Console → Frames**.
+
 ### Start with a smaller workload
 
 **Apply test settings** chooses Series S, a 1280 × 720 display, 30 FPS and ray tracing off.

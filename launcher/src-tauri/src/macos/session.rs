@@ -15,6 +15,8 @@ use super::config::{Action, Profile};
 use super::gamepads::Feed;
 use super::probe::Expectation;
 
+pub(super) mod run;
+
 const LOG_LIMIT: u64 = 64 * 1024;
 
 pub(super) struct ProfileLock(File);
@@ -73,6 +75,7 @@ pub struct Session {
     pub(super) passed: bool,
     monitoring: bool,
     trial: bool,
+    run: Option<run::Run>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +87,7 @@ pub struct Status {
     pub output: String,
     pub(super) monitoring: bool,
     pub(super) trial: bool,
+    pub(super) completed: Option<run::Completed>,
     pub(super) power: Option<super::power::Power>,
     pub(super) progress: Option<super::preparation::Progress>,
 }
@@ -93,6 +97,9 @@ impl Session {
         if let Some((child, _)) = &mut self.child
             && let Some(status) = child.try_wait()?
         {
+            if let Some(run) = &mut self.run {
+                run.finish(status.success());
+            }
             self.exit = Some(match status.code() {
                 Some(0) => {
                     // A wrapper can exit successfully without starting the
@@ -173,6 +180,7 @@ impl Session {
             output,
             monitoring: self.monitoring,
             trial: self.trial,
+            completed: self.run.as_ref().and_then(run::Run::completed),
             power: if running && self.monitoring {
                 super::power::read()
             } else {
@@ -348,6 +356,7 @@ impl Session {
         self.id = self.id.wrapping_add(1);
         self.action = Some(action);
         self.trial = trial;
+        self.run = run::Run::start(action, profile, run::enabled());
         self.monitoring = action == Action::Play && !profile.options.legacy_monitor;
         self.log = Some(path);
         self.exit = None;

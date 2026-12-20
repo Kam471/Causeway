@@ -98,7 +98,7 @@ export class PlayFrames {
     const stats = summary(focused, frames)
     const duration = frames.reduce((sum, frame) => sum + frame.value, 0)
     return {
-      latest,
+      latest, lastFocus, reports: focused.length,
       fresh: !!latest && isFresh(latest, now),
       power: this.power,
       pixels: lastFocus ? this.pixels : undefined,

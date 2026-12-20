@@ -3,6 +3,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { setupSearch, type Page } from './macos-search'
 import { setupProfiles } from './macos-profiles'
+import { setupRunHistory } from './macos-history'
+import type { Completed } from './macos-history-data'
 import { setupHome } from './macos-home'
 import { setupAppearance } from './macos-appearance'
 import { icons } from './icons'
@@ -46,6 +48,7 @@ export type Overview = {
   fsr_available: boolean
   f10_enabled: boolean
   shared_home: boolean
+  history_enabled: boolean
   profiles_enabled: boolean
   active_profile: string | null
   launch_revision: string | null
@@ -56,7 +59,7 @@ export type Overview = {
   options: Options
 }
 type Action = Preparation | 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'preflight' | 'play'
-export type Status = { trial?: boolean; monitoring?: boolean; power?: Power | null; progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
+export type Status = { completed?: Completed | null; trial?: boolean; monitoring?: boolean; power?: Power | null; progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
   check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', gamepads: 'Apple controllers', audio: 'Silent playback', spatial: 'Spatial audio',
   graphics: 'D3D12 frame', preflight: 'Import check', play: 'Game',
@@ -116,6 +119,7 @@ let request = 0
 const appearance = setupAppearance()
 const search = setupSearch(showPage)
 const home = setupHome(search.jump, frameCap)
+const runs = setupRunHistory()
 const profiles = setupProfiles(task, render, saveProfile, trial => start('play', undefined, trial))
 for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
   // The Mac title bar handles dragging. The shared mark lives in the sidebar here.
@@ -202,6 +206,7 @@ function render(snapshot: Overview) {
   appearance.enable(snapshot.shared_home)
   search.enable(snapshot.shared_home)
   home.profile(snapshot)
+  runs.enable(snapshot.history_enabled)
   document.querySelector<HTMLButtonElement>('[data-page=profiles]')!.hidden = !snapshot.profiles_enabled
   if (!snapshot.profiles_enabled && page === 'profiles') showPage('play')
   $('version').textContent = snapshot.version + ' · ' + snapshot.architecture
@@ -425,6 +430,16 @@ function renderConsole() {
   button('frames-output-tab').hidden = !canMonitor
   if (!canMonitor && source === 'frames') source = 'wine'
   const showFrames = source === 'frames'
+  const monitor = button('fps-monitor')
+  monitor.disabled = !canMonitor
+  monitor.title = canMonitor ? 'Show rendered FPS and frame times' : 'Start Play with the frame monitor enabled in Wine settings.'
+  if (page === 'console') {
+    const consoleLink = document.querySelector<HTMLButtonElement>('[data-page=console]')!
+    const active = showFrames && !monitor.hidden ? monitor : consoleLink
+    const inactive = active === monitor ? consoleLink : monitor
+    active.setAttribute('aria-current', 'page')
+    inactive.removeAttribute('aria-current')
+  } else monitor.removeAttribute('aria-current')
   $('frames').hidden = !showFrames
   $('output').hidden = showFrames
   button('frames-output-tab').setAttribute('aria-pressed', String(showFrames))
@@ -456,11 +471,12 @@ function renderConsole() {
       : 'Showing the last 64 KiB. Review logs for personal paths before sharing.'
 }
 
-function applyStatus(next: Status) {
+function applyStatus(next: Status, started = false) {
   request++ // discard any earlier in-flight status read
   const finished = session.running && !next.running
   session = next
   frames.update(next.action === 'play' && next.monitoring ? next.id : undefined, next.output, next.power)
+  if (finished || started) runs.record(next, frames)
   controls()
   if (finished && page === 'saves') saves.refresh()
   renderConsole()
@@ -487,7 +503,7 @@ function isTest(kind: string): kind is Exclude<Action, 'play' | 'preflight' | Pr
 function start(action: Action, confirmed?: string[], trial?: { name: string; expected: string }) {
   const expected = overview?.launch_revision ?? null
   void task(action, async () => {
-    applyStatus(await invoke<Status>('mac_start', { action, confirmed, expected, ...(trial && { trial }) }))
+    applyStatus(await invoke<Status>('mac_start', { action, confirmed, expected, ...(trial && { trial }) }), true)
     source = 'wine'
     showPage('console')
   })
@@ -696,6 +712,7 @@ document.addEventListener('click', event => {
   const el = (event.target as Element).closest('button')
   if (!el || el.disabled) return
   const { page: next, select: pick, forget, folder } = el.dataset
+  if (next === 'console' && source === 'frames' && !button('fps-monitor').hidden) source = 'wine'
   if (next) showPage(next as Page)
   if (pick || forget) changePath((pick || forget)!, !!forget)
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
@@ -751,6 +768,7 @@ document.addEventListener('click', event => {
     case 'results': source = 'metal'; showPage('console'); break
     case 'metal-output': source = 'metal'; renderConsole(); break
     case 'wine-output': source = 'wine'; renderConsole(); break
+    case 'fps-monitor': source = 'frames'; showPage('console'); break
     case 'frames-output-tab': source = 'frames'; renderConsole(); break
   }
 })
@@ -769,7 +787,7 @@ $('follow').addEventListener('change', () => {
 // Command key combinations in the webview would open two pickers.
 window.addEventListener('focus', () => { if (page === 'mac') display.moved() })
 void listen<string>('mac-action', ({ payload }) => {
-  if (profiles.open || search.open || f10.open || checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
+  if (runs.open || profiles.open || search.open || f10.open || checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'search') search.show()
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'screen' && page === 'mac') display.moved()

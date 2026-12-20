@@ -154,6 +154,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_APPLE_HOME = "0"  # 0 before opening the Mac launcher restores the original system layout
 # $env:LARP_APPLE_PROFILES = "0"  # 0 hides named profiles in the Mac launcher only
 # $env:LARP_APPLE_REVIEW = "0"  # 0 restores launching with the latest Mac setup even after it changed
+# $env:LARP_APPLE_HISTORY = "0"  # 0 skips session summaries in the Mac launcher
 # $env:LARP_WINE_PCM_FOLLOW = "0"  # keep Wine stereo on its original output
 # $env:LARP_WINE_SPATIAL_WAIT = "0"  # Restore the eight-event limit for the Wine spatial audio check
 # $env:LARP_WINE_SPATIAL_RETRY = "1"  # allow one more event for a full Wine spatial buffer in Play
