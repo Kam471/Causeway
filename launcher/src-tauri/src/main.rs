@@ -5,6 +5,7 @@
 
 mod achicons;
 mod autoset;
+mod gpu_apps;
 mod cachecard;
 mod coop_recap;
 mod deps;
@@ -1631,6 +1632,7 @@ fn main() {
             save_thumb,
             restore_saves,
             pc_checks,
+            gpu_apps::gpu_apps,
             pc_fix,
             pc_fix_all,
             clear_cache,

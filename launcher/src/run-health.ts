@@ -112,6 +112,8 @@ export function memoryGauge(s?: SessionPerf, context = ''): string {
     ' MiB at ' + clock(m.second)
   const link = context ? '<button type="button" class="btn sm ghost" data-action="memory-history">Inspect run</button>' :
     '<button type="button" class="btn sm ghost" data-health-jump="' + m.index + '">Find in chart</button>'
+  const actions = m.margin < 0 ? '<div class="rh-mem-actions">' + link +
+    '<button type="button" class="btn sm" data-action="gpu-now">Check apps now</button></div>' : link
   return '<div class="rh-memory' + (m.margin < 0 ? ' exceeded' : '') + '">' +
     '<div class="rh-mem-read"><div><span>VRAM · ' + (context ? 'last run' : 'lowest headroom') + '</span>' +
     '<strong>' + room(m.margin) + '</strong></div>' +
@@ -119,7 +121,7 @@ export function memoryGauge(s?: SessionPerf, context = ''): string {
     '<div><span>' + detail + '</span><span>' + spanText(m.over) + ' over budget in ' +
     spanText(m.sampled) + ' measured</span></div>' +
     (context ? '<p>' + context.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>' : '') +
-    '</div>' + link + '</div>'
+    '</div>' + actions + '</div>'
 }
 
 export function healthLine(s: SessionPerf): string {

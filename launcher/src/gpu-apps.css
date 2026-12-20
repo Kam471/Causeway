@@ -1,0 +1,21 @@
+.gpu-apps {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 14px 16px;
+  margin-top: 12px;
+}
+.gpu-apps-head, .gpu-apps-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; justify-content: space-between }
+.gpu-apps-head h3 { margin: 0 0 3px; font-size: 14px; font-weight: 650; color: var(--fg) }
+.gpu-apps p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--fg-muted) }
+.gpu-apps [hidden] { display: none }
+.gpu-apps [aria-busy="true"] { opacity: .65; cursor: progress }
+#gpu-results { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; font-variant-numeric: tabular-nums }
+#gpu-results ol { margin: 10px 0 12px; padding: 0; list-style: none; display: grid; gap: 7px }
+#gpu-results li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(50px, 1.6fr) minmax(9ch, auto); align-items: center; gap: 14px; font-size: 13px; color: var(--fg) }
+#gpu-results li > span:first-child { overflow-wrap: anywhere }
+#gpu-results li > span[aria-hidden] { background: var(--border); border-radius: 6px; height: 6px }
+#gpu-results li > span[aria-hidden]::after { content: ""; display: block; border-radius: inherit; height: 100%; background: var(--accent); width: var(--length) }
+#gpu-results strong { text-align: right; font-weight: 650 }
+.rh-mem-actions { display: flex; gap: 6px; flex-wrap: wrap }
+@media (min-width: 881px) { .rh-mem-actions { flex-direction: column } }

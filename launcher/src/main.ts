@@ -99,6 +99,7 @@ import type { RecapFix, SessionRecap } from './recap.ts'
 import { currentHealth, healthCsv, memoryGauge, runHealth, scrubHealth, spanText } from './run-health.ts'
 import { availableModes, frameBudget, framePairs, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
+import { gpuAppsHtml, gpuCheck } from './gpu-apps'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
@@ -2796,7 +2797,7 @@ const PAGE_ALIASES: Record<string, string> = {
   updates: 'update news changelog release notes version',
   achievements: 'trophy unlocks gamerscore progress',
   friends: 'co-op multiplayer invite join host friends',
-  setup: 'pc setup checks driver pagefile auto recommended fix',
+  setup: 'pc setup checks driver pagefile auto recommended fix GPU VRAM memory other apps usage',
   settings: 'about updates theme offline density palette studio',
   switches: 'all switches toggles search find',
   profiles: 'profiles setups share code diff compare',
@@ -4628,6 +4629,7 @@ function renderSetup(): string {
     <div class="settings-shell">
       <div class="cw-setup-head" id="pc-head">${pcHeadHtml()}</div>
       <div class="flat-rows" id="pc-setup">${pcChecksHtml()}</div>
+      ${gpuAppsHtml()}
       ${autosetSectionHtml()}
       <div class="adv-section">
         <h3 class="adv-section-title">Supported hardware</h3>
@@ -6643,6 +6645,15 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'see-run':
       selectTab('console')
+      break
+    case 'gpu-now':
+      selectTab('setup')
+      document.querySelector('.gpu-apps')?.scrollIntoView({ block: 'center' })
+      await gpuCheck()
+      break
+    case 'gpu-check':
+    case 'gpu-hide':
+      await gpuCheck(name === 'gpu-hide')
       break
     case 'memory-history': {
       showSessions()
