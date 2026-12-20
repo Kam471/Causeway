@@ -45,7 +45,7 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 # Only these switches: none taken over from the shell this is started in.
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 # $env:LARP_RESOLUTION = "5120x1440"  # the display mode the game asks for; unset = your monitor's own mode
-# $env:LARP_D3DMETAL = "1"  # Wine with D3DMetal only (WinMac 9f4adbb9). Opt in to compatible texture views, depth bounds and mapped counters.
+# $env:LARP_D3DMETAL = "1"  # Wine with D3DMetal only (WinMac 9f4adbb9). Filter unsupported texture aliases and RGB32 buffer writes, use fallback depth bounds and mapped counters.
 $env:LARP_CARD_WAIT_WATCH = "1"  # log long card waits (logging only)
 $env:LARP_CARD_RESERVE_MB = "0"  # a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
 $env:LARP_ALIAS_SHARE = "0"  # OFF 12-14 (CNF v1.0.10: water surfaces on small cards): alias share default off now; 1 opts in

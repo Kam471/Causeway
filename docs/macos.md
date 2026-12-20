@@ -275,12 +275,17 @@ install Rosetta or enable D3DMetal in a bottle. Switch back to **As configured**
 the overrides. For a direct Windows guest command under Wine, set the two variables in
 the environment of that process.
 
-The opt-in path implements three workarounds based on
+The opt-in path implements workarounds based on
 [WinMac's D3DMetal findings](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/docs/macos.md).
 
 - Filter XR bias and two packed YUV formats from cast lists, keeping other aliases. Skip
   host textures and views in XR bias format to avoid Metal validation failure. This
   can leave content missing if that format is needed.
+- Skip writable typed buffer views with three 32-bit channels (FLOAT, UINT and SINT).
+  Some D3DMetal versions report support and then abort while making the view. The
+  replacement null view keeps the shader's channel class. Writes to it are lost.
+  Raw and structured writes are unaffected. Read-only RGB32 buffer views can still
+  return wrong values on affected drivers.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for
   this test. Ordinary depth and stencil testing still apply.
 - Keep indirect counters in the existing mapped buffer so CPU zeroing works even when

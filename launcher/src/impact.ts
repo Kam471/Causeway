@@ -336,6 +336,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Helps Wine commit reserved memory after remapping or protection changes.',
     detail: 'Checks the ends of write-watched allocations and remembers adjacent placeholders after replacement. Enabled under Wine with Late memory commit. Native Windows is unchanged. Switch off to compare the previous memory checks.',
   },
+  LARP_D3DMETAL: {
+    fps: 'not measured', risk: 'watch', why: 'Some Wine drivers accept unsupported views and then abort inside Metal.',
+    speed: 'meh', picture: 'meh', pictureText: 'may lose detail',
+    simple: 'Avoids some graphics crashes on a Mac using Wine with D3DMetal.',
+    detail: 'Enable only with D3DMetal. Skips unsupported texture aliases, XR bias textures and writable RGB32 buffers. Some detail can disappear. Uses mapped counters and leaves depth bounds disabled. Has no effect on native Windows.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

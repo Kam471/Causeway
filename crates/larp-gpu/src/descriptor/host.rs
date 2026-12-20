@@ -3166,6 +3166,13 @@ fn buffer_view_ok(
         }
         u64::from(stride)
     } else {
+        // On D3DMetal even a positive buffer support bit can precede
+        // an abort inside CreateUnorderedAccessView (WinMac 9f4adbb9).
+        // Refusal here uses the normal channel-correct null buffer path.
+        if uav && !crate::d3dmetal::backend().typed_buffer_uav(f) {
+            once!(format = f, "D3DMetal: unsupported RGB32 buffer UAV, writes will be dropped");
+            return false;
+        }
         // typed: a format with a size that is not typeless
         let typeless = family(f) == f && family(f + 1) == f;
         match crate::resource::element(f) {
@@ -5481,10 +5488,27 @@ mod tests {
         let format = DXGI_FORMAT_R32G32B32_FLOAT;
         let Some(support) = format_support(format) else { return };
         assert_ne!(support & D3D12_FORMAT_SUPPORT1_BUFFER.0, 0);
-        let expected_uav = crate::host::on_wine()
-            || support & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0;
+        let expected_uav = crate::d3dmetal::backend() != crate::d3dmetal::Backend::D3DMetal
+            && (crate::host::on_wine() || support & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0);
         assert!(buffer_view_ok(format, 0, 16, 0, false, 4096, false));
         assert_eq!(buffer_view_ok(format, 0, 16, 0, false, 4096, true), expected_uav);
+    }
+
+    #[test]
+    fn rgb32_uav_refusals_keep_the_shader_channel_class_without_the_unsupported_format() {
+        for (format, fallback) in [
+            (DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32_FLOAT),
+            (DXGI_FORMAT_R32G32B32_UINT, DXGI_FORMAT_R32_UINT),
+            (DXGI_FORMAT_R32G32B32_SINT, DXGI_FORMAT_R32_UINT),
+        ] {
+            assert!(!crate::d3dmetal::Backend::D3DMetal.typed_buffer_uav(format.0 as u32));
+            let null = null_uav_buffer_desc(&unordered(format.0 as u32, 1));
+            assert_eq!(null.ViewDimension, D3D12_UAV_DIMENSION_BUFFER);
+            assert_eq!(null.Format, fallback);
+            if crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal {
+                assert!(!buffer_view_ok(format, 1, 16, 0, false, 4096, true));
+            }
+        }
     }
 
     /// Typed views of formats the device's buffers take stay available, and

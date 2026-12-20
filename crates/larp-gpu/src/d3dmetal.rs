@@ -32,6 +32,14 @@ impl Backend {
         self != Self::D3DMetal || format != 89
     }
 
+    /// Metal has no three-component, 32-bit-per-channel buffer format.
+    /// On affected drivers creating a typed UAV can abort even after a
+    /// positive format query. Its null descriptor must also use a different
+    /// format. Raw buffers, structured buffers and SRVs take separate paths.
+    pub fn typed_buffer_uav(self, format: u32) -> bool {
+        self != Self::D3DMetal || !matches!(format, 6..=8)
+    }
+
     pub fn depth_bounds(self, reported: bool) -> bool {
         reported && self != Self::D3DMetal
     }
@@ -48,7 +56,7 @@ pub(crate) fn backend() -> Backend {
         let value = std::env::var("LARP_D3DMETAL").ok();
         let backend = Backend::select(crate::host::on_wine(), value.as_deref());
         if backend == Backend::D3DMetal {
-            tracing::info!("LARP_D3DMETAL=1: filtering texture aliases, disabling depth bounds and using mapped indirect counters");
+            tracing::info!("LARP_D3DMETAL=1: filtering texture aliases and RGB32 buffer UAVs, disabling depth bounds and using mapped indirect counters");
         }
         backend
     })
@@ -72,6 +80,17 @@ mod tests {
         let mut formats = vec![68, 69, 89, 67];
         native.filter_casts(&mut formats);
         assert_eq!(formats, [68, 69, 89, 67]);
+    }
+
+    #[test]
+    fn d3dmetal_refuses_only_the_three_typed_rgb32_buffer_writes() {
+        for format in (0..=255).chain([u32::MAX]) {
+            assert!(Backend::Default.typed_buffer_uav(format));
+            assert_eq!(
+                Backend::D3DMetal.typed_buffer_uav(format),
+                ![6, 7, 8].contains(&format)
+            );
+        }
     }
 
     #[test]
