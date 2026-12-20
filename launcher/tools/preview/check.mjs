@@ -413,7 +413,7 @@ try {
         state.reviewKey = 'pair-revision'
         return state
       }
-      if (args.ops?.[0]?.name === 'LARP_KEYBOARD' || args.ops?.[0]?.name === 'LARP_RESOLUTION') {
+      if (['LARP_KEYBOARD', 'LARP_RESOLUTION', 'LARP_UPSCALER_SCALE'].includes(args.ops?.[0]?.name)) {
         for (const op of args.ops) {
           const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
           row.eff = { on: op.on, val: op.val ?? row.def.val }
@@ -491,6 +491,14 @@ try {
   await full.click('#game-graphics')
   const outputSize = full.locator('[data-display-mode]')
   assert.ok(await outputSize.locator('option[value="5120x1440"]').innerText().then(x => x.includes('Desktop')))
+  const scale = full.locator('[data-render-scale]')
+  await outputSize.selectOption('5120x1440')
+  await scale.selectOption('0.4')
+  await full.waitForSelector('.quick-hint:has-text("2048 × 576")')
+  await scale.selectOption('1')
+  await full.waitForSelector('.quick-hint:has-text("4096 px limit")')
+  await scale.selectOption('0.5')
+  await full.waitForSelector('.quick-hint:has-text("2560 × 720")')
   await outputSize.selectOption('3840x1080')
   await full.waitForSelector('.quick-hint:has-text("56%")')
   await outputSize.selectOption('')

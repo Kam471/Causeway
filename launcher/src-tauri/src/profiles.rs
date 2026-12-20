@@ -9,6 +9,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{fs, io::ErrorKind, path::Path};
 
+pub mod portable;
+
 #[derive(Debug, Deserialize)]
 pub struct CapChange {
     pub expected: String,

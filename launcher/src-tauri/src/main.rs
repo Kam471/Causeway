@@ -534,6 +534,27 @@ fn back_to_daily(app: State<'_, App>) -> Reply<Snapshot> {
 }
 
 #[tauri::command(async)]
+fn export_graphics_file(app: State<'_, App>, expected: String, source: Option<profiles::portable::Source>, expected_frame_rate: String) -> Reply<profiles::portable::Graphics> {
+    let _lock = app.io.lock().unwrap();
+    reply(profiles::portable::export(&app.paths, &expected, source, &expected_frame_rate))
+}
+
+#[tauri::command(async)]
+fn review_graphics_file(app: State<'_, App>, expected: String, text: String) -> Reply<profiles::portable::Review> {
+    let _lock = app.io.lock().unwrap();
+    reply(profiles::portable::import(&app.paths, &expected, &text, None))
+}
+
+#[tauri::command(async)]
+fn import_graphics_file(app: State<'_, App>, expected: String, text: String, name: String) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        reply(profiles::portable::import(&app.paths, &expected, &text, Some(&name)))?;
+    }
+    Ok(snapshot(&app))
+}
+
+#[tauri::command(async)]
 fn save_profile(app: State<'_, App>, name: String, expected: String, revision: Option<String>, frame_rate: Option<String>) -> Reply<Snapshot> {
     {
         let _lock = app.io.lock().unwrap();
@@ -1611,6 +1632,9 @@ fn main() {
             back_to_daily,
             save_profile,
             apply_profile,
+            export_graphics_file,
+            review_graphics_file,
+            import_graphics_file,
             apply_settings_code,
             profile_preview,
             manage_profile,

@@ -24,7 +24,28 @@ export async function verifyProfiles(browser, url, mock) {
       state.profiles.push({ ...profile, name: 'City', active: false, frameRate: 40, revision: 'city-id' })
       window.edits = []
       window.reads = []
+      window.files = []
+      const graphics = { format: 'causeway-graphics-1', frameRate: 40, choices: [
+        { name: 'LARP_UPSCALER_SCALE', value: '0.4' },
+        { name: 'LARP_FRAME_GENERATOR', value: 'ngx' },
+        { name: 'LARP_FRAME_GENERATION', value: '3' },
+        { name: 'LARP_DLSS_PRESET', value: 'K' },
+      ] }
       api.invoke = async (cmd, args) => {
+        if (cmd === 'export_graphics_file') {
+          window.files.push(args)
+          if (!args.source) return new Promise(resolve => { window.waiting = () => resolve(graphics) })
+          return structuredClone(graphics)
+        }
+        if (cmd === 'review_graphics_file') {
+          window.files.push(args)
+          return { graphics, skipped: 1 }
+        }
+        if (cmd === 'import_graphics_file') {
+          window.files.push(args)
+          state.profiles.push({ ...profile, active: false, name: args.name, revision: 'new' })
+          return structuredClone(state)
+        }
         if (cmd === 'profile_preview') {
           window.reads.push(args)
           if (args.name === 'daily') return new Promise(resolve => { window.late = resolve })
@@ -106,8 +127,57 @@ export async function verifyProfiles(browser, url, mock) {
       const overflow = await page.locator(selector).evaluate(e => e.scrollWidth - e.clientWidth)
       assert.ok(overflow <= 1, 'horizontal scrolling in ' + selector)
     }
+    await details('City').click()
+    const graphics = verb => page.locator('[data-action="graphics-' + verb + '"]')
+    await graphics('toggle').click()
+    await graphics('export').click()
+    await page.waitForFunction(() => !!window.waiting)
+    await graphics('back').click()
+    await page.evaluate(() => window.waiting())
+    await page.selectOption('#graphics-source', 'City')
+    await graphics('export').click()
+    await graphics('download').waitFor()
+    assert.deepEqual(await page.evaluate(() => window.files.at(-1).source), { name: 'City', revision: 'disk-copy' })
+    const content = await page.innerText('#profile-files')
+    assert.match(content, /40%/)
+    assert.match(content, /Direct NGX/)
+    const [save] = await Promise.all([page.waitForEvent('download'), graphics('download').click()])
+    assert.equal(save.suggestedFilename(), 'causeway-graphics.json')
+    const { readFile } = await import('node:fs/promises')
+    const exported = await readFile(await save.path(), 'utf8')
+    const doc = JSON.parse(exported)
+    assert.equal(doc.frameRate, 40)
+    assert.doesNotMatch(exported, /City|disk-copy|streamline|expected/)
+    await graphics('back').click()
+    const input = page.locator('#graphics-open')
+    const file = { name: 'test.json', mimeType: 'application/json' }
+    await input.setInputFiles({ ...file, buffer: Buffer.alloc(16385) })
+    assert.equal(await page.evaluate(() => window.files.length), 2)
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), graphics('open').click()])
+    await chooser.setFiles({ ...file, buffer: Buffer.from('first review discards unavailable choices') })
+    const imported = page.locator('#graphics-name')
+    await imported.waitFor()
+    assert.match(await page.innerText('#profile-files'), /1 skipped/)
+    assert.equal(await page.locator('#profile-name').count(), 0)
+    for (const selector of ['#canvas', '#profile-files', '.gfx-actions', '#profile-files > .gfx-grid']) {
+      assert.ok(await page.locator(selector).evaluate(e => e.scrollWidth - e.clientWidth) <= 1, selector)
+    }
+    await page.click('.gfx-more summary')
+    assert.match(await page.innerText('.gfx-more'), /K/)
+    await imported.fill('CITY')
+    await imported.press('Enter')
+    assert.equal(await page.evaluate(() => window.files.length), 3)
+    await imported.fill('Shared setup')
+    await imported.press('Enter')
+    await details('Shared setup').waitFor()
+    const calls = await page.evaluate(() => window.files)
+    assert.equal(calls.length, 4)
+    assert.equal(calls[3].name, 'Shared setup')
+    assert.deepEqual(JSON.parse(calls[3].text), doc)
+    assert.equal(await page.locator('.cw-profile.is-active').count(), 1)
+    assert.match(await page.locator('.cw-profile.is-active').innerText(), /daily/)
     assert.deepEqual(errors, [])
-    console.log('Profile review, stale reads, edit, duplicate and confirmed delete passed.')
+    console.log('Profile review, stale reads, edit, duplicate, delete and graphics file round trip passed.')
   } finally {
     await page.close()
   }

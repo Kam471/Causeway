@@ -51,3 +51,36 @@ export function framePairs(upscaler: string, generator: string) {
     (twoOnly ? [2] : [2, 3, 4]).map(mult => ({ base, mult, target: base * mult, id: base + 'x' + mult })),
   ).sort((a, b) => a.target - b.target || a.base - b.base)
 }
+
+// Numeric values work with older layers too. Named choices mirror F10,
+// with two extra numeric stops for the speed and responsive profiles.
+export const scaleModes = [
+  { name: 'Native', value: '1' }, { name: 'Ultra quality', value: '0.77' },
+  { name: 'Quality', value: '0.66666667' }, { name: 'Balanced', value: '0.58' },
+  { name: 'Performance', value: '0.5' }, { name: '', value: '0.45' },
+  { name: '', value: '0.4' }, { name: 'Ultra performance', value: '0.33333333' },
+] as const
+
+export function scaleNumber(raw: string, names = true) {
+  const v = raw.trim().toLowerCase()
+  const mode = names && v && scaleModes.find(s => s.name.toLowerCase() === v)
+  if (mode) return Number(mode.value)
+  if (!/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/.test(v)) return null
+  const value = Number(v)
+  return value >= 0.33 && value <= 1 ? value : null
+}
+
+// Match the GPU path's f32 scale, tile guard and 16-pixel grid. The
+// desktop resolution can be a remote display and is never a fallback.
+export function renderGrid(output: string, value: number | null, tiles = true) {
+  const match = /^(\d{3,5})\s*[x×]\s*(\d{3,5})$/i.exec(output.trim())
+  if (!match || value == null || !(value >= .33 && value <= 1)) return null
+  const [w, h] = match.slice(1).map(Number)
+  if (Math.min(w, h) < 100 || Math.max(w, h) > 16384) return null
+  const ask = Math.fround(value)
+  const scale = tiles ? Math.min(ask, 4096 / Math.max(w, h)) : ask
+  const side = (n: number) => Math.max(1, Math.min(Math.floor(n / 16), Math.floor(n * scale / 16 + .5))) * 16
+  const width = side(w)
+  const height = side(h)
+  return { width, height, limited: scale < ask, percent: Math.round(100 * width * height / (w * h)) }
+}

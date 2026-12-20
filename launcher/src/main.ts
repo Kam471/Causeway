@@ -97,11 +97,12 @@ import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, 
 import type { CoopRecap } from './coop-recap.ts'
 import type { RecapFix, SessionRecap } from './recap.ts'
 import { currentHealth, healthCsv, memoryGauge, runHealth, scrubHealth, spanText } from './run-health.ts'
-import { availableModes, frameBudget, framePairs, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
+import { availableModes, frameBudget, framePairs, renderGrid, scaleModes, scaleNumber, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
 import { gpuAppsHtml, gpuCheck } from './gpu-apps'
 import { copyName, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
 import './profile-review.css'
+import { fileCurrent, freshName, graphicsHtml, MAX_FILE_BYTES, type FilePanel, type GraphicsFile, type GraphicsReview } from './graphics-file.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
@@ -872,6 +873,7 @@ function scheduleColorSave(): void {
 function tidySnap(): void {
   cachedCommands = null
   if (profileReview && !stillCurrent(snap, profileReview)) profileReview = null
+  if (filesPanel && (!snap || !fileCurrent(snap, filesPanel))) filesPanel = null
   for (const s of snap?.switches ?? []) {
     s.configured ??= s.overridden
     if (!s.overridden) continue
@@ -1689,6 +1691,33 @@ function displayRow() {
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Output size" data-display-mode${running() || starting ? ' disabled' : ''}>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
   const hint = inGame ? 'The F10 value ' + inGame.iniValue + ' takes priority. Set it to Default to use this choice.' : screenInfo(primaryScreen, chosen)
   return quickRow('Output size', hint, control, { info: name, mod: !!s.overridden, warn: !!inGame })
+}
+
+function scaleRow() {
+  const name = 'LARP_UPSCALER_SCALE'
+  const s = sw(name)
+  if (!s) return ''
+  const ini = snap?.iniShadows?.rows.find(r => r.var === name)
+  const value = s.eff.on ? unq(s.eff.val) : ''
+  const names = !!sw('LARP_SCALE_NAMES') && !['0', 'off'].includes(selectedValue('LARP_SCALE_NAMES'))
+  const numeric = scaleNumber(value, names)
+  const current = scaleModes.find(m => Math.fround(Number(m.value)) === Math.fround(numeric ?? 0))
+  const active = ini ? scaleNumber(ini.iniValue) : numeric
+  const tiles = !['0', 'off'].includes(selectedValue('LARP_LIT_TILES'))
+  const size = renderGrid(selectedValue('LARP_RESOLUTION'), active, tiles)
+  const hint = ini ? `F10 uses ${ini.iniValue}. Set it to Default to use your launcher scale.` :
+    ['off', '0'].includes(selectedValue('LARP_UPSCALER')) ? 'Applies with DLSS or FSR. The game upscaler is selected.' :
+    size ? `DLSS / FSR · ${size.width} × ${size.height} · ${size.percent}% of output pixels${size.limited ? ' · 4096 px limit' : ''}` :
+    'Lower scales trade picture detail for speed with DLSS or FSR.'
+  const options = scaleModes.map(m => {
+    const percent = Math.round(Number(m.value) * 1000) / 10
+    const label = m.name ? `${m.name} · ${percent}%` : `${percent}%`
+    return `<option value="${m.value}"${m === current ? ' selected' : ''}>${esc(label)}</option>`
+  }).join('')
+  const custom = value && !current ? `<option selected disabled>Custom · ${esc(value)}</option>` : ''
+  const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Render scale" data-render-scale${running() || starting ? ' disabled' : ''}>
+    <option value=""${value ? '' : ' selected'}>Game / F10</option>${custom}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
+  return quickRow('Render scale', hint, control, { info: name, mod: !!s.overridden, warn: !!ini })
 }
 
 function currentPairs() {
@@ -2836,7 +2865,7 @@ const PAGE_ALIASES: Record<string, string> = {
   setup: 'pc setup checks driver pagefile auto recommended fix GPU VRAM memory other apps usage',
   settings: 'about updates theme offline density palette studio',
   switches: 'all switches toggles search find',
-  profiles: 'profiles setups share code diff compare',
+  profiles: 'profiles setups share code diff compare graphics file import export json',
   support: 'support help paste settings code export zip logs report diagnostics',
   console: 'log console errors live log runs',
   monitor: 'performance frame timing frametime graph chart displayed generated FPS lows GPU VRAM F9',
@@ -3109,7 +3138,7 @@ function renderAdjustments(plain: boolean): string {
       case 'graphics': {
         const picture = plain ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING') : QUICK.picture
         return [
-          speedRow(), seriesRow(), displayRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
+          speedRow(), seriesRow(), displayRow(), scaleRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
           '<div data-graphics-memory>' + graphicsMemory() + '</div>',
           pillRow('Picture', 'Right-click an option for details', picture, plain),
           valueRowsHtml(false), shaderRow(plain),
@@ -3584,6 +3613,89 @@ function drawSwitchList(typing = false): void {
  * profiles and diff page
  * ============================================================================ */
 
+let filesPanel: FilePanel | null = null
+function changeFiles(panel: FilePanel | null): void {
+  filesPanel = panel
+  if (panel) profileReview = null
+  redrawPreservingFocus()
+  const input = el<HTMLInputElement>('graphics-name')
+  const next = input ?? el('graphics-source') ?? document.querySelector<HTMLElement>('[data-action="graphics-download"]') ??
+    document.querySelector<HTMLElement>('[data-action="graphics-toggle"]')
+  next?.focus({ preventScroll: true })
+  input?.select()
+  el('profile-files')?.scrollIntoView({ block: 'nearest' })
+}
+
+async function reviewGraphics(file?: File): Promise<void> {
+  const panel = filesPanel
+  if (!snap || !panel || panel.request) return
+  if (file && (!file.size || file.size > MAX_FILE_BYTES)) {
+    setNotice('Choose a nonempty Causeway graphics JSON file up to 16 KiB.', true)
+    return
+  }
+  const profile = snap.profiles.find(p => p.name === panel.source)
+  if (!file && panel.source && !profile) return
+  const request: NonNullable<FilePanel['request']> = {
+    expected: snap.reviewKey, cap: snap.frameRate, mode: file ? 'in' : 'out',
+    from: profile && !file ? { name: profile.name, revision: profile.revision } : undefined,
+  }
+  panel.request = request
+  redrawPreservingFocus()
+  const current = () => filesPanel === panel && panel.request === request && !!snap && fileCurrent(snap, panel)
+  try {
+    let data: GraphicsReview
+    if (file) {
+      const text = await file.text()
+      if (!current()) return
+      data = await invoke<GraphicsReview>('review_graphics_file', { expected: request.expected, text })
+    } else {
+      const graphics = await invoke<GraphicsFile>('export_graphics_file', {
+        expected: request.expected, source: request.from ?? null, expectedFrameRate: request.cap,
+      })
+      data = { graphics, skipped: 0 }
+    }
+    if (!current() || !snap) return
+    request.review = data
+    if (file) panel.name = freshName(snap)
+    changeFiles(panel)
+  } catch (e) {
+    if (!current()) return
+    panel.request = undefined
+    changeFiles(panel)
+    await handleReviewError(e)
+  }
+}
+
+async function saveGraphics(download: boolean): Promise<void> {
+  const panel = filesPanel
+  const r = panel?.request
+  if (!panel || !snap || !r?.review || !fileCurrent(snap, panel) || download !== (r.mode === 'out')) return
+  const text = JSON.stringify(r.review.graphics, null, 2) + '\n'
+  if (download) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'causeway-graphics.json'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    return
+  }
+  const name = panel.name.trim().replace(/\s+/g, ' ')
+  if (!name || snap.profiles.some(p => p.name.toLowerCase() === name.toLowerCase())) {
+    setNotice('Choose a new profile name. Existing profiles stay unchanged.', true)
+    el('graphics-name')?.focus()
+    return
+  }
+  let saved = false
+  await apply('import_graphics_file', { expected: r.expected, name, text }, () => {
+    if (filesPanel !== panel || panel.request !== r) return
+    saved = true
+    filesPanel = null
+    setNotice('Saved ' + name + '. Your current settings are unchanged.')
+  })
+  if (saved) document.querySelector<HTMLElement>('[data-profile-details="' + CSS.escape(name) + '"]')?.focus()
+}
+
 const PROFILE_IDEAS = ['Daily', 'Performance', 'Photo']
 // Keep the reviewed version and draft together. A late preview may only
 // replace its own table and can never overwrite a name being edited.
@@ -3596,6 +3708,7 @@ async function showProfile(name: string): Promise<void> {
     redrawPreservingFocus()
     return
   }
+  filesPanel = null
   const r: Review = { request: profileRequest(snap, p) }
   profileReview = r
   redrawPreservingFocus()
@@ -3761,13 +3874,13 @@ function setupShareHtml(lock: boolean): string {
   }
   return `
       <div class="adv-section">
-        <h3 class="adv-section-title">Share a setup</h3>
+        <h3 class="adv-section-title">Share switches by text</h3>
         <div class="flat-rows">
           ${settingRow('Copy setup code', 'Your changed switches as one short code. No paths and no friend data. A friend pastes it to see what it changes.', `<button type="button" class="btn sm" data-action="copy-setup"${overrides().length ? '' : ' disabled'}>${icons.copy}<span>Copy setup code</span></button>`)}
           ${settingRow(
             'Paste setup code',
             'You see every change first. Nothing is applied until you confirm.',
-            `<input type="text" class="input" id="setup-code" value="${esc(setupDraft)}" placeholder="Cw1...." autocomplete="off" spellcheck="false" aria-label="Setup code">
+            `<input type="text" class="input" id="setup-code" value="${esc(setupDraft)}" placeholder="cw1.…" autocomplete="off" spellcheck="false" aria-label="Setup code">
              <button type="button" class="btn sm" data-action="read-setup">Preview</button>`,
           )}
         </div>
@@ -3807,10 +3920,11 @@ function renderProfiles(): string {
     <div class="settings-shell">
       <div class="adv-section cw-first">
         <div class="cw-profile-heading">
-          <h3 class="adv-section-title">Save current settings</h3>
+          <h3 class="adv-section-title">${filesPanel ? 'Graphics files' : 'Save current settings'}</h3>
+          <button type="button" class="btn sm ghost" data-action="graphics-toggle" aria-expanded="${!!filesPanel}"${filesPanel ? ' aria-controls="profile-files"' : ''}>${filesPanel ? 'Done' : 'Share graphics'}</button>
           ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${lock ? ' disabled' : ''}>${icons.revert}Undo last change</button>` : ''}
         </div>
-        <div class="cw-profile-new">
+        ${filesPanel ? graphicsHtml(snap, filesPanel, esc) : `<div class="cw-profile-new">
           <input type="text" class="input" id="profile-name" value="${esc(profileDraft)}" maxlength="32"
             placeholder="New profile name" autocomplete="off" spellcheck="false" aria-label="Profile name">
           <button type="button" class="btn primary" data-action="save-profile">${icons.plus}<span>Save as profile</span></button>
@@ -3819,8 +3933,8 @@ function renderProfiles(): string {
         <label class="cw-remember-cap">
           <input type="checkbox" id="remember-profile-cap"${saveCap ? ' checked' : ''}${validCap ? '' : ' disabled'}>
           ${validCap ? 'Include the ' + esc(snap.frameRate) + ' FPS cap when saving or updating' : 'Custom frame cap · profiles leave it alone'}
-        </label>
-        <div class="flat-rows">${rows}</div>
+        </label>`}
+        <div class="flat-rows cw-saved-profiles">${rows}</div>
       </div>
       <div class="adv-section">
         <div class="cw-section-row">
@@ -3831,7 +3945,7 @@ function renderProfiles(): string {
         </div>
         <div id="diff-host">${diffHtml()}</div>
       </div>
-      ${setupShareHtml(lock)}
+      ${filesPanel ? '' : setupShareHtml(lock)}
       <div class="adv-section">
         <h3 class="adv-section-title">Compare two setups</h3>
         <p class="cw-note">Save each setup as a profile. Play the same stretch for a few minutes with one, close the game, then with the other.
@@ -6606,7 +6720,10 @@ function renderPane(): void {
   canvas.classList.toggle('is-console', tab === 'console')
   // the page is drawn anew: nothing on it waits for a second click any more
   disarmAll()
-  if (tab !== 'profiles' || mode !== 'advanced' || needsInstall()) profileReview = null
+  if (tab !== 'profiles' || mode !== 'advanced' || needsInstall()) {
+    profileReview = null
+    filesPanel = null
+  }
   if (needsInstall()) {
     pane.innerHTML = renderInstallPicker()
     updateChrome()
@@ -7027,6 +7144,22 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'back-to-daily':
       await apply('back_to_daily', {})
       if (!changeCount()) setNotice('Back on the usual setup. Nothing is changed now.')
+      break
+    case 'graphics-toggle':
+      changeFiles(filesPanel ? null : { source: '', name: '' })
+      break
+    case 'graphics-back':
+      changeFiles(filesPanel?.request ? { source: filesPanel.source, name: '' } : null)
+      break
+    case 'graphics-open':
+      el('graphics-open')?.click()
+      break
+    case 'graphics-export':
+      await reviewGraphics()
+      break
+    case 'graphics-save':
+    case 'graphics-download':
+      await saveGraphics(name === 'graphics-download')
       break
     case 'save-profile': {
       const name = (el<HTMLInputElement>('profile-name')?.value ?? profileDraft).trim()
@@ -7949,6 +8082,18 @@ function wireEvents(): void {
     const t = event.target as HTMLInputElement | HTMLSelectElement
     const d = t.dataset
     const checked = (t as HTMLInputElement).checked
+    if (t.id === 'graphics-source' && filesPanel) {
+      filesPanel.source = t.value
+      const exportBtn = document.querySelector<HTMLButtonElement>('[data-action="graphics-export"]')
+      if (exportBtn) exportBtn.disabled = false
+      return
+    }
+    if (t.id === 'graphics-open' && t instanceof HTMLInputElement) {
+      const file = t.files?.[0]
+      t.value = ''
+      if (file && !busy) void reviewGraphics(file)
+      return
+    }
     if (t.hasAttribute('data-profile-picker')) {
       const name = t.value
       t.value = snap?.profiles.find(p => p.active)?.name ?? ''
@@ -7963,6 +8108,12 @@ function wireEvents(): void {
         expected: snap.reviewKey, frameCap: { expected: snap.frameRate, fps: pair.base },
         ops: [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"' + pair.mult + '"' }],
       }, () => setNotice(`Set a ${pair.base} FPS base cap and ${pair.mult}× generation for the next run. Undo restores both.`))
+      return
+    }
+    if (t.hasAttribute('data-render-scale')) {
+      const v = t.value
+      if (!sw('LARP_UPSCALER_SCALE') || running() || starting || busy || (v && !scaleModes.some(m => m.value === v))) return
+      void setSwitches([{ name: 'LARP_UPSCALER_SCALE', on: !!v, val: v ? quote(v) : undefined }])
       return
     }
     if (t.hasAttribute('data-display-mode')) {
@@ -8053,6 +8204,13 @@ function wireEvents(): void {
       return
     }
     if (event.key === 'Enter' && t.type === 'text' && (t.dataset?.value || t.dataset?.featNum || t.dataset?.featText)) t.blur()
+    if (t.id === 'graphics-name' && !event.isComposing && ['Enter', 'Escape'].includes(event.key)) {
+      event.preventDefault()
+      event.stopPropagation()
+      const what = event.key === 'Enter' ? 'graphics-save' : 'graphics-back'
+      document.querySelector<HTMLButtonElement>('[data-action="' + what + '"]')?.click()
+      return
+    }
     if (t.id === 'profile-edit' && !event.isComposing && ['Escape', 'Enter'].includes(event.key)) {
       event.preventDefault()
       event.stopPropagation()
@@ -8102,6 +8260,8 @@ function wireEvents(): void {
       if (out) out.textContent = crashLookup(t.value)
     } else if (t.id === 'profile-name') {
       profileDraft = t.value
+    } else if (t.id === 'graphics-name' && filesPanel) {
+      filesPanel.name = t.value
     } else if (t.id === 'profile-edit' && profileReview?.edit) {
       profileReview.edit.draft = t.value
     } else if (t.id === 'settings-code') {
