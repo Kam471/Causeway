@@ -2567,6 +2567,7 @@
 }
 
 #news-sheet.is-expanded {
+  width: min(540px, calc(100vw - 48px));
   max-height: min(72vh, calc(100vh - var(--footer-height, 72px) - 80px));
   overflow-y: auto;
 }

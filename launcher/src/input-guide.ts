@@ -27,6 +27,9 @@ export interface KeyGuide {
   menu: boolean
   live: boolean
   quickHide: boolean
+  meterPad?: boolean
+  padMenu?: boolean
+  reset?: boolean
   driving: boolean
   flying: boolean
   drag: boolean
@@ -36,7 +39,10 @@ export interface KeyGuide {
 export function guideRows(g: KeyGuide): [string, string][] {
   const rows: [string, string][] = [['F9', 'Cycle performance views']]
   if (g.quickHide) rows.push(['Shift + F9', 'Hide or restore the last view'])
+  if (g.meterPad) rows.push(['L3 + R3', 'Hold for 1 second to cycle the meter'])
   if (g.menu) rows.push(['F10', g.live ? 'Settings, including mouse and aim speed' : 'Open quick settings'])
+  if (g.menu && g.padMenu) rows.push(['View + Menu', 'Open settings from one controller'])
+  if (g.menu && g.reset) rows.push(['Backspace', 'Reset or undo one setting. X or Square on a pad'])
   if (g.mode === 'pad') return rows
   if (g.builtin) rows.push(['F2', 'Release or recapture the pointer'])
   else rows.push(['Left click', 'Capture the mouse with the pad at rest'])

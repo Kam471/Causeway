@@ -27,6 +27,7 @@ pub const TOGGLE: u32 = 0x100;
 /// Not the menu's: the first-person key (`LARP_FIRST_PERSON_KEY`, F8)
 /// switches the `first_person` option, menu open or not.
 pub const FIRST_PERSON: u32 = 0x200;
+pub const RESET_ROW: u32 = 0x400;
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
@@ -77,6 +78,11 @@ fn stick_release() -> bool {
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| larp_core::switch_on("LARP_MENU"))
+}
+
+pub fn menu_keys() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MENU_KEYS"))
 }
 
 /// Whether a press of the menu's toggle is the menu's: always to close it,
@@ -282,6 +288,9 @@ pub(super) struct Menu {
     /// While a value is being chosen: its index in the option's picks
     /// (0 the default).
     edit: Option<usize>,
+    /// Only the last single-row reset is reversible. Never carry a pick
+    /// across an import, another manual edit, or closing the menu.
+    last_reset: Option<(usize, usize)>,
     /// What was held at the last poll, and the pads' buttons and the keys.
     held: u32,
     last_pad_buttons: u32,
@@ -539,6 +548,7 @@ pub fn input(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     // The settings import's file dialog ran on a thread of its own: take its
     // result, and give the title and the menu nothing while it is open.
     if let Some(result) = share::take_picked() {
+        s.menu.last_reset = None;
         let note = share::finish_pick(s, result);
         s.menu.note = Some(note);
         s.menu.dialog_release = Some(Instant::now() + DIALOG_RELEASE);
@@ -570,6 +580,14 @@ pub fn input(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         if s.menu.open {
             show(s);
+        }
+    }
+    if menu_keys() && (s.menu.open || pressed & TOGGLE != 0) && (pressed != 0 || !mouse.is_empty()) {
+        use crate::modules::gameinput::{LastInput, last_input};
+        if !raw_vks.is_empty() || (pressed == 0 && !mouse.is_empty()) {
+            s.menu.look.pad = false;
+        } else if matches!(last_input(), Some(LastInput::Pad | LastInput::PlayStationPad)) {
+            s.menu.look.pad = true;
         }
     }
     if pressed & TOGGLE != 0 && toggle_on(s.menu.open, enabled()) {
@@ -630,6 +648,7 @@ fn post_close_step(swallow: &mut Option<Swallow>, held: u32, pad_buttons: u32, r
 
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
+    s.menu.last_reset = None;
     s.menu.look.choosing = None;
     s.menu.edit = None;
     s.menu.repeat = None;
@@ -650,6 +669,12 @@ fn act_on(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
+    if act == RESET_ROW {
+        if !special(o) && clock_id(o).is_none() {
+            reset_row(s, o);
+        }
+        return;
+    }
     if special(o) {
         match o {
             EXPORT_ROW => {
@@ -751,6 +776,36 @@ fn not_saved_note(path: &std::path::Path, e: &std::io::Error) -> String {
     larp_core::i18n::format("menu.note.not_saved", &[&path.display(), e])
 }
 
+/// Some(None) resets this row. Some(Some(i)) restores the preceding pick.
+fn reset_pick(o: usize, wanted: Pick, previous: Option<(usize, usize)>, fixed: bool) -> Option<Pick> {
+    if fixed {
+        None
+    } else if wanted.is_some() {
+        Some(None)
+    } else {
+        previous.filter(|&(row, _)| row == o).map(|(_, i)| Some(i))
+    }
+}
+
+pub(super) fn reset_target(s: &State, o: usize) -> Option<Pick> {
+    if !menu_keys() {
+        return None;
+    }
+    let opt = s.opts.get(o)?;
+    reset_pick(o, opt.wanted, s.menu.last_reset, opt.env.is_some())
+        .filter(|&pick| pick.is_none_or(|i| i < opt.def.choices.len() && !hidden(opt.def, index(pick))))
+}
+
+pub(super) fn reset_row(s: &mut State, o: usize) {
+    if let Some(to) = reset_target(s, o) {
+        let old = s.opts[o].wanted;
+        s.menu.edit = None;
+        s.menu.look.choosing = None;
+        change(s, o, to);
+        s.menu.last_reset = old.map(|i| (o, i));
+    }
+}
+
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
@@ -758,6 +813,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     if opt.wanted == to {
         return;
     }
+    s.menu.last_reset = None;
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
@@ -1071,8 +1127,12 @@ fn show_classic(s: &State) {
         );
     }
     rows.push(rule());
-    let hints = if s.menu.edit.is_some() {
+    let hints = if menu_keys() && s.menu.edit.is_some() {
+        "Left/Right choose   A/Enter set   B/Esc cancel   X/Bksp reset or undo"
+    } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
+    } else if menu_keys() {
+        "Up/Down move   Left/Right page   A/Enter edit   X/Bksp reset   B/Esc back"
     } else {
         "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
     };
@@ -1102,6 +1162,16 @@ mod tests {
             assert_eq!(step_choice(def, n - 1, 1, n), n - 1);
             assert_eq!(step_choice(def, 1, n - 1, n), 1);
         }
+    }
+
+    #[test]
+    fn reset_is_one_row_reversible_and_respects_launcher_values() {
+        assert_eq!(reset_pick(1, Some(4), None, false), Some(None));
+        assert_eq!(reset_pick(1, None, Some((1, 4)), false), Some(Some(4)));
+        assert_eq!(reset_pick(2, None, Some((1, 4)), false), None);
+        assert_eq!(reset_pick(1, None, None, false), None);
+        assert_eq!(reset_pick(1, None, Some((1, 4)), true), None);
+        assert_eq!(reset_pick(1, Some(1), None, true), None);
     }
 
     /// `LARP_MENU=0`: F10 never opens the menu; a menu already open still closes.

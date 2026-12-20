@@ -82,14 +82,16 @@ test('selects the installed release and the requested number of older ones', () 
   assert.deepEqual(older.previous.map(r => r.version), [28, 27])
   assert.deepEqual(layerNewsFor('v1', 2), { current: null, previous: [] })
   assert.deepEqual(layerNewsFor(null), { current: null, previous: [] })
-  assert.equal(layerRelease(47), undefined)
+  assert.equal(layerRelease(53), undefined)
+  assert.deepEqual(layerNewsFor('v52', 2).previous.map(r => r.version), [51, 50])
+  for (let n = 47; n <= 52; n++) assert.equal(layerRelease(n)?.version, n)
   assert.equal(layerRelease(46)?.version, 46)
   assert.equal(layerRelease(45)?.version, 45)
   assert.equal(layerRelease(44)?.version, 44)
 })
 
 test('card label is short and names the build', () => {
-  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v46: /)
+  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v52: /)
 })
 
 test('summary lines lead with the summary, stay capped, and tolerate no release', () => {

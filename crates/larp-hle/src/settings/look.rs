@@ -246,6 +246,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     }
     let at = s.menu.look.row[tab].min(list.len() - 1);
     s.menu.note = None;
+    if act == menu::RESET_ROW {
+        if let Some(&Item::Opt(o)) = list.get(at) {
+            menu::reset_row(s, o);
+        }
+        return;
+    }
     // Choosing from the row's list: up and down move, Enter takes, back leaves.
     if let Some(k) = s.menu.look.choosing {
         // Stepping a clock row live (CONFIRM on it set `choosing`): the
@@ -558,6 +564,7 @@ struct View {
     notes: Vec<String>,
     foot_note: Option<String>,
     pad: bool,
+    playstation: bool,
     see: u8,
     /// The text's own scale (letters and button prompts, not the layout).
     text: f32,
@@ -829,7 +836,11 @@ fn view(s: &State) -> View {
             let opt = &s.opts[o];
             let layer = opt.def.target.layer_default().is_some();
             let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
-            let default_text = format!("{whose}: {}", opt.text(None));
+            let default_text = if coast_on() && let Some(value) = opt.def.target.layer_default() {
+                format!("{whose} ({value})")
+            } else {
+                format!("{whose}: {}", opt.text(None))
+            };
             option_indexes = option_order(opt.def);
             let wanted = option_index(opt.def, menu::index(opt.wanted));
             choosing = choosing.and_then(|k| {
@@ -887,6 +898,20 @@ fn view(s: &State) -> View {
         kept[tab] = now;
         now
     });
+    let mut buttons = vec![
+        (upper(t("look.foot.switch_tab"), chinese), 'T'),
+        (upper(t("look.foot.select"), chinese), 'A'),
+        (upper(t("look.foot.back"), chinese), 'B'),
+    ];
+    if let Some(&Item::Opt(o)) = list.get(at) && let Some(next) = menu::reset_target(s, o) {
+        let word = if next.is_some() {
+            super::share::phrase("look.foot.undo", "Undo reset")
+        } else {
+            super::share::phrase("look.foot.reset", "Reset")
+        };
+        buttons.insert(0, (upper(word, chinese), 'X'));
+    }
+    use crate::modules::gameinput::{last_input, LastInput};
     View {
         chinese,
         title: t("look.title").to_owned(),
@@ -903,15 +928,12 @@ fn view(s: &State) -> View {
         notes,
         foot_note,
         pad: s.menu.look.pad,
+        playstation: s.menu.look.pad && last_input() == Some(LastInput::PlayStationPad),
         see: menu::see(s),
         text: text_size(s).2,
         words: Words {
             options: t("look.options").to_owned(),
-            buttons: vec![
-                (upper(t("look.foot.switch_tab"), chinese), 'T'),
-                (upper(t("look.foot.select"), chinese), 'A'),
-                (upper(t("look.foot.back"), chinese), 'B'),
-            ],
+            buttons,
         },
     }
 }
@@ -933,6 +955,7 @@ fn empty_view(chinese: bool) -> View {
         notes: Vec::new(),
         foot_note: None,
         pad: false,
+        playstation: false,
         see: menu::SEE_DEFAULT,
         text: 1.0,
         words: Words {
@@ -1501,7 +1524,7 @@ fn draw_control(
 
 /// A button's word and its key at the foot, ending at `right`. Where it begins.
 #[allow(clippy::too_many_arguments)]
-fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool, px: u32) -> f32 {
+fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool, ps: bool, px: u32) -> f32 {
     let r = geo.s(17.0) * geo.text;
     let gap = geo.s(14.0) * geo.text;
     let key_font = (HEAD_FACE, geo.px(19.0), 400);
@@ -1513,7 +1536,9 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
         key_w
     };
     let key_w = if key == 'T' {
-        boxed(c, if pad { "LB / RB" } else { "Q / E" })
+        boxed(c, if ps { "L1 / R1" } else if pad { "LB / RB" } else { "Q / E" })
+    } else if ps {
+        boxed(c, match key { 'A' => "CROSS", 'X' => "SQUARE", _ => "CIRCLE" })
     } else if pad {
         let cx = right - r;
         c.ring(cx, mid, r - geo.s(1.0), geo.s(2.2), WHITE);
@@ -1527,7 +1552,7 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
             c,
             match key {
                 'A' => "ENTER",
-                'X' => "SPACE",
+                'X' => "BKSP",
                 'Y' => "F",
                 _ => "ESC",
             },
@@ -1626,7 +1651,7 @@ fn draw_view(v: &View, w: u32, h: u32, theme: Palette) -> Option<((u32, u32, Vec
     // is in sight. The keys that turn the tabs at both ends.
     let (ty0, ty1) = (geo.y(TAB_Y.0), geo.y(TAB_Y.1));
     let tmid = (ty0 + ty1) / 2.0;
-    let (key_l, key_r) = if v.pad { ("LB", "RB") } else { ("Q", "E") };
+    let (key_l, key_r) = if v.playstation { ("L1", "R1") } else if v.pad { ("LB", "RB") } else { ("Q", "E") };
     let (room0, room1) = (geo.x(76.0), geo.x(985.0));
     let (pad_x, gap, slant, fade) = (geo.s(15.0), geo.s(6.0), geo.s(if coast { 0.0 } else { 6.0 }), geo.s(56.0));
     let widths: Vec<f32> = v.tabs.iter().map(|n| c.width(n, tab_font) + 2.0 * pad_x).collect();
@@ -1877,7 +1902,7 @@ fn draw_view(v: &View, w: u32, h: u32, theme: Palette) -> Option<((u32, u32, Vec
     let foot_px = geo.px(30.0);
     let mut right = geo.x(1884.0);
     for (word, key) in v.words.buttons.iter().rev() {
-        right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, foot_px);
+        right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, v.playstation, foot_px);
         right -= geo.s(36.0);
     }
     if let Some(note) = &v.foot_note {
@@ -1921,6 +1946,7 @@ mod tests {
             notes: vec!["note\tplain".into()],
             foot_note: Some("pending".into()),
             pad: false,
+            playstation: false,
             see: 20,
             text: 1.0,
             words: Words {

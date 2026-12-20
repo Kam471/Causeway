@@ -393,6 +393,10 @@ export const META: Record<string, Meta> = {
   // kit 7b: on in the build, a "0" line turns them off
   LARP_MENU: ['F10 settings', 'game', 'Open the quick settings overlay with F10, even without VISE.', INV],
   LARP_MENU_COAST: ['High-contrast F10', 'game', 'Larger labels and a marker on the active value. Off restores the plum menu.', INV],
+  LARP_MENU_KEYS: ['F10 reset and pad prompts', 'input', 'Backspace, X or Square resets a row. Press again to undo before closing.', INV],
+  LARP_MENU_PAD: ['View + Menu for settings', 'input', 'Open F10 from one controller. The game can still see the first press.', B],
+  LARP_PERF_PAD: ['L3 + R3 for performance', 'input', 'Hold both sticks for one second. The game also sees both presses.', INV],
+  LARP_PAD_LOST_NOTICE: ['Controller disconnect notice', 'input', 'Show a notice if the active controller disconnects. Play continues.', INV],
   LARP_OVERLAY_DIRECT: ['Lighter overlay updates', 'performance', 'Skip redundant pixel copies and scaling work when redrawing F9 or F10.', INV],
   LARP_OVERLAY_FIT: ['Fit F9 and F10 to the window', 'display', 'Keep text and mouse clicks aligned when a display changes shape.', INV],
   LARP_PROXY_REPORT: ['Game libraries in PC setup', 'game', 'List common mod library names that remain in place during solo play.', INV],

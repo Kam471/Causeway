@@ -15,7 +15,7 @@ The installer and portable ZIP both include Causeway's launcher, compatibility l
 The installer is unsigned. If Windows shows an unknown publisher warning, confirm that the file came from the release you intended to download. In the download folder, run PowerShell with the actual file name.
 
 ```powershell
-Get-FileHash -LiteralPath '.\Causeway_2.1.0_x64-setup.exe' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\Causeway_2.2.0_x64-setup.exe' -Algorithm SHA256
 ```
 
 Match all 64 characters against the **same filename** in that release's `SHA256SUMS`. A mismatch means you should discard the download. The checksum detects mismatched or damaged files. It does not establish a publisher's identity.

@@ -809,6 +809,12 @@ fn fit_overlay() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_OVERLAY_FIT"))
 }
 
+/// Preserve the selected meter, its counters and the F9 cycle. Only its
+/// composition is suspended while F10 owns the center of the display.
+fn panel_visible(place: Place, menu: bool, fit: bool) -> bool {
+    !(fit && menu && place == Place::Corner)
+}
+
 /// Undo the desktop compositor's unequal X/Y stretch on the overlay
 /// alone. A full menu covers the output. A corner meter keeps its size
 /// relative to the client. Only one axis can differ from the output.
@@ -1106,10 +1112,13 @@ mod copy {
         let texel = texel(format)?;
         let client = crate::host::shown_client_size();
         let sq = squeeze_of(width, height, client);
-        let grid = client.filter(|_| super::fit_overlay()).and_then(|win| super::paint_grid((width, height), win));
+        let fit = super::fit_overlay();
+        let grid = client.filter(|_| fit).and_then(|win| super::paint_grid((width, height), win));
+        let menu = SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
+            .filter(|&&place| super::panel_visible(place, menu, fit))
             .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place, sq, grid))
             .collect();
         (!buffers.is_empty()).then_some(buffers)
@@ -1259,6 +1268,16 @@ mod copy {
 #[cfg(test)]
 mod tests {
     use super::{Band, Panel, Row, Span, Tone};
+
+    #[test]
+    fn f10_covers_only_the_meter_and_releases_it_on_close() {
+        use super::{PLACES, Place, panel_visible};
+        for place in PLACES {
+            assert_eq!(panel_visible(place, true, true), place != Place::Corner);
+            assert!(panel_visible(place, false, true));
+            assert!(panel_visible(place, true, false));
+        }
+    }
 
     #[test]
     fn menu_and_meter_follow_the_client_without_changing_the_game_mode() {

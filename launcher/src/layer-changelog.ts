@@ -25,6 +25,88 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 52,
+    addedSwitches: ["LARP_SL_FRESH_OPTIONS", "LARP_PRESSURE_RELIEF", "LARP_DESCRIPTOR_FAST", "LARP_VISE", "LARP_F9_GUIDE", "LARP_WARM", "LARP_BUFFER_GUARD", "LARP_MENU", "LARP_LIVE_MOUSE", "LARP_BUILTIN_BINDINGS", "LARP_CONTROLS", "LARP_NS_XML", "LARP_NS_LIVE", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE"],
+    name: "Frame pacing and in-game controls",
+    summary: "F9 explains drops to 1×. Press F10 for live mouse and aim speed.",
+    groups: [
+      { title: "Playing", items: [
+        "Shift + F9 hides or restores your last meter. The large view adds p95 frame time and available video memory.",
+        "F10 fits the current display. Larger labels and a dot mark the active choice. Turn off High-contrast F10 to use the plum colors.",
+        "In F10, Backspace or X on a pad resets the current setting. Press it again to undo. Enable View + Menu to open it from a pad.",
+        "Mouse + keys has a built-in layout. The launcher shows bindings for driving, flying and puzzle controls.",
+      ] },
+      { title: "Rendering", items: [
+        "Streamline retries after a pause request fails. It still waits between memory retries.",
+        "At the Windows memory limit, idle ray tracing pages can be released and old textures can drop sooner.",
+        "Small graphics updates avoid a temporary allocation. Repeated buffer requests count once toward the preparation budget.",
+      ] },
+      { title: "Starting again", items: [
+        "Auto can warm previous requests and draws once enough play history exists. Select All if a new area stutters.",
+      ] },
+    ],
+  },
+  {
+    version: 51,
+    addedSwitches: ["LARP_PLACED_RT", "LARP_ALIAS_OWN", "LARP_ALIAS_HEADROOM", "LARP_RT_DECODE_POOL", "LARP_MIPS_CPU_DETILE_ONCE", "LARP_DSTORAGE_DIRECT_MIP", "LARP_BUFFER_SEQ_ISOLATE", "LARP_IA_DEDUP", "LARP_RR_FEATURE_RESET", "LARP_RT_INSTANCE_SANITIZE", "LARP_NGX_RELEASE_ASYNC", "LARP_RAIN_ATMOSPHERE_SYNC", "LARP_MENU_SIDES", "LARP_SL_PICTURE_EXTENT"],
+    name: "Streaming and ray tracing",
+    summary: "This build changes how textures and ray tracing data use video memory.",
+    groups: [
+      { title: "Rendering", items: [
+        "On RTX 50 cards, render targets can use dedicated heaps. Some formats get separate storage when there is room.",
+        "The layer reuses decoded data, skips repeated draw setup and reads compatible texture data directly.",
+        "Rain now follows weather changes more closely. Optional 16× texture filtering stays off unless you select it.",
+      ] },
+    ],
+  },
+  {
+    version: 50,
+    addedSwitches: ["LARP_COPY_SLABS_LATE_FIX", "LARP_RR_KEEP_USABLE_GBUFFER", "LARP_RR_GBUFFER_LOG_MS", "LARP_CARDMEM_REPORT", "LARP_HITCH_UNATTRIBUTED", "LARP_SL_TOKEN_CACHE", "LARP_RR_HOLD_FRAMES", "LARP_UI_AREA_FILTER", "LARP_SL_STALL_RESTART", "LARP_DSTORAGE_SPLIT_RETRY", "LARP_DRIVER_CACHE_WARM", "LARP_NVPROFILE_PRESERVE_HEAP", "LARP_WORKER_STACK_MB"],
+    name: "Recovery and diagnostics",
+    summary: "This build watches frame generation stalls and records more detail about hitches.",
+    groups: [
+      { title: "Playback", items: [
+        "The layer can restart stalled Streamline generation and keep usable inputs for Ray Reconstruction.",
+        "Large interface images get area filtering. Storage reads can retry in smaller parts.",
+        "New diagnostics separate unaccounted time from known stalls.",
+      ] },
+    ],
+  },
+  {
+    version: 49,
+    addedSwitches: ["LARP_HDR_UI_PREMULT", "LARP_MIPS_COMPLETE_REPAIR", "LARP_WATCH_AFTER_WRITE", "LARP_PIECES_OVERLAP_REPORT", "LARP_BUDGET_FIT", "LARP_LAYOUT_CACHE"],
+    name: "HDR and texture repairs",
+    summary: "Extra HDR sharpening is off again to avoid halos around bright edges.",
+    groups: [
+      { title: "Picture", items: [
+        "Translucent HDR menus get a blending correction. The earlier highlight option remains available.",
+        "Texture repairs consider missing mip levels. Video memory planning now has a cap on extra headroom.",
+      ] },
+    ],
+  },
+  {
+    version: 48,
+    addedSwitches: ["LARP_SHARPEN_HDR_HIGHLIGHTS", "LARP_PAGER_SLOT_REST"],
+    name: "HDR highlights and memory reuse",
+    summary: "A test build introduced highlight protection for the HDR sharpener.",
+    groups: [
+      { title: "Picture", items: [
+        "The sharpening change was switched off by default in v49. Reusable memory slots can wait between uses.",
+      ] },
+    ],
+  },
+  {
+    version: 47,
+    addedSwitches: ["LARP_QUAD_FAINT_HIDE", "LARP_KEPT_HOLE_CREDIT", "LARP_DROP_HOLD_MS", "LARP_TITLE_WINDOW"],
+    name: "Texture stability",
+    summary: "A short hold helps avoid unnecessary texture swaps during movement.",
+    groups: [
+      { title: "Graphics", items: [
+        "The layer can keep a texture briefly when a lower level is requested. It also handles faint quad fades and gaps in retained textures.",
+      ] },
+    ],
+  },
+  {
     version: 46,
     addedSwitches: ['LARP_NGX_PACING', 'LARP_FG_REPORT', 'LARP_FPS_MONITOR', 'LARP_PERF_OVERLAY', 'LARP_WARM_PROFILES', 'LARP_RETIRE_GROUPS', 'LARP_PIPELINE_WORKERS', 'LARP_XMA_BLOCK_COPY', 'LARP_COOP_SESSION', 'LARP_DS_BT_HAPTICS', 'LARP_PAD_MIXER_GUARD'],
     name: "Smoother direct NGX frame delivery",

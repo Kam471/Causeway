@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 147] = [
+const RUNTIME_ONLY: [&str; 151] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -342,6 +342,10 @@ const RUNTIME_ONLY: [&str; 147] = [
     "LARP_OVERLAY_DIRECT",
     "LARP_OVERLAY_FIT",
     "LARP_PROXY_REPORT",
+    "LARP_MENU_KEYS",
+    "LARP_MENU_PAD",
+    "LARP_PERF_PAD",
+    "LARP_PAD_LOST_NOTICE",
     "LARP_NS_XML",
     "LARP_NS_LIVE",
     // A 1450 file read splits above 64 KiB and backs off bounded
@@ -1097,6 +1101,7 @@ mod tests {
             "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_F9_GUIDE", "LARP_WARM", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
             "LARP_BUFFER_GUARD", "LARP_LIVE_MOUSE", "LARP_KEYBOARD", "LARP_BUILTIN_BINDINGS",
             "LARP_MENU", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_NS_XML", "LARP_NS_LIVE",
+            "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE",
             "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_TEXHEAP_RETRY", "LARP_DESCRIPTOR_HEAP_RETRY", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",
             "LARP_MIPS_CPU_DETILE_ONCE", "LARP_DSTORAGE_DIRECT_MIP",
             "LARP_RR_FEATURE_RESET", "LARP_RT_INSTANCE_SANITIZE", "LARP_NGX_RELEASE_ASYNC",

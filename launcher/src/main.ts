@@ -108,7 +108,7 @@ import type { Density } from './density.ts'
 import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reofferHtml } from './autoset'
 import type { TourAction } from './onboarding'
 import { isKeySwitch, isTypingTarget, keyValue, MODIFIER_KEYS, mouseValue, padIgnoredWhileTyping } from './keybind'
-import { newsSince, readSeen, recentHighlights, SEEN_KEY } from './whatsnew'
+import { newsSince, readSeen, installedHighlights, recentHighlights, SEEN_KEY } from './whatsnew'
 import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor, layerRelease, layerSummaryLines } from './layer-changelog'
 import type { LayerRelease } from './layer-changelog'
 // 1.3: crash advice, live frame time, the cache card's numbers (src/advice.ts)
@@ -243,6 +243,8 @@ const QUICK: Record<string, QuickToggle[]> = {
     { name: 'LARP_DS_BT_HAPTICS', label: 'Bluetooth', hint: 'Play DualSense haptics over Bluetooth when Haptics and rumble are on. USB takes priority.' },
     { name: 'LARP_DS_TRIGGERS', label: 'Triggers', hint: "The game's DualSense trigger effects" },
     { name: 'LARP_PAD_HIDES_CURSOR', label: 'Hide pointer', hint: 'The mouse pointer hides while a pad is used' },
+    { name: 'LARP_MENU_PAD', label: 'View + Menu', hint: 'Open F10 settings with both buttons on one pad. The first press can reach the game.' },
+    { name: 'LARP_PERF_PAD', label: 'L3 + R3', hint: 'Hold both stick buttons for one second to cycle F9. The game also sees these presses.' },
   ],
 }
 
@@ -1638,6 +1640,7 @@ function keyGuide() {
   return {
     mode, builtin, menu: controlOn('LARP_MENU'), live: controlOn('LARP_LIVE_MOUSE'),
     quickHide: controlOn('LARP_F9_GUIDE'), walk: read('LARP_WALK_KEY'),
+    meterPad: controlOn('LARP_PERF_PAD'), padMenu: controlOn('LARP_MENU_PAD'), reset: controlOn('LARP_MENU_KEYS'),
     driving: controlOn('LARP_KEYBOARD_DRIVING'), flying: controlOn('LARP_FLIGHT_KEYS'), drag: controlOn('LARP_STICK_DRAG'),
   }
 }
@@ -4392,8 +4395,11 @@ function renderUpdates(): string {
         </div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">What changed in the game layer</h3>
-        <div class="cw-layer-news">${releases.length ? releases.map(r => layerReleaseHtml(r, known?.version === r.version)).join('') : '<p class="cw-ro">This layer build is newer than this launcher\'s changelog. The raw notes are in docs/port-notes.md.</p>'}</div>
+        <h3 class="adv-section-title">Release notes</h3>
+        <div class="cw-layer-news">
+          ${launcherNotes(snap.version)}
+          ${releases.length ? releases.map(r => layerReleaseHtml(r, known?.version === r.version)).join('') : '<p class="cw-ro">No local notes for this game layer. See docs/port-notes.md.</p>'}
+        </div>
       </div>
     </div>`
 }
@@ -5910,11 +5916,20 @@ function closeNews(remember: boolean): void {
 }
 
 /** one release's notes, grouped by area, in the sheet's list style */
+function launcherNotes(version: string): string {
+  const highlights = installedHighlights(version)
+  if (!highlights.length) return ''
+  return `<section class="cw-layer-release"><p class="cw-layer-title">Launcher ${esc(version)}</p>
+    <ul class="cw-news-list">${highlights.map(b => `<li class="cw-news-row">${esc(b)}</li>`).join('')}</ul></section>`
+}
+
 function layerReleaseHtml(r: LayerRelease, current: boolean): string {
   const groups = r.groups
     .map(g => '<p class="cw-layer-group">' + esc(g.title) + '</p><ul class="cw-news-list">' + g.items.map(i => '<li class="cw-news-row">' + esc(i) + '</li>').join('') + '</ul>')
     .join('')
-  return '<section class="cw-layer-release' + (current ? ' is-current' : '') + '">' +
+  if (!current) return `<details class="coast-expand cw-older-layer"><summary>${esc(layerLabel(r))}</summary>
+    <p class="cw-layer-sum">${esc(r.summary)}</p>${groups}</details>`
+  return '<section class="cw-layer-release is-current">' +
     '<p class="cw-layer-title">' + esc(layerLabel(r)) + (current ? ' <span class="cw-layer-now">installed</span>' : '') + '</p>' +
     '<p class="cw-layer-sum">' + esc(r.summary) + '</p>' + groups + '</section>'
 }
@@ -5929,19 +5944,25 @@ function drawNews(): void {
   ].filter(Boolean)
   const versionLine = versionParts.length ? `<p class="cw-news-line">${versionParts.join(' · ')}</p>` : ''
   const layer = layerNewsFor(snap.build, 2)
-  const expanded = layerAll && !!layer.current
-  const bullets = layer.current ? layerSummaryLines(layer.current, 2) : (news.oldVersion !== null ? recentHighlights(snap.version).slice(0, 3) : [])
+  const highlights = installedHighlights(snap.version)
+  const hasNotes = !!layer.current || highlights.length > 0
+  const expanded = layerAll && hasNotes
+  const bullets = layer.current
+    ? [...(news.oldVersion !== null ? highlights.slice(0, 1) : []), ...layerSummaryLines(layer.current, 2)]
+    : (news.oldVersion !== null ? recentHighlights(snap.version).slice(0, 3) : highlights.slice(0, 2))
   const bulletsHtml = bullets.length
     ? `<ul class="cw-news-list cw-news-bullets">${bullets.map(b => `<li class="cw-news-row">${esc(b)}</li>`).join('')}</ul>`
     : ''
-  const layerHtml = expanded && layer.current
-    ? '<div class="cw-layer-news">' + layerReleaseHtml(layer.current, true) + layer.previous.map(r => layerReleaseHtml(r, false)).join('') + '</div>'
+  const launcherHtml = launcherNotes(snap.version)
+  const layerHtml = expanded
+    ? '<div class="cw-layer-news">' + launcherHtml + (layer.current ? layerReleaseHtml(layer.current, true) : '') +
+        layer.previous.map(r => layerReleaseHtml(r, false)).join('') + '</div>'
     : bulletsHtml
   const switchLine = addedCount
     ? `<button type="button" class="btn sm ghost cw-news-switches" data-action="news-show">${icons.toggles}<span>Review ${plural(addedCount, 'new switch', 'new switches')} from this update</span></button>`
     : ''
-  const fullButton = layer.current && !expanded
-    ? '<button type="button" class="btn sm" data-action="layer-all">Full layer changelog</button>'
+  const fullButton = hasNotes && !expanded
+    ? '<button type="button" class="btn sm" data-action="layer-all">Full release notes</button>'
     : ''
   const expandedButtons = expanded
     ? '<button type="button" class="btn sm" data-action="layer-all">Compact view</button><button type="button" class="btn sm" data-action="news-updates">Updates &amp; news</button>'

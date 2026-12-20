@@ -327,6 +327,10 @@ struct PadState {
     right_y: f32,
 }
 
+fn pad_menu_chord(pads: &[Option<PadState>; PADS]) -> bool {
+    pads.iter().flatten().any(|pad| pad.buttons == (MENU | VIEW))
+}
+
 impl PadState {
     /// Whether anything on the pad is pressed or held off its rest.
     fn pressed(&self) -> bool {
@@ -903,7 +907,7 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads (joined) and keyboard. While the menu takes the
 /// input the title gets a pad at rest and no keys.
-fn menu_input(pad: PadState, keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
+fn menu_input(pad: PadState, keys: Vec<KeyState>, pad_toggle: bool) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
     // Virtual keys: F10, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // and Q / E, the tab keys the new look's footer and tab bar draw.
@@ -940,6 +944,15 @@ fn menu_input(pad: PadState, keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
+    if pad_toggle {
+        held |= menu::TOGGLE;
+    }
+    if menu::menu_keys()
+        && ((first_person != Some(0x08) && keys.len() == 1 && keys[0].virtual_key == 0x08)
+            || (keys.is_empty() && pad.buttons == X))
+    {
+        held |= menu::RESET_ROW;
+    }
     // The first-person key (`LARP_FIRST_PERSON_KEY`, F8): a new press
     // switches the view, menu open or not.
     if first_person.is_some_and(|vk| keys.iter().any(|k| k.virtual_key == vk)) {
@@ -1319,7 +1332,12 @@ impl Hub {
         }
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let (pad, keys) = held_at_menu(menu_input(merged(&pads), photo_keys(perf_key(keys))));
+        // Check the actual controllers before merging them. Two users
+        // pressing one button each must not accidentally open settings.
+        static PAD_MENU: OnceLock<bool> = OnceLock::new();
+        let combo = *PAD_MENU.get_or_init(|| std::env::var("LARP_MENU_PAD").as_deref() == Ok("1"));
+        let toggle = combo && keys.is_empty() && pad_menu_chord(&pads);
+        let (pad, keys) = held_at_menu(menu_input(merged(&pads), photo_keys(perf_key(keys)), toggle));
         let blocked = mnk::MENU_OPEN.load(Ordering::Relaxed) || larp_gpu::pipeline::holding_input();
         let events = self.state().poll(&self.devices, pad, keys, present, blocked);
         stats::polled();
@@ -2652,6 +2670,19 @@ mod kbm_return_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f10_chord_needs_both_buttons_on_one_pad() {
+        let mut pads = [None; PADS];
+        let pressed = |buttons| Some(PadState { buttons, ..Default::default() });
+        pads[0] = pressed(MENU);
+        pads[1] = pressed(VIEW);
+        assert!(!pad_menu_chord(&pads));
+        pads[1] = pressed(MENU | VIEW | X);
+        assert!(!pad_menu_chord(&pads));
+        pads[1] = pressed(MENU | VIEW);
+        assert!(pad_menu_chord(&pads));
+    }
 
     /// A pad connecting beside the keyboard's stand-in pad leaves the
     /// title's gamepad connected (larpcity 61f7309b tasoby, GPL-3.0-or-later,

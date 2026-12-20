@@ -48,6 +48,17 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '2.2.0',
+    lines: [
+      'Name and compare sessions, hide failed starts and export frame pacing as CSV.',
+      'Manage VISE plugins individually or try one solo launch with VISE and native mods off.',
+      'Open Play → Game settings → Controls for the keyboard guide and live mouse speed instructions.',
+      'The new sunset icon identifies Causeway in the taskbar, tray and setup.',
+      'PC setup lists common game libraries that stay in place during solo play.',
+      'Managed co-op uses the matched FasterMP p11.201 client and server. Custom voice bindings are preserved.',
+    ],
+  },
+  {
     version: '2.1.0',
     lines: [
       'Take the Causeway 2 tour. Replay it or revisit PC setup from Settings → Appearance.',
@@ -339,7 +350,13 @@ function versionParts(v: string): number[] | null {
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
 }
 
-/** highlight lines for a version and the release before it, newest first; empty for anything unrecognized */
+/** Only notes for the installed launcher are shown next to layer notes. */
+export function installedHighlights(version: string): string[] {
+  const current = version.trim().replace(/^v/, '').split('+')[0]
+  return RECENT_HIGHLIGHTS.find(h => h.version === current)?.lines ?? []
+}
+
+/** Highlights through the requested version in reverse release order. */
 export function recentHighlights(version: string): string[] {
   const now = versionParts(version)
   if (!now) return []

@@ -28,6 +28,9 @@ test('The in-game key guide reflects the selected profile and actual switches', 
   for (const key of ['Mouse 4', 'L', 'Shift + F9', 'F10', 'F2', 'W / S']) assert.ok(keys.includes(key))
   const pad = { ...full, mode: 'pad' as const, menu: false, quickHide: false }
   assert.deepEqual(guideRows(pad).map(([key]) => key), ['F9'])
+  const hot = { ...pad, meterPad: true, padMenu: true, reset: true }
+  assert.deepEqual(guideRows(hot).map(([key]) => key), ['F9', 'L3 + R3'])
+  assert.deepEqual(guideRows({ ...hot, menu: true }).map(([key]) => key), ['F9', 'L3 + R3', 'F10', 'View + Menu', 'Backspace'])
   const standard = guideRows({ ...full, builtin: false }).map(([key]) => key)
   assert.ok(standard.includes('Left click') && !standard.includes('Mouse 4'))
 })
@@ -107,6 +110,7 @@ const INVERTED = [
   'LARP_BUFFER_GUARD',
   'LARP_MENU_COAST', 'LARP_OVERLAY_DIRECT', 'LARP_OVERLAY_FIT',
   'LARP_PROXY_REPORT',
+  'LARP_MENU_KEYS', 'LARP_PERF_PAD', 'LARP_PAD_LOST_NOTICE',
   'LARP_LIVE_MOUSE', 'LARP_BUILTIN_BINDINGS', 'LARP_NS_LIVE',
   'LARP_COOP_SESSION',
   'LARP_WARM_PROFILES',
