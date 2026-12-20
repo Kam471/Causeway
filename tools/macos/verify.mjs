@@ -106,7 +106,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
     gamepadsRequested: Boolean(wine && (kit || gamepads)),
     filesRequested: Boolean(wine && (kit || files)),
     loaderRequested: Boolean(wine && (kit || loader)),
-    guestRequested: wine, rosettaRequested: rosetta, audioRequested: audio, spatialRequested: spatial, steps: {}, hardware: null, indexedCases: null, generatedCases: null, guest: {},
+    guestRequested: wine, graphicsRequested: wine, rosettaRequested: rosetta, audioRequested: audio, spatialRequested: spatial, steps: {}, hardware: null, indexedCases: null, generatedCases: null, guest: {},
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
   print('Private results in ' + dir)

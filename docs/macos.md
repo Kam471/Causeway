@@ -122,6 +122,10 @@ default GPU leaves the offline tools available. The native Metal ray tracing API
 present without hardware acceleration. Check DirectX ray tracing and mesh shaders inside
 Wine separately. There is no chip-name allowlist.
 
+**Checks → Run checks** verifies the signed app, reads the hardware report and runs
+the native GPU tests. [Add Wine or Rosetta](macos-testing.md#run-checks-in-the-app)
+to the same report without Node, a game selection or a terminal. Results stay local.
+
 **Check Metal** runs the transfer, draw and texture tests on the Mac itself. Open **Results**
 to see each result, including failures. **Settings** (⌘,) controls the next launch.
 Choose **Settings → Folders** to open saves, caches, logs or settings in Finder.

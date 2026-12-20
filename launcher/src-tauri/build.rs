@@ -11,6 +11,8 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=icons/icon.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-env-changed=CAUSEWAY_MAC_REVISION");
+        println!("cargo:rerun-if-env-changed=CAUSEWAY_MAC_MODIFIED");
         mac_icons();
     }
     tauri_build::build();

@@ -1,4 +1,5 @@
 //! Mac desktop entry point and the native operations available to macos.html.
+mod checks;
 mod config;
 mod crossover;
 mod drives;

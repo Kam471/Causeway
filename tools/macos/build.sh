@@ -45,6 +45,16 @@ host=$(rustc --print host-tuple)
 echo "Building with $(rustc --version) on $host"
 [[ $host == aarch64-apple-darwin ]] || fail "Use the arm64 Apple rustup toolchain."
 cargo xtask policy
+# Only source information enters the local comparison. A source archive
+# or an unidentifiable tree stays unknown. Never embed a checkout path.
+unset CAUSEWAY_MAC_REVISION CAUSEWAY_MAC_MODIFIED
+if [[ $(git rev-parse --show-toplevel 2>/dev/null) == "$(pwd -P)" ]] &&
+   revision=$(git rev-parse --verify HEAD 2>/dev/null) && [[ $revision =~ ^[a-f0-9]{40}$ ]]; then
+  export CAUSEWAY_MAC_REVISION=$revision
+  if changes=$(git status --porcelain --untracked-files=normal 2>/dev/null); then
+    if [[ -z $changes ]]; then export CAUSEWAY_MAC_MODIFIED=0; else export CAUSEWAY_MAC_MODIFIED=1; fi
+  fi
+fi
 if [[ $tests == yes ]]; then
   node --test tools/macos/verify.test.mjs
   # The command-line tools alone may lack Apple's offline Metal compiler.

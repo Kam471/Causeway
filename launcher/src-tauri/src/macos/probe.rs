@@ -39,27 +39,70 @@ pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<(
     );
     let mut session = Session::default();
     let profile = Profile::load(dirs)?;
-    session.start(dirs, &profile, action)?;
-    let started = Instant::now();
-    while session.active()? {
-        if started.elapsed() >= timeout {
-            let id = session.status()?.id;
-            session.stop_test(id)?;
-            bail!("Guest test timed out. Inspect its log in the Causeway logs folder.");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let output = session.status()?.output;
-    let mut facts = super::facts::extract(action, &output);
-    if matches!(action, Action::Files | Action::Gamepads) && session.passed {
-        facts["hostVerified"] = true.into();
-    }
-    println!("Guest facts: {facts}");
+    let trial = measure(&mut session, dirs, &profile, action, timeout, || false)?;
+    println!("Guest facts: {}", trial.facts);
     ensure!(
-        session.passed,
+        trial.end != End::Timeout,
+        "Guest test timed out. Inspect its log in the Causeway logs folder."
+    );
+    ensure!(
+        trial.end == End::Passed,
         "Guest test failed. Inspect its log in the Causeway logs folder."
     );
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum End {
+    Passed,
+    Failed,
+    Timeout,
+    Cancelled,
+}
+
+pub(super) struct Trial {
+    pub end: End,
+    pub facts: serde_json::Value,
+}
+
+/// Run a single diagnostic in the saved profile, never either game path.
+/// Retain partial facts on failure. Only verify host receipts on success.
+pub(super) fn measure(
+    session: &mut Session,
+    dirs: &MacDirs,
+    profile: &Profile,
+    action: Action,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Result<Trial> {
+    ensure!(
+        !matches!(action, Action::Preflight | Action::Play),
+        "Choose a guest test."
+    );
+    session.start(dirs, profile, action)?;
+    let started = Instant::now();
+    let end = loop {
+        if !session.active()? {
+            break if session.passed {
+                End::Passed
+            } else {
+                End::Failed
+            };
+        }
+        let stop = cancelled();
+        if stop || started.elapsed() >= timeout {
+            let id = session.status()?.id;
+            session.stop_test(id)?;
+            break if stop { End::Cancelled } else { End::Timeout };
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let output = session.status()?.output;
+    let mut facts = super::facts::extract(action, &output);
+    if matches!(action, Action::Files | Action::Gamepads) && end == End::Passed {
+        facts["hostVerified"] = true.into();
+    }
+    Ok(Trial { end, facts })
 }
 
 pub(super) enum Expectation {

@@ -19,10 +19,43 @@ files, executable permissions, architecture and app signature after extraction. 
 `--debug-guest` before the directory for a quicker build or `--test` to include the
 automated suites. The kit contains no profile or game files.
 
-Follow the [kit guide](macos-kit.md) for both Macs. Use `node Tools/verify.mjs --kit`
-inside the extracted folder and add `--wine` after configuring the guest. Kit reports
-use the recorded build revision and guest profile. The individual build steps below are
-for working from a checkout.
+Follow the [kit guide](macos-kit.md) on each Mac. Start with **Checks** in the app.
+The standalone verifier adds kit checksums, offline shaders and timed transfers.
+Run `node Tools/verify.mjs --kit` inside the extracted folder and add `--wine`
+after configuring the guest. The individual build steps below are for a checkout.
+
+### Run checks in the app
+
+1. Open **Checks** on each Mac. Leave both switches off and click **Run checks**.
+   This checks the app signature, hardware and native Metal results. No developer
+   tools, game, Rosetta or Wine are needed on the second Mac.
+2. Select **Rosetta arithmetic** to run the kit’s signed Intel helper. macOS may
+   offer to install Rosetta. To test the Windows guest, configure its three paths
+   on **Play** as described in [step 2](#2-check-the-guest), then enable **Wine**.
+3. **Wine** includes paths, CPU and threads, file access, memory, devices and
+   synthetic controller messages. Add **Image loader** with the kit guest.
+   **Silent and spatial audio** checks the selected output. **D3D12 frame**
+   opens a temporary window and needs a graphics bridge. Use the same options
+   and runtime versions on both machines for the closest comparison.
+4. Choose **Run checks** again. Steps run one at a time. Each Wine test gets up
+   to 150 seconds. **Stop** finishes the current native check or stops the
+   current test process and skips pending tests. Earlier results stay available.
+5. Use **Show summary in Finder** to select `Checks-…/summary.json`. Each run
+   gets a separate folder. **Show log** selects the private output from a
+   single guest test. Keep those logs on that Mac. Repeat a failure with
+   **Check Metal** or **Test layer** on **Play** for detail.
+
+The signed app also accepts the same selection from Terminal. From the extracted
+kit, remove optional flags for any tests you want to omit. The last three flags
+require `--wine`. No combination runs the game or checks its imports.
+
+```sh
+Causeway.app/Contents/MacOS/causeway --checks --rosetta --wine --loader --audio --graphics
+```
+
+The app records its build revision when available. It cannot identify an arbitrary
+guest selected on Play. For verified guest identity and full timing runs, use the
+kit verifier on both machines.
 
 ## 1. Build and check the native app
 
@@ -121,7 +154,9 @@ button lets you test mapping it without playing. Keep that log private and out o
 
 ## 3. Compare the results
 
-Each run creates a new `~/Library/Logs/Causeway/check-…/` folder. Nothing is uploaded.
+Both the app and verifier write summaries under `~/Library/Logs/Causeway/`.
+The app writes only the summary in its `Checks-…` folder. Each verifier run
+creates a `check-…` folder with the files below. Nothing is uploaded.
 
 | File | Contents |
 | --- | --- |

@@ -33,7 +33,8 @@ try {
       d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, lightCopy: false, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
-    let callback
+    let callback, finishChecks
+    let checks = { id: 0, running: false, stopping: false, cancelled: false, saved: false, rows: [] }
     let session = { id: 0, action: null, running: false, exit: null, output: '' }
     window.mock = {
       pads: [null, null, null, null],
@@ -51,6 +52,44 @@ try {
           case 'plugin:event|listen': return 1
           case 'mac_overview': overview.backup_override = window.mock.backupOverride ?? null; break
           case 'mac_status': return structuredClone(session)
+          case 'mac_check_status': return structuredClone(checks)
+          case 'mac_run_checks': {
+            const { wine, loader, rosetta, audio, graphics } = args.options
+            const native = ['App signature', 'Hardware', 'Transfers', 'Offscreen draw',
+              'Indexed rendering', 'GPU-generated draws', 'Packed lighting', 'Texture uploads and sampling']
+            if (rosetta) native.push('Rosetta arithmetic')
+            const guest = wine ? ['Startup and paths', 'CPU and threads', ...(loader ? ['Image loader'] : []),
+              'File access', 'Memory', 'Audio and input', 'Apple controllers',
+              ...(audio ? ['Silent playback', 'Spatial audio'] : []), ...(graphics ? ['D3D12 frame'] : [])] : []
+            const rows = [...native, ...guest].map((label, i) =>
+              ({ label, status: 'pass', guest: i >= native.length, note: '', log: i >= native.length }))
+            checks = { ...checks, id: checks.id + 1, saved: false, cancelled: false, stopping: false, rows, options: args.options }
+            if (window.mock.holdChecks) {
+              checks.running = true
+              for (const [i, row] of rows.entries()) {
+                if (i >= 10) row.status = i === 10 ? 'running' : 'waiting'
+                if (i > 10) row.log = false
+              }
+              return new Promise(resolve => { finishChecks = resolve })
+            }
+            if (window.mock.failedStage) rows.at(-1).status = 'fail'
+            if (window.mock.failedStage) rows.at(-1).note = '<b>Sample failure</b>'
+            checks.saved = true
+            return structuredClone(checks)
+          }
+          case 'mac_cancel_checks': {
+            if (args.id !== checks.id || !checks.running) throw new Error('Stale check')
+            for (const row of checks.rows) {
+              if (row.status === 'waiting') row.status = 'skipped'
+              if (row.status === 'running') row.status = 'stopped'
+            }
+            checks = { ...checks, running: false, cancelled: true, saved: true }
+            finishChecks(structuredClone(checks))
+            return structuredClone(checks)
+          }
+          case 'mac_reveal_report':
+            if (args.id !== checks.id || !checks.saved) throw new Error('Wrong report')
+            return
           case 'mac_metal': return { device: 'Test device', summary: 'Synthetic transfers\np95 test result' }
           case 'mac_gamepads': return structuredClone(window.mock.pads)
           case 'mac_gamepads_end': return
@@ -125,6 +164,31 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' })
   await fits()
 
+  await click('[data-page=checks]')
+  await fits()
+  assert.equal(await active('#checks-wine'), false)
+  assert.equal(await active('#checks-run'), true)
+  assert.equal((await calls('mac_run_checks')).length, 0)
+  await click('#checks-run')
+  await page.waitForSelector('#checks-state[data-result=passed]')
+  assert.match(await text('#checks-state'), /8 passed/)
+  assert.deepEqual((await calls('mac_run_checks'))[0].args.options,
+    { wine: false, rosetta: false, audio: false, graphics: false, loader: false })
+  await fits()
+  await click('#checks-show')
+  assert.deepEqual((await calls('mac_reveal_report'))[0].args, { id: 1 })
+  await mock({ failedStage: true })
+  await click('#checks-rosetta')
+  await click('#checks-run')
+  await page.waitForSelector('#checks-state[data-result=failed]')
+  assert.equal((await calls('mac_run_checks')).at(-1).args.options.rosetta, true)
+  assert.match(await text('#checks-results'), /<b>Sample failure/)
+  assert.equal(await page.locator('#checks-results b').count(), 0)
+  assert.equal((await calls('mac_start')).length, 0)
+  await click('#checks-rosetta')
+  await fits()
+  await mock({ failedStage: false })
+  await click('[data-page=play]')
   await mock({ fail: 'mac_metal' })
   await click('#metal')
   await click('#results')
@@ -518,6 +582,45 @@ try {
   assert.equal(await active('#launch'), false)
   assert.equal(await active('#check'), true)
   await fits()
+  await click('[data-page=checks]')
+  assert.equal(await active('#checks-wine'), true)
+  await click('#checks-wine')
+  for (const control of ['loader', 'audio', 'graphics']) await click('#checks-' + control)
+  await mock({ holdChecks: true })
+  await click('#checks-run')
+  await page.waitForSelector('#checks-results [data-status=running]')
+  assert.deepEqual((await calls('mac_run_checks')).at(-1).args.options,
+    { wine: true, rosetta: false, loader: true, graphics: true, audio: true })
+  assert.equal(await active('#checks-audio'), false)
+  assert.equal(await active('#checks-cancel'), true)
+  assert.ok(await page.locator('#checks-results [data-status=running]').evaluate(row => {
+    const rect = row.getBoundingClientRect(), outer = row.parentNode.getBoundingClientRect()
+    return rect.y >= outer.y && rect.bottom <= outer.bottom
+  }))
+  await fits()
+  await click('[data-page=play]')
+  assert.equal(await active('#check'), false)
+  assert.equal(await active('#metal'), false)
+  await menu('game')
+  assert.equal((await calls('mac_start')).length, 0)
+  await click('[data-page=checks]')
+  await click('#checks-cancel')
+  await page.waitForSelector('#checks-results [data-status=stopped]')
+  await page.waitForSelector('#checks-run:enabled')
+  assert.match(await text('#checks-state'), /Stopped/)
+  assert.deepEqual((await calls('mac_cancel_checks'))[0].args, { id: 3 })
+  assert.equal(await page.locator('#checks-results [data-status=skipped]').count(), 7)
+  assert.equal(await page.locator('#checks-results button').count(), 3)
+  await click('#checks-results [data-status=stopped] button')
+  assert.deepEqual((await calls('mac_reveal_report')).at(-1).args, { id: 3, step: 10 })
+  await fits()
+  await mock({ holdChecks: false })
+  await click('#checks-wine')
+  await click('#checks-run')
+  await page.waitForSelector('#checks-state[data-result=passed]')
+  assert.deepEqual((await calls('mac_run_checks')).at(-1).args.options,
+    { wine: false, rosetta: false, loader: false, graphics: false, audio: false })
+  await click('[data-page=play]')
   await click('#check')
   assert.equal((await calls('mac_start'))[0].args.action, 'check')
   assert.equal(await text('#output'), 'loading <b>literal</b>')
@@ -596,7 +699,7 @@ try {
   await page.waitForSelector('#notice', { state: 'hidden' })
   assert.equal((await calls('mac_gamepads')).length, closedAt)
   assert.deepEqual(errors, [])
-  console.log('Mac preview passed. Checked layout, native menu events, controllers, Metal, settings, saves, paths, launch and session logs.')
+  console.log('Mac preview passed. Checked layout, native menu events, controllers, Metal, batch checks, settings, saves, paths, launch and session logs.')
 } finally {
   await browser?.close()
   await server.close()

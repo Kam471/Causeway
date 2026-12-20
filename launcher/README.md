@@ -100,6 +100,7 @@ The Mac build uses a native title bar, the system appearance and application men
 | **Settings → Wine → Keyboard** | Choose the [control layout](../docs/macos.md#keyboard-and-mouse), Mac shortcuts and the built-in PC layout’s throttle, trigger and flight options. |
 | **Settings → Wine → Controller** | Filter idle input and stick drift, hide the fullscreen pointer or open settings with Menu and View. |
 | **Test controllers** | Shows live gamepad input while focused. **Test vibration** requests a single short pulse from the selected controller. |
+| **Checks** | [Run a group of tests](../docs/macos-testing.md#run-checks-in-the-app) without a game. Start with native checks, then add Rosetta and Wine. **Show summary in Finder** selects the local comparison file. **Show log** selects an individual private Wine log. |
 | **Check Metal** | Runs the linked native Metal library with synthetic inputs. Neither Wine nor game files are required. |
 | **Wine prefix → New…** | After confirmation, a selected Wine installation initializes a fresh 64-bit prefix. Selecting CrossOver.app instead offers [**CrossOver bottle**](../docs/macos.md#use-a-crossover-bottle) for an existing private bottle. |
 | **Test layer** | Runs `config` or one of the [guest checks](../docs/macos.md#build-a-test-guest) through a dedicated prefix. **Image loader** uses the test program built into the Mac guest. **File access** verifies data and cache writes from both sides. No game path is passed. **Stop test** applies only to the current test process. |

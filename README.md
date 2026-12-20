@@ -54,7 +54,7 @@ open launcher/src-tauri/target/release/bundle/macos/Causeway.app
 
 Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one-build-on-two-macs) with the app, native tools, an [optional Rosetta check](docs/macos.md#test-rosetta-before-wine) and x64 guest.
 
-The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. On **Play**, choose **Check Metal** and open **Results**. These checks cover texture readback, packed lighting, multiple render passes, CPU and GPU-generated indexed draws, depth, stencil, blending and multisampling. No game, Rosetta or Wine is needed for these steps.
+The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. Choose **Checks → Run checks** to verify the app and GPU, then **Show summary in Finder**. Use **Play → Check Metal** for detailed results. These checks cover texture readback, packed lighting, multiple render passes, CPU and GPU-generated indexed draws, depth, stencil, blending and multisampling. No game, Rosetta or Wine is needed for these steps.
 
 Run `target/release/larp shader-check` for [28 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
 
@@ -75,7 +75,9 @@ Select that **Causeway folder**, then choose your runtime.
 
 Use **D3DMetal + Rosetta** only if that runtime is already configured. Causeway leaves installation of Wine and translation libraries to you. See [Wine setup](docs/macos.md#optional-wine-handoff) for drive mappings and requirements.
 
-Choose a check and press **Test layer**. Open **Console** with **⌘L** for details.
+In **Checks**, turn on **Wine**. Include **Image loader** with the kit guest. Select **Silent and spatial audio** to test the current output. Add **D3D12 frame** when the graphics bridge is ready. **Run checks** saves a [local summary](docs/macos-testing.md#run-checks-in-the-app) even if a step fails.
+
+To repeat one test, use **Play → Test layer**. Open **Console** with **⌘L** for details.
 
 | Check | What it verifies |
 | --- | --- |

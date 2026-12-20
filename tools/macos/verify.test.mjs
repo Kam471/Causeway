@@ -499,6 +499,27 @@ test('compare sequential transfers and distinguish zero from unavailable without
   assert.throws(() => compare({}, {}), /summaries/)
 })
 
+test('launcher reports distinguish skipped graphics, cancellation and CLI timing coverage', t => {
+  const home = sandbox(t)
+  const { report: cli } = fixture(home, true)
+  const launcher = {
+    source: 'launcher', launcherVersion: '2.2.2', cancelled: false, guestRequested: true,
+    graphicsRequested: false, steps: { 'App signature': 'pass', 'Texture transfer': 'pass', 'Packed lighting': 'fail' },
+    guest: { devices: { inputMasks: 16384, controllers: 0 } }
+  }
+  const stopped = { ...launcher, cancelled: true, launcherVersion: home, graphicsRequested: true }
+  const text = compare(launcher, stopped)
+  assert.ok(text.includes('Launcher version | 2.2.2 | —'))
+  assert.ok(text.includes('Texture transfer | pass | pass'))
+  assert.ok(text.includes('Packed lighting | fail | fail'))
+  assert.ok(text.includes('A run was stopped.'))
+  assert.ok(text.includes('Different checks were requested'))
+  assert.ok(!text.includes(home) && !text.includes('p95'))
+  assert.ok(compare(cli, launcher).includes('skips transfer timing runs'))
+  assert.ok(compare(launcher, { ...stopped, ok: false, steps: {} }).includes('A run was stopped.'))
+  assert.throws(() => compare(launcher, { ...launcher, ok: false, steps: {} }))
+})
+
 test('comparison CLI reads regular summaries only and never prints filenames or parse errors', t => {
   const home = sandbox(t)
   const { report } = fixture(home, false)

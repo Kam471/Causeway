@@ -98,14 +98,10 @@ fn classify(status: Option<i32>, stdout: &str, stderr: &str) -> Result<Outcome> 
     )
 }
 
-pub(super) fn run() -> Result<Outcome> {
-    let helper = locate(&std::env::current_exe()?)
-        .context("This app was built without the Rosetta test.")?;
-    // Check the enclosing seal too. Verifying a stand-alone ad hoc
-    // signature alone cannot establish that the two files go together.
+pub(super) fn signature(app: &Path) -> Result<()> {
     let signature = Command::new("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict"])
-        .arg(&helper.app)
+        .arg(app)
         .stdin(Stdio::null())
         .output()
         .context("Cannot verify the app signature")?;
@@ -113,6 +109,15 @@ pub(super) fn run() -> Result<Outcome> {
         signature.status.success(),
         "The app signature check failed. Use a freshly built copy."
     );
+    Ok(())
+}
+
+pub(super) fn run() -> Result<Outcome> {
+    let helper = locate(&std::env::current_exe()?)
+        .context("This app was built without the Rosetta test.")?;
+    // Check the enclosing seal too. Verifying a stand-alone ad hoc
+    // signature alone cannot establish that the two files go together.
+    signature(&helper.app)?;
     let output = Command::new(helper.tool)
         .env_clear()
         .env("ROSETTA_ADVERTISE_AVX", "1")

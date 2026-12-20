@@ -1,6 +1,6 @@
 //! The native shell. Keep platform APIs out of the portable launch path.
 use super::{
-    Desktop, Overview,
+    Desktop, Overview, checks,
     config::{Action, Options, Profile, Selection},
     gamepads, prefix, rosetta, saves,
     session::Status,
@@ -199,17 +199,61 @@ async fn mac_start(
 
 #[tauri::command]
 async fn mac_status(desktop: State<'_, Desktop>) -> Rpc<Status> {
-    desktop.session.lock().unwrap().status().map_err(message)
+    desktop
+        .session
+        .try_lock()
+        .map_err(|_| "The current operation is still running.")?
+        .status()
+        .map_err(message)
 }
 
 #[tauri::command]
 async fn mac_stop_test(desktop: State<'_, Desktop>, id: u32) -> Rpc<Status> {
     desktop
         .session
-        .lock()
-        .unwrap()
+        .try_lock()
+        .map_err(|_| "The current operation is still running.")?
         .stop_test(id)
         .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_run_checks(app: tauri::AppHandle, options: checks::Options) -> Rpc<checks::View> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = app.state::<Desktop>();
+        app.state::<checks::Controller>().run(&desktop, options)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(message)
+}
+
+#[tauri::command]
+fn mac_check_status(state: State<'_, checks::Controller>) -> checks::View {
+    state.status()
+}
+
+#[tauri::command]
+fn mac_cancel_checks(state: State<'_, checks::Controller>, id: u32) -> Rpc<checks::View> {
+    state.stop(id).map_err(message)
+}
+
+#[tauri::command]
+async fn mac_reveal_report(
+    state: State<'_, checks::Controller>,
+    id: u32,
+    step: Option<usize>,
+) -> Rpc<()> {
+    let report = state.file(id, step).map_err(message)?;
+    let result = Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(report)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !result.success() {
+        return Err("Finder could not show the file.".into());
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -223,32 +267,9 @@ fn check_metal() -> Result<MetalResult> {
     // A failure in one test should not hide the results of the others.
     let mut device = String::new();
     let mut passed = true;
-    let checks = [
-        (
-            "Transfers",
-            larp_gpu::metal::check(8, 120).map(|report| {
-                device.clone_from(&report.device);
-                report.to_string()
-            }),
-        ),
-        (
-            "Offscreen draw",
-            larp_gpu::metal::check_draw()
-                .map(|name| format!("Both passes matched the CPU reference on {name}.")),
-        ),
-        ("Indexed rendering", larp_gpu::metal::check_render()),
-        (
-            "GPU-generated draws",
-            larp_gpu::metal::check_generated_render(),
-        ),
-        ("Packed lighting", larp_gpu::metal::check_lighting()),
-        (
-            "Texture uploads and sampling",
-            larp_gpu::metal::check_textures(),
-        ),
-    ];
-    let summary = checks
+    let summary = checks::METAL
         .into_iter()
+        .map(|step| (step.label(), checks::metal_stage(step, &mut device)))
         .map(|(label, result)| match result {
             Ok(report) => format!("{label}\n{report}"),
             Err(e) => {
@@ -320,11 +341,11 @@ pub fn run() -> Result<()> {
         }
         return Ok(());
     }
-    if args.iter().any(|a| a == "--metal-info") {
+    if args.len() == 1 && args[0] == "--metal-info" {
         println!("{}", super::hardware::hardware().report);
         return Ok(());
     }
-    if args.iter().any(|a| a == "--metal-check") {
+    if args.len() == 1 && args[0] == "--metal-check" {
         println!("{}", check_metal()?.summary);
         return Ok(());
     }
@@ -335,6 +356,9 @@ pub fn run() -> Result<()> {
         dirs: MacDirs::new(&home),
         session: Mutex::default(),
     };
+    if args.first().is_some_and(|a| a == "--checks") {
+        return checks::Controller::default().cli(&desktop, checks::Options::parse(&args[1..])?);
+    }
     if args.first().is_some_and(|a| a == "--create-prefix") {
         anyhow::ensure!(
             args.len() == 1,
@@ -364,6 +388,7 @@ pub fn run() -> Result<()> {
     }
     tauri::Builder::default()
         .manage(desktop)
+        .manage(checks::Controller::default())
         .plugin(tauri_plugin_dialog::init())
         .menu(menu)
         .on_menu_event(|app, event| {
@@ -384,6 +409,10 @@ pub fn run() -> Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             mac_overview,
+            mac_run_checks,
+            mac_check_status,
+            mac_cancel_checks,
+            mac_reveal_report,
             mac_choose,
             mac_new_prefix,
             mac_gamepads,

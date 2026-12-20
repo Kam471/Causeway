@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-struct Sandbox(PathBuf);
+pub(super) struct Sandbox(pub(super) PathBuf);
 
 impl Sandbox {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "causeway-mac-{}-{}",
@@ -23,14 +23,14 @@ impl Sandbox {
         Self(path)
     }
 
-    fn desktop(&self) -> Desktop {
+    pub(super) fn desktop(&self) -> Desktop {
         Desktop {
             dirs: MacDirs::new(&self.0),
             session: Mutex::default(),
         }
     }
 
-    fn profile(&self) -> Profile {
+    pub(super) fn profile(&self) -> Profile {
         let package = self.0.join("Windows install");
         let game = self.0.join("Gäme & $(echo shell)");
         let prefix = self.0.join("prefix");
@@ -92,11 +92,7 @@ fn header(path: &Path, machine: u16) {
     fs::write(path, bytes).unwrap();
 }
 
-#[test]
-#[ignore = "requires CAUSEWAY_TEST_PACKAGE, CAUSEWAY_TEST_WINE and CAUSEWAY_TEST_PREFIX"]
-fn wine_guest_receives_the_mapped_mac_profile() {
-    let home = Sandbox::new();
-    let dirs = home.desktop().dirs;
+pub(super) fn wine_profile() -> Profile {
     let mut profile = Profile::default();
     for (selection, key) in [
         (Selection::Package, "CAUSEWAY_TEST_PACKAGE"),
@@ -105,6 +101,15 @@ fn wine_guest_receives_the_mapped_mac_profile() {
     ] {
         profile.choose(selection, Some(std::env::var_os(key).expect(key).into()));
     }
+    profile
+}
+
+#[test]
+#[ignore = "requires CAUSEWAY_TEST_PACKAGE, CAUSEWAY_TEST_WINE and CAUSEWAY_TEST_PREFIX"]
+fn wine_guest_receives_the_mapped_mac_profile() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = wine_profile();
     let mut session = Session::default();
     let mut actions = vec![
         Action::Check,

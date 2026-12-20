@@ -169,7 +169,7 @@ const build = matches(/^[a-f0-9]{40}$/)
 const guest = oneOf('debug', 'release')
 const steps = [
   'App signature', 'App architecture', 'CLI architecture', 'Empty profile',
-  'Packaged Metal checks', 'Offline shaders', 'Hardware', 'Draw', 'Indexed rendering', 'GPU-generated draws', 'Packed lighting', 'Textures',
+  'Packaged Metal checks', 'Offline shaders', 'Hardware', 'Texture transfer', 'Draw', 'Indexed rendering', 'GPU-generated draws', 'Packed lighting', 'Textures',
   'Transfer 1', 'Transfer 2', 'Transfer 3', 'Transfer 4',
   'Rosetta tool signature', 'Rosetta tool architecture', 'Rosetta arithmetic',
   ...reported.map(stage => 'Wine ' + stage),
@@ -189,7 +189,10 @@ function run(report, n) {
 
 export function compare(a, b) {
   const reports = [a, b]
-  if (reports.some(r => !record(r?.steps) || !oneOf('pass', 'fail')(r.steps['App signature']))) {
+  // A stop can arrive between creating the plan and starting the first check.
+  const stoppedAtStart = r => r.source === 'launcher' && r.cancelled === true &&
+    r.ok === false && Object.keys(r.steps).length === 0
+  if (reports.some(r => !record(r?.steps) || (!stoppedAtStart(r) && !oneOf('pass', 'fail')(r.steps['App signature'])))) {
     throw new Error('Expected two Causeway summaries.')
   }
   const lines = ['# Causeway Mac comparison', '']
@@ -199,7 +202,14 @@ export function compare(a, b) {
   if (a.kitGuest !== b.kitGuest || reports.some(r => r.guestRequested && !guest(r.kitGuest))) {
     lines.push('Check the guest builds before comparing Wine results.', '')
   }
-  if (['guestRequested', 'rosettaRequested', 'loaderRequested', 'filesRequested', 'gamepadsRequested', 'audioRequested', 'spatialRequested'].some(k => a[k] !== b[k])) {
+  if (reports.some(r => r.cancelled === true)) {
+    lines.push('A run was stopped. Only completed checks are shown.', '')
+  }
+  if ((a.source === 'launcher') !== (b.source === 'launcher')) {
+    lines.push('The launcher and command-line verifier cover different checks. The launcher skips transfer timing runs.', '')
+  }
+  const graphics = r => r.graphicsRequested ?? r.guestRequested
+  if (graphics(a) !== graphics(b) || ['guestRequested', 'rosettaRequested', 'loaderRequested', 'filesRequested', 'gamepadsRequested', 'audioRequested', 'spatialRequested'].some(k => a[k] !== b[k])) {
     lines.push('Different checks were requested on these Macs.', '')
   }
   const [left, right] = reports.map(r => Object.fromEntries(reported.map(name =>
@@ -214,6 +224,8 @@ export function compare(a, b) {
     if (cells.some(cell => cell !== '—')) lines.push('| ' + [label, ...cells].join(' | ') + ' |')
   }
   const add = (label, get, valid) => row(label, reports.map(get), valid)
+  add('Launcher version', r => r.launcherVersion, matches(/^\d{1,3}\.\d{1,3}\.\d{1,3}$/))
+  add('Stopped early', r => r.cancelled, bool)
   add('Source revision', r => build(r.checkout) ? r.checkout.slice(0, 12) : null, matches(/^[a-f0-9]{12}$/))
   add('Local edits', r => r.modified, bool)
   add('Kit guest', r => r.kitGuest, guest)
@@ -237,9 +249,11 @@ export function compare(a, b) {
       row(label, [left[stage][key], right[stage][key]], valid)
     }
   }
-  for (let n = 1; n <= 4; n++) add('Transfer ' + n + ' (ns)', r => run(r, n), Boolean)
-  lines.push('', 'Each transfer row shows p50 / p95 / p99 / max for 1,000 synthetic transfers after 32 warmups.',
-    'Times include waiting and CPU verification. They do not measure game frame rate.')
+  if (reports.some(r => r.transfer?.runs?.length)) {
+    for (let n = 1; n <= 4; n++) add('Transfer ' + n + ' (ns)', r => run(r, n), Boolean)
+    lines.push('', 'Each transfer row shows p50 / p95 / p99 / max for 1,000 synthetic transfers after 32 warmups.',
+      'Times include waiting and CPU verification. They do not measure game frame rate.')
+  }
   return lines.join('\n')
 }
 

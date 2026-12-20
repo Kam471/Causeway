@@ -117,6 +117,14 @@ impl Session {
         Ok(self.child.is_some())
     }
 
+    /// A batch can reveal its own helper log, never an earlier game log.
+    pub(super) fn test_log(&self) -> Option<&Path> {
+        match self.action {
+            None | Some(Action::Play | Action::Preflight) => None,
+            _ => self.log.as_deref(),
+        }
+    }
+
     pub fn status(&mut self) -> Result<Status> {
         Ok(Status {
             id: self.id,

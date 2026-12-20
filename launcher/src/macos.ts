@@ -2,11 +2,12 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { coastArt } from './coast'
 import { icons } from './icons'
+import { setupChecks } from './macos-checks'
 import { setupSaves } from './macos-saves'
 import { setupGamepads } from './macos-gamepads'
 import './macos.css'
 
-type Page = 'play' | 'mac' | 'saves' | 'settings' | 'console'
+type Page = 'play' | 'mac' | 'checks' | 'saves' | 'settings' | 'console'
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Controls = {
@@ -54,7 +55,8 @@ const testNotes = new Map([
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const button = (id: string) => $<HTMLButtonElement>(id)
 const select = (id: string) => $<HTMLSelectElement>(id)
-const pages: Page[] = ['play', 'mac', 'saves', 'settings', 'console']
+const pages: Page[] = ['play', 'mac', 'checks', 'saves', 'settings', 'console']
+const checks = setupChecks(task, controls, notice, updateSession)
 const saves = setupSaves(task)
 const padViewer = setupGamepads()
 const preflightDialog = $<HTMLDialogElement>('preflight-dialog')
@@ -234,11 +236,12 @@ function render(snapshot: Overview) {
 }
 
 function controls() {
-  const busy = !!pending || session.running
+  const busy = !!pending || session.running || checks.running
   saves.controls(busy, session.running)
   $<HTMLInputElement>('backup-before-play').disabled = busy || !overview || overview.backup_override != null
   const problems = overview?.locations.filter(row => row.problem) ?? []
   const canCheck = !!overview && !problems.some(row => row.selection !== 'game')
+  checks.controls(busy, !!overview, !!overview?.rosetta, canCheck, pending === 'checks')
   button('metal').classList.toggle('suggested', !metal && !canCheck)
   button('check').disabled = busy || !canCheck
   select('test-kind').disabled = busy || !canCheck
@@ -251,7 +254,7 @@ function controls() {
   button('metal').disabled = busy
   button('rosetta').disabled = button('rosetta-run').disabled = !overview?.rosetta || busy
   button('metal').textContent = pending === 'metal' ? 'Checking…' : 'Check Metal'
-  button('refresh').disabled = !!pending
+  button('refresh').disabled = !!pending || checks.running
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
   const imports = document.getElementById('check-imports') as HTMLButtonElement | null
   if (imports) imports.disabled = button('launch').disabled
@@ -269,6 +272,7 @@ function controls() {
   const kind = select('test-kind').value
   const protecting = pending === 'play' && (overview?.backup_override ?? overview?.options.backupBeforePlay)
   $('readiness').textContent = protecting ? 'Checking save backups before starting Wine…'
+    : checks.running || pending === 'checks' ? 'Open Checks to follow the tests or stop.'
     : session.running ? 'Wine is running. Open Console to follow the log.'
     : !canCheck && overview?.crossover ? 'Choose the package and an existing CrossOver bottle to test without a game.'
     : !canCheck ? 'Choose the package, Wine and prefix to test without a game.'
@@ -277,7 +281,7 @@ function controls() {
 }
 
 async function task(name: string, operation: () => Promise<void>) {
-  if (pending) return
+  if (pending || checks.running) return
   $('notice').hidden = true
   pending = name
   controls()
@@ -297,7 +301,7 @@ async function task(name: string, operation: () => Promise<void>) {
 
 const refresh = () => task('refresh', async () => {
   render(await invoke<Overview>('mac_overview'))
-  await updateSession()
+  if (!await checks.resume()) await updateSession()
 })
 function changePath(selection: string, forget = false) {
   if (session.running) return

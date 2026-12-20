@@ -146,3 +146,22 @@ pre { background: var(--group); border: 1px solid var(--line); padding: 16px; fl
   .heading:has(h2) { margin-top: 8px; }
   .below { margin-top: 9px; }
 }
+
+#checks { display: flex; flex-direction: column; height: 100%; min-height: 380px; }
+#checks-options { flex: none; }
+#checks-extra { border-top: 1px solid var(--line); padding: 10px 15px; display: flex; flex-wrap: wrap; gap: 7px 20px; }
+#checks-extra label { gap: 7px; white-space: nowrap; }
+#checks-extra p { width: 100%; }
+#checks label:has(input:disabled), #checks .row:has(input:disabled) label { color: var(--muted); }
+#checks-heading { min-height: 28px; }
+#checks-cancel, #checks-state[data-result=failed], #checks-results [data-status=fail] strong { color: var(--problem); }
+#checks-state[data-result=passed], #checks-results [data-status=pass] strong { color: var(--ok); }
+#checks-progress { width: 100%; height: 6px; margin-bottom: 10px; accent-color: var(--accent); flex: none; }
+#checks-results { min-height: 80px; overflow: auto; flex: 1; }
+#checks-results .row { padding: 7px 14px; min-height: 34px; }
+#checks-results strong { min-width: 64px; text-align: right; font-size: 12px; color: var(--muted); }
+#checks-results [data-status=running] { background: var(--tint); }
+#checks-results [data-status=running] strong { color: var(--accent); }
+#checks-results [data-status=waiting] { color: var(--muted); }
+#checks-results small { margin-left: 8px; color: var(--muted); }
+#checks-note { margin-bottom: 0; }

@@ -20,8 +20,10 @@ blocks an unfamiliar build, use a local build from the [source repository](https
 Keep macOS security protections enabled.
 
 1. On macOS 13 or newer, open **Causeway.app** and check the system report in **Mac setup**.
-2. Choose **Check Metal** and review **Results**. This works without a game, Wine or Node.
-3. For an optional comparison report, open Terminal in **Causeway Mac**. Use native arm64
+2. Open **Checks → Run checks**. Leave both switches off for the first run. Choose
+   **Show summary in Finder** and keep the selected file for comparison with the other
+   Mac. This works without a game, Wine or Node.
+3. For kit integrity, offline shaders and transfer timings, open Terminal in **Causeway Mac**. Use native arm64
    Node 22.18 or later and the Xcode Command Line Tools. Run
 
 ```sh
@@ -104,9 +106,17 @@ first failing stage and repeat it once. Do not use a personal save folder for te
 You can leave **Game folder** empty for every kit test. **Check imports…** is a separate
 manual check for a trusted installation. Keep its log private.
 
+For a run from the app, choose **Checks → Wine** after configuring the package,
+runtime and prefix on **Play**. Select **Image loader** with this kit. Choose
+**Silent and spatial audio** to test the output and **D3D12 frame** to open a
+temporary graphics window. **Stop** ends just the current Wine test. An active
+native check finishes before the sequence stops.
+
 ## Results and source
 
-Results stay in `~/Library/Logs/Causeway/`. Review `summary.json` before sharing.
+Results stay in `~/Library/Logs/Causeway/`. Each launcher run has its own
+`Checks-…/summary.json`. The terminal verifier uses `check-…/summary.json`.
+Review the file before sharing.
 Keep `diagnostics.log` and Wine output private. They can include personal paths.
 
 To compare Macs, put the two reviewed summaries in separate folders and run this

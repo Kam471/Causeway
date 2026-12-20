@@ -19,6 +19,7 @@
     <nav aria-label="Pages">
       <button data-page="play" aria-current="page"><i data-icon="play"></i>Play</button>
       <button data-page="mac"><i data-icon="chip"></i>Mac setup</button>
+      <button data-page="checks"><i data-icon="check"></i>Checks</button>
       <button data-page="saves"><i data-icon="clock"></i>Saves</button>
       <button data-page="settings"><i data-icon="settings"></i>Settings<kbd>⌘,</kbd></button>
       <button data-page="console"><i data-icon="console"></i>Console<kbd>⌘L</kbd></button>
@@ -164,6 +165,44 @@
         <button id="baseline" aria-describedby="preset-note" disabled>Apply test settings</button>
       </div>
       <p id="mac-saved" class="hint" role="status"></p>
+    </section>
+
+    <section id="checks" aria-labelledby="checks-title" hidden>
+      <div class="heading">
+        <h1 id="checks-title" tabindex="-1">Checks</h1>
+        <button class="suggested" id="checks-run" disabled>Run checks</button>
+        <button id="checks-cancel" hidden>Stop</button>
+      </div>
+      <p class="hint">Test this app and Metal without a game. Include any of the optional checks below.</p>
+      <div class="group" id="checks-options">
+        <div class="row">
+          <div class="detail">
+            <label for="checks-rosetta">Rosetta arithmetic</label>
+            <p id="checks-rosetta-note">Runs the Intel helper. macOS may offer to install Rosetta.</p>
+          </div>
+          <input type="checkbox" role="switch" id="checks-rosetta" aria-describedby="checks-rosetta-note" disabled>
+        </div>
+        <div class="row">
+          <div class="detail">
+            <label for="checks-wine">Wine</label>
+            <p id="checks-wine-note">Choose the package, Wine and a prefix on Play.</p>
+          </div>
+          <input type="checkbox" role="switch" id="checks-wine" aria-describedby="checks-wine-note" disabled>
+        </div>
+        <div id="checks-extra" hidden>
+          <label><input type="checkbox" id="checks-loader">Image loader</label>
+          <label><input type="checkbox" id="checks-audio">Silent and spatial audio</label>
+          <label><input type="checkbox" id="checks-graphics">D3D12 frame</label>
+          <p>The image loader needs the test guest. D3D12 opens a temporary window.</p>
+        </div>
+      </div>
+      <div class="heading" id="checks-heading">
+        <h2 id="checks-state" role="status">Ready to check</h2>
+        <button id="checks-show" class="plain" hidden>Show summary in Finder</button>
+      </div>
+      <progress id="checks-progress" aria-labelledby="checks-state" hidden></progress>
+      <div class="group" id="checks-results" tabindex="0" role="region" aria-label="Check results" hidden></div>
+      <p class="hint" id="checks-note">Each run saves a local summary. Review it before sharing. Keep session logs private.</p>
     </section>
 
     <section id="saves" aria-labelledby="saves-title" hidden>

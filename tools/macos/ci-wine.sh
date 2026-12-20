@@ -164,6 +164,35 @@ NODE
     done
   fi
 done
+# Run the same sequence the Checks page starts, including real Metal,
+# Rosetta and the fresh Wine prefix. The hosted VM lacks a D3D12 bridge.
+info=$("$kit/Tools/larp" metal-info)
+if [[ "$info" != *"No default Metal device."* ]]; then
+  if ! "$app" --checks --rosetta --wine --loader >checks.log 2>&1; then
+    grep '^FAIL  ' checks.log || true
+    echo 'The packaged launcher did not complete its checks.' >&2
+    exit 1
+  fi
+  reports=("$HOME"/Library/Logs/Causeway/Checks-*/summary.json)
+  [[ ${#reports[@]} == 1 && -f ${reports[0]} ]]
+  node - "${reports[0]}" "$(git -C "$checkout" rev-parse HEAD)" <<'NODE'
+const { readFileSync, statSync } = require('node:fs')
+const [file, revision] = process.argv.slice(2)
+const raw = readFileSync(file, 'utf8')
+const report = JSON.parse(raw)
+const valid = report.source === 'launcher' && report.ok && report.cancelled === false &&
+  report.checkout === revision && report.graphicsRequested === false &&
+  Object.keys(report.steps).length === 16 && Object.values(report.steps).every(x => x === 'pass') &&
+  report.guest.devices.shortcutCases === 30 && report.guest.files.hostVerified === true &&
+  report.guest.gamepads.hostVerified === true && report.guest.loader.reportPairs === 256 &&
+  report.indexedCases > 0 && report.indexedCases === report.generatedCases &&
+  !raw.includes(process.env.HOME) && !raw.includes('play/bin') && (statSync(file).mode & 0o777) === 0o600
+if (!valid) throw new Error('The launcher report was incomplete or exposed a private path.')
+NODE
+  node "$kit/Tools/compare.mjs" "${reports[0]}" "${reports[0]}" >comparison.md
+  grep -q '^# Causeway Mac comparison' comparison.md
+  echo 'Packaged launcher checks and summary comparison passed.'
+fi
 # Exercise the manual import check with the synthetic loader program
 # from this build. No game selection in the saved kit profile.
 fixtures=("$checkout"/target/guest/x86_64-pc-windows-gnullvm/debug/build/larp-loader-*/out/threads.exe)
