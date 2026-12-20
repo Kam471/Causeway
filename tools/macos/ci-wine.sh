@@ -70,6 +70,24 @@ check_variant() {
   fi
   printf '%s\n' "$result"
 }
+# Share only the synthetic instruction number, offset and failure kind.
+# Check both the individual launcher action and the full batch below.
+memory_failures() {
+  local file item
+  for file in "$HOME"/Library/Logs/Causeway/memory-*.log; do
+    [[ -f $file ]] || continue
+    for item in 'XMemVirtualAlloc failed' 'Map physical page failed' 'Physical aliases did not share' \
+      'GetWriteWatch failed' 'Write-watch missed' 'partial commit changed' 'Replace a placeholder' \
+      'Commit across private' 'Unexpected Mac memory pressure transition' 'Timed out reading the Mac input test' \
+      'Cannot query vector' 'Vector checks require' 'wrong lanes' 'changed registers' \
+      'Vector test setup missed a watched page' 'Cannot allocate vector' 'Unexpected instruction test layout' \
+      'Cannot translate test instruction' 'Cannot protect vector' 'Cannot synchronize vector' \
+      'Cache-line clear' 'Cache write-back' 'Unhandled exception'; do
+      if grep -qF "$item" "$file"; then echo "Observed $item"; fi
+    done
+    grep -Eo 'Split store [0-2] offset ([0-9]|[12][0-9]|3[0-2]) (wrong page \((true|false), (true|false)\)|changed (bytes|flags|registers|vectors))' "$file" || true
+  done
+}
 endpoint=no
 for test in paths runtime loader files memory devices gamepads audio spatial; do
   if [[ ( $test == audio || $test == spatial ) && $endpoint != yes ]]; then
@@ -79,6 +97,7 @@ for test in paths runtime loader files memory devices gamepads audio spatial; do
   echo "Testing the packaged launcher under Rosetta and Wine ($test)"
   if ! summary=$("$app" --test-layer "$test"); then
     printf '%s\n' "$summary"
+    if [[ $test == memory ]]; then memory_failures; fi
     # Only fixed diagnostic strings can leave the disposable home.
     logs="$HOME/Library/Logs/Causeway"
     if [[ -d $logs ]]; then
@@ -101,6 +120,17 @@ for test in paths runtime loader files memory devices gamepads audio spatial; do
         $summary != *'"pressureChecks":8'* ) ]]; then
     echo 'Missing translated memory or simulated pressure results.' >&2
     exit 1
+  fi
+  if [[ $test == memory ]]; then
+    # Multiple fresh Windows processes in the same private Wine prefix.
+    for attempt in 2 3 4; do
+      if ! checked=$(check_variant memory); then
+        memory_failures
+        exit 1
+      fi
+      [[ $checked == *'"wideStores":99'* && $checked == *'"pressureChecks":8'* ]]
+    done
+    echo 'Four memory checks passed with watched pages and simulated pressure.'
   fi
   if [[ $test == spatial && ( $summary != *'"updates":48'* || $summary != *'"objects":2'* ) ]]; then
     echo 'Missing silent spatial object updates.' >&2
@@ -189,13 +219,7 @@ for (const file of process.argv.slice(2).sort()) {
   console.log('Memory receipts present:', keys.filter(k => Object.hasOwn(memory, k)).join(', ') || 'none')
 }
 NODE
-    for item in 'XMemVirtualAlloc failed' 'Map physical page failed' 'Physical aliases did not share' \
-      'GetWriteWatch failed' 'Write-watch missed' 'partial commit changed' 'Replace a placeholder' \
-      'Commit across private' 'Unexpected Mac memory pressure transition' 'Timed out reading the Mac input test' \
-      'Cannot query vector' 'Vector checks require' 'wrong lanes' 'wrong page' 'changed registers' \
-      'Cache-line clear' 'Cache write-back' 'Unhandled exception'; do
-      if grep -qF "$item" "$HOME"/Library/Logs/Causeway/memory-*.log; then echo "Observed $item"; fi
-    done
+    memory_failures
     echo 'The packaged launcher did not complete its checks.' >&2
     exit 1
   fi

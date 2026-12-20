@@ -74,6 +74,25 @@ fn dirty(memory: &Buffer) -> Result<(bool, bool)> {
     Ok(halves)
 }
 
+/// Prime the two watched pages with independent byte writes before using
+/// memset. A library fill can itself issue an unaligned 32-byte store,
+/// which would test an *untranslated* write during fixture setup.
+fn prime(memory: &Buffer) -> Result<()> {
+    let middle = unsafe { memory.0.add(PAGE) };
+    // SAFETY: both 64 KiB halves are committed and owned by this test.
+    // Every store fixture and both sets of guard bytes fit in this span.
+    unsafe {
+        middle.sub(1).write_volatile(0x5a);
+        middle.write_volatile(0x5a);
+        ptr::write_bytes(middle.sub(128), 0x5a, 320);
+    }
+    ensure!(
+        dirty(memory)? == (true, true),
+        "Vector test setup missed a watched page"
+    );
+    Ok(())
+}
+
 fn functions(
     count: usize,
     make: impl Fn(u64, usize) -> Result<Vec<u8>, iced_x86::IcedError>,
@@ -173,8 +192,7 @@ pub fn check_vector_stores() -> Result<()> {
             // midpoint with at least 16 guard bytes available on each side.
             let dst = unsafe { memory.0.add(PAGE - before) };
             let mut report = Report::default();
-            unsafe { ptr::write_bytes(dst.sub(16), 0x5a, 64) };
-            dirty(&memory)?;
+            prime(&memory)?;
             // SAFETY: all arguments match fixture::function's ABI. No
             // references into the watched region are live during the call.
             unsafe { test(dst, mask.as_ptr(), source.as_ptr(), &mut report) };
@@ -218,21 +236,31 @@ fn check_wide(memory: &Buffer) -> Result<()> {
             // 16-byte canaries at either end of this 32-byte store.
             let dst = unsafe { memory.0.add(PAGE - before) };
             let mut report = Report::default();
-            unsafe { ptr::write_bytes(dst.sub(16), 0x5a, 64) };
-            dirty(memory)?;
+            prime(memory)?;
             unsafe { test(dst, mask.as_ptr(), source.as_ptr(), &mut report) };
             let actual = unsafe { std::slice::from_raw_parts(dst.sub(16), 64) };
             ensure!(
-                actual == expected && dirty(memory)? == (before > 0, before < 32),
-                "Split store {i} wrote outside its destination or tracked the wrong page"
+                actual == expected,
+                "Split store {i} offset {before} changed bytes"
+            );
+            let pages = dirty(memory)?;
+            ensure!(
+                pages == (before > 0, before < 32),
+                "Split store {i} offset {before} wrong page ({}, {})",
+                pages.0,
+                pages.1
             );
             ensure!(
-                report.before == report.after
-                    && report.value == fixture::SENTINEL
-                    && report.destination == dst as u64
-                    && report.source == source
-                    && report.mask == mask,
-                "Split store {i} changed registers or flags"
+                report.before == report.after,
+                "Split store {i} offset {before} changed flags"
+            );
+            ensure!(
+                report.value == fixture::SENTINEL && report.destination == dst as u64,
+                "Split store {i} offset {before} changed registers"
+            );
+            ensure!(
+                report.source == source && report.mask == mask,
+                "Split store {i} offset {before} changed vectors"
             );
         }
     }
@@ -254,10 +282,7 @@ fn check_clears(memory: &Buffer) -> Result<()> {
             let limit = start + len;
             let bytes = len.max(1).next_multiple_of(64);
             let mut report = [0; 2];
-            // SAFETY: the range is inside the two adjacent committed
-            // regions, with no live reference while the code runs.
-            unsafe { ptr::write_bytes((line - 64) as *mut u8, 0x5a, 320) };
-            dirty(memory)?;
+            prime(memory)?;
             // SAFETY: correct Win64 ABI, bounded loop and writable report.
             let after = unsafe { clear(start, limit, &mut report) };
             ensure!(
