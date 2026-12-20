@@ -62,6 +62,7 @@ pub struct Options {
     pub d3d_metal: bool,
     pub legacy_memory: bool,
     pub legacy_shaders: bool,
+    pub legacy_stores: bool,
     pub shared_limits: bool,
     pub resolution: Option<String>,
     pub ray_tracing: Option<String>,
@@ -337,6 +338,9 @@ impl Profile {
         }
         if self.options.legacy_memory {
             command.env("LARP_WINE_XMEM", "0");
+        }
+        if self.options.legacy_stores {
+            command.env("LARP_ROSETTA_STORES", "0");
         }
         if self.options.legacy_shaders {
             command.env("LARP_WINE_HLSL", "0");

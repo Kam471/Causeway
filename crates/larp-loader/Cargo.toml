@@ -18,7 +18,7 @@ larp-title.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 larp-tracy.workspace = true
-iced-x86.workspace = true
+iced-x86 = { workspace = true, features = ["code_asm"] }
 windows-sys = { workspace = true, features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
@@ -32,6 +32,9 @@ windows-sys = { workspace = true, features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
+
+[dev-dependencies]
+iced-x86 = { workspace = true, features = ["code_asm"] }
 
 [features]
 # Debugging switches (scheduled stack dumps and the like).

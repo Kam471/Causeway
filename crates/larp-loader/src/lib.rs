@@ -53,6 +53,10 @@ macro_rules! eprint {
     };
 }
 
+#[cfg(any(windows, test))]
+mod apple;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use apple::check_vector_stores;
 #[cfg(windows)]
 pub mod callhook;
 #[cfg(windows)]

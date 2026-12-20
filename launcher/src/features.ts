@@ -337,6 +337,7 @@ export const META: Record<string, Meta> = {
   LARP_XMEM_MAP_OVERFLOW: ['Memory map guard', 'performance', 'Crash hardening for memory maps', INV],
   LARP_XMEM_LATE_COMMIT: ['Late memory commit', 'performance', 'Committing part of a reserved range later works instead of failing', INV],
   LARP_WINE_XMEM: ['Wine memory regions', 'performance', 'Verify split allocations and preserve adjacent reservations under Wine', INV],
+  LARP_ROSETTA_STORES: ['Rosetta memory writes', 'performance', 'Use simpler writes on tracked pages to avoid Rosetta stalls', INV],
   LARP_WINE_HLSL: ['Wine shader helpers', 'display', 'Use compatible screen and compute shaders with Wine compilers', INV],
   LARP_DRIVER_CACHE_TRIM: ['NVIDIA cache trim interval', 'performance', 'Seconds between checks. Automatic uses 60 on Windows and 0 under Wine', num('s', { min: 0, step: 1, unset: 'Auto' })],
   LARP_DSTORAGE_READ_RANGE: ['Bad read guard', 'performance', 'A bad streaming read fails fast', INV],

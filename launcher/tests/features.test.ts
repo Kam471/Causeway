@@ -317,6 +317,7 @@ const INVERTED = [
   'LARP_XMEM_LATE_COMMIT',
   'LARP_WINE_XMEM',
   'LARP_WINE_HLSL',
+  'LARP_ROSETTA_STORES',
   // larpcity PR #6921 pickup: on in the build, a commented "0" line restores the old map drag-until-button-up
   'LARP_MAP_DRAG_RELEASE',
   // larpcity PR #6923 pickup: on in the build, a commented "0" line restores the old mouse-camera rule

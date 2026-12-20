@@ -1,0 +1,57 @@
+//! Small synthetic Windows x64 functions for both offline translation tests
+//! and guest-check. The caller supplies all buffers, no title image involved.
+use iced_x86::code_asm::*;
+use iced_x86::{Code, IcedError, Instruction, MemoryOperand, Register};
+
+/// Store encoding, vector width in bytes, mask lane size (0 for F16C).
+pub(super) const CASES: [(Code, usize, usize); 10] = {
+    use Code::*;
+    [
+        (VEX_Vpmaskmovd_m128_xmm_xmm, 16, 4),
+        (VEX_Vpmaskmovd_m256_ymm_ymm, 32, 4),
+        (VEX_Vmaskmovps_m128_xmm_xmm, 16, 4),
+        (VEX_Vmaskmovps_m256_ymm_ymm, 32, 4),
+        (VEX_Vpmaskmovq_m128_xmm_xmm, 16, 8),
+        (VEX_Vpmaskmovq_m256_ymm_ymm, 32, 8),
+        (VEX_Vmaskmovpd_m128_xmm_xmm, 16, 8),
+        (VEX_Vmaskmovpd_m256_ymm_ymm, 32, 8),
+        (VEX_Vcvtps2ph_xmmm64_xmm_imm8, 16, 0),
+        (VEX_Vcvtps2ph_xmmm128_ymm_imm8, 32, 0),
+    ]
+};
+
+pub(super) const SENTINEL: u64 = 37;
+
+/// rcx = destination, rdx = mask, r8 = source, r9 = 96-byte report.
+/// Touch only volatile Win64 registers. Report flags and both scratch
+/// registers and vectors before returning.
+pub(super) fn function(ip: u64, case: (Code, usize, usize)) -> Result<Vec<u8>, IcedError> {
+    let (kind, bytes, lane) = case;
+    let mut asm = CodeAssembler::new(64)?;
+    asm.vmovdqu(ymm1, ymmword_ptr(rdx))?;
+    asm.vmovdqu(ymm2, ymmword_ptr(r8))?;
+    asm.mov(rax, SENTINEL)?;
+    asm.cmp(rax, 51)?;
+    asm.pushfq()?;
+    asm.pop(qword_ptr(r9))?;
+    let dest = MemoryOperand::with_base(Register::RCX);
+    let (mask, src) = if bytes == 32 {
+        (Register::YMM1, Register::YMM2)
+    } else {
+        (Register::XMM1, Register::XMM2)
+    };
+    asm.add_instruction(if lane == 0 {
+        Instruction::with3(kind, dest, src, 0u32)?
+    } else {
+        Instruction::with3(kind, dest, mask, src)?
+    })?;
+    asm.pushfq()?;
+    asm.pop(qword_ptr(r9 + 8))?;
+    asm.mov(qword_ptr(r9 + 16), rax)?;
+    asm.mov(qword_ptr(r9 + 24), rcx)?;
+    asm.vmovdqu(ymmword_ptr(r9 + 32), ymm1)?;
+    asm.vmovdqu(ymmword_ptr(r9 + 64), ymm2)?;
+    asm.vzeroupper()?;
+    asm.ret()?;
+    asm.assemble(ip)
+}

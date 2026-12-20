@@ -29,7 +29,7 @@ try {
       },
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null,
-        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, resolution: null, rayTracing: null },
+        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyStores: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback
@@ -133,13 +133,23 @@ try {
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40,
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, resolution: null, rayTracing: null })
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyStores: false, resolution: null, rayTracing: null })
+  await click('#settings-wine')
+  assert.equal(await page.locator('#settings-wine').getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.locator('#options').isVisible(), false)
+  await fits()
   assert.equal(await page.isChecked('#wine-memory'), true)
   await click('#wine-memory')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyMemory, true)
   assert.equal(await page.isChecked('#wine-shaders'), true)
+  assert.equal(await page.isChecked('#rosetta-stores'), true)
+  await click('#rosetta-stores')
+  assert.equal((await calls('mac_options')).at(-1).args.options.legacyStores, true)
   await click('#wine-shaders')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyShaders, true)
+  await click('#settings-game')
+  assert.equal(await page.locator('#settings-game').getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.locator('#wine-options').isVisible(), false)
   await mock({ fail: 'mac_options' })
   await page.selectOption('#rate', '30')
   await page.waitForSelector('#notice')
@@ -198,7 +208,7 @@ try {
   await click('#baseline')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30,
-      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, resolution: '1280x720', rayTracing: 'off' })
+      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyStores: true, resolution: '1280x720', rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
   assert.equal(await page.inputValue('#console-model'), 's')

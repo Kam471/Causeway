@@ -342,6 +342,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Avoids some graphics crashes on a Mac using Wine with D3DMetal.',
     detail: 'Enable only with D3DMetal. Skips unsupported texture aliases, XR bias textures and writable RGB32 buffers. Some detail can disappear. Identifies translated shaders separately for the driver cache, uses mapped counters and leaves depth bounds disabled. Has no effect on native Windows.',
   },
+  LARP_ROSETTA_STORES: {
+    fps: 'not measured', risk: 'watch', why: 'Rosetta can stall when resuming a masked write across protected pages.',
+    speed: 'meh', ...SAME,
+    simple: 'Use simpler writes on tracked pages in Wine on Mac.',
+    detail: 'Replaces supported masked stores and half conversions in the mapped image before starting. File contents stay unchanged. Turn off to compare the original instructions. No change on native Windows.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

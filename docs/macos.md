@@ -178,7 +178,9 @@ half conversions, integer bit operations and byte order against exact values. Ex
 required features are missing. Exit 1 indicates another failure, such as an arithmetic
 mismatch. A translated process that cannot start may also fail before printing a result.
 The AVX request affects this command only. The guest checks the same calculations again
-inside Wine, whose reported capabilities may differ.
+inside Wine, whose reported capabilities may differ. The macOS 15.8.3 virtual M1 CI
+runner started this tool but reported AVX2, FMA and F16C unavailable. This does not
+establish what a physical Mac running a different macOS version will report.
 
 ### Exercise the guest
 
@@ -203,7 +205,7 @@ one failure from hiding another.
 
 | Flag | What to look for |
 |---|---|
-| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. The test uses small anonymous allocations. |
+| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes) on small anonymous allocations. |
 | `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
@@ -215,7 +217,7 @@ and additional typed UAV loads. It also fails if mesh draws would be dropped. A 
 fallback can still draw on an 11.0 device, then exits with an error. DXR support is reported
 separately. The test leaves Play's requirements unchanged. None of these checks measures FPS.
 
-**Settings → Wine memory checks** is on by default. Wine 10 can report just one part
+**Settings → Wine → Wine memory checks** is on by default. Wine 10 can report just one part
 of an allocation when pages have different protections. The layer checks the allocation's
 boundaries and write tracking before committing a range that crosses those pages. This also
 preserves neighbouring placeholders after a replacement. Turn it off (`LARP_WINE_XMEM=0`)
@@ -282,9 +284,29 @@ absolute paths. The prefix must also map the system temporary folder. From
 This uses a disposable Mac profile, verifies that `config` prints the exact mapped cache
 and data paths, then runs the CPU, memory and device checks. It leaves the selected prefix in place.
 
+### Rosetta memory writes
+
+Under Wine, the layer uses write tracking to find pages changed by the guest. Rosetta
+can stall when a masked vector store crosses into a tracked page or a half conversion
+writes to one. A symptom reported by the [vodka-macos project](https://github.com/mathiash98/vodka-macos)
+is an `EmulateForward` error during loading.
+
+**Settings → Wine → Rosetta memory writes** is enabled for Wine on macOS. Before running a
+mapped module, the loader follows declared functions and direct branches, and replaces
+supported stores in memory. Only selected lanes are written. A half conversion keeps its
+rounding mode and copies the result with ordinary stores. Unknown indirect targets,
+ambiguous instruction boundaries, changed code and unsupported addressing forms stay
+untouched. Files on disk are unchanged. The log reports how many replacements succeeded.
+Turn the switch off or set `LARP_ROSETTA_STORES=0` for comparison.
+
+**Test layer → Memory** always checks the translated path on synthetic inputs. It checks
+the bytes, untouched lanes, dirty pages, scratch registers and flags for all ten instruction
+forms. Wine 10 on Linux passed all 34 cases. A passing test there does not confirm that a
+particular Rosetta build resumes writes or that a full game loads.
+
 ### Wine shader helpers
 
-Keep **Settings → Wine shader helpers** on for the built-in Wine compiler. The guest
+Keep **Settings → Wine → Wine shader helpers** on for the built-in Wine compiler. The guest
 supplies finite-value checks for screen composition and sharpening and creates the
 overlay and guide resource layouts separately. If the compiler rejects shared-memory
 sharpening, the guest retries with individual texture samples. That path may cost more.

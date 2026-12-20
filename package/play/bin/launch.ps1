@@ -138,6 +138,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_THIN_LIST_RELEASE = "0"  # on by default (VODKA PR #2817, skuza-oss/vodka): a list done recording lets go of its card-copy notes instead of holding them into its next recording; uncomment for the old notes held until the next submission
 # $env:LARP_XMEM_LATE_COMMIT = "0"  # on by default (larpcity PR #6901, ExzoTikStyle): a later partial MEM_COMMIT inside a 64 KiB placeholder reservation replaces the placeholder gaps it spans (mapped views and committed private pages stay, alias-pool views stay reserved; commit-only requests only, failures roll back); uncomment for the old plain host commit that fails there
 # $env:LARP_WINE_XMEM = "0"  # on by default under Wine. Verify split allocations and keep adjacent 64 KiB placeholders usable after replacement.
+# $env:LARP_ROSETTA_STORES = "0"  # on for Apple Wine. Use resumable writes on tracked pages. Set 0 for original stores.
 # $env:LARP_WINE_HLSL = "0"  # on by default under Wine. Compile screen, overlay and compute helpers with Wine-compatible features.
 # $env:LARP_DRIVER_CACHE_TRIM = "60"  # seconds between NVIDIA cache checks. Automatic uses 60 on Windows and 0 under Wine.
 # $env:LARP_MAP_DRAG_RELEASE = "0"  # on by default (larpcity PR #6921, tasoby with s-shipkov): a world-map drag let go outside the window stops panning at the next move instead of sticking until the next click; uncomment for the old drag-until-next-button-up

@@ -10,7 +10,7 @@ type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
-  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
+  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean; legacyStores: boolean
   resolution: string | null; rayTracing: string | null
 }
 type Overview = {
@@ -29,7 +29,7 @@ const jobs: Record<Action, string> = {
 }
 const testNotes = new Map([
   ['runtime', 'Checks x64 arithmetic, the clock, threads and exceptions.'],
-  ['memory', 'Tests dirty pages, remapping and partial memory commits.'],
+  ['memory', 'Tests dirty pages, remapping, partial commits and translated vector writes.'],
   ['devices', 'Reports playback format and input counts. No sound or recording.'],
   ['audio', 'Streams silence and checks that the playback clock advances after restart.'],
   ['graphics', 'Presents four D3D12 frames at two sizes in a temporary window.'],
@@ -127,6 +127,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('limits').checked = snapshot.options.sharedLimits
   $<HTMLInputElement>('wine-memory').checked = !snapshot.options.legacyMemory
   $<HTMLInputElement>('wine-shaders').checked = !snapshot.options.legacyShaders
+  $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   select('resolution').value = snapshot.options.resolution ?? ''
   select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
@@ -158,7 +159,7 @@ function controls() {
   button('refresh').disabled = !!pending
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
   button('baseline').disabled = !overview || busy
-  for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('#options :is(select,input), #mac-options :is(select,input)')) {
+  for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#mac-options) :is(select,input)')) {
     item.disabled = !overview || busy
   }
   if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
@@ -279,6 +280,7 @@ function saveOptions(baseline = false) {
     sharedLimits: $<HTMLInputElement>('limits').checked,
     legacyMemory: !$<HTMLInputElement>('wine-memory').checked,
     legacyShaders: !$<HTMLInputElement>('wine-shaders').checked,
+    legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,
   }
@@ -299,6 +301,14 @@ document.addEventListener('click', event => {
   if (pick || forget) changePath((pick || forget)!, !!forget)
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
+    case 'settings-game': case 'settings-wine': {
+      const wine = el.id === 'settings-wine'
+      $('options').hidden = wine
+      $('wine-options').hidden = !wine
+      $('settings-game').setAttribute('aria-pressed', String(!wine))
+      $('settings-wine').setAttribute('aria-pressed', String(wine))
+      break
+    }
     case 'refresh': case 'retry':
       if (page === 'saves' && !session.running) saves.refresh()
       else void refresh()
@@ -321,6 +331,7 @@ document.addEventListener('click', event => {
   }
 })
 $('options').addEventListener('change', () => saveOptions())
+$('wine-options').addEventListener('change', () => saveOptions())
 $('mac-options').addEventListener('change', () => saveOptions())
 $('test-kind').addEventListener('change', controls)
 $('follow').addEventListener('change', () => {
