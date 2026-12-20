@@ -8,6 +8,7 @@ use std::process::{Child, Stdio};
 
 use anyhow::{Context, Result, ensure};
 use larp_core::{config::MacDirs, ensure_outside_repo};
+use rustix::fs::OFlags;
 use serde::Serialize;
 
 use super::config::{Action, Profile};
@@ -15,10 +16,52 @@ use super::probe::Expectation;
 
 const LOG_LIMIT: u64 = 64 * 1024;
 
+pub(super) struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A simultaneous fork can retain the open file until exec even
+        // with CLOEXEC. Release the lock explicitly when the job ends.
+        let _ = self.0.unlock();
+    }
+}
+
+#[test]
+fn ending_an_operation_unlocks_even_if_another_descriptor_is_still_open() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = MacDirs::new(home.path());
+    let guard = profile_lock(&dirs).unwrap();
+    let _duplicate = guard.0.try_clone().unwrap();
+    assert!(profile_lock(&dirs).is_err());
+    drop(guard);
+    let _next = profile_lock(&dirs).unwrap();
+}
+
+/// A second launcher or a command-line check may use the same profile.
+/// Both save operations and Wine hold this lock until they finish.
+pub(super) fn profile_lock(dirs: &MacDirs) -> Result<ProfileLock> {
+    ensure_outside_repo(&dirs.support)?;
+    fs::create_dir_all(&dirs.support)?;
+    let lock = dirs.support.join("session.lock");
+    ensure_outside_repo(&lock)?;
+    let guard = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .mode(0o600)
+        .open(lock)?;
+    ensure!(guard.metadata()?.is_file(), "Invalid session lock.");
+    guard
+        .try_lock()
+        .context("Another Causeway session is using this profile")?;
+    Ok(ProfileLock(guard))
+}
+
 #[derive(Default)]
 pub struct Session {
     id: u32,
-    child: Option<(Child, File)>,
+    child: Option<(Child, ProfileLock)>,
     log: Option<PathBuf>,
     action: Option<Action>,
     exit: Option<String>,
@@ -84,19 +127,7 @@ impl Session {
         ensure!(!self.active()?, "Wine is already running in Causeway.");
         let mut command = profile.command(dirs, action)?;
         let expected = Expectation::new(&command, action)?;
-        ensure_outside_repo(&dirs.support)?;
-        fs::create_dir_all(&dirs.support)?;
-        let lock = dirs.support.join("session.lock");
-        ensure_outside_repo(&lock)?;
-        let guard = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(lock)?;
-        guard
-            .try_lock()
-            .context("Another Causeway session is using this profile")?;
+        let guard = profile_lock(dirs)?;
         for dir in [&dirs.logs, &dirs.data, &profile.cache_dir(dirs)] {
             fs::create_dir_all(dir)?;
         }

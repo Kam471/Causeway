@@ -2,6 +2,7 @@
 use super::{
     Desktop, Overview,
     config::{Action, Options, Profile, Selection},
+    saves,
     session::Status,
 };
 use std::process::Command;
@@ -71,15 +72,21 @@ async fn mac_options(desktop: State<'_, Desktop>, options: Options) -> Rpc<Overv
 enum Folder {
     Settings,
     Data,
+    Backups,
     Logs,
     Cache,
 }
 
 #[tauri::command]
 async fn mac_finder(desktop: State<'_, Desktop>, folder: Folder) -> Rpc<()> {
+    let backups;
     let path = match folder {
         Folder::Settings => &desktop.dirs.support,
         Folder::Data => &desktop.dirs.data,
+        Folder::Backups => {
+            backups = saves::prepare_folder(&desktop.dirs).map_err(message)?;
+            &backups
+        }
         Folder::Logs => &desktop.dirs.logs,
         Folder::Cache => &desktop.dirs.cache,
     };
@@ -93,6 +100,14 @@ async fn mac_finder(desktop: State<'_, Desktop>, folder: Folder) -> Rpc<()> {
         return Err("Finder could not open this folder.".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn mac_saves(app: tauri::AppHandle, request: saves::Request) -> Rpc<saves::Catalog> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Desktop>().saves(request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -266,6 +281,7 @@ pub fn run() -> Result<()> {
             mac_forget,
             mac_options,
             mac_finder,
+            mac_saves,
             mac_start,
             mac_status,
             mac_stop_test,

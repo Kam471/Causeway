@@ -2,9 +2,10 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { coastArt } from './coast'
 import { icons } from './icons'
+import { setupSaves } from './macos-saves'
 import './macos.css'
 
-type Page = 'play' | 'mac' | 'settings' | 'console'
+type Page = 'play' | 'mac' | 'saves' | 'settings' | 'console'
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
@@ -37,7 +38,8 @@ const testNotes = new Map([
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const button = (id: string) => $<HTMLButtonElement>(id)
 const select = (id: string) => $<HTMLSelectElement>(id)
-const pages: Page[] = ['play', 'mac', 'settings', 'console']
+const pages: Page[] = ['play', 'mac', 'saves', 'settings', 'console']
+const saves = setupSaves(task)
 const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
   game: ['Game folder', 'Contains MicrosoftGame.Config and the game executable.', 'folder'],
   package: ['Causeway folder', 'The Windows package containing play/bin/larp.exe.', 'stack'],
@@ -60,6 +62,7 @@ for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
 }
 
 function showPage(next: Page) {
+  saves.close()
   page = next
   for (const id of pages) $(id).hidden = page !== id
   for (const nav of document.querySelectorAll<HTMLElement>('[data-page]')) {
@@ -68,6 +71,7 @@ function showPage(next: Page) {
   }
   document.querySelector('main')!.scrollTop = 0
   $(page + '-title').focus({ preventScroll: true })
+  if (page === 'saves') saves.refresh()
   renderConsole()
 }
 
@@ -140,6 +144,7 @@ function render(snapshot: Overview) {
 
 function controls() {
   const busy = !!pending || session.running
+  saves.controls(busy, session.running)
   const problems = overview?.locations.filter(row => row.problem) ?? []
   const canCheck = !!overview && !problems.some(row => row.selection !== 'game')
   button('metal').classList.toggle('suggested', !metal && !canCheck)
@@ -216,8 +221,10 @@ function renderConsole() {
 
 function applyStatus(next: Status) {
   request++ // discard any earlier in-flight status read
+  const finished = session.running && !next.running
   session = next
   controls()
+  if (finished && page === 'saves') saves.refresh()
   renderConsole()
   window.clearTimeout(poll)
   if (next.running) poll = window.setTimeout(() => updateSession().catch(notice), 800)
@@ -292,7 +299,10 @@ document.addEventListener('click', event => {
   if (pick || forget) changePath((pick || forget)!, !!forget)
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
-    case 'refresh': case 'retry': void refresh(); break
+    case 'refresh': case 'retry':
+      if (page === 'saves' && !session.running) saves.refresh()
+      else void refresh()
+      break
     case 'dismiss': $('notice').hidden = true; break
     case 'launch': start('play'); break
     case 'baseline': saveOptions(true); break
@@ -320,9 +330,13 @@ $('follow').addEventListener('change', () => {
 // These events also cover the native menu accelerators. Handling the same
 // Command key combinations in the webview would open two pickers.
 void listen<string>('mac-action', ({ payload }) => {
+  if (saves.confirming()) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
-  if (payload === 'refresh') void refresh()
+  if (payload === 'refresh') {
+    if (page === 'saves' && !session.running) saves.refresh()
+    else void refresh()
+  }
   if (payload === 'game') { showPage('play'); changePath('game') }
-  if (payload === 'busy') notice('Quit the game or wait for the layer test to finish before closing Causeway.')
+  if (payload === 'busy') notice('Quit the game or wait for the current operation to finish before closing Causeway.')
 }).catch(notice)
 void refresh()

@@ -24,6 +24,8 @@ tauri-plugin-dialog = "2"
 
 [target.'cfg(unix)'.dependencies]
 larp-core = { path = "../../crates/larp-core" }
+rustix = { version = "1", features = ["fs"] }
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 larp-gpu = { path = "../../crates/larp-gpu" }

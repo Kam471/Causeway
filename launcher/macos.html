@@ -19,6 +19,7 @@
     <nav aria-label="Pages">
       <button data-page="play" aria-current="page"><i data-icon="play"></i>Play</button>
       <button data-page="mac"><i data-icon="chip"></i>Mac setup</button>
+      <button data-page="saves"><i data-icon="clock"></i>Saves</button>
       <button data-page="settings"><i data-icon="settings"></i>Settings<kbd>⌘,</kbd></button>
       <button data-page="console"><i data-icon="console"></i>Console<kbd>⌘L</kbd></button>
     </nav>
@@ -103,6 +104,39 @@
         <button id="baseline" aria-describedby="preset-note" disabled>Apply test settings</button>
       </div>
       <p id="mac-saved" class="hint" role="status"></p>
+    </section>
+
+    <section id="saves" aria-labelledby="saves-title" hidden>
+      <div class="heading">
+        <h1 id="saves-title" tabindex="-1">Saves</h1>
+        <button data-folder="backups"><i data-icon="folder"></i>Show Backups in Finder</button>
+      </div>
+      <h2>On this Mac</h2>
+      <div class="group">
+        <div class="row">
+          <div class="detail"><label for="save-slot">Save folder</label>
+            <p id="save-help">Close the game before copying or restoring saves.</p></div>
+          <select id="save-slot" aria-describedby="save-help" disabled></select>
+          <button id="back-up" class="suggested" disabled>Back up</button>
+        </div>
+      </div>
+      <p class="hint" id="save-status" role="status"></p>
+      <div class="heading">
+        <h2>Backups</h2>
+        <button class="plain" id="reload-saves"><i data-icon="refresh"></i>Refresh</button>
+      </div>
+      <div class="group" id="backup-list"></div>
+      <p class="hint" id="save-warning" role="alert" hidden></p>
+      <p class="hint">Backups stay on this Mac until you remove them in Finder. Each copy includes only save files. Your settings and caches stay separate.</p>
+      <dialog id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-note">
+        <h2 id="restore-title">Restore this backup?</h2>
+        <p id="restore-detail"></p>
+        <p id="restore-note">Causeway will verify the copy and replace this folder’s saves. Any current saves will be kept as a separate backup.</p>
+        <div class="below">
+          <button id="restore-cancel" autofocus>Cancel</button>
+          <button id="restore-confirm" class="suggested">Restore saves</button>
+        </div>
+      </dialog>
     </section>
 
     <section id="settings" aria-labelledby="settings-title" hidden>

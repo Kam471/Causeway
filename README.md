@@ -75,7 +75,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **D3D12 frame** | Device requirements, pixel readback, presentation, resizing, screen pipelines and bounds on synthetic indirect draws. A simple draw can succeed on a driver missing required features. |
 
-After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alongside the native tests. Add `--audio` for silent playback. See the [first-session checklist](docs/macos-testing.md) to compare Macs. Keep an independent copy of saves before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
+After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alongside the native tests. Add `--audio` for silent playback. See the [first-session checklist](docs/macos-testing.md) to compare Macs. Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the game closed. Keep a separate copy before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
 
 [Mac file locations](docs/macos.md#use-the-launcher) · [Lower settings for a first test](docs/macos.md#start-with-a-smaller-workload) · [Port status](docs/macos.md#what-still-needs-porting) · [Reference projects](docs/macos.md#reference-projects)
 

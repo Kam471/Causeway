@@ -249,9 +249,31 @@ or patch either one. A file header check cannot establish authenticity or game c
 The Mac launcher passes the console model, intro choice, optional frame cap and in-game
 menu language directly. It uses the package's `shader-replace-200` directory if present.
 Absent replacements select the translator fallback. Windows script presets, automatic
-precompilation, backups, co-op, native mods, add-ons and updates are unavailable in this preview.
+precompilation, automatic backups, co-op, native mods, add-ons and updates are unavailable in this preview.
 Keep an independent copy of any saves before testing. The **×** beside a choice forgets its
 path only.
+
+### Back up and restore saves
+
+Quit the game, including any copies launched outside Causeway. Open **Saves**, select the
+local folder, then choose **Back up**. The launcher copies that folder’s XGameSave files
+and checks the file names, lengths and contents against the source. **Verify** checks
+an existing backup against its original SHA-256 record. You can do this without Wine.
+The launcher locks its profile during each operation. A separate Wine session started
+outside Causeway cannot see that lock.
+
+**Restore** asks for confirmation and verifies a fresh copy before replacing anything.
+On a volume that supports atomic directory exchange, the current saves become a
+**Before restore** backup in the same operation. Restore that backup to undo the change.
+If the original folder is missing, Restore recreates it. Files linked outside the folder
+and symbolic links are refused. The launcher leaves settings, temporary storage, other
+save folders and shader caches alone.
+
+Use **Show Backups in Finder** to see `~/Library/Application Support/Causeway/save-backups`.
+Keep the entire backup folder together, including `backup.json` and `saves`. Nothing
+is uploaded or pruned. If power is interrupted during a restore, preserve any hidden
+`.pending-` folders as well. Use **⌘⇧.** in Finder to see them. They may contain your
+previous saves. Keep an independent copy on another disk.
 
 To check the launcher backend with real Wine on macOS or Linux, set
 `CAUSEWAY_TEST_PACKAGE`, `CAUSEWAY_TEST_WINE` and `CAUSEWAY_TEST_PREFIX` to the three

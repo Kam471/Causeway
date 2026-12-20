@@ -36,6 +36,7 @@ try {
     let session = { id: 0, action: null, running: false, exit: null, output: '' }
     window.mock = {
       calls: [], fail: null, cancel: false, invalid: false,
+      saves: { slots: [], copies: [], incomplete: 0, message: '' },
       menu: payload => callback({ event: 'mac-action', payload }),
       finish: () => { session = { ...session, running: false, exit: 'Exited with code 7.', output: 'last line' } },
     }
@@ -50,6 +51,14 @@ try {
           case 'mac_status': return structuredClone(session)
           case 'mac_metal': return { device: 'Test device', summary: 'Synthetic transfers\np95 test result' }
           case 'mac_finder': return
+          case 'mac_saves': {
+            if (session.running) throw new Error('Access during a session')
+            const catalog = window.mock.saves
+            const { kind, slot } = args.request
+            if (kind === 'backup') catalog.copies.unshift({ id: 'selected', slot, previous: false, time: Date.now(), files: 4, bytes: 1152 })
+            catalog.message = kind === 'list' ? '' : kind + ' done'
+            return structuredClone(catalog)
+          }
           case 'mac_start':
             session = { id: session.id + 1, running: true, action: args.action, exit: null, output: 'loading <b>literal</b>' }
             return structuredClone(session)
@@ -141,6 +150,42 @@ try {
   for (const folder of ['data', 'cache', 'logs', 'settings']) await click(`#settings [data-folder="${folder}"]`)
   assert.deepEqual((await calls('mac_finder')).map(c => c.args.folder), ['data', 'cache', 'logs', 'settings'])
 
+  await click('[data-page=saves]')
+  await page.waitForSelector('#reload-saves:enabled')
+  assert.equal(await active('#back-up'), false)
+  assert.match(await text('#backup-list'), /No backups/)
+  await fits()
+  await mock({ saves: { slots: ['first', 'second'], copies: [], incomplete: 1, message: '' } })
+  await click('#reload-saves')
+  await page.waitForSelector('#save-warning')
+  await page.selectOption('#save-slot', 'second')
+  await click('#back-up')
+  await page.waitForSelector('[data-action=Verify]')
+  assert.match(await text('#backup-list'), /second.*Manual/)
+  assert.equal(await page.inputValue('#save-slot'), 'second')
+  await fits()
+  await click('[data-action=Verify]')
+  assert.match(await text('#save-status'), /verify done/)
+  await click('[data-action=Restore]')
+  await page.waitForSelector('#restore-dialog[open]')
+  assert.match(await text('#restore-detail'), /second/)
+  await page.keyboard.press('Escape')
+  assert.equal((await calls('mac_saves')).at(-1).args.request.kind, 'verify')
+  await click('[data-action=Restore]')
+  await click('#restore-cancel')
+  assert.equal((await calls('mac_saves')).at(-1).args.request.kind, 'verify')
+  await click('[data-action=Restore]')
+  await click('#restore-confirm')
+  assert.deepEqual((await calls('mac_saves')).at(-1).args.request, { kind: 'restore', id: 'selected' })
+  await mock({ fail: 'mac_saves' })
+  await click('[data-action=Verify]')
+  await page.waitForSelector('#notice')
+  assert.equal(await page.locator('#notice img').count(), 0)
+  await mock({ fail: null })
+  await click('#retry')
+  await click('[data-folder=backups]')
+  assert.equal((await calls('mac_finder')).at(-1).args.folder, 'backups')
+
   await click('[data-page=mac]')
   assert.match(await text('#hardware'), /16384 MiB/)
   assert.match(await text('#limits-note'), /6400 MiB/)
@@ -222,11 +267,16 @@ try {
   assert.equal(await page.locator('#stop-test').isVisible(), false)
   await menu('busy')
   assert.match(await text('#notice'), /Quit the game/)
+  const count = (await calls('mac_saves')).length
+  await click('[data-page=saves]')
+  assert.equal(await active('#back-up'), false)
+  assert.equal(await active('[data-action=Restore]'), false)
+  assert.equal((await calls('mac_saves')).length, count)
   await page.evaluate(() => window.mock.finish())
   await click('#retry')
   await page.waitForSelector('#notice', { state: 'hidden' })
   assert.deepEqual(errors, [])
-  console.log('Mac preview passed. Checked layout, native menu events, Metal, settings, paths, launch and session logs.')
+  console.log('Mac preview passed. Checked layout, native menu events, Metal, settings, saves, paths, launch and session logs.')
 } finally {
   await browser?.close()
   await server.close()

@@ -3,6 +3,7 @@ mod config;
 mod drives;
 mod hardware;
 mod probe;
+mod saves;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -38,7 +39,23 @@ struct Overview {
 
 impl Desktop {
     fn busy(&self) -> bool {
-        self.session.lock().unwrap().active().unwrap_or(true)
+        // A file operation holds the mutex on a worker. Never block the
+        // window event loop on a copy or allow quitting during a restore.
+        self.session
+            .try_lock()
+            .map_or(true, |mut session| session.active().unwrap_or(true))
+    }
+
+    fn saves(&self, request: saves::Request) -> Result<saves::Catalog> {
+        let mut session = self
+            .session
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Wait for the current operation to finish."))?;
+        anyhow::ensure!(
+            !session.active()?,
+            "Close the game or finish the layer test first."
+        );
+        saves::manage(&self.dirs, request)
     }
 
     fn overview(&self) -> Result<Overview> {
