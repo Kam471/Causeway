@@ -508,15 +508,6 @@ fn parse_log_file_capped(path: &std::path::Path, source_name: &str, max_bytes: u
     r
 }
 
-/// The recap of the newest session log under play/logs, read-only and shared. A missing,
-/// empty or unreadable log gives an exists:false recap instead of an error.
-pub fn last_session(paths: &Paths) -> SessionRecap {
-    let Some(name) = pick_latest(&candidates(paths)) else {
-        return SessionRecap::default();
-    };
-    parse_log_file(&path_for(paths, &name), &name)
-}
-
 /// Newest first for the history card: later modified first, a missing stamp last, and on a
 /// tie play.log first (it is the run the daily script may still be writing, as pick_latest).
 pub fn sort_history_candidates(candidates: &mut [(String, Option<SystemTime>)]) {
@@ -552,11 +543,20 @@ pub fn finish_history(recaps: Vec<SessionRecap>, scanned: u32) -> SessionHistory
     }
 }
 
-/// Bounded to one history window. Only rotated, stable logs are reusable. The live
-/// file is read each time because Windows can defer its modification timestamp.
+/// One history window. Only stable rotated files are reusable across
+/// requests. The two halves of one refresh can share the newest reading.
 #[derive(Default)]
 pub struct HistoryCache {
     entries: std::collections::HashMap<PathBuf, (SystemTime, u64, SessionRecap)>,
+    handoff: Option<Handoff>,
+}
+
+struct Handoff {
+    request: u32,
+    path: PathBuf,
+    stamp: (SystemTime, u64),
+    written: std::time::Instant,
+    row: SessionRecap,
 }
 
 fn signature(path: &std::path::Path) -> Option<(SystemTime, u64)> {
@@ -568,9 +568,35 @@ fn signature(path: &std::path::Path) -> Option<(SystemTime, u64)> {
 }
 
 impl HistoryCache {
+    /// Return the latest card immediately. Only keep a scrubbed copy to
+    /// fill the first row of this particular history request. A live log
+    /// may grow even while its timestamp stays fixed on Windows.
+    pub fn latest(&mut self, paths: &Paths, request: u32) -> SessionRecap {
+        self.handoff = None;
+        let Some(name) = pick_latest(&candidates(paths)) else {
+            return SessionRecap::default();
+        };
+        let path = path_for(paths, &name);
+        let Some(stamp) = signature(&path) else {
+            return SessionRecap::default();
+        };
+        let r = parse_log_file(&path, &name);
+        if r.exists && signature(&path) == Some(stamp) {
+            let mut row = r.clone();
+            row.first_error.clear();
+            self.handoff = Some(Handoff {
+                request, path, stamp, row, written: std::time::Instant::now(),
+            });
+        }
+        r
+    }
+
     /// Reuse summaries only when the last write and byte count agree. Never retain
     /// raw error text in this cache, including for a single failed run.
-    pub fn read(&mut self, paths: &Paths) -> SessionHistory {
+    pub fn read(&mut self, paths: &Paths, request: Option<u32>) -> SessionHistory {
+        let mut latest = self.handoff.take().filter(|h| {
+            Some(h.request) == request && h.written.elapsed() < std::time::Duration::from_secs(3)
+        });
         let mut cands = candidates(paths);
         sort_history_candidates(&mut cands);
         let mut next = Self::default();
@@ -582,10 +608,11 @@ impl HistoryCache {
             let Some(stamp) = signature(&path) else { continue };
             let reusable = !name.eq_ignore_ascii_case("play.log");
             let cached = self.entries.get(&path).filter(|(time, size, _)| reusable && (*time, *size) == stamp);
-            let mut r = match cached {
-                Some((_, _, row)) => row.clone(),
-                None => parse_log_file(&path, &name),
-            };
+            let mut r = latest.take()
+                .filter(|h| h.stamp == stamp && h.path == path)
+                .map(|h| h.row)
+                .or_else(|| cached.map(|(_, _, row)| row.clone()))
+                .unwrap_or_else(|| parse_log_file(&path, &name));
             if !r.exists {
                 continue;
             }
@@ -873,6 +900,29 @@ mod tests {
     }
 
     #[test]
+    fn newest_log_handoff_is_scrubbed_one_use_and_stops_at_a_change() {
+        let root = std::env::temp_dir().join(format!("causeway-handoff-{}", std::process::id()));
+        let paths = Paths::at(root.clone());
+        std::fs::create_dir_all(&paths.logs).unwrap();
+        std::fs::write(&paths.log, "2026-01-02T10:00:01Z ERROR example: private detail\n").unwrap();
+        let mut cache = HistoryCache::default();
+        assert_eq!(cache.latest(&paths, 1).first_error, "private detail");
+        let row = &mut cache.handoff.as_mut().unwrap().row;
+        assert!(row.first_error.is_empty());
+        row.warns = 123;
+        assert_eq!(cache.read(&paths, Some(1)).sessions[0].warns, 123);
+        assert_eq!(cache.read(&paths, Some(1)).sessions[0].warns, 0);
+        cache.latest(&paths, 2);
+        cache.handoff.as_mut().unwrap().row.warns = 123;
+        assert_eq!(cache.read(&paths, Some(3)).sessions[0].warns, 0);
+        cache.latest(&paths, 4);
+        std::fs::write(&paths.log, SAMPLE).unwrap();
+        assert!(cache.read(&paths, Some(4)).sessions[0].fps_median.is_some());
+        assert!(cache.handoff.is_none() && cache.entries.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn history_cache_tracks_rotation_changes_and_deletion_without_retaining_errors() {
         let root = std::env::temp_dir().join(format!("causeway-history-cache-{}", std::process::id()));
         let paths = Paths::at(root.clone());
@@ -881,16 +931,16 @@ mod tests {
         std::fs::write(&rotated, "2026-01-02T10:00:01Z ERROR example: private detail\n").unwrap();
         std::fs::write(&paths.log, SAMPLE).unwrap();
         let mut cache = HistoryCache::default();
-        let first = cache.read(&paths);
+        let first = cache.read(&paths, None);
         assert_eq!(first.sessions.len(), 2);
         assert_eq!(cache.entries.len(), 1);
         assert!(cache.entries[&rotated].2.first_error.is_empty());
-        assert_eq!(first, cache.read(&paths));
+        assert_eq!(first, cache.read(&paths, None));
         std::fs::write(&rotated, SAMPLE).unwrap();
-        assert!(cache.read(&paths).sessions.iter().all(|r| r.fps_median.is_some()));
+        assert!(cache.read(&paths, None).sessions.iter().all(|r| r.fps_median.is_some()));
         std::fs::remove_file(&rotated).unwrap();
         std::fs::write(&paths.log, "new live log").unwrap();
-        let fresh = cache.read(&paths);
+        let fresh = cache.read(&paths, None);
         assert_eq!(fresh.sessions.len(), 1);
         assert_eq!(fresh.sessions[0].fps_median, None);
         assert!(cache.entries.is_empty());

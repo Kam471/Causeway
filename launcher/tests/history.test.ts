@@ -245,7 +245,7 @@ test('traces share a scale and need at least two valid readings on both sides', 
   }
 })
 
-import { bandText, healthCsv, healthLine, notableBand, runHealth, slowShare, spanText, windowFrames, type SessionPerf } from '../src/run-health.ts'
+import { bandText, healthCsv, healthLine, memoryBudget, memoryGauge, notableBand, runHealth, slowShare, spanText, windowFrames, type SessionPerf } from '../src/run-health.ts'
 
 const load: SessionPerf = {
   busyMs: 92000, generatingTargetMs: 80000, singleMs: 20000, longestSingleMs: 12000,
@@ -253,6 +253,29 @@ const load: SessionPerf = {
   p95Ms: 44.6, p99Ms: 51.9, frames: 2501, startOffset: 60, binWidth: 80,
   bands: [{ busyMs: 62000, singleMs: 1000, overMs: 2000 }, { busyMs: 30000, singleMs: 19000, overMs: 20000 }],
 }
+test('local budget pairs usage with the same sample, counts known time and preserves signed margins', () => {
+  const real = { ...load, bands: [
+    { ...load.bands[0], memoryMs: 50000, tightest: { usedMib: 14225, budgetMib: 14100, second: 78 } },
+    { ...load.bands[1], memoryMs: 30000, tightest: { usedMib: 13240, budgetMib: 13100, second: 162 } },
+  ] }
+  assert.equal(memoryBudget(real)?.index, 1)
+  assert.equal(memoryBudget(real)?.sampled, 80000)
+  assert.match(memoryGauge(real), /140 MiB over.*13,240 \/ 13,100 MiB at 02:42.*22s over budget in 1m 20s measured/)
+  assert.match(memoryGauge(real, '<img src=x>'), /&lt;img src=x&gt;.*memory-history/)
+  assert.match(healthCsv(real), /30000,162,13240,13100,-140\r\n$/)
+  assert.match(runHealth(real, 3), /data-health-jump="1">Find in chart/)
+  assert.equal(memoryGauge(load), '')
+  assert.equal(memoryGauge({ ...real, lowestMarginMib: 99 }), '')
+  assert.equal(memoryGauge({ ...real, bands: [{ ...real.bands[1], memoryMs: NaN }] }), '')
+  const ok = { ...real, lowestMarginMib: 2048, overMs: 0, bands: [
+    { ...real.bands[1], overMs: 0, memoryMs: 20000, tightest: { usedMib: 2048, budgetMib: 4096, second: 72 } },
+    { busyMs: 1500, overMs: 0, memoryMs: 0, singleMs: 0 },
+  ] }
+  assert.match(memoryGauge(ok), /2\.00 GiB free.*width:50\.00%/)
+  assert.doesNotMatch(bandText(ok, 1), /above budget/)
+  assert.match(healthCsv(ok), /140,220,1500,0,,0,,,,\r\n$/)
+})
+
 test('load timeline uses measured time, marks missing windows and exports numbers alone', () => {
   assert.equal(spanText(0), '0s')
   assert.equal(spanText(3601000), '1h 1s')

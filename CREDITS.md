@@ -224,3 +224,4 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ## Causeway 2.2.1 and layer v53
 
 - [VODKA #4608](https://github.com/skuza-oss/vodka/pull/4608) by VGLALALA (Sting Zhang) inspired the paging watchdog. Causeway requires a recent residency wait and a nearly exhausted local budget, then uses its existing spare heap, mip and idle page policies.
+- [Kaixabank 2.3](https://github.com/kaix777/kaixabank/releases/tag/v2.3.0) suggested showing a local memory budget while choosing graphics settings. Causeway shows measured usage and the matching Windows budget from a previous run when available.

@@ -56,12 +56,31 @@ impl Reflex {
     }
 }
 
+/// The usage and local budget must come from the very same monitor
+/// interval. Windows can change the budget many times during one run.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Memory {
+    used_mib: u32,
+    budget_mib: u32,
+    second: u32,
+}
+
+impl Memory {
+    fn margin(self) -> i64 {
+        i64::from(self.budget_mib) - i64::from(self.used_mib)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Band {
     busy_ms: u64,
     single_ms: u64,
     over_ms: u64,
+    memory_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tightest: Option<Memory>,
     // Keep the exact base frame totals through rebinning. Dividing a sum
     // of FPS readings by the window length would bias short intervals.
     frames: u64,
@@ -74,10 +93,20 @@ pub struct Band {
 }
 
 impl Band {
+    fn record_memory(&mut self, sample: Memory, ms: u64) {
+        self.memory_ms += ms;
+        if self.tightest.is_none_or(|old| sample.margin() < old.margin()) {
+            self.tightest = Some(sample);
+        }
+    }
+
     fn merge(&mut self, other: Self) {
         self.busy_ms += other.busy_ms;
         self.single_ms += other.single_ms;
         self.over_ms += other.over_ms;
+        if let Some(sample) = other.tightest {
+            self.record_memory(sample, other.memory_ms);
+        }
         self.frames += other.frames;
         self.frame_us += other.frame_us;
         self.reported_frames += other.reported_frames;
@@ -138,7 +167,7 @@ struct Row {
     output: f64,
     target: u32,
     busy: bool,
-    margin: Option<i64>,
+    memory: Option<Memory>,
     span: u64,
     times: [u32; 240],
     n: usize,
@@ -171,7 +200,7 @@ fn parse(msg: &str) -> Option<Row> {
         output,
         target: if provider == "Off" { 1 } else { target },
         busy: focus == "1" && gpu >= i16::from(MIN_GPU),
-        margin: (budget != 0).then_some(i64::from(budget) - i64::from(used)),
+        memory: (budget != 0).then_some(Memory { used_mib: used, budget_mib: budget, second: 0 }),
         span: 0,
         times: [0; 240],
         n: 0,
@@ -279,7 +308,10 @@ impl PerfAccumulator {
         } else {
             self.streak_ms = 0;
         }
-        if let Some(margin) = row.margin {
+        if let Some(mut sample) = row.memory {
+            sample.second = elapsed;
+            band.record_memory(sample, ms);
+            let margin = sample.margin();
             s.lowest_margin_mib = Some(s.lowest_margin_mib.map_or(margin, |old| old.min(margin)));
             if margin < 0 {
                 band.over_ms += ms;
@@ -416,6 +448,29 @@ mod tests {
         assert_eq!((s.base_fps, s.reported_fps, s.frames), (4., 7., 16));
         assert_eq!((s.p95_ms, s.p99_ms), (400., 400.));
         assert_eq!(s.bands.len(), 2);
+    }
+
+    #[test]
+    fn local_budget_readings_stay_paired_through_rebinning_and_gaps() {
+        let mut p = PerfAccumulator::default();
+        for (at, usage) in [
+            ("00:00:00", "19000/10000"),
+            ("00:01:00", "11200/12000"),
+            ("00:01:01", "10000/9400"),
+            ("00:01:05", "8600/8000"),
+            ("00:01:10", "0/0"),
+            ("01:03:00", "11500/11712"),
+        ] {
+            p.push(&format!("2026-01-01T{at}"), &ONE.replace("6000/5700", usage));
+        }
+        let s = p.finish().unwrap();
+        assert!(s.bin_width > FIRST_WIDTH);
+        assert_eq!(s.lowest_margin_mib, Some(-600));
+        assert_eq!(s.busy_ms, 5000);
+        assert_eq!(s.over_ms, 2000);
+        assert_eq!(s.bands[0].tightest, Some(Memory { used_mib: 10000, budget_mib: 9400, second: 61 }));
+        assert_eq!(s.bands.iter().map(|b| b.memory_ms).sum::<u64>(), 4000);
+        assert_eq!(s.bands.iter().filter(|b| b.tightest.is_some()).count(), 2);
     }
 
     #[test]

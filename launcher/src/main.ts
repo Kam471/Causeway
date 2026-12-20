@@ -96,7 +96,7 @@ import { formatWhen, recapChips, recapFixes, recapHints, recapPrimaryIssue, reca
 import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist, coopSixmInstallItem } from './coop-recap.ts'
 import type { CoopRecap } from './coop-recap.ts'
 import type { RecapFix, SessionRecap } from './recap.ts'
-import { currentHealth, healthCsv, runHealth, scrubHealth, spanText } from './run-health.ts'
+import { currentHealth, healthCsv, memoryGauge, runHealth, scrubHealth, spanText } from './run-health.ts'
 import { availableModes, frameBudget, framePairs, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
@@ -351,6 +351,9 @@ let sessionsVisible = false
 let recap: SessionRecap | null = null
 let recapLoading = false
 let recapFailed = false
+let recapRequest = 0
+let recapTask: Promise<void> | undefined
+let historyRequest = 0
 /** the recap's Details panel (full stats chips, secondary issues, summary actions): in-memory only, starts closed */
 let recapDetailsOpen = false
 const RECAP_DISMISS_KEY = 'causeway.recapDismissed'
@@ -1146,13 +1149,16 @@ async function pollStatus(): Promise<void> {
       closing = false
       window.setTimeout(() => {
         void loadRuns()
-        // The cached log summaries belong to the previous run. Refresh only an open history.
+        // Invalidate stale replies as well as cached summaries. Avoid any
+        // background history scan while both panels are closed.
+        recapRequest++
+        historyRequest++
+        recapTask = undefined
+        recapLoading = sessionsLoading = false
         recap = null
         history = null
-        if (tab === 'play' && sessionsVisible) {
-          void loadRecap(true)
-          void loadHistory(true)
-        }
+        if (tab === 'play' && sessionsVisible) void loadHistory(true)
+        else if (tab === 'play' && homeMore && gameSection === 'graphics') void loadRecap()
       }, 2500)
       // the game is gone: bring the launcher back with the last session's summary
       void invoke('from_tray').catch(() => undefined)
@@ -2479,35 +2485,64 @@ function recapShown(): SessionRecap | null {
   return running() ? { ...recap, outcome: 'in-progress' } : recap
 }
 
-async function loadRecap(force = false): Promise<void> {
-  if (recapLoading || (recap && !force)) return
+function graphicsMemory(): string {
+  if (!recap?.exists || running() || starting || !recap.perf ||
+      store(RECAP_DISMISS_KEY) === recapKeyOf(recap) ||
+      !sessionView([recap], sessionMarks, false).visible.length) return ''
+  const info = [formatWhen(recap.started), recap.resolution,
+    recap.upscaler, recap.partial ? 'Partial log' : ''].filter(Boolean).join(' · ')
+  return memoryGauge(recap.perf, info || 'High-load readings from your last run')
+}
+
+function loadRecap(force = false): Promise<void> {
+  if (recapTask) return recapTask
+  if (recap && !force) return Promise.resolve()
+  const request = ++recapRequest
+  recapTask = readRecap(request).finally(() => {
+    if (request === recapRequest) recapTask = undefined
+  })
+  return recapTask
+}
+
+async function readRecap(request: number): Promise<void> {
   recapLoading = true
   recapFailed = false
   try {
-    recap = await invoke<SessionRecap>('last_session')
+    const result = await invoke<SessionRecap>('last_session', { request })
+    if (request !== recapRequest) return
+    recap = result
     recapFailed = false
   } catch {
+    if (request !== recapRequest) return
     recap = null
     recapFailed = true
   } finally {
-    recapLoading = false
+    if (request === recapRequest) recapLoading = false
   }
   const host = document.querySelector<HTMLElement>('[data-recap]')
   if (host) host.innerHTML = recapCardHtml()
+  const budget = document.querySelector<HTMLElement>('[data-graphics-memory]')
+  if (budget) budget.innerHTML = graphicsMemory()
 }
 
 async function loadHistory(force = false): Promise<void> {
   if (sessionsLoading || (history && !force)) return
   sessionsLoading = true
   historyFailed = false
+  const id = ++historyRequest
   try {
-    history = await invoke<SessionHistory>('session_history')
+    await loadRecap(force)
+    if (id !== historyRequest) return
+    const result = await invoke<SessionHistory>('session_history', { request: recap ? recapRequest : null })
+    if (id !== historyRequest) return
+    history = result
     historyFailed = false
   } catch {
+    if (id !== historyRequest) return
     history = null
     historyFailed = true
   } finally {
-    sessionsLoading = false
+    if (id === historyRequest) sessionsLoading = false
   }
   const host = document.querySelector<HTMLElement>('[data-history]')
   if (host) host.innerHTML = historyCardHtml()
@@ -2948,6 +2983,7 @@ function showGameSection(next: GameSection): void {
   if (tab !== 'play') selectTab('play')
   else redrawPreservingFocus()
   el('game-' + next)?.focus({ preventScroll: true })
+  if (next === 'graphics' && !running() && !starting) void loadRecap()
   document.querySelector('[data-action="home-more"]')?.scrollIntoView({ block: 'start' })
 }
 
@@ -2979,6 +3015,7 @@ function renderAdjustments(plain: boolean): string {
         const picture = plain ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING') : QUICK.picture
         return [
           speedRow(), seriesRow(), displayRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
+          '<div data-graphics-memory>' + graphicsMemory() + '</div>',
           pillRow('Picture', 'Right-click an option for details', picture, plain),
           valueRowsHtml(false), shaderRow(plain),
           plain ? '' : extrasRow(),
@@ -6388,7 +6425,6 @@ function renderPane(): void {
     case 'play':
       pane.innerHTML = renderPlay()
       if (sessionsVisible) {
-        void loadRecap()
         void loadHistory()
       }
       break
@@ -6546,6 +6582,13 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'see-run':
       selectTab('console')
       break
+    case 'memory-history': {
+      showSessions()
+      const card = document.querySelector<HTMLElement>('[data-recap] .run-health')
+      card?.querySelector<HTMLButtonElement>('.rh-memory button')?.focus({ preventScroll: true })
+      card?.scrollIntoView({ block: 'center' })
+      break
+    }
     case 'sessions':
       if (sessionsVisible) {
         sessionsVisible = false
@@ -6562,8 +6605,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       else redrawPreservingFocus()
       break
     case 'recap-refresh':
-      await loadRecap(true)
-      void loadHistory(true)
+      await loadHistory(true)
       break
     case 'swap-runs':
       changeComparison('swap')

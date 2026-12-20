@@ -599,15 +599,15 @@ fn export_logs(
 
 /// the last session's recap for the Play page card: read-only over the newest play log
 #[tauri::command(async)]
-fn last_session(app: State<'_, App>) -> recap::SessionRecap {
-    recap::last_session(&app.paths)
+fn last_session(app: State<'_, App>, request: u32) -> recap::SessionRecap {
+    app.history.lock().unwrap_or_else(|e| e.into_inner()).latest(&app.paths, request)
 }
 
 /// recent sessions for the Play page history card: read-only over the newest play logs,
 /// bounded (see recap::HistoryCache); a missing logs folder is an empty history
 #[tauri::command(async)]
-fn session_history(app: State<'_, App>) -> recap::SessionHistory {
-    app.history.lock().unwrap_or_else(|e| e.into_inner()).read(&app.paths)
+fn session_history(app: State<'_, App>, request: Option<u32>) -> recap::SessionHistory {
+    app.history.lock().unwrap_or_else(|e| e.into_inner()).read(&app.paths, request)
 }
 
 #[tauri::command(async)]

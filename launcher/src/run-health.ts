@@ -6,6 +6,8 @@ export interface Band {
   busyMs: number
   singleMs: number
   overMs: number
+  memoryMs?: number
+  tightest?: { usedMib: number; budgetMib: number; second: number }
   reflex?: Reflex
   frames?: number
   frameUs?: number
@@ -65,6 +67,61 @@ function clock(s: number): string {
   return [s >= 3600 ? Math.floor(s / 3600) : '', pad(Math.floor(s / 60) % 60), pad(s % 60)].filter(x => x !== '').join(':')
 }
 
+// Only compare numbers reported together. The highest allocation can be
+// many minutes away from the smallest budget, particularly on laptops.
+function localSample(b: Band) {
+  const p = b.tightest
+  const coverage = b.memoryMs ?? 0
+  if (!p || ![coverage, p.usedMib, p.budgetMib, p.second, b.busyMs, b.overMs].every(Number.isSafeInteger) ||
+      coverage < 1 || coverage > b.busyMs || b.overMs > coverage || b.overMs < 0 ||
+      p.second < 0 || p.second > 604800 || p.usedMib < 0 || p.usedMib > 0xffffffff ||
+      p.budgetMib <= 0 || p.budgetMib > 0xffffffff) return null
+  return { ...p, coverage, margin: p.budgetMib - p.usedMib }
+}
+
+export function memoryBudget(s?: SessionPerf) {
+  if (!s || !s.bands.length || s.bands.length > 96) return null
+  let low: ReturnType<typeof localSample> = null
+  let index = 0, sampled = 0, over = 0
+  for (const [i, b] of s.bands.entries()) {
+    const m = localSample(b)
+    if (!m) continue
+    sampled += m.coverage
+    over += b.overMs
+    if (!low || m.margin < low.margin) {
+      low = m
+      index = i
+    }
+  }
+  if (!low || low.margin !== s.lowestMarginMib || sampled > s.busyMs || over !== s.overMs) return null
+  return { ...low, index, sampled, over }
+}
+
+function room(margin: number) {
+  if (!margin) return 'At budget'
+  const n = Math.abs(margin)
+  return (n >= 1024 ? (n / 1024).toFixed(2) + ' GiB' : n + ' MiB') + (margin < 0 ? ' over' : ' free')
+}
+
+/** Treat session labels, including the old settings in a log, as text. */
+export function memoryGauge(s?: SessionPerf, context = ''): string {
+  const m = memoryBudget(s)
+  if (!m) return ''
+  const fill = Math.min(100, 100 * m.usedMib / m.budgetMib).toFixed(2)
+  const detail = m.usedMib.toLocaleString('en-US') + ' / ' + m.budgetMib.toLocaleString('en-US') +
+    ' MiB at ' + clock(m.second)
+  const link = context ? '<button type="button" class="btn sm ghost" data-action="memory-history">Inspect run</button>' :
+    '<button type="button" class="btn sm ghost" data-health-jump="' + m.index + '">Find in chart</button>'
+  return '<div class="rh-memory' + (m.margin < 0 ? ' exceeded' : '') + '">' +
+    '<div class="rh-mem-read"><div><span>VRAM · ' + (context ? 'last run' : 'lowest headroom') + '</span>' +
+    '<strong>' + room(m.margin) + '</strong></div>' +
+    '<div class="rh-mem-track" aria-hidden="true"><i style="width:' + fill + '%"></i></div>' +
+    '<div><span>' + detail + '</span><span>' + spanText(m.over) + ' over budget in ' +
+    spanText(m.sampled) + ' measured</span></div>' +
+    (context ? '<p>' + context.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>' : '') +
+    '</div>' + link + '</div>'
+}
+
 export function healthLine(s: SessionPerf): string {
   const parts = [spanText(s.busyMs) + ' under load', s.baseFps.toFixed(1) + ' base FPS', 'p95 ' + time(s.p95Ms)]
   if (s.generatingTargetMs) parts.push(spanText(s.singleMs) + ' at 1×')
@@ -91,7 +148,9 @@ export function bandText(s: SessionPerf, index: number): string {
     parts.push(frames.over50 + ' over 50 ms', frames.longest.toFixed(1) + ' ms max')
   }
   if (s.generatingTargetMs) parts.push(spanText(b.singleMs) + ' at 1×')
-  if (s.lowestMarginMib != null) parts.push(spanText(b.overMs) + ' above budget')
+  const sample = localSample(b)
+  if (sample) parts.push('VRAM ' + room(sample.margin) + ' at ' + clock(sample.second))
+  if (s.lowestMarginMib != null && (sample || b.memoryMs == null)) parts.push(spanText(b.overMs) + ' above budget')
   const latency = reflexTiming(b)
   if (latency) parts.push('Reflex ' + time(latency.median))
   return parts.join(' · ')
@@ -110,18 +169,24 @@ export function notableBand(s: SessionPerf): number {
 export function healthCsv(s: SessionPerf): string {
   const timed = !!reflexTiming(s)
   const pacing = s.bands.some(b => windowFrames(b))
+  const memory = !!memoryBudget(s)
   const lines = ['start_s,end_s,high_load_ms,one_x_with_fg_target_ms,over_local_vram_budget_ms' +
     (pacing ? ',base_frames,base_fps,reported_fps,frames_over_50_ms,longest_frame_ms' : '') +
-    (timed ? ',reflex_windows,mean_window_median_ms,mean_window_p95_ms' : '')]
+    (timed ? ',reflex_windows,mean_window_median_ms,mean_window_p95_ms' : '') +
+    (memory ? ',vram_measured_ms,lowest_headroom_s,local_used_mib,local_budget_mib,headroom_mib' : '')]
   s.bands.forEach((b, i) => {
     const start = s.startOffset + i * s.binWidth
     const fields = [start, start + s.binWidth, b.busyMs, s.generatingTargetMs ? b.singleMs : null,
-      s.lowestMarginMib !== null ? b.overMs : null].map(n => n !== null && Number.isSafeInteger(n) && n >= 0 ? String(n) : '')
+      s.lowestMarginMib !== null && (!memory || localSample(b)) ? b.overMs : null].map(n => n !== null && Number.isSafeInteger(n) && n >= 0 ? String(n) : '')
     const p = windowFrames(b)
     if (pacing) fields.push(...(p ? [String(p.frames), p.base.toFixed(3), p.output.toFixed(3),
       String(p.over50), p.longest.toFixed(3)] : ['', '', '', '', '']))
     const t = reflexTiming(b)
     if (timed) fields.push(...(t ? [String(t.windows), t.median.toFixed(3), t.p95.toFixed(3)] : ['0', '', '']))
+    if (memory) {
+      const m = localSample(b)
+      fields.push(...(m ? [m.coverage, m.second, m.usedMib, m.budgetMib, m.margin].map(String) : ['0', '', '', '', '']))
+    }
     lines.push(fields.join(','))
   })
   return lines.join('\r\n') + '\r\n'
@@ -162,17 +227,17 @@ export function runHealth(s: SessionPerf | undefined, id: number): string {
     '<header><h3>Under load <small>' + spanText(s.busyMs) + '</small></h3>' +
     '<button type="button" class="btn sm ghost" data-action="health-export" title="Save a table of time windows, without log text or file paths">Export CSV</button></header>' +
     '<div class="rh-stats">' + stat('Base FPS', s.baseFps.toFixed(1)) + (fg ? stat('Reported FPS', s.reportedFps.toFixed(1)) : '') +
-    stat('Frame time p95', time(s.p95Ms)) + stat('Frame time p99', time(s.p99Ms)) + '</div>' + reflex +
+    stat('Frame time p95', time(s.p95Ms)) + stat('Frame time p99', time(s.p99Ms)) + '</div>' + reflex + memoryGauge(s) +
     '<div class="rh-legend"><span>High load</span>' +
     (fg ? '<span class="rh-single">' + spanText(s.singleMs) + ' at 1× with generation requested</span>' : '') +
     (s.lowestMarginMib != null ? '<span class="rh-over">' + spanText(s.overMs) + ' above VRAM budget</span>' : '') + '</div>' +
     '<div class="rh-plot"><div class="rh-bars" aria-hidden="true">' + bars + '</div>' +
-    '<input type="range" aria-label="Inspect timeline from the first monitor sample" aria-valuetext="' + initial +
+    '<input type="range" aria-label="Inspect timeline from the first valid monitor sample" aria-valuetext="' + initial +
     '" min="0" max="' + (s.bands.length - 1) + '" step="1" value="' + current + '" data-health-range></div>' +
     '<output>' + initial + '</output>' +
     (links ? '<div class="rh-jumps">Jump to' + links + '</div>' : '') +
     (detail ? '<p class="rh-finding">' + detail + '</p>' : '') +
-    '<p class="rh-method">In focus at 85% GPU or higher, after the first minute. Menus can count. Times start at the first monitor sample. ' +
+    '<p class="rh-method">In focus at 85% GPU or higher, after the first minute. Menus can count. Times start at the first valid monitor sample. ' +
     'Frame times use base frames. Reported FPS includes provider estimates.' +
     (rt ? ' Reflex runs from simulation start to the end of GPU rendering. Input devices and display delay are excluded.' : '') +
     '</p></section>'
