@@ -555,10 +555,18 @@ fn apply_profile(app: State<'_, App>, name: String, expected: String, revision: 
 }
 
 #[tauri::command(async)]
-fn delete_profile(app: State<'_, App>, name: String) -> Reply<Snapshot> {
-    reply(edit(&app, |_, s| {
-        s.profiles.remove(&name);
-    }))
+fn profile_preview(app: State<'_, App>, name: String, expected: String, revision: String, expected_frame_rate: String) -> Reply<profiles::Preview> {
+    let _lock = app.io.lock().unwrap();
+    reply(profiles::preview(&app.paths, &name, &expected, &revision, &expected_frame_rate))
+}
+
+#[tauri::command(async)]
+fn manage_profile(app: State<'_, App>, name: String, expected: String, revision: String, action: profiles::Edit) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        reply(profiles::manage(&app.paths, &name, &expected, &revision, action))?;
+    }
+    Ok(snapshot(&app))
 }
 
 /// "your launch vs the daily script": the lines the run copy would have differently. Reads both
@@ -1604,7 +1612,8 @@ fn main() {
             save_profile,
             apply_profile,
             apply_settings_code,
-            delete_profile,
+            profile_preview,
+            manage_profile,
             diff,
             runs,
             read_run,

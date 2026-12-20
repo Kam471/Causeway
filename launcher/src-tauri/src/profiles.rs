@@ -124,6 +124,200 @@ pub fn save(
     paths.save_state(&state)
 }
 
+fn checked(
+    paths: &Paths,
+    name: &str,
+    expected: &str,
+    revision: &str,
+) -> Result<(model::Daily, State)> {
+    let daily = paths.read_daily()?;
+    let state = paths.load_state_for_edit(&daily)?;
+    state
+        .check_review(&daily, expected)
+        .map_err(anyhow::Error::msg)?;
+    state
+        .profiles
+        .get(name)
+        .filter(|p| p.revision() == revision)
+        .context("Settings changed on disk. Review the profile again.")?;
+    Ok((daily, state))
+}
+
+/// A distinct action is required. A missing name must never mean delete.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Edit {
+    Rename(String),
+    Duplicate(String),
+    Delete,
+}
+
+/// Change only the saved copy. An incompatible profile can still be managed
+/// and a duplicate keeps its exact cap, including the absence of a cap.
+pub fn manage(
+    paths: &Paths,
+    name: &str,
+    expected: &str,
+    revision: &str,
+    action: Edit,
+) -> Result<()> {
+    let (_, mut state) = checked(paths, name, expected, revision)?;
+    match action {
+        Edit::Delete => {
+            state.profiles.remove(name);
+        }
+        Edit::Rename(raw) => {
+            let old = state.profiles.remove(name).context("Missing profile")?;
+            let new_name = available_name(&state, &raw)?;
+            state.profiles.insert(new_name, old);
+        }
+        Edit::Duplicate(raw) => {
+            let new_name = available_name(&state, &raw)?;
+            state
+                .profiles
+                .insert(new_name, state.profiles[name].clone());
+        }
+    }
+    paths.save_state(&state)
+}
+
+fn available_name(state: &State, raw: &str) -> Result<String> {
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() > 32 {
+        bail!("Keep the name to 32 characters or fewer.");
+    }
+    let name = model::profile_name(&normalized).context("Give the profile a name.")?;
+    if state.profiles.keys().any(|n| model::ieq(n, &name)) {
+        bail!("A profile already has this name. Choose a different name.");
+    }
+    Ok(name)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    name: String,
+    before: Option<model::Value>,
+    after: Option<model::Value>,
+    pinned: bool,
+    pin_only: bool,
+    inactive: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct Preview {
+    changes: Vec<Change>,
+    skipped: usize,
+}
+
+// No network details, paths or arbitrary text from another saved profile cross
+// the bridge. Unknown custom switches can still be counted and changed.
+fn display(name: &str, option: Option<model::Value>) -> Option<model::Value> {
+    let key = name.strip_prefix("LARP_")?;
+    if !key
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return None;
+    }
+    if key.split('_').any(|s| {
+        matches!(
+            s,
+            "COOP"
+                | "PATH"
+                | "DIR"
+                | "DLL"
+                | "USER"
+                | "NAME"
+                | "HOST"
+                | "ADDR"
+                | "SERVER"
+                | "SESSION"
+                | "TOKEN"
+                | "SECRET"
+                | "IP"
+                | "PASSWORD"
+                | "ROOM"
+        )
+    }) {
+        return None;
+    }
+    option.filter(|o| {
+        let v = o
+            .val
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(&o.val);
+        let mode = model::is_optional_switch(name)
+            || matches!(
+                key,
+                "ALIAS_OWN"
+                    | "CONTROLS"
+                    | "COPY_SLABS"
+                    | "DS_TOUCHPAD"
+                    | "DS_TRIGGER_RUMBLE"
+                    | "FIRST_PERSON_KEY"
+                    | "FRAME_GENERATOR"
+                    | "FULLSCREEN"
+                    | "LOG"
+                    | "MAP_MOUSE"
+                    | "PROMPTS"
+                    | "RAY_TRACING"
+                    | "RECORD_SIDE_PARTS"
+                    | "RR_SPEC_ALBEDO"
+                    | "RT_PRESET"
+                    | "RUMBLE"
+                    | "UPSCALER"
+                    | "WARM"
+            );
+        v.len() <= 32
+            && (mode || v.parse::<f64>().is_ok_and(f64::is_finite))
+            && v.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+-._".contains(&c))
+            && v.bytes().filter(|&c| c == b'.').count() <= 1
+    })
+}
+
+pub fn preview(
+    paths: &Paths,
+    name: &str,
+    expected: &str,
+    revision: &str,
+    expected_cap: &str,
+) -> Result<Preview> {
+    use std::collections::BTreeSet;
+    let (daily, state) = checked(paths, name, expected, revision)?;
+    if state.profiles[name].frame_rate.is_some() {
+        reviewed_cap(read_options(&paths.options)?.as_deref(), expected_cap)?;
+    }
+    let (next, skipped) = state.profile_choices(&daily, name)
+        .context("This profile has invalid values or no supported switches. Your current settings are unchanged.")?;
+    let changes = state
+        .overrides
+        .keys()
+        .chain(next.overrides.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|&k| state.overrides.get(k) != next.overrides.get(k))
+        .map(|k| {
+            let before = state.effective(&daily, k);
+            let after = next.effective(&daily, k);
+            Change {
+                name: k.clone(),
+                pin_only: before == after,
+                pinned: next.overrides.contains_key(k),
+                inactive: !daily.contains(k)
+                    && model::optional_switches()
+                        .find(|s| s.name == k)
+                        .is_some_and(|s| !s.visible(daily.layer, false)),
+                before: display(k, before),
+                after: display(k, after),
+            }
+        })
+        .collect();
+    Ok(Preview { changes, skipped })
+}
+
 pub fn apply(
     paths: &Paths,
     name: &str,
@@ -131,17 +325,8 @@ pub fn apply(
     revision: &str,
     expected_cap: &str,
 ) -> Result<()> {
-    let daily = paths.read_daily()?;
-    let mut state = paths.load_state_for_edit(&daily)?;
-    state
-        .check_review(&daily, expected)
-        .map_err(anyhow::Error::msg)?;
-    let profile = state
-        .profiles
-        .get(name)
-        .filter(|p| p.revision() == revision)
-        .context("Settings changed on disk. Review the profile again.")?;
-    let change = profile.frame_rate.map(|fps| CapChange {
+    let (daily, mut state) = checked(paths, name, expected, revision)?;
+    let change = state.profiles[name].frame_rate.map(|fps| CapChange {
         expected: expected_cap.to_owned(),
         fps,
     });
@@ -179,6 +364,144 @@ mod tests {
 
     fn revision(p: &Paths, name: &str) -> String {
         p.load_state(&p.read_daily().unwrap()).profiles[name].revision()
+    }
+
+    #[test]
+    fn preview_matches_apply_and_never_writes_or_exposes_private_values() {
+        let p = fixture();
+        fs::write(
+            &p.src,
+            concat!(
+                "$env:LARP_TEST = \"1\"\r\n",
+                "$env:LARP_UPSCALER = \"dlss_rr\"\r\n",
+                "$env:LARP_COOP_NAME = \"oldPlayer\"\r\n",
+                "$env:LARP_DATA_DIR = \"oldDirectory\"\r\n",
+                "$env:LARP_PRIVATE = \"customText\"\r\n",
+            ),
+        )
+        .unwrap();
+        let daily = p.read_daily().unwrap();
+        let mut state = p.load_state(&daily);
+        for (name, v) in [
+            ("LARP_UPSCALER", "dlss"),
+            ("LARP_COOP_NAME", "newPlayer"),
+            ("LARP_DATA_DIR", "newDirectory"),
+            ("LARP_PRIVATE", "hiddenText"),
+        ] {
+            assert!(state.set(&daily, name, true, Some(format!("\"{v}\""))));
+        }
+        state.intro = true;
+        state.save_profile("Fast").unwrap();
+        let profile = state.profiles.get_mut("Fast").unwrap();
+        profile.frame_rate = Some(40);
+        profile.overrides.insert(
+            "LARP_OBSOLETE".into(),
+            model::Value {
+                on: true,
+                val: "\"1\"".into(),
+            },
+        );
+        state.back_to_daily();
+        assert!(state.set(&daily, "LARP_TEST", true, Some("\"8\"".into())));
+        p.save_state(&state).unwrap();
+        let (k, rev) = (key(&p), revision(&p, "Fast"));
+        let before = (fs::read(&p.state).unwrap(), fs::read(&p.options).unwrap());
+        let read = preview(&p, "Fast", &k, &rev, "30").unwrap();
+        assert!(preview(&p, "Fast", &k, &rev, "60").is_err());
+        assert!(preview(&p, "Fast", "stale", &rev, "30").is_err());
+        assert!(preview(&p, "Fast", &k, "stale", "30").is_err());
+        assert_eq!(read.skipped, 1);
+        assert_eq!(read.changes.len(), 5);
+        let text = serde_json::to_string(&read).unwrap();
+        for private in ["Player", "Directory", "customText", "hiddenText"] {
+            assert!(!text.contains(private));
+        }
+        assert_eq!(
+            (fs::read(&p.state).unwrap(), fs::read(&p.options).unwrap()),
+            before
+        );
+        apply(&p, "Fast", &k, &rev, "30").unwrap();
+        let applied = p.load_state(&daily);
+        assert!(applied.intro);
+        for c in read.changes {
+            assert_eq!(applied.overrides.contains_key(&c.name), c.pinned);
+            if c.name == "LARP_TEST" || c.name == "LARP_UPSCALER" {
+                assert_eq!(c.before, state.effective(&daily, &c.name));
+                assert_eq!(c.after, applied.effective(&daily, &c.name));
+            } else {
+                assert_eq!((c.before, c.after), (None, None));
+            }
+        }
+        assert!(
+            preview(&p, "Fast", &key(&p), &rev, "40")
+                .unwrap()
+                .changes
+                .is_empty()
+        );
+        fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn preview_distinguishes_unpinning_from_an_inactive_rollback_choice() {
+        let p = fixture();
+        let d = p.read_daily().unwrap();
+        let mut state = p.load_state(&d);
+        assert!(state.set(&d, "LARP_PANEL_CORNER", true, Some("\"74x31\"".into())));
+        state.save_profile("Overlay").unwrap();
+        state.back_to_daily();
+        state
+            .overrides
+            .insert("LARP_TEST".into(), d.default_of("LARP_TEST").unwrap());
+        p.save_state(&state).unwrap();
+        let view = preview(&p, "Overlay", &key(&p), &revision(&p, "Overlay"), "30").unwrap();
+        assert_eq!(view.changes.len(), 2);
+        assert!(
+            view.changes
+                .iter()
+                .any(|c| c.name == "LARP_TEST" && c.pin_only && !c.pinned)
+        );
+        assert!(
+            view.changes
+                .iter()
+                .any(|c| c.name == "LARP_PANEL_CORNER" && c.pinned && c.inactive)
+        );
+        fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn profile_edits_cannot_replace_collisions_or_delete_a_newer_revision() {
+        let p = fixture();
+        let d = p.read_daily().unwrap();
+        let k = key(&p);
+        let options = fs::read(&p.options).unwrap();
+        save(&p, "Fast", &k, None, Some("30")).unwrap();
+        let rev = revision(&p, "Fast");
+        let edit = |name: &str, action| manage(&p, name, &k, &rev, action);
+        assert!(edit("Fast", Edit::Duplicate("FAST".into())).is_err());
+        assert!(edit("Fast", Edit::Rename(" ".into())).is_err());
+        assert!(edit("Fast", Edit::Rename("a".repeat(33))).is_err());
+        edit("Fast", Edit::Rename("FAST".into())).unwrap();
+        edit("FAST", Edit::Duplicate("  New    one ".into())).unwrap();
+        assert_eq!(revision(&p, "New one"), rev);
+        assert!(edit("New one", Edit::Rename("Fast".into())).is_err());
+        assert!(manage(&p, "New one", "stale", &rev, Edit::Delete).is_err());
+        save(&p, "New one", &k, Some(&rev), None).unwrap();
+        let before = fs::read(&p.state).unwrap();
+        assert!(edit("New one", Edit::Delete).is_err());
+        assert!(edit("New one", Edit::Rename("Other".into())).is_err());
+        assert_eq!(before, fs::read(&p.state).unwrap());
+        edit("FAST", Edit::Delete).unwrap();
+        let latest = p.load_state(&d);
+        assert_eq!(latest.profiles.len(), 1);
+        assert_eq!(latest.profiles["New one"].frame_rate, None);
+        assert_eq!(key(&p), k);
+        assert_eq!(fs::read(&p.options).unwrap(), options);
+        assert!(serde_json::from_str::<Edit>("null").is_err());
+        assert!(matches!(
+            serde_json::from_str::<Edit>(r#"{"duplicate":"D"}"#),
+            Ok(Edit::Duplicate(_))
+        ));
+        fs::remove_dir_all(&p.root).unwrap();
     }
 
     #[test]

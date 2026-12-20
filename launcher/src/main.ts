@@ -100,6 +100,8 @@ import { currentHealth, healthCsv, memoryGauge, runHealth, scrubHealth, spanText
 import { availableModes, frameBudget, framePairs, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
 import { gpuAppsHtml, gpuCheck } from './gpu-apps'
+import { copyName, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
+import './profile-review.css'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
@@ -869,6 +871,7 @@ function scheduleColorSave(): void {
  * two active lines is the exception: there the choice does rewrite the script. */
 function tidySnap(): void {
   cachedCommands = null
+  if (profileReview && !stillCurrent(snap, profileReview)) profileReview = null
   for (const s of snap?.switches ?? []) {
     s.configured ??= s.overridden
     if (!s.overridden) continue
@@ -1006,7 +1009,6 @@ function disarmAll(): void {
     armed.button.innerHTML = armed.html
   }
   armed = null
-  pendingDelete = ''
   pendingRollback = ''
   pendingRestore = ''
   pendingDeleteBackup = ''
@@ -1274,7 +1276,7 @@ function pageMeta(): string {
     case 'switches':
       return `${snap.switches.length} switches. Star a control to use it in Play → Game settings → Favorites.`
     case 'profiles':
-      return 'Named sets of choices, and the exact lines your launch changes in the usual script.'
+      return 'Open Details to compare a setup with your current settings before switching.'
     case 'console':
       return consoleMeta()
     case 'monitor':
@@ -1844,7 +1846,13 @@ function profileRow(plain: boolean): string {
     )
   }
   const active = list.find(p => p.active)
-  const lock = running()
+  const lock = running() || starting
+  if (list.length > 3 || list.reduce((n, p) => n + p.name.length, 0) > 38) {
+    const options = list.map(p => `<option value="${esc(p.name)}"${p === active ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+    return quickRow('Profile', active ? profileDesc(active) : 'Choose a saved set of choices',
+      `<div class="select-wrap cw-val cw-wide"><select class="select-native" data-profile-picker aria-label="Profile"${lock ? ' disabled' : ''}>
+        ${active ? '' : '<option value="" disabled selected>Custom settings</option>'}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`)
+  }
   return quickRow(
     'Profile',
     active ? profileDesc(active) : 'A saved set of choices, back with one click',
@@ -3576,8 +3584,96 @@ function drawSwitchList(typing = false): void {
  * profiles and diff page
  * ============================================================================ */
 
-const PROFILE_IDEAS = ['fps', 'pretty', 'debug']
-let pendingDelete = ''
+const PROFILE_IDEAS = ['Daily', 'Performance', 'Photo']
+// Keep the reviewed version and draft together. A late preview may only
+// replace its own table and can never overwrite a name being edited.
+let profileReview: Review | null = null
+async function showProfile(name: string): Promise<void> {
+  const p = snap?.profiles.find(p => p.name === name)
+  if (!p || !snap) return
+  if (profileReview?.request.name === name) {
+    profileReview = null
+    redrawPreservingFocus()
+    return
+  }
+  const r: Review = { request: profileRequest(snap, p) }
+  profileReview = r
+  redrawPreservingFocus()
+  try {
+    r.preview = await invoke<Preview>('profile_preview', r.request)
+  } catch (e) {
+    if (profileReview !== r || !stillCurrent(snap, r)) return
+    r.error = String(e)
+    if (/Settings changed on disk/i.test(r.error)) {
+      profileReview = null
+      await handleReviewError(e)
+      redrawPreservingFocus()
+      return
+    }
+  }
+  const host = el('profile-diff')
+  if (host && profileReview === r && snap && stillCurrent(snap, r)) {
+    host.innerHTML = previewHtml(snap, p, r, esc)
+  }
+}
+
+function editProfile(name: string, action?: 'rename' | 'duplicate'): void {
+  const r = profileReview
+  if (!r || !snap || r.request.name !== name || !stillCurrent(snap, r)) return
+  const draft = action === 'duplicate' ? copyName(name, snap.profiles) : name
+  const previous = r.edit?.action
+  r.edit = action && { action, draft }
+  redrawPreservingFocus()
+  if (action) {
+    const input = el<HTMLInputElement>('profile-edit')
+    input?.focus()
+    input?.select()
+  } else if (previous) document.querySelector<HTMLElement>(`[data-profile-${previous}="${CSS.escape(name)}"]`)?.focus()
+}
+
+async function manageProfile(name: string, remove = false): Promise<void> {
+  const r = profileReview
+  if (!r || !snap || !stillCurrent(snap, r) || r.request.name !== name || (!r.edit && !remove)) return
+  const { expected, revision } = r.request
+  const next = r.edit?.draft.trim().replace(/\s+/g, ' ') ?? ''
+  if (!remove && !next) {
+    setNotice('Give the profile a name.', true)
+    el('profile-edit')?.focus()
+    return
+  }
+  const action = remove ? 'delete' : { [r.edit!.action]: next }
+  await apply('manage_profile', { name, expected, revision, action }, () => {
+    profileReview = null
+    setNotice(remove ? `Deleted ${name}. Current settings unchanged.` :
+      r.edit?.action === 'duplicate' ? `Saved a copy as ${next}.` : `Renamed ${name} to ${next}.`)
+  })
+  if (!profileReview && tab === 'profiles') {
+    const target = document.querySelector<HTMLElement>(`[data-profile-details="${CSS.escape(next)}"]`)
+    ;(target ?? el('profile-name'))?.focus({ preventScroll: remove })
+  }
+}
+
+function profileGuard(button: HTMLButtonElement, intent: string, confirm: string): boolean {
+  if (pendingSecond === intent && armed?.button === button) {
+    disarmAll()
+    return true
+  }
+  disarmAll()
+  pendingSecond = intent
+  armed = { button, html: button.innerHTML }
+  button.classList.add('is-armed')
+  button.textContent = confirm
+  armTimer = window.setTimeout(disarmAll, 3500)
+  return false
+}
+
+async function useProfile(name: string): Promise<void> {
+  const profile = snap?.profiles.find(p => p.name === name)
+  if (profile && snap && !profile.active && !running() && !starting && !busy) {
+    await apply('apply_profile', profileRequest(snap, profile),
+      () => setNotice(profile.frameRate ? 'Using ' + profile.name + ' · ' + profile.frameRate + ' FPS cap.' : 'Using ' + profile.name + '. Frame cap unchanged.'))
+  }
+}
 
 function validProfileCap(fps: string): boolean {
   return ['30', '40', '60'].includes(fps)
@@ -3681,11 +3777,11 @@ function setupShareHtml(lock: boolean): string {
 
 function renderProfiles(): string {
   if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
-  const lock = running()
+  const lock = running() || starting
   const validCap = validProfileCap(snap.frameRate)
   const saveCap = validCap && rememberCap ? Number(snap.frameRate) : null
   const list = snap.profiles
-  const ideas = PROFILE_IDEAS.filter(i => !list.some(p => p.name.toLowerCase() === i))
+  const ideas = list.length ? [] : PROFILE_IDEAS
   const rows = list.length
     ? list
         .map(
@@ -3700,12 +3796,9 @@ function renderProfiles(): string {
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm${p.active ? '' : ' primary'}" data-profile-apply="${esc(p.name)}"${lock || p.active ? ' disabled' : ''} title="${lock ? 'Close the game first' : 'Make these the choices for the next start'}">Use</button>
-            <button type="button" class="btn sm ghost" data-profile-save="${esc(p.name)}"${(p.active && (p.frameRate ?? null) === saveCap) || (!validCap && p.frameRate) ? ' disabled' : ''} title="Store the current choices${saveCap ? ' and ' + saveCap + ' FPS cap' : ' without a frame cap'} under this name">Update</button>
-            <button type="button" class="btn sm ghost cw-del${pendingDelete === p.name ? ' is-armed' : ''}" data-profile-delete="${esc(p.name)}" title="Delete this profile" aria-label="Delete ${esc(p.name)}">${
-              pendingDelete === p.name ? '<span>Delete?</span>' : icons.trash
-            }</button>
+            <button type="button" class="btn sm ghost" data-profile-details="${esc(p.name)}" aria-expanded="${profileReview?.request.name === p.name}"${profileReview?.request.name === p.name ? ' aria-controls="profile-review"' : ''}>Details</button>
           </div>
-        </div>`,
+        </div>${profileReview?.request.name === p.name ? reviewHtml(snap!, p, profileReview, saveCap, validCap, esc, icons.trash) : ''}`,
         )
         .join('')
     : `<div class="empty-state cw-empty-left">No profile yet. Set the switches the way you like, give that a name here, and get it back with one click later.</div>`
@@ -3714,12 +3807,12 @@ function renderProfiles(): string {
     <div class="settings-shell">
       <div class="adv-section cw-first">
         <div class="cw-profile-heading">
-          <h3 class="adv-section-title">Profiles</h3>
+          <h3 class="adv-section-title">Save current settings</h3>
           ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${lock ? ' disabled' : ''}>${icons.revert}Undo last change</button>` : ''}
         </div>
         <div class="cw-profile-new">
           <input type="text" class="input" id="profile-name" value="${esc(profileDraft)}" maxlength="32"
-            placeholder="Name the current choices" autocomplete="off" spellcheck="false" aria-label="Profile name">
+            placeholder="New profile name" autocomplete="off" spellcheck="false" aria-label="Profile name">
           <button type="button" class="btn primary" data-action="save-profile">${icons.plus}<span>Save as profile</span></button>
           ${ideas.map(i => `<button type="button" class="filter-pill" data-profile-idea="${i}" title="Use this name">${i}</button>`).join('')}
         </div>
@@ -3742,7 +3835,7 @@ function renderProfiles(): string {
       <div class="adv-section">
         <h3 class="adv-section-title">Compare two setups</h3>
         <p class="cw-note">Save each setup as a profile. Play the same stretch for a few minutes with one, close the game, then with the other.
-          in the console, pick the two runs from the list: each shows its typical FPS, slow stretches and freezes. Causeway never starts a benchmark by itself.</p>
+          In Console, pick the two runs to compare FPS, slow frames and freezes. Causeway never starts a benchmark by itself.</p>
       </div>
     </div>`
 }
@@ -6513,6 +6606,7 @@ function renderPane(): void {
   canvas.classList.toggle('is-console', tab === 'console')
   // the page is drawn anew: nothing on it waits for a second click any more
   disarmAll()
+  if (tab !== 'profiles' || mode !== 'advanced' || needsInstall()) profileReview = null
   if (needsInstall()) {
     pane.innerHTML = renderInstallPicker()
     updateChrome()
@@ -7713,29 +7807,28 @@ function wireEvents(): void {
         if (ctl?.kind === 'bool') await setSwitches([boolOp(d.pill, ctl, want)])
         else await setSwitches([{ name: d.pill, on: want }])
       } else if (d.profileApply) {
-        const profile = snap?.profiles.find(p => p.name === d.profileApply)
-        if (profile && snap && !profile.active) await apply('apply_profile', {
-          name: profile.name, expected: snap.reviewKey, revision: profile.revision, expectedFrameRate: snap.frameRate,
-        }, () => setNotice(profile.frameRate ? 'Using ' + profile.name + ' · ' + profile.frameRate + ' FPS cap.' : 'Using ' + profile.name + '. Frame cap unchanged.'))
+        await useProfile(d.profileApply)
+      } else if (d.profileDetails) {
+        await showProfile(d.profileDetails)
+      } else if (d.profileRename) {
+        editProfile(d.profileRename, 'rename')
+      } else if (d.profileDuplicate) {
+        editProfile(d.profileDuplicate, 'duplicate')
+      } else if (d.profileCancel) {
+        editProfile(d.profileCancel)
+      } else if (d.profileConfirm) {
+        await manageProfile(d.profileConfirm)
       } else if (d.profileSave) {
-        const profile = snap?.profiles.find(p => p.name === d.profileSave)
-        if (profile && snap) await apply('save_profile', {
-          name: profile.name, expected: snap.reviewKey, revision: profile.revision,
-          frameRate: rememberCap && validProfileCap(snap.frameRate) ? snap.frameRate : null,
-        }, () => setNotice('Updated ' + profile.name + '.'))
-      } else if (d.profileDelete) {
-        if (pendingDelete === d.profileDelete) {
-          pendingDelete = ''
-          await apply('delete_profile', { name: d.profileDelete })
-        } else {
-          // the first click arms the button, the second deletes; one armed button at a time
-          disarmAll()
-          pendingDelete = d.profileDelete
-          armed = { button, html: button.innerHTML }
-          button.classList.add('is-armed')
-          button.innerHTML = '<span>Delete?</span>'
-          armTimer = window.setTimeout(disarmAll, 3500)
+        const r = profileReview
+        if (snap && r?.request.name === d.profileSave && stillCurrent(snap, r) &&
+            profileGuard(button, 'update:' + d.profileSave, 'Replace profile?')) {
+          await apply('save_profile', {
+            name: r.request.name, expected: r.request.expected, revision: r.request.revision,
+            frameRate: rememberCap && validProfileCap(snap.frameRate) ? snap.frameRate : null,
+          }, () => setNotice('Updated ' + r.request.name + '.'))
         }
+      } else if (d.profileDelete) {
+        if (profileGuard(button, 'delete:' + d.profileDelete, 'Delete?')) await manageProfile(d.profileDelete, true)
       } else if (d.profileIdea) {
         profileDraft = d.profileIdea
         const input = el<HTMLInputElement>('profile-name')
@@ -7856,6 +7949,12 @@ function wireEvents(): void {
     const t = event.target as HTMLInputElement | HTMLSelectElement
     const d = t.dataset
     const checked = (t as HTMLInputElement).checked
+    if (t.hasAttribute('data-profile-picker')) {
+      const name = t.value
+      t.value = snap?.profiles.find(p => p.active)?.name ?? ''
+      if (!busy && !starting) void useProfile(name)
+      return
+    }
     if (t.hasAttribute('data-ini-row') || t.hasAttribute('data-ini-all')) return selectIniRows(t as HTMLInputElement)
     if (t.hasAttribute('data-frame-pair')) {
       const pair = currentPairs().find(p => p.id === t.value)
@@ -7954,7 +8053,14 @@ function wireEvents(): void {
       return
     }
     if (event.key === 'Enter' && t.type === 'text' && (t.dataset?.value || t.dataset?.featNum || t.dataset?.featText)) t.blur()
-    if (event.key === 'Enter' && t.id === 'profile-name') {
+    if (t.id === 'profile-edit' && !event.isComposing && ['Escape', 'Enter'].includes(event.key)) {
+      event.preventDefault()
+      event.stopPropagation()
+      const selector = event.key === 'Enter' ? '[data-profile-confirm]' : '[data-profile-cancel]'
+      el('profile-review')?.querySelector<HTMLButtonElement>(selector)?.click()
+      return
+    }
+    if (event.key === 'Enter' && !event.isComposing && t.id === 'profile-name') {
       const save = document.querySelector<HTMLButtonElement>('[data-action="save-profile"]')
       if (save) void runAction('save-profile', save)
     }
@@ -7996,6 +8102,8 @@ function wireEvents(): void {
       if (out) out.textContent = crashLookup(t.value)
     } else if (t.id === 'profile-name') {
       profileDraft = t.value
+    } else if (t.id === 'profile-edit' && profileReview?.edit) {
+      profileReview.edit.draft = t.value
     } else if (t.id === 'settings-code') {
       supportDraft = t.value
       resetSettingsReview()

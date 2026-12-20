@@ -10,6 +10,7 @@ import { verifyWelcome } from './welcome.mjs'
 import { verifyCoop } from './coop.mjs'
 import { verifyPanel } from './panel.mjs'
 import { verifyIniReview } from './ini.mjs'
+import { verifyProfiles } from './profiles.mjs'
 import { verifyQuietGame } from './quiet.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
@@ -795,6 +796,7 @@ try {
   assert.deepEqual(await full.evaluate(() => window.imported), [{ dir: 'fixtures', selection: 'a' }])
   assert.deepEqual(errors, [])
   await verifyIniReview(browser, url, mock)
+  await verifyProfiles(browser, url, mock)
   await verifyQuietGame(browser, url, mock)
   console.log('Launcher interaction checks passed with ' + shipped.length + ' shipped switches.')
   await verifyUpdateFlow(browser, url, mock)
