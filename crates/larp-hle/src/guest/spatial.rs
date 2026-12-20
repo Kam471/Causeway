@@ -91,6 +91,7 @@ fn cycle(
     event: &Event,
     objects: &[ISpatialAudioObject; 2],
     max: u32,
+    recover: bool,
 ) -> Result<u32> {
     let mut frames = 0;
     // SAFETY: the live event and objects belong to the stream. Pair all
@@ -98,9 +99,14 @@ fn cycle(
     unsafe {
         stream.Start()?;
         let result = (|| -> Result<()> {
-            for _ in 0..PACKETS {
+            for packet in 0..PACKETS {
                 if WaitForSingleObject(event.0.0, 2_000) != WAIT_OBJECT_0 {
                     return Err("spatial audio update event stalled".into());
+                }
+                if recover && packet == PACKETS / 2 {
+                    // The stream is running and has issued an update event.
+                    // A reopen must preserve that outstanding request.
+                    crate::modules::spatial::probe_reopen(stream)?;
                 }
                 let mut available = 0;
                 let mut count = 0;
@@ -165,8 +171,10 @@ pub fn check() -> Result<()> {
                 stream.ActivateSpatialAudioObject(AudioObjectType_FrontLeft)?,
                 stream.ActivateSpatialAudioObject(AudioObjectType_FrontRight)?,
             ];
-            let mut total = cycle(&stream, &event, &objects, max)?;
-            total += cycle(&stream, &event, &objects, max)?;
+            let recovery = pcm && crate::modules::spatial::follow();
+            let mut total = cycle(&stream, &event, &objects, max, recovery)?;
+            total += cycle(&stream, &event, &objects, max, false)?;
+            println!("Spatial audio: simulated output recovery {recovery}.");
             if pcm {
                 let written = crate::modules::spatial::written().saturating_sub(before);
                 if written != u64::from(total) || max != 256 {

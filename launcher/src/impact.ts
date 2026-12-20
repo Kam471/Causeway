@@ -435,6 +435,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Release held controls while using another Mac app.',
     detail: 'Only on Rosetta under Wine. After switching back, release held keys and controller buttons once to use them again.',
   },
+  LARP_WINE_PCM_FOLLOW: {
+    fps: 'not measured', risk: 'watch', why: 'Requires Stereo for spatial audio. Switching endpoints can interrupt playback briefly.',
+    speed: 'meh', ...SAME,
+    simple: 'Keep stereo playback going after switching headphones.',
+    detail: 'Check the Wine default for the requested role and reopen a stalled or invalidated stereo stream. A specific device selection stays pinned.',
+  },
   LARP_ROSETTA_AVX: {
     fps: 'not measured', risk: 'watch', why: 'Rosetta can run vector code without reporting ordinary x86 state support.',
     speed: 'meh', ...SAME,

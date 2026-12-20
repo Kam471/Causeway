@@ -198,6 +198,10 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             if action == Action::Spatial {
                 assert_eq!(facts["objects"], 2);
                 assert_eq!(facts["stereoMix"], profile.options.stereo_mix);
+                assert_eq!(
+                    facts["outputRecovery"],
+                    profile.options.stereo_mix && !profile.options.legacy_output
+                );
                 assert_eq!(facts["updates"], 48);
                 assert_eq!(facts["sampleHz"], 48000);
             }
@@ -345,6 +349,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_zero
             && !old.legacy_clwb
             && !old.legacy_focus
+            && !old.legacy_output
             && !old.apple_pads
             && !old.stereo_mix
             && !old.legacy_avx
@@ -357,6 +362,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_ROSETTA_ZERO"
         || k == "LARP_ROSETTA_CLWB"
         || k == "LARP_ROSETTA_FOCUS"
+        || k == "LARP_WINE_PCM_FOLLOW"
         || k == "LARP_ROSETTA_AVX"
         || k == "LARP_ROSETTA_STORES"
         || k == "LARP_WINE_TLS_UNLOAD"
@@ -407,6 +413,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_zero: true,
         legacy_clwb: true,
         legacy_focus: true,
+        legacy_output: true,
         apple_pads: true,
         stereo_mix: true,
         legacy_avx: true,
@@ -464,6 +471,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
         assert_eq!(env["LARP_ROSETTA_CLWB"], "0");
         assert_eq!(env["LARP_ROSETTA_FOCUS"], "0");
+        assert_eq!(env["LARP_WINE_PCM_FOLLOW"], "0");
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
         assert!(!env.contains_key("WINEDLLOVERRIDES"));

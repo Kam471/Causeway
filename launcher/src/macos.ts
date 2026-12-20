@@ -12,7 +12,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyFocus: boolean; applePads: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyFocus: boolean; legacyOutput: boolean; applePads: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -165,6 +165,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
   $<HTMLInputElement>('rosetta-clwb').checked = !snapshot.options.legacyClwb
   $<HTMLInputElement>('rosetta-focus').checked = !snapshot.options.legacyFocus
+  $<HTMLInputElement>('follow-output').checked = !snapshot.options.legacyOutput
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   select('resolution').value = snapshot.options.resolution ?? ''
   select('ray-walks').value = snapshot.options.rayWalks
@@ -205,6 +206,7 @@ function controls() {
   for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#rosetta-options,#metal-options,#mac-options) :is(select,input)')) {
     item.disabled = !overview || busy
   }
+  if (!overview?.options.stereoMix) $<HTMLInputElement>('follow-output').disabled = true
   if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
   const kind = select('test-kind').value
   $('readiness').textContent = session.running ? 'Wine is running. Open Console to follow the log.'
@@ -396,6 +398,7 @@ function saveOptions(baseline = false) {
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
     legacyClwb: !$<HTMLInputElement>('rosetta-clwb').checked,
     legacyFocus: !$<HTMLInputElement>('rosetta-focus').checked,
+    legacyOutput: !$<HTMLInputElement>('follow-output').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,

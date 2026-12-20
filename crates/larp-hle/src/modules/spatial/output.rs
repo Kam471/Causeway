@@ -1,5 +1,6 @@
 //! One shared-mode WASAPI stream. Keep COM interfaces on their creating
 //! thread. The producer only copies one 256-frame block and wakes the worker.
+mod route;
 use super::mix::{Block, FRAMES};
 use std::{
     collections::VecDeque,
@@ -37,6 +38,25 @@ pub(super) fn written() -> u64 {
 pub(super) enum Target {
     Default(ERole),
     Device(Vec<u16>),
+}
+
+impl Target {
+    fn follows_default(&self, enabled: bool) -> bool {
+        matches!(self, Self::Default(_)) && enabled
+    }
+
+    fn endpoint(&self) -> Result<IMMDevice> {
+        // SAFETY: only on the worker's COM apartment. The device ID is
+        // an owned NUL-terminated copy of the original selection.
+        unsafe {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            match self {
+                Target::Default(role) => devices.GetDefaultAudioEndpoint(eRender, *role),
+                Target::Device(id) => devices.GetDevice(PCWSTR(id.as_ptr())),
+            }
+        }
+    }
 }
 
 struct Event(usize);
@@ -84,6 +104,7 @@ pub(super) enum Control {
     Start,
     Stop,
     Reset,
+    Probe,
 }
 type Reply = mpsc::Sender<HRESULT>;
 enum Message {
@@ -172,6 +193,7 @@ impl Drop for Apartment {
 }
 
 struct Player {
+    id: Option<Vec<u16>>,
     client: IAudioClient,
     render: IAudioRenderClient,
     capacity: usize,
@@ -179,16 +201,12 @@ struct Player {
 }
 
 impl Player {
-    fn open(target: &Target) -> Result<Self> {
-        // SAFETY: all interfaces are created and used inside this worker's
-        // COM apartment. Device IDs are owned and NUL-terminated.
+    fn open(device: &IMMDevice, follow: bool) -> Result<Self> {
+        let id = follow
+            .then(|| super::endpoint::identifier(device).ok())
+            .flatten();
+        // SAFETY: all interfaces stay in this worker's COM apartment.
         unsafe {
-            let devices: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = match target {
-                Target::Default(role) => devices.GetDefaultAudioEndpoint(eRender, *role)?,
-                Target::Device(id) => devices.GetDevice(PCWSTR(id.as_ptr()))?,
-            };
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let format = WAVEFORMATEX {
                 wFormatTag: 3,
@@ -209,6 +227,7 @@ impl Player {
             }
             let render = client.GetService()?;
             Ok(Self {
+                id,
                 client,
                 render,
                 capacity,
@@ -228,14 +247,26 @@ impl Player {
         Ok(())
     }
 
-    fn pump(&mut self, queue: &Queue, event: &Event, requested: &mut bool) -> Result<()> {
+    fn pump(
+        &mut self,
+        queue: &Queue,
+        event: &Event,
+        requested: &mut bool,
+    ) -> Result<(usize, usize)> {
         // SAFETY: the worker serializes all render calls and submits
         // only full stereo packets fitting the reported padding.
         unsafe {
             let mut padding = self.client.GetCurrentPadding()? as usize;
+            let before = padding;
             let goals = levels(self.capacity, padding).ok_or(UNAVAILABLE)?;
             while padding + FRAMES <= goals.target {
-                let Some(block) = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front()
+                // Leave the packet in the queue until ReleaseBuffer succeeds.
+                // Only this worker can remove it. Producers may append.
+                let Some(block) = queue
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .front()
+                    .copied()
                 else {
                     break;
                 };
@@ -246,6 +277,7 @@ impl Player {
                 }
                 ptr::copy_nonoverlapping(block.as_ptr().cast::<u8>(), dst, size_of::<Block>());
                 self.render.ReleaseBuffer(FRAMES as u32, 0)?;
+                queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
                 WRITTEN.fetch_add(FRAMES as u64, Ordering::Relaxed);
                 padding += FRAMES;
             }
@@ -257,7 +289,7 @@ impl Player {
                 event.signal()?;
                 *requested = true;
             }
-            Ok(())
+            Ok((before, padding))
         }
     }
 }
@@ -307,7 +339,7 @@ fn work(
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
     }
     let _apartment = Apartment;
-    let mut player = Player::open(&target)?;
+    let mut player = route::Route::open(target)?;
     if let Some(reply) = ready.take() {
         let _ = reply.send(HRESULT(0));
     }
@@ -331,6 +363,11 @@ fn work(
             Some(Message::Control(control, reply)) => {
                 match control {
                     Control::Start => running = true,
+                    Control::Probe if running => player.probe()?,
+                    Control::Probe => {
+                        let _ = reply.send(E_INVALIDARG);
+                        continue;
+                    }
                     Control::Stop => {
                         player.stop()?;
                         running = false;
@@ -341,10 +378,7 @@ fn work(
                         continue;
                     }
                     Control::Reset => {
-                        // SAFETY: client is stopped and has no outstanding buffer.
-                        unsafe {
-                            player.client.Reset()?;
-                        }
+                        player.reset()?;
                         queue.lock().unwrap_or_else(|p| p.into_inner()).clear();
                         requested = false;
                     }
@@ -366,6 +400,16 @@ fn work(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_explicit_selection_cannot_be_redirected_by_the_default_role() {
+        assert!(!Target::Device(vec![1, 0]).follows_default(true));
+        for role in [eConsole, eMultimedia, eCommunications] {
+            let target = Target::Default(role);
+            assert!(target.follows_default(true));
+            assert!(!target.follows_default(false));
+        }
+    }
 
     #[test]
     fn queue_never_submits_a_partial_packet_or_exceeds_capacity() {

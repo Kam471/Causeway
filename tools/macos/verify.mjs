@@ -215,7 +215,8 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
             const s = report.guest.spatial
             if (s?.objects !== 2 || s.sampleHz !== 48000 || s.updates !== 48 ||
                 !s.maxFrames || !s.frames || s.frames > s.maxFrames * s.updates ||
-                typeof s.stereoMix !== 'boolean') return false
+                typeof s.stereoMix !== 'boolean' || typeof s.outputRecovery !== 'boolean' ||
+                (s.outputRecovery && !s.stereoMix)) return false
             if (s.stereoMix && (s.maxFrames !== 256 || s.frames !== 12288 ||
                 s.written !== s.frames)) return false
           }

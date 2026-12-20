@@ -54,7 +54,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
         result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true}\n' : ''
-        if (args[1] === 'spatial') result.stdout = 'Guest facts: {"objects":2,"stereoMix":false,"sampleHz":48000,"maxFrames":480,"updates":48,"frames":23040}\n'
+        if (args[1] === 'spatial') result.stdout = 'Guest facts: {"objects":2,"stereoMix":false,"outputRecovery":false,"sampleHz":48000,"maxFrames":480,"updates":48,"frames":23040}\n'
         if (args[1] === 'gamepads') result.stdout = 'Guest facts: {"nativePads":0,"snapshot":true,"slots":4,"packets":32}\n'
         if (args[1] === 'files') result.stdout = 'Guest facts: {"bytesPerFile":131109,"hostVerified":true}\n'
         result.stdout += 'Guest test passed.\n'
@@ -136,6 +136,12 @@ test('spatial audio needs an explicit request and two complete static objects', 
         .replace('23040', '12288').replace('"maxFrames":480', `"maxFrames":256,"written":${count}`)
     })
     assert.equal(report.steps['Wine spatial'], result)
+  }
+  for (const bad of ['', '"outputRecovery":true,']) {
+    const { report } = run((r, tool, args) => {
+      if (args[1] === 'spatial') r.stdout = r.stdout.replace('"outputRecovery":false,', bad)
+    })
+    assert.equal(report.steps['Wine spatial'], 'fail')
   }
   for (const bad of ['23041', '0', 'true']) {
     const { report } = run((result, tool, args) => {

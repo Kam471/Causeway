@@ -20,6 +20,12 @@ pub(crate) fn enabled() -> bool {
     std::env::var("LARP_WINE_PCM").as_deref() == Ok("1") && larp_gpu::on_wine()
 }
 
+pub(crate) fn follow() -> bool {
+    larp_core::switch_on("LARP_WINE_PCM_FOLLOW")
+}
+
+pub(crate) use stream::probe_reopen;
+
 fn matches_import(dll: &str, symbol: &ImportSymbol) -> bool {
     if !matches!(symbol, ImportSymbol::Name { name, .. } if name == "CoCreateInstance") {
         return false;

@@ -479,8 +479,8 @@ about speaker volume, distortion or latency.
 
 If the first check works and the second fails, or you hear dropouts during
 Play, try **Settings → Wine → Stereo for spatial audio** and repeat the
-second check. Leave it off if Wine's spatial stream works. Select the
-output device before starting. To undo, turn the option off and start a new
+second check. Leave it off if Wine's spatial stream works.
+To undo, turn the option off and start a new
 session. The guest reads `LARP_WINE_PCM=1` only on Wine. The launcher passes
 it to Play and the spatial test. No system audio drivers are changed.
 
@@ -494,6 +494,19 @@ in the device queue. Extra buffering can add latency. The mix can clip
 when multiple loud channels coincide. There is no positional tracking,
 headphone spatialization or support for dynamic objects.
 
+**Follow default output** applies only to the stereo worker. It checks the
+default output for the requested Wine role every 750 ms and opens a
+replacement before closing the previous device. A device invalidation or
+a started stream holding undrained audio for 1.5 seconds triggers a bounded
+retry. A switch may interrupt playback and discard frames already handed
+to the old device. The worker keeps packets it has yet to submit. It never
+moves a stream opened by explicit device ID. Disable this setting or set
+`LARP_WINE_PCM_FOLLOW=0` to stay on the initial endpoint. If macOS and Wine
+disagree on the default, select the output before starting.
+
+With both options on, the silent test simulates an invalidated output
+during the first playback, reopens the same default, and checks the next
+request and the second start. `outputRecovery` confirms this exercise only.
 The check reports `stereoMix` separately and requires all 12,288 stereo
 frames to reach WASAPI. On Wine 10 with a silent Linux test output, two
 alternating runs of each mode passed. Audible output, endpoint changes and

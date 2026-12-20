@@ -87,6 +87,20 @@ fn selected(device: IMMDevice) -> IMMDevice {
     }
 }
 
+pub(super) fn identifier(device: &IMMDevice) -> Result<Vec<u16>> {
+    // SAFETY: GetId returns a NUL-terminated allocation owned by the caller.
+    unsafe {
+        let id = device.GetId()?;
+        if id.is_null() {
+            return Err(E_FAIL.into());
+        }
+        let mut words = id.as_wide().to_vec();
+        words.push(0);
+        CoTaskMemFree(Some(id.0.cast()));
+        Ok(words)
+    }
+}
+
 #[implement(IMMDevice, IMMEndpoint)]
 struct Device {
     device: IMMDevice,
@@ -129,14 +143,7 @@ impl IMMDevice_Impl for Device_Impl {
             } else {
                 // Reopen the explicitly chosen endpoint on the worker rather
                 // than sending apartment-specific pointers between threads.
-                let id = self.device.GetId()?;
-                if id.is_null() {
-                    return Err(E_FAIL.into());
-                }
-                let mut words = id.as_wide().to_vec();
-                words.push(0);
-                CoTaskMemFree(Some(id.0.cast()));
-                Target::Device(words)
+                Target::Device(identifier(&self.device)?)
             };
             out.write(client::new(target).into_raw());
         }

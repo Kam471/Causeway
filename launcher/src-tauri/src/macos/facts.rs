@@ -159,6 +159,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["stereoMix"],
             );
             observe(
+                r"Spatial audio: simulated output recovery (true|false)\.",
+                &["outputRecovery"],
+            );
+            observe(
                 r"Spatial audio: ([1-9][0-9]{0,5}) stereo frames written to WASAPI\.",
                 &["written"],
             );

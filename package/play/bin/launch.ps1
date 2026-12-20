@@ -143,6 +143,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_WINE_PCM = "1"  # Optional static spatial objects to stereo on Wine (WinMac 9f4adbb9).
 # $env:LARP_APPLE_PADS = "1"  # Optional controller pipe from the Mac launcher, no rumble.
 # $env:LARP_ROSETTA_FOCUS = "0"  # 0 keeps controller input while another Mac app is in front
+# $env:LARP_WINE_PCM_FOLLOW = "0"  # keep Wine stereo on its original output
 # $env:LARP_ROSETTA_AVX = "0"  # on for Rosetta. Verify advertised AVX2, FMA and F16C in an isolated process if OSXSAVE is absent.
 # $env:LARP_ROSETTA_STORES = "0"  # on for Apple Wine. Use resumable writes on tracked pages. Set 0 for original stores.
 # $env:LARP_WINE_TLS_UNLOAD = "0"  # Do not restore the original static TLS index on Wine before unloading

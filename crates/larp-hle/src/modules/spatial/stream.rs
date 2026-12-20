@@ -13,7 +13,7 @@ use windows::Win32::{
     Foundation::{E_INVALIDARG, E_NOINTERFACE, E_POINTER, HANDLE},
     Media::Audio::*,
 };
-use windows_core::{BOOL, GUID, Result, implement};
+use windows_core::{BOOL, GUID, Interface, Result, implement};
 
 struct Shared {
     output: Output,
@@ -42,6 +42,16 @@ pub(super) fn open(
         mixer: Mutex::default(),
     });
     Ok(Render { shared, mask }.into())
+}
+
+/// The synthetic guest may request a controlled invalidation on its own
+/// stream only. QueryInterface rejects a Wine or third-party stream.
+pub(crate) fn probe_reopen(stream: &ISpatialAudioObjectRenderStream) -> Result<()> {
+    stream
+        .cast_object_ref::<Render>()?
+        .shared
+        .output
+        .control(Control::Probe)
 }
 
 impl ISpatialAudioObjectRenderStreamBase_Impl for Render_Impl {

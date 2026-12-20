@@ -72,6 +72,7 @@ pub(super) enum Expectation {
     Devices,
     Spatial {
         stereo: bool,
+        follow: bool,
     },
     Check(&'static [&'static str]),
 }
@@ -117,6 +118,9 @@ impl Expectation {
             ]),
             Action::Devices => Self::Devices,
             Action::Spatial => Self::Spatial {
+                follow: !command
+                    .get_envs()
+                    .any(|(k, v)| k == "LARP_WINE_PCM_FOLLOW" && v.is_some_and(|s| s == "0")),
                 stereo: command
                     .get_envs()
                     .any(|(k, v)| k == "LARP_WINE_PCM" && v.is_some_and(|s| s == "1")),
@@ -210,13 +214,14 @@ impl Expectation {
                     "Incomplete graphics test. Check the guest build, four frames, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
                 );
             }
-            Self::Spatial { stereo } => {
+            Self::Spatial { stereo, follow } => {
                 let facts = super::facts::extract(Action::Spatial, log);
                 let max = facts["maxFrames"].as_u64().unwrap_or(0);
                 let frames = facts["frames"].as_u64().unwrap_or(0);
                 ensure!(
                     log.lines().any(|s| s == "Guest checks passed.")
                         && facts["stereoMix"] == *stereo
+                        && facts["outputRecovery"] == (*stereo && *follow)
                         && (!stereo
                             || (max == 256
                                 && frames == 12288
@@ -448,7 +453,7 @@ mod tests {
         let spatial = Expectation::new(&Command::new("unused"), Action::Spatial)
             .unwrap()
             .unwrap();
-        let complete = "Spatial audio: Wine stereo mix false.\nSpatial audio: 2 static objects at 48000 Hz, 480 frames maximum, 23040 frames submitted.\nSpatial audio: 48 silent object updates completed across two starts.\nGuest checks passed.\n";
+        let complete = "Spatial audio: Wine stereo mix false.\nSpatial audio: simulated output recovery false.\nSpatial audio: 2 static objects at 48000 Hz, 480 frames maximum, 23040 frames submitted.\nSpatial audio: 48 silent object updates completed across two starts.\nGuest checks passed.\n";
         spatial.verify(complete).unwrap();
         let stereo = Expectation::new(
             Command::new("unused").env("LARP_WINE_PCM", "1"),
@@ -462,9 +467,22 @@ mod tests {
                 "mix false.",
                 "mix true.\nSpatial audio: 12288 stereo frames written to WASAPI.",
             )
+            .replace("recovery false", "recovery true")
             .replace("480 frames", "256 frames")
             .replace("23040", "12288");
         stereo.verify(&mixed).unwrap();
+        let pinned = Expectation::new(
+            Command::new("unused")
+                .env("LARP_WINE_PCM", "1")
+                .env("LARP_WINE_PCM_FOLLOW", "0"),
+            Action::Spatial,
+        )
+        .unwrap()
+        .unwrap();
+        let kept = mixed.replace("recovery true", "recovery false");
+        assert!(stereo.verify(&kept).is_err());
+        pinned.verify(&kept).unwrap();
+        assert!(pinned.verify(&mixed).is_err());
         assert!(spatial.verify(&mixed).is_err());
         assert!(
             stereo
