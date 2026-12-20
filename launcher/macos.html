@@ -181,6 +181,7 @@
     <section id="checks" aria-labelledby="checks-title" hidden>
       <div class="heading">
         <h1 id="checks-title" tabindex="-1">Checks</h1>
+        <button id="checks-compare" aria-haspopup="dialog">Compare summaries…</button>
         <button class="suggested" id="checks-run" disabled>Run checks</button>
         <button id="checks-cancel" hidden>Stop</button>
       </div>
@@ -215,6 +216,46 @@
       <div class="group" id="checks-results" tabindex="0" role="region" aria-label="Check results" hidden></div>
       <p class="hint" id="checks-note">Each run saves a local summary. Review it before sharing. Keep session logs private.</p>
     </section>
+
+    <dialog id="compare-dialog" aria-labelledby="compare-title" aria-describedby="compare-help">
+      <div class="compare-title">
+        <h2 id="compare-title">Compare Mac checks</h2>
+        <button class="suggested" id="compare-done">Done</button>
+      </div>
+      <p id="compare-help">Choose two summary.json files from the app or test kit. Both stay on this Mac.</p>
+      <div class="compare-files">
+        <div>
+          <span>Mac A</span><strong id="compare-name-a">No summary</strong>
+          <button id="compare-a" aria-label="Choose summary for Mac A">Choose…</button>
+        </div>
+        <button class="plain" id="compare-swap" aria-label="Swap columns" title="Swap columns" disabled>⇄</button>
+        <div>
+          <span>Mac B</span><strong id="compare-name-b">No summary</strong>
+          <button id="compare-b" aria-label="Choose summary for Mac B">Choose…</button>
+        </div>
+      </div>
+      <p id="compare-error" role="alert" hidden></p>
+      <div id="compare-empty">Choose a summary for each column to see results side by side.</div>
+      <div id="compare-panel" hidden>
+        <div class="compare-tools">
+          <div class="segments" role="group" aria-label="Show results">
+            <button data-compare="all" aria-pressed="true">All</button>
+            <button data-compare="different" aria-pressed="false">Differences</button>
+            <button data-compare="failed" aria-pressed="false">Failed</button>
+          </div>
+          <input type="search" id="compare-search" aria-label="Find results" placeholder="Find results">
+        </div>
+        <details id="compare-notes"><summary>Comparison notes</summary><div id="compare-warnings"></div></details>
+        <div class="compare-table" id="compare-scroll" role="region" tabindex="0" aria-label="Comparison results">
+          <table aria-label="Mac check results">
+            <thead><tr><th scope="col">Check</th><th scope="col">Mac A</th><th scope="col">Mac B</th></tr></thead>
+            <tbody id="compare-rows"></tbody>
+          </table>
+          <p id="compare-none" hidden>No matching results</p>
+        </div>
+        <p id="compare-count" role="status"></p>
+      </div>
+    </dialog>
 
     <section id="saves" aria-labelledby="saves-title" hidden>
       <div class="heading">

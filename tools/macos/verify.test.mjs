@@ -316,7 +316,7 @@ function stagedKit(t) {
   for (const name of [
     'Causeway.app/Contents/MacOS/causeway', 'Causeway.app/Contents/Helpers/causeway-rosetta',
     'Guest/play/bin/larp.exe',
-    'Tools/larp', 'Tools/xtask', 'Tools/rosetta', 'Tools/kit.mjs', 'Tools/verify.mjs', 'Tools/compare.mjs',
+    'Tools/larp', 'Tools/xtask', 'Tools/rosetta', 'Tools/kit.mjs', 'Tools/verify.mjs', 'Tools/compare.mjs', 'Tools/comparison.mjs',
   ]) {
     const file = join(kit, name)
     mkdirSync(dirname(file), { recursive: true })

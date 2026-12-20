@@ -10,7 +10,7 @@ const files = [
   'Causeway.app/Contents/MacOS/causeway',
   'Causeway.app/Contents/Helpers/causeway-rosetta',
   'Guest/play/bin/larp.exe',
-  'Tools/larp', 'Tools/xtask', 'Tools/rosetta', 'Tools/verify.mjs', 'Tools/kit.mjs', 'Tools/compare.mjs',
+  'Tools/larp', 'Tools/xtask', 'Tools/rosetta', 'Tools/verify.mjs', 'Tools/kit.mjs', 'Tools/compare.mjs', 'Tools/comparison.mjs',
 ]
 const filename = 'Kit.json'
 const formats = new Set(['debug', 'release'])
@@ -45,13 +45,13 @@ function validate(revision, modified, guest) {
 
 export function writeKit(root, revision, modified, guest) {
   validate(revision, modified, guest)
-  const data = { version: 4, revision, modified, guest, checksums: checksums(root) }
+  const data = { version: 5, revision, modified, guest, checksums: checksums(root) }
   writeFileSync(join(root, filename), JSON.stringify(data, null, 2) + '\n', { flag: 'wx' })
 }
 
 export function checkKit(root) {
   const data = JSON.parse(regular(root, filename, 8192).toString('utf8'))
-  if (data?.version !== 4) throw new Error('Unsupported kit version.')
+  if (data?.version !== 5) throw new Error('Unsupported kit version.')
   const { revision, modified, guest } = data
   validate(revision, modified, guest)
   // Only fixed filenames are opened, irrespective of manifest contents.

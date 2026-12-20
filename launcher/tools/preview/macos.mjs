@@ -59,6 +59,20 @@ try {
             break
           case 'mac_status': return structuredClone(session)
           case 'mac_check_status': return structuredClone(checks)
+          case 'mac_read_summary': {
+            const first = args.current === checks.id && checks.saved
+            if (!first && window.mock.summaryOverride !== undefined) return window.mock.summaryOverride
+            return JSON.stringify({
+              source: 'launcher', checkout: 'a'.repeat(40), modified: false,
+              guestRequested: true, kitGuest: null, cancelled: false,
+              hardware: { chip: first ? 'M2 Pro' : 'M5 Pro', macOS: first ? '15.8.3' : '26.7.3', memoryMiB: 16384 },
+              steps: { 'App signature': 'pass', 'Wine graphics': first ? 'fail' : 'pass', 'private <img src=x>': 'fail' },
+              guest: {
+                runtime: { wineVersion: first ? '10.0' : '11.0', wineHost: 'Darwin', translationHint: 'VirtualApple' },
+                graphics: { profile: 'D3DMetal', d3d12Provider: first ? 'vkd3d' : 'D3DMetal', dxgiProvider: 'private <img src=x>' },
+              },
+            })
+          }
           case 'mac_run_checks': {
             const { wine, loader, rosetta, audio, graphics } = args.options
             const native = ['App signature', 'Hardware', 'Transfers', 'Offscreen draw',
@@ -199,6 +213,46 @@ try {
   await fits()
   await click('#checks-show')
   assert.deepEqual((await calls('mac_reveal_report'))[0].args, { id: 1 })
+  await click('#checks-compare')
+  await page.waitForFunction(() => document.querySelector('#compare-name-a').textContent === 'M2 Pro')
+  assert.deepEqual((await calls('mac_read_summary'))[0].args, { current: 1 })
+  await menu('settings')
+  assert.equal(await page.isVisible('#checks'), true)
+  await click('#compare-b')
+  await page.waitForSelector('#compare-panel')
+  assert.deepEqual((await calls('mac_read_summary'))[1].args, { current: null })
+  assert.equal(await text('#compare-name-b'), 'M5 Pro')
+  assert.doesNotMatch(await text('#compare-dialog'), /private/)
+  assert.equal(await page.locator('#compare-dialog img').count(), 0)
+  await click('#compare-notes summary')
+  assert.match(await text('#compare-warnings'), /Mac A selected D3DMetal/)
+  assert.equal(await page.locator('#compare-dialog').evaluate(el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth), true)
+  await click('[data-compare=failed]')
+  assert.equal(await page.locator('#compare-rows tr:has(td)').count(), 1)
+  assert.equal(await text('#compare-rows tr:has(td) td:first-of-type'), 'fail')
+  await click('#compare-swap')
+  assert.equal(await text('#compare-rows tr:has(td) td:first-of-type'), 'pass')
+  assert.match(await text('#compare-warnings'), /Mac B selected D3DMetal/)
+  await click('[data-compare=different]')
+  assert.doesNotMatch(await text('#compare-rows'), /Memory|App signature/)
+  await page.fill('#compare-search', 'WINE VERSION')
+  assert.equal(await page.locator('#compare-rows tr:has(td)').count(), 1)
+  assert.match(await text('#compare-rows'), /11\.0/)
+  await mock({ summaryOverride: null })
+  await click('#compare-a')
+  assert.equal(await text('#compare-name-a'), 'M5 Pro')
+  await mock({ summaryOverride: '{"private":"file"}' })
+  await click('#compare-a')
+  await page.waitForSelector('#compare-error')
+  assert.equal(await text('#compare-name-a'), 'M5 Pro')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#compare-dialog', { state: 'hidden' })
+  await page.waitForFunction(() => document.querySelector('#compare-rows').children.length === 0)
+  await click('#checks-compare')
+  await page.waitForFunction(() => document.querySelector('#compare-name-a').textContent === 'M2 Pro')
+  assert.equal(await page.inputValue('#compare-search'), '')
+  assert.equal(await text('#compare-name-b'), 'No summary')
+  await click('#compare-done')
   await mock({ failedStage: true })
   await click('#checks-rosetta')
   await click('#checks-run')

@@ -52,7 +52,7 @@ bash tools/macos/build.sh --hardware --rosetta
 open launcher/src-tauri/target/release/bundle/macos/Causeway.app
 ```
 
-Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one-build-on-two-macs) with the app, native tools, an [optional Rosetta check](docs/macos.md#test-rosetta-before-wine) and x64 guest.
+Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one-build-on-two-macs) with the app, native tools, an [optional Rosetta check](docs/macos.md#test-rosetta-before-wine) and x64 guest. Open **Checks → Compare summaries** to compare both reports locally, filter differences and find failed tests.
 
 The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. Choose **Checks → Run checks** to verify the app and GPU, then **Show summary in Finder**. Use **Play → Check Metal** for detailed results. These checks cover texture readback, [sample offsets](docs/macos.md#texture-sample-offsets), [texture gradients](docs/macos.md#texture-gradient-precision), packed lighting, multiple render passes, CPU and GPU-generated indexed draws, depth, stencil, multisampling and [SDR and HDR10 interface blending](docs/macos.md#native-metal-checks). No game, Rosetta or Wine is needed for these steps.
 

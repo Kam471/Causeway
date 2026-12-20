@@ -250,6 +250,43 @@ fn mac_cancel_checks(state: State<'_, checks::Controller>, id: u32) -> Rpc<check
     state.stop(id).map_err(message)
 }
 
+// The webview can request this session's current summary by id. Every
+// other selection needs a fresh native picker. No supplied path or log.
+#[tauri::command]
+async fn mac_read_summary(
+    window: tauri::WebviewWindow,
+    state: State<'_, checks::Controller>,
+    current: Option<u32>,
+) -> Rpc<Option<String>> {
+    const ERROR: &str = "Choose a valid summary.json from the Mac app or test kit.";
+    let latest = current
+        .map(|id| state.report(id))
+        .transpose()
+        .map_err(|_| ERROR)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = if let Some(path) = latest {
+            path
+        } else {
+            let selected = window
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("Choose a Causeway summary")
+                .add_filter("JSON summary", &["json"])
+                .blocking_pick_file();
+            let Some(file) = selected else {
+                return Ok(None);
+            };
+            file.into_path().map_err(|_| ERROR)?
+        };
+        checks::summary::read(&path)
+            .map(Some)
+            .map_err(|_| ERROR.to_owned())
+    })
+    .await
+    .map_err(|_| ERROR)?
+}
+
 #[tauri::command]
 async fn mac_reveal_report(
     state: State<'_, checks::Controller>,
@@ -432,6 +469,7 @@ pub fn run() -> Result<()> {
             mac_check_status,
             mac_cancel_checks,
             mac_reveal_report,
+            mac_read_summary,
             mac_choose,
             mac_new_prefix,
             mac_gamepads,

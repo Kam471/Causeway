@@ -15,6 +15,7 @@ use std::{path::PathBuf, sync::Mutex, time::Duration};
 mod native;
 mod plan;
 mod report;
+pub(super) mod summary;
 #[cfg(test)]
 mod tests;
 pub(super) use plan::{Options, Stage};

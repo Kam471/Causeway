@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { setupComparison } from './macos-compare'
 
 const labels = {
   waiting: 'Waiting', running: 'Running', pass: 'Passed', fail: 'Failed', stopped: 'Stopped', skipped: 'Skipped',
@@ -19,6 +20,7 @@ export function setupChecks(
   readSession: () => Promise<void>,
 ) {
   let view: View | undefined
+  const comparison = setupComparison(button('compare'), () => view?.saved ? view.id : null)
   let epoch = 0
   let timer = 0
   let stopping = false
@@ -36,6 +38,7 @@ export function setupChecks(
     el('extra').hidden = !input('wine').checked
     for (const name of ['loader', 'audio', 'graphics']) input(name).disabled = busy || el('extra').hidden
     const active = view?.running || starting
+    button('compare').disabled = busy || !!active
     button('run').hidden = !!active
     button('run').disabled = !ready || busy
     button('cancel').hidden = !active
@@ -183,5 +186,5 @@ export function setupChecks(
   button('show').addEventListener('click', () => {
     if (view?.saved) void task('finder', () => invoke('mac_reveal_report', { id: view!.id }))
   })
-  return { controls, resume, get running() { return !!view?.running } }
+  return { controls, resume, comparison, get running() { return !!view?.running } }
 }

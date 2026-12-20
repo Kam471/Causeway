@@ -145,8 +145,13 @@ Results stay in `~/Library/Logs/Causeway/`. Each launcher run has its own
 Review the file before sharing.
 Keep `diagnostics.log` and Wine output private. They can include personal paths.
 
-To compare Macs, put the two reviewed summaries in separate folders and run this
-from the extracted kit, substituting their paths.
+To compare Macs, put the two reviewed summaries in separate folders on one
+Mac. Open **Checks → Compare summaries** and choose one file per column.
+The app uses your latest check for A when available. Look at **Differences**,
+**Failed** and **Comparison notes**. Search by name or value. No Node
+installation is needed for the app.
+
+For Markdown output, run this from the extracted kit, substituting the paths.
 
 ```sh
 node Tools/compare.mjs A/summary.json B/summary.json

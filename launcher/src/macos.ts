@@ -709,7 +709,7 @@ $('follow').addEventListener('change', () => {
 // Command key combinations in the webview would open two pickers.
 window.addEventListener('focus', () => { if (page === 'mac') display.moved() })
 void listen<string>('mac-action', ({ payload }) => {
-  if (saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
+  if (checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'screen' && page === 'mac') display.moved()
   if (payload === 'refresh') {

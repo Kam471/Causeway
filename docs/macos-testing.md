@@ -193,8 +193,20 @@ so stale binaries could give a misleading comparison. The script never runs a bu
 measuring. Times include command submission, waiting and CPU verification. They do not
 measure game FPS or predict the speed of a different Mac.
 
-Copy just the two reviewed summaries to one machine. From the checkout, put the M2 Pro
-first and the M5 Pro second, substituting the actual paths.
+Copy just the two reviewed summaries to one Mac, keeping each in a separate folder.
+Open **Checks → Compare summaries**. If you ran checks in this session, the app
+opens the last saved summary in column A. Use **Choose** to replace either column.
+The arrows swap A and B. This works with both the app and kit summaries and needs
+no developer tools or Node on the receiving Mac.
+
+Use **Differences** to find changed or missing values and **Failed** to find
+a stage that failed on either Mac. Search for a term such as `Wine`, `mesh` or
+`gradient`. Read **Comparison notes** before attributing a difference to
+hardware. Closing the comparison clears its selections. The original files stay
+in place. Each file must be a regular JSON file up to 128 KiB.
+
+For a Markdown table from the checkout, put the M2 Pro first and the M5 Pro second,
+substituting the actual paths.
 
 ```sh
 node tools/macos/compare.mjs A/summary.json B/summary.json
