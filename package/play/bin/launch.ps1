@@ -206,6 +206,9 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_SL_FRESH_OPTIONS = "0"  # v52 on by default. Reconfirm DLSS-G after a refused options change.
 # $env:LARP_PRESSURE_RELIEF = "0"  # v52 on by default. Allow texture drops and trim idle RT pages at the Windows local VRAM limit.
 # $env:LARP_DESCRIPTOR_FAST = "0"  # v52 on by default (VODKA #4539 idea). Inline small descriptor ranges and share the placed-view lookup.
+# $env:LARP_VISE = "0"  # v52 Start VISE when installed. Set to 0 to skip VISE, its plugins and scripts.
+# $env:LARP_F9_GUIDE = "0"  # v52 Show a p95 interval, budget headroom and 1x reasons in F9. Shift+F9 hides or restores the panel. Set to 0 for the earlier view.
+# $env:LARP_WARM = "all"  # v52 Auto queues previously used pipelines once there is enough history. all = previous full queue, used = short list even on first launch, 0 = none.
 # $env:LARP_QUAD_FAINT_HIDE = "0"  # on by default (layer v47, Tequila 0.4.2 e39ba54/e3a51c1): a quad mask enabling at most one pixel hides the draw with empty scissors (vertices still store) or drops it storeless while its mask variant is made; uncomment for the old draw-whole fallback
 # $env:LARP_KEPT_HOLE_CREDIT = "0"  # on by default (layer v47, larp-more-better v0.7.0 / Tequila 0.4.0 f4227ff): below 15 GiB dedicated VRAM, texheap holes no longer count as free room for kept mips; uncomment to credit holes on every card again
 # $env:LARP_DROP_HOLD_MS = "0"  # auto (layer v47, ryuki-v1 v1.3.2): 2000 ms drop hold on cards with 15 GiB or more dedicated VRAM, off below; a number sets ms, 0 turns it off

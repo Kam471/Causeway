@@ -95,6 +95,7 @@ pub(crate) enum Said {
 
 struct Off {
     since: Instant,
+    latest: Why,
     presents: u64,
     /// Presents by [`Why::index`], and the last of each kind.
     by: [u64; Why::COUNT],
@@ -123,6 +124,13 @@ impl Watch {
         Watch { off: None, paused: false }
     }
 
+    /// Only expose a sustained gap. After a long menu visit, the latest
+    /// present explains a refusal in the world better than the most common
+    /// reason across the whole pause.
+    pub(crate) fn current_pause(&self) -> Option<Why> {
+        self.off.as_ref().filter(|_| self.paused).map(|off| off.latest)
+    }
+
     /// A present at `now`: `None` if it was shown with generated frames,
     /// else why not; `world` where the title drew its world for it.
     pub(crate) fn see(&mut self, now: Instant, why: Option<Why>, world: bool) -> Said {
@@ -136,12 +144,14 @@ impl Watch {
         };
         let off = self.off.get_or_insert(Off {
             since: now,
+            latest: why,
             presents: 0,
             by: [0; Why::COUNT],
             last: [None; Why::COUNT],
             world_since: None,
             warned: false,
         });
+        off.latest = why;
         off.presents += 1;
         off.by[why.index()] += 1;
         off.last[why.index()] = Some(why);
@@ -187,6 +197,20 @@ mod tests {
             })
             .filter(|s| *s != Said::Nothing)
             .collect()
+    }
+
+    #[test]
+    fn overlay_waits_for_a_sustained_pause_and_tracks_the_return_to_world() {
+        let (mut w, mut t) = (Watch::default(), Instant::now());
+        assert!(w.current_pause().is_none());
+        run(&mut w, &mut t, 1, Some(Why::NoWorld), false);
+        assert!(w.current_pause().is_none());
+        run(&mut w, &mut t, 500, Some(Why::NoWorld), false);
+        assert_eq!(w.current_pause(), Some(Why::NoWorld));
+        run(&mut w, &mut t, 1, Some(Why::Refused(39)), true);
+        assert_eq!(w.current_pause(), Some(Why::Refused(39)));
+        run(&mut w, &mut t, 1, None, true);
+        assert!(w.current_pause().is_none());
     }
 
     #[test]

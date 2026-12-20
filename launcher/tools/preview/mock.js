@@ -93,7 +93,19 @@
     { id: 'disk', title: 'free disk space', tone: 'ok', detail: '212 gb free on c:.', fix: null, admin: false, reboot: false },
     { id: 'firewall', title: 'co-op hosting through the windows firewall', tone: 'warn', detail: 'no rule lets friends reach a game you host. the fix allows larp-200-fix.exe only, on private and public networks. no port is opened for anything else.', fix: 'allow co-op hosting', admin: true, reboot: false },
   ]
+  const shelf = { version: '0.9.1', packages: true, customLayout: false, items: [
+    ...['NativeSettings', 'vise-luau', 'vise-menu', 'vise-mnk', 'vise-textures', 'vise-vfs', 'hello', 'vise-console']
+      .map((name, i) => ({ kind: 'plugin', name: name + '.asi', enabled: i < 6, conflict: false })),
+    { kind: 'script', name: 'clock.luau', enabled: true, conflict: false },
+    { kind: 'package', name: 'scenic-route', enabled: false, conflict: false },
+  ] }
   const cmds = {
+    vise_mods: () => structuredClone(shelf),
+    vise_toggle: ({ kind, name, enabled }) => {
+      shelf.items.find(m => m.name === name && m.kind === kind).enabled = enabled
+      return structuredClone(shelf)
+    },
+    launch_solo: () => null,
     startup: () => ({ mode: null, tab: null, run: null }),
     load: snapshot,
     status: () => ({ running: false, build: 'ab-1230', srcStamp: '1' }),

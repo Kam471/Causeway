@@ -228,7 +228,9 @@ impl Pending {
         // Asked for by a run of its own or the whole graphics set kept: no
         // commit guard (as before), and what the guard counts is the
         // candidates below.
-        let always_keep = compute || self.used.load(Ordering::Relaxed) || keep_graphics_pipelines() || keep_preload;
+        let used = self.used.load(Ordering::Relaxed);
+        let keep_used = used && retain_selected(warm(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+        let always_keep = compute || keep_used || keep_graphics_pipelines() || keep_preload;
         // One the title created during its world's load (`LARP_KEEP_WORLD_LOAD`)
         // is made and kept too, as if a draw had asked for it, under the same
         // commit guard as the drawn ones and the quad mask variants.
@@ -2333,44 +2335,89 @@ mod stuck_tests {
     }
 }
 
-/// What the start makes before the title's world (`LARP_WARM`), as DILIH's
-/// `warm --used` did: unset, every compute pipeline and the graphics
-/// pipelines a draw of an earlier run used (`used-pipelines.txt`), the
-/// latter kept rather than released for their blobs, so the world's first
-/// frames load none on the title's threads; the others are made at their
-/// first draw, and listed as used from then on (a first run, with no list,
-/// holds for the compute pipelines only and makes its world's at their
-/// first draws). `all`: every listed one, released (as before). `0`: none.
-///
-/// With every listed one, a start after a translator switch held the menu
-/// for some 40,000 new compiles (about an hour); runs draw with a few
-/// thousand.
+/// Auto shortens a repeat start using the local history. A first start,
+/// sparse history or explicitly resident full set keeps the full queue.
+/// This only picks the starting set. The usual first-draw, world-load,
+/// device, translation and blob identity checks remain in force.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Warm {
+    Recent,
     Used,
     All,
     Off,
 }
 
-fn warm() -> Warm {
-    static WARM: OnceLock<Warm> = OnceLock::new();
-    *WARM.get_or_init(|| match std::env::var("LARP_WARM").unwrap_or_default().trim() {
-        "0" | "off" => Warm::Off,
-        // GIMZZY: every listed pipeline by default (the first run compiles them all, later starts
-        // load them from their blobs); "used" for the shorter list.
-        "used" => Warm::Used,
-        _ => Warm::All,
+struct WarmPlan {
+    mode: Warm,
+    selected: Option<HashSet<String>>,
+}
+
+// Avoid treating a handful of menu requests from an aborted first launch
+// as a useful world history. A player can still request "used" explicitly.
+const HISTORY_FLOOR: usize = 1024;
+
+fn choose_warm(value: &str, all_resident: bool, history: impl FnOnce() -> HashSet<String>) -> WarmPlan {
+    let (mode, selected) = match value.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" => (Warm::Off, None),
+        "used" => (Warm::Used, Some(history())),
+        "" | "auto" if !all_resident => {
+            let keys = history();
+            if keys.len() < HISTORY_FLOOR {
+                (Warm::All, None)
+            } else {
+                (Warm::Recent, Some(keys))
+            }
+        }
+        _ => (Warm::All, None),
+    };
+    WarmPlan { mode, selected }
+}
+
+fn warm_plan() -> &'static WarmPlan {
+    static PLAN: OnceLock<WarmPlan> = OnceLock::new();
+    PLAN.get_or_init(|| {
+        let value = std::env::var("LARP_WARM").unwrap_or_default();
+        // Precompile, preload and explicit residency policies own the full
+        // list. Never shorten an offline rebuild.
+        let full = keep_graphics_pipelines() || !keep_drawn_pipelines_enabled();
+        let mut plan = choose_warm(&value, full, || super::created::keys(super::created::USED));
+        if plan.mode == Warm::Recent && let Some(keys) = plan.selected.as_mut() {
+            // Last requested and actually drawn lists are not interchangeable.
+            keys.extend(super::created::drawn());
+        }
+        plan
     })
 }
 
-/// The keys of the used list under [`Warm::Used`]; `None` (every pipeline
-/// queued, as before) otherwise.
-///
-/// A first start held for every listed one when no list was written yet:
-/// after a translator change, 39,000 translations at about 20 a second.
+fn warm() -> Warm {
+    warm_plan().mode
+}
+
+fn retain_selected(mode: Warm, commit_low: bool) -> bool {
+    mode != Warm::Recent || !commit_low
+}
+
 fn used_keys() -> Option<&'static HashSet<String>> {
-    static USED: OnceLock<Option<HashSet<String>>> = OnceLock::new();
-    USED.get_or_init(|| (warm() == Warm::Used).then(|| super::created::keys(super::created::USED))).as_ref()
+    warm_plan().selected.as_ref()
+}
+
+#[test]
+fn repeat_warmup_needs_history_respects_memory_and_leaves_overrides_alone() {
+    let keys = |n: usize| (0..n).map(|k| k.to_string()).collect();
+    for (value, expected) in [("0", Warm::Off), ("off", Warm::Off), ("all", Warm::All), ("other", Warm::All)] {
+        let plan = choose_warm(value, false, || panic!("unnecessary history read"));
+        assert_eq!(plan.mode, expected);
+        assert!(plan.selected.is_none());
+    }
+    assert_eq!(choose_warm("", true, || panic!()).mode, Warm::All);
+    assert_eq!(choose_warm("", false, || keys(HISTORY_FLOOR - 1)).mode, Warm::All);
+    assert_eq!(choose_warm("used", false, HashSet::new).mode, Warm::Used);
+    let plan = choose_warm("auto", false, || keys(HISTORY_FLOOR));
+    assert_eq!(plan.mode, Warm::Recent);
+    assert_eq!(plan.selected.unwrap().len(), HISTORY_FLOOR);
+    assert!(!retain_selected(Warm::Recent, true));
+    assert!(retain_selected(Warm::Recent, false));
+    assert!(retain_selected(Warm::Used, true));
 }
 
 /// Whether `p` is to be queued under the used list ([`used_keys`]), and

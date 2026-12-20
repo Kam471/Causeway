@@ -804,12 +804,21 @@ fn status(app: State<'_, App>) -> Status {
 /// safe start: series s, no frame generation, fast ray tracing, for this run only
 #[tauri::command(async)]
 fn launch_safe(app: State<'_, App>) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
     update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
         payload::ensure_payload(&app.paths)?;
         rig::launch_safe(&app.paths)
     })())
+}
+
+#[tauri::command(async)]
+fn launch_solo(app: State<'_, App>) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
+    update::yield_to_play();
+    let _lock = app.io.lock().unwrap();
+    reply(payload::ensure_payload(&app.paths).and_then(|_| rig::launch_solo(&app.paths)))
 }
 
 /// what the game's causeway tab asked for the next start: "safe", "tested" or null
@@ -835,6 +844,7 @@ fn coop_recap(app: State<'_, App>, mods_dir: Option<String>, sixm_ui: Option<boo
 
 #[tauri::command(async)]
 fn launch_rejoin(app: State<'_, App>) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
     update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
@@ -856,8 +866,9 @@ struct PrepLine {
 /// prepare shaders: blocks until the precompile ends; its lines come as "precompile-line" events
 #[tauri::command(async)]
 fn precompile_run(app: State<'_, App>, handle: tauri::AppHandle, if_needed: bool, used_only: bool, translate_only: bool, start: Option<String>) -> Reply<precompile::Done> {
+    let _files = reply(deps::exclusive())?;
     update::yield_to_play();
-    let start = start.filter(|m| m == "safe" || m == "tested");
+    let start = start.filter(|m| m == "safe" || m == "tested" || m == "solo");
     reply(precompile::run(&app.paths, if_needed, used_only, translate_only, start, move |line| {
         let _ = handle.emit("precompile-line", PrepLine { line: line.to_owned() });
     }))
@@ -959,6 +970,7 @@ fn set_show_console(on: bool) {
 
 #[tauri::command(async)]
 fn launch(app: State<'_, App>) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
     update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
@@ -1047,6 +1059,7 @@ fn open_folder(app: State<'_, App>, which: String) -> Reply<()> {
     let dir = match which.as_str() {
         "logs" => p.play.join("logs"),
         "play" => p.play.clone(),
+        "vise" if p.bin.join("vise").is_dir() => p.bin.join("vise"),
         "backups" => rig::backups_dir(p),
         "cache" => match rig::cache_dir(p) {
             // only a folder that is there: opening must not create one
@@ -1280,6 +1293,16 @@ fn update_install(app: State<'_, App>, handle: tauri::AppHandle, path: PathBuf) 
 #[tauri::command(async)]
 fn addons_list(app: State<'_, App>) -> Vec<deps::DepView> {
     deps::list(&app.paths)
+}
+
+#[tauri::command(async)]
+fn vise_mods(app: State<'_, App>) -> Reply<deps::vise::Shelf> {
+    reply(deps::vise::scan(&app.paths))
+}
+
+#[tauri::command(async)]
+fn vise_toggle(app: State<'_, App>, kind: deps::vise::Kind, name: String, enabled: bool) -> Reply<deps::vise::Shelf> {
+    reply(deps::vise::toggle(&app.paths, kind, &name, enabled))
 }
 
 #[tauri::command(async)]
@@ -1549,6 +1572,7 @@ fn main() {
             pc_fix_all,
             clear_cache,
             launch_safe,
+            launch_solo,
             next_start,
             coop_crash,
             coop_recap,
@@ -1567,6 +1591,8 @@ fn main() {
             update_on_close,
             update_install,
             addons_list,
+            vise_mods,
+            vise_toggle,
             addon_install,
             addon_remove,
             weather_state,

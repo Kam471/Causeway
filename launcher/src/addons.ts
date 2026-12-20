@@ -9,6 +9,7 @@ import { listen } from '@tauri-apps/api/event'
 import { STATUS_TEXT, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError } from './addons-data'
 import type { Addon, GameReport } from './addons-data'
 import { setBannerNote } from './update'
+import { initVise, refreshVise, viseHtml } from './vise'
 import './addons.css'
 
 let list: Addon[] = []
@@ -137,6 +138,7 @@ export function addonsSectionHtml(): string {
   return `
     <div class="adv-section" id="cw-addons-section">
       <h3 class="adv-section-title" tabindex="-1">Game files and add-ons</h3>
+      ${viseHtml()}
       <div id="cw-addons">${sectionInner()}</div>
     </div>`
 }
@@ -234,6 +236,7 @@ async function install(ids: string[]): Promise<void> {
 
 /** tells the other cards (variable weather) that an add-on came or went */
 function changed(): void {
+  refreshVise()
   window.dispatchEvent(new CustomEvent('cw-addons-changed', { detail: { from: 'addons' } }))
 }
 
@@ -361,6 +364,7 @@ let started = false
 export function initAddons(): void {
   if (started) return
   started = true
+  initVise()
   document.addEventListener('click', onClick)
   window.addEventListener('cw-addons-changed', e => {
     if ((e as CustomEvent).detail?.from !== 'addons') void loadList()

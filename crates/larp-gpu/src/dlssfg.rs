@@ -2605,6 +2605,15 @@ fn fg_off_hold_step(left: u32, enabled: bool) -> (u32, bool) {
 /// Streamline's presents seen for generated frames, said when they stop and
 /// start ([`crate::fgresume`]).
 static SL_WATCH: Mutex<crate::fgresume::Watch> = Mutex::new(crate::fgresume::Watch::new());
+
+/// A best-effort reading for the panel worker. Never wait on the render
+/// thread or call the provider from the overlay.
+pub(crate) fn panel_pause() -> Option<crate::fgresume::Why> {
+    if running() != Some(Generator::Streamline) {
+        return None;
+    }
+    SL_WATCH.try_lock().ok()?.current_pause()
+}
 /// Presents in a row DLSS-G on showed one frame, and the times it was
 /// switched off for it, since it last showed more (or, with
 /// `LARP_FG_RESUME`, since the last map or pause).

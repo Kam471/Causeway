@@ -52,19 +52,23 @@ pub(super) fn status(bin: &Path, dep: &Dep) -> Status {
 }
 
 #[cfg(windows)]
-fn move_new(src: &Path, dst: &Path) -> Result<()> {
+pub(super) fn move_new(src: &Path, dst: &Path) -> Result<()> {
     use windows::Win32::Storage::FileSystem::MoveFileW;
     use windows::core::HSTRING;
     let from = HSTRING::from(src.as_os_str());
     let to = HSTRING::from(dst.as_os_str());
     // SAFETY: the strings live through the call. MoveFileW refuses to
-    // replace an existing file. Both paths are in the same directory.
+    // replace an existing file. Both paths are on the same volume.
     unsafe { MoveFileW(&from, &to)? };
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn move_new(src: &Path, dst: &Path) -> Result<()> {
+pub(super) fn move_new(src: &Path, dst: &Path) -> Result<()> {
+    if src.is_dir() {
+        if dst.try_exists()? { anyhow::bail!("The destination exists") }
+        return Ok(fs::rename(src, dst)?);
+    }
     fs::hard_link(src, dst)?;
     fs::remove_file(src)?;
     Ok(())

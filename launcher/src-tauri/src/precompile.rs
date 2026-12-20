@@ -95,7 +95,7 @@ pub fn script_lines(run_lines: &[String], args: &[String], exe: &str) -> Option<
 
 /// The lines before MARKER without the co-op step: the whole block between the two markers when
 /// the script has them (the block may span lines), else every line that runs multiplayer.ps1.
-fn without_coop_step(lines: &[String]) -> Vec<String> {
+pub(crate) fn without_coop_step(lines: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_block = false;
     for l in lines {

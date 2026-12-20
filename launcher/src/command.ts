@@ -69,7 +69,7 @@ export type GameSection = keyof typeof gameSections
 
 const settingsTerms: Record<SettingsSection, string> = {
   appearance: 'theme palette coast background colors size couch motion shortcut',
-  addons: 'optional runtimes dlss streamline sdl3 vise game files downloads install',
+  addons: 'optional runtimes dlss streamline sdl3 vise game files downloads install mods plugins scripts packages toggle enable disable',
   storage: 'save backups restore import folders disk cache files',
   controls: 'controller test gamepad keyboard shortcuts keys DualSense Bluetooth haptics report USB',
   activity: 'notifications sounds discord presence',

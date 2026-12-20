@@ -9,6 +9,7 @@ use crate::overlay::{panels, perf};
 pub(super) const POINTS: usize = 120;
 const WIDTH: f32 = 324.;
 const HEIGHT: f32 = 242.;
+const FOOTER: f32 = 29.;
 type Rgb = [u8; 3];
 const PAPER: Rgb = [247, 249, 255];
 const LABEL: Rgb = [181, 200, 224];
@@ -45,6 +46,43 @@ impl System {
             focused: crate::dlssfg::report::foreground(),
         }
     }
+}
+
+/// A 39 warning with generated frames is not a dropout. The overlay only
+/// calls out a fallback when the actual output is close to one per render.
+pub(super) fn fallback(fps: f64, output: f64, target: u32, why: Option<crate::fgresume::Why>) -> Option<&'static str> {
+    use crate::fgresume::{OUT_OF_VRAM, Why};
+    if target < 2 || fps < 1.0 || !fps.is_finite() || !output.is_finite() || output <= 0.0 || output > fps * 1.2 {
+        return None;
+    }
+    Some(match why {
+        Some(Why::NoWorld) => "Menu / load",
+        Some(Why::NoCamera) => "No camera",
+        Some(Why::ReadBack) => "Capture",
+        Some(Why::Refused(OUT_OF_VRAM) | Why::NoState(OUT_OF_VRAM)) => "VRAM warning",
+        Some(Why::Failed | Why::Refused(_)) => "FG refused",
+        Some(Why::NoState(_)) => "No FG state",
+        _ => "1x output",
+    })
+}
+
+fn recent_p95(sorted: &[f32]) -> Option<f32> {
+    // Nearest rank in the rendered-frame plot. Keep the first few samples
+    // from being labelled as a useful percentile.
+    (sorted.len() >= 20).then(|| sorted[(sorted.len() * 95).div_ceil(100) - 1])
+}
+
+fn headroom(memory: Option<(u64, u64)>) -> Option<(String, Rgb)> {
+    let (used, budget) = memory.filter(|&(_, b)| b > 0)?;
+    let distance = used.abs_diff(budget);
+    let amount = if distance > 1023 { format!("{:.1} GiB", distance as f64 / 1024.) } else { format!("{distance} MiB") };
+    Some(if used > budget {
+        (format!("{amount} over"), AMBER)
+    } else if used == budget {
+        ("At budget".into(), AMBER)
+    } else {
+        (format!("{amount} free"), if distance < 256 { AMBER } else { MINT })
+    })
 }
 
 struct Card(Canvas);
@@ -115,7 +153,7 @@ impl Card {
         }
     }
 
-    fn plot(&mut self, times: &[f32]) {
+    fn plot(&mut self, times: &[f32]) -> Option<f32> {
         // A fixed baseline makes a stutter visible even after a long stall.
         // The ceiling is 50 ms. Mark a clipped outlier at the top edge.
         const LEFT: f32 = 14.;
@@ -131,7 +169,7 @@ impl Card {
         self.text(282., BOTTOM - H - 2., 10., LABEL, "ms");
         if times.len() < 2 {
             self.text(24., 114., 12., LABEL, "Collecting frame times...");
-            return;
+            return None;
         }
         let mut sorted = times.to_vec();
         sorted.sort_unstable_by(f32::total_cmp);
@@ -158,15 +196,18 @@ impl Card {
             }
             previous = Some((x, y));
         }
+        recent_p95(&sorted)
     }
 }
 
 pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
+    let guide = perf::guide();
+    let height = if guide { HEIGHT + FOOTER } else { HEIGHT };
     let k = (s.height as f32 / 1080. * panels::scale())
         .clamp(0.75, 3.)
         .min((d.width.max(1) as f32 * 0.9 / WIDTH).max(0.1))
-        .min((s.height.max(1) as f32 * 0.8 / HEIGHT).max(0.1));
-    let mut canvas = Canvas::new((WIDTH * k).ceil() as u32, (HEIGHT * k).ceil() as u32);
+        .min((s.height.max(1) as f32 * 0.8 / height).max(0.1));
+    let mut canvas = Canvas::new((WIDTH * k).ceil() as u32, (height * k).ceil() as u32);
     canvas.k = k;
     let mut c = Card(canvas);
     c.rect(0., 0., WIDTH, 31., BLUE, 0.085);
@@ -179,16 +220,19 @@ pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
     } else {
         "FG off".into()
     };
+    let issue = if guide { fallback(s.fps, s.screen_fps, s.generation.0, crate::dlssfg::panel_pause()) } else { None };
     c.text(125., 9., 12., LABEL, &caption);
     if sys.focused == Some(false) {
         c.text(242., 9., 11., AMBER, "Focus lost");
+    } else if let Some(label) = issue {
+        c.text(222., 9., 11., AMBER, label);
     } else {
         c.text(288., 9., 11., CORAL, "F9");
     }
     c.rate(14., "Rendered", s.fps, PAPER);
     c.rect(155., 42., 1., 40., LABEL, 0.24);
-    c.rate(172., "Reported output", s.screen_fps, CORAL);
-    c.plot(&d.times);
+    c.rate(172., "Reported output", s.screen_fps, if issue.is_some() { AMBER } else { CORAL });
+    let p95 = c.plot(&d.times);
     c.figure(14., "Frame (ms)", Some(s.frame_ms));
     c.figure(
         119.,
@@ -228,12 +272,37 @@ pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
         vram.map(|(u, b)| u as f32 / b as f32),
         CORAL,
     );
+    if guide {
+        c.rect(14., 240., 296., 1., LABEL, 0.2);
+        c.text(14., 249., 11., LABEL, "P95");
+        let p = p95.map_or_else(|| "--".to_string(), |v| if v >= 1000. { "1 s+".into() } else { format!("{v:.1} ms") });
+        c.text(44., 248., 12., if p95.is_some_and(|v| v > 50.) { AMBER } else { PAPER }, &p);
+        if let Some((label, tone)) = headroom(vram) {
+            c.text(142., 249., 11., LABEL, "Budget");
+            c.text(193., 248., 12., tone, &label);
+        }
+    }
     c.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guide_labels_real_fallback_and_uses_the_reported_budget() {
+        let refusal = Some(crate::fgresume::Why::Refused(39));
+        assert_eq!(fallback(30., 120., 4, refusal), None);
+        assert_eq!(fallback(30., 30., 4, refusal), Some("VRAM warning"));
+        assert_eq!(fallback(30., 30., 4, None), Some("1x output"));
+        assert_eq!(fallback(30., 30., 1, None), None);
+        assert_eq!(fallback(30., 0., 4, None), None);
+        assert_eq!(headroom(Some((1940, 1534))).unwrap().0, "406 MiB over");
+        assert_eq!(headroom(Some((100, 1124))).unwrap().0, "1.0 GiB free");
+        assert!(headroom(Some((20, 0))).is_none());
+        assert_eq!(recent_p95(&[2.; 10]), None);
+        assert_eq!(recent_p95(&(1..=120).map(|x| x as f32).collect::<Vec<_>>()), Some(114.));
+    }
 
     #[test]
     fn at_common_screen_sizes_with_and_without_data() {

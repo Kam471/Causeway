@@ -59,13 +59,16 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 134] = [
+const RUNTIME_ONLY: [&str; 136] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
     "LARP_RETIRE_GROUPS",
     "LARP_FG_REPORT",
     "LARP_FPS_MONITOR",
+    "LARP_F9_GUIDE",
+    // Which entries to queue. Pipeline descriptions are unchanged.
+    "LARP_WARM",
     "LARP_XMA_BLOCK_COPY",
     // Only changes which manifest file holds the unchanged identity.
     "LARP_WARM_PROFILES",
@@ -1080,7 +1083,7 @@ mod tests {
             "LARP_FENCE_NO_INIT", "LARP_TEX_BLOCK_STREAMING", "LARP_TEX_BLOCK_MB", "LARP_UPLOAD_ARENA_SHARED",
             "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_ALIAS_OWN", "LARP_ALIAS_HEADROOM", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL",
             "LARP_NGX_PACING", "LARP_FG_REPORT", "LARP_WARM_PROFILES", "LARP_XMA_BLOCK_COPY",
-            "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
+            "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_F9_GUIDE", "LARP_WARM", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
             "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_TEXHEAP_RETRY", "LARP_DESCRIPTOR_HEAP_RETRY", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",
             "LARP_MIPS_CPU_DETILE_ONCE", "LARP_DSTORAGE_DIRECT_MIP",
             "LARP_RR_FEATURE_RESET", "LARP_RT_INSTANCE_SANITIZE", "LARP_NGX_RELEASE_ASYNC",

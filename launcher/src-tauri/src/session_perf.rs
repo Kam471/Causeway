@@ -140,7 +140,7 @@ impl PerfAccumulator {
         let Ok(elapsed) = u32::try_from(t - start) else {
             return;
         };
-        if elapsed < WARMUP || elapsed > 7 * 86400 || !row.busy {
+        if !(WARMUP..=7 * 86400).contains(&elapsed) || !row.busy {
             self.streak_ms = 0;
             return;
         }

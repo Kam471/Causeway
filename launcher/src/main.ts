@@ -1005,7 +1005,8 @@ function trayOn(): boolean {
 const TRAY_TOLD_KEY = 'causeway.trayTold'
 const TRAY_TOLD = 'This window went to the tray: click the Causeway icon by the clock and pick show to bring it back. It also comes back when the game ends.'
 
-async function launch(safe = false, rejoin = false): Promise<void> {
+async function launch(mode: 'normal' | 'safe' | 'rejoin' | 'solo' = 'normal'): Promise<void> {
+  const safe = mode === 'safe', rejoin = mode === 'rejoin', solo = mode === 'solo'
   // never closes the game: that is close game in the play menu
   if (running() || prep || starting || layerBusyNow()) return
   // Leaving the invite field can queue a write in the same click as Play.
@@ -1013,7 +1014,7 @@ async function launch(safe = false, rejoin = false): Promise<void> {
   const saving = applyChain
   await saving
   if (running() || prep || starting || layerBusyNow() || saving !== applyChain) return
-  if (!rejoin && (coopBad || coopUncommitted || (coopJoinPicked && !hasSavedInvite()))) {
+  if (!rejoin && !solo && (coopBad || coopUncommitted || (coopJoinPicked && !hasSavedInvite()))) {
     setNotice(coopBadText || 'Finish saving the invite, choose No invite or switch off multiplayer before playing.', true)
     el('coop-code')?.focus()
     return
@@ -1023,16 +1024,18 @@ async function launch(safe = false, rejoin = false): Promise<void> {
   // prepare shaders first (auto: only what is stale, answered in seconds when nothing is);
   // cancelled or failed, the game starts anyway and makes what is missing itself
   // the game's causeway tab can ask for a safe or a tested start: prepare with the same switches
-  const start = safe ? 'safe' : await invoke<string | null>('next_start').catch(() => null)
+  const start = solo ? 'solo' : safe ? 'safe' : await invoke<string | null>('next_start').catch(() => null)
   const prepared = await runPrepare('play', start)
   if (prepared === 'failed') setNotice(prepNote, true)
   try {
-    await invoke(safe ? 'launch_safe' : rejoin ? 'launch_rejoin' : 'launch')
-    coopCrash = null
+    await invoke(solo ? 'launch_solo' : safe ? 'launch_safe' : rejoin ? 'launch_rejoin' : 'launch')
+    if (!solo) coopCrash = null
     const tell = trayOn() && store(TRAY_TOLD_KEY) !== '1'
     if (tell) storeSet(TRAY_TOLD_KEY, '1')
     const said =
-      start === 'safe'
+      solo
+        ? 'Playing solo this time. VISE, native mods, Variable Weather and co-op are off. Your graphics settings still apply.'
+        : start === 'safe'
         ? 'Safe start: Series S, no frame generation, fast ray tracing, copy slabs off, this time only. Saves backed up.'
         : start === 'tested'
           ? 'Tested start: the usual script as it is, without your choices, this time only.'
@@ -3896,9 +3899,13 @@ function renderMonitor(): string {
   const control = startingView ? featureControl(startingView, featureOf(startingView), 'monitor-start', running() || starting) : ''
   const enabled = sw('LARP_FPS_MONITOR')
   const setting = enabled && featureOf(enabled).control
+  const guide = sw('LARP_F9_GUIDE')
+  const guideControl = guide && featureOf(guide).control
+  const quick = guide && guideControl?.kind === 'bool' && boolOn(guideControl, guide.eff)
   const message = !startingView ? 'Press F9 to cycle through the views your layer supports.' :
     enabled && setting?.kind === 'bool' && !boolOn(setting, enabled.eff)
       ? 'FPS monitor is off in Switches. The compact and full views are still available.'
+      : quick ? 'Shift+F9 hides or restores the panel. F9 or holding both sticks cycles views. P95 covers the last 120 rendered frames. Lows cover up to a minute.'
       : 'Press F9 twice from Off for the monitor, or hold both sticks to cycle. Lows cover up to 60 seconds. Cycle through Off to reset them after loading.'
   return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`)
 }
@@ -5240,6 +5247,7 @@ function playMenuHtml(): string {
     item('menu-series', icons.chip, snap?.seriesS ? 'Play as Series X' : 'Play as Series S', lock),
     item('menu-intro', icons.play, snap?.intro ? 'Play without the intro' : 'Play with the intro', lock),
     item('menu-safe', icons.shield, 'Safe start (this time only)', lock || !!prep),
+    item('menu-solo', icons.play, 'Play once without VISE or native mods', lock || !!prep),
     '<div class="cw-menu-sep" role="separator"></div>',
     item('menu-backup', icons.copy, 'Back up saves now', lock),
     item('menu-log', icons.console, 'Open the log', false),
@@ -7035,13 +7043,17 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'menu-safe':
       setPlayMenu(false)
-      if (!running()) await launch(true)
+      if (!running()) await launch('safe')
+      break
+    case 'menu-solo':
+      setPlayMenu(false)
+      if (!running()) await launch('solo')
       break
     case 'rejoin':
-      if (!running()) await launch(false, true)
+      if (!running()) await launch('rejoin')
       break
     case 'safe-start':
-      if (!running()) await launch(true)
+      if (!running()) await launch('safe')
       break
     case 'report':
       await openReport()
@@ -7087,7 +7099,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     // crash advice (src/advice.ts): each button runs what its own page would
     case 'advice-safe-start':
-      if (!running()) await launch(true)
+      if (!running()) await launch('safe')
       break
     case 'advice-open-setup':
       selectTab('setup', true)

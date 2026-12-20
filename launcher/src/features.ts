@@ -283,6 +283,8 @@ export const META: Record<string, Meta> = {
   LARP_NGX_PACING: ['Direct NGX pacing', 'frames', 'Space frames after GPU completion. Choose NGX and a multiplier before launch', INV],
   LARP_FG_REPORT: ['Streamline sample counts', 'frames', 'Log single-frame samples and game focus at each Streamline report', INV],
   LARP_FPS_MONITOR: ['FPS monitor', 'frames', 'Show the F9 monitor and record local frame times in the play log', INV],
+  LARP_F9_GUIDE: ['F9 pacing and quick hide', 'frames', 'See p95, VRAM and 1× reasons. Shift+F9 hides or restores the panel.', INV],
+  LARP_WARM: ['Startup pipelines', 'performance', 'Auto uses your play history. Try All if new places stutter.', pick(unset('Auto'), is('All', 'all'), is('Used only', 'used'), is('Skip', '0'))],
   LARP_PERF_OVERLAY: ['F9 starting view', 'frames', 'Cycle in game with F9 or hold both sticks. Monitor needs FPS monitor on', pick(unset('As saved'), is('Off', '0'), is('Compact', 'mini'), is('Monitor', 'monitor'), is('Details', 'medium'))],
   LARP_SL_MIDFRAME_WAIT_BOUND: ['Bound the frame-gen wait', 'frames', 'On by default. A never-signalling generated picture ends its wait', INV],
   LARP_MVFG_RETIRE: ['MVFG history retire', 'frames', 'On by default. Retires replaced MVFG history with its list (larpcity PR 6863)', INV],
