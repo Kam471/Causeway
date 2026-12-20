@@ -119,6 +119,8 @@ export interface Snapshot {
   streamlineFiles?: boolean
   /** one line when the bundled game files were just installed or updated; absent on older backends */
   payloadNote?: string | null
+  /** Custom layout. Release archives must leave this game layer alone. */
+  manualLayer?: boolean
   /** installed/updated/current/payload-older/deferred-game-running of the last payload check */
   payloadStatus?: string | null
   /** a bundled layer update waiting for a Yes/No choice (pipelines) or a manual click */

@@ -15,6 +15,8 @@ function scenario(kind) {
   window.busy = ['playing', 'preparing', 'probe'].includes(kind)
   window.busyChecks = 0
   api.invoke = async (cmd, args) => {
+    if (kind === 'custom' && cmd === 'load') return { ...await bridge(cmd, args), manualLayer: true }
+    if (kind === 'custom' && cmd === 'layer_update') window.upgrades.push({ cmd, args })
     if (cmd === 'status' && window.busy) {
       window.busyChecks++
       if (kind === 'probe') throw Error('Status not ready')
@@ -24,6 +26,7 @@ function scenario(kind) {
       window.upgrades.push({ cmd, args })
       return {
         current: '0.1.0', latest: '0.1.1', tag: 'v0.1.1', available: true,
+        layer: kind === 'custom' ? { current: 'v55 <b>local</b>', available: false, version: 56, build: 'v56' } : undefined,
         setupName: 'causeway-setup.exe', setupSize: 300, note: null,
         zipName: kind === 'setup' ? '' : 'Causeway-v0.1.1.zip', zipSize: 300,
       }
@@ -69,6 +72,12 @@ export async function verifyUpdateFlow(browser, url, mock) {
       await p.waitForSelector('#tab-play')
       const commands = () => p.evaluate(() => window.upgrades.map(x => x.cmd))
       const wait = cmd => p.waitForFunction(name => window.upgrades.some(x => x.cmd === name), cmd)
+      if (kind === 'custom') {
+        await p.click('#tab-updates')
+        await p.waitForSelector('#custom-layer-note')
+        assert.equal(await p.locator('#update-autoLayer').count(), 0)
+        assert.ok(await p.isChecked('#update-autoInstall'))
+      }
       if (kind === 'offline') {
         await p.waitForTimeout(2050)
         assert.deepEqual(await commands(), [])
@@ -147,7 +156,12 @@ export async function verifyUpdateFlow(browser, url, mock) {
         const now = p.locator('#cw-update-row [data-cw-update="install"]')
         assert.equal(await now.innerText(), 'Update now')
         assert.match(await p.innerText('#cw-update-row'), /install when you quit/)
-        if (kind === 'quiet') {
+        if (kind === 'custom') {
+          assert.match(await p.innerText('#custom-layer-note'), /Installed v55 <b>local<\/b>\. Release layer v56/)
+          assert.equal(await p.locator('#custom-layer-note b, [data-cw-update="layer-update"], #update-autoLayer').count(), 0)
+          assert.ok(await p.isChecked('#update-autoInstall'))
+        } else if (kind === 'quiet') {
+          assert.ok(await p.isChecked('#update-autoLayer'))
           await now.click()
           await wait('update_install')
         } else {
@@ -163,8 +177,8 @@ export async function verifyUpdateFlow(browser, url, mock) {
       await p.close()
     }
   }
-  for (const group of [['quiet', 'restart', 'playing'], ['changing', 'corrupt', 'offline'], ['setup', 'pinned', 'optout'], ['probe', 'preparing', 'channel', 'interrupted'], ['late-game', 'late-prep', 'late-review']]) {
+  for (const group of [['quiet', 'restart', 'playing', 'custom'], ['changing', 'corrupt', 'offline'], ['setup', 'pinned', 'optout'], ['probe', 'preparing', 'channel', 'interrupted'], ['late-game', 'late-prep', 'late-review']]) {
     await Promise.all(group.map(test))
   }
-  console.log('Launcher update checks passed in 16 isolated sessions.')
+  console.log('Launcher update checks passed in 17 isolated sessions.')
 }

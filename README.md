@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2.4
+# Causeway 2.5
 
 **A Windows launcher and Direct3D 12 compatibility layer for the Xbox Series build.**
 
@@ -12,7 +12,7 @@
 
 </div>
 
-![Causeway 2.4 in Lagoon with profile and frame cap choices, direct settings shortcuts and a recent session. Example data.](docs/images/launcher-home.png)
+![Causeway 2.5 in Lagoon with profile and frame cap choices, direct settings shortcuts and a recent session. Example data.](docs/images/launcher-home.png)
 
 > [!IMPORTANT]
 > Bring your own legally obtained **Xbox Series build 1.0.2.1**. Causeway runs it on your PC. Neither the installer nor the portable download contains the game or its assets.
@@ -28,7 +28,7 @@ Prefer to keep everything together? [Use the portable ZIP](docs/install.md#the-z
 
 ## Coming back to Causeway
 
-Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.4](docs/release-notes.md).
+Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.5](docs/release-notes.md).
 
 | I want to… | Where to go |
 | --- | --- |
@@ -45,13 +45,16 @@ Look for the **sunset bridge** icon in Windows and the tray. Keep your existing 
 | Check uneven frame generation | Choose **Output gaps** when available. Each point measures the time between two submissions to Windows. See [what this tells you](docs/performance.md#reading-output-gaps). |
 | Resolve a setting that keeps coming back | Look for **Review** beside the setting in **Play**. Check the value saved in F10 and return just that row to the launcher. **Undo** restores the previous file. |
 | Move the in-game panel | Under **FPS monitor → Design the F9 panel**, drag the preview or use arrow keys. Choose a tint, size and layout, then save for the next run. |
+| Give the F9 graph a fixed time span | Under **FPS monitor → Design the F9 panel**, set **Graph history** to **6**, **12** or **30 seconds**. Each column keeps its slowest frame marked in amber. |
 | Compare two runs | In **Play → Session history**, label each run. Select two to compare pacing, generation, latency and settings. Hide false starts without deleting logs. |
+| See how a run was spaced | Open a session report and pick a timeline view such as **Base FPS**, **Frame time**, **Spacing**, **Reflex** or **VRAM**. **Most uneven spacing** jumps to the roughest window. |
 | Save a frame cap with a profile | Pick **Cap and multiplier** in **Play → Game settings → Graphics**. Include the cap when saving the profile. Older profiles keep your current cap. |
 | Try a variation for one run | Under **Profiles → Details**, review the changes and choose **Play once**. It starts a solo run and leaves your usual profile and frame cap in place. To keep a separate variation, choose **Duplicate**. |
 | Borrow a graphics setup | In **Profiles → Share graphics** choose **Review export** or **Open file**. An import creates a new profile. Review it before switching. Your paths, display, controls and mods stay local. |
 | Rule out a mod issue | Open the menu next to **Play** and choose **Play once without VISE or native mods**. This starts solo with the same graphics settings. External graphics add-ons can still load. |
 | Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |
-| Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. |
+| Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. Open an add-on's name to see its source and files. |
+| Remove an add-on | Open **Settings → Game files and add-ons** and choose **Remove**. Causeway asks first and keeps settings such as `VarIableWeather.ini` unless you tick the box to delete them. |
 | Send an advanced settings code | Open **Support** to preview a settings code. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
 
 ### Edit the game menu before you launch
@@ -92,7 +95,7 @@ On supported RTX 50 cards, **30 × 4** and **40 × 3** both aim for 120 FPS. Swi
 | NVIDIA RTX | DLSS Super Resolution and Ray Reconstruction where supported. Try 2× generation on RTX 40 or 50. RTX 50 can also use 3× and 4×. |
 | AMD or Intel | Start with the Direct3D 12 path and FSR. Results on these cards are less well tested. |
 | 16∶9 or 16∶10 | Choose the monitor's native resolution and enable HDR if supported. |
-| 21∶9 or 32∶9 | Try the optional HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). In the VI-Ultrawide editor, check which component sets the output size. On a wide screen with a known resolution, **Center 16∶9** brings the HUD in from the edges. Disabling the add-on keeps `uw-options.ini`. |
+| 21∶9 or 32∶9 | Try the optional HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). In the VI-Ultrawide editor, check which component sets the output size. On a wide screen with a known resolution, **16∶9 range** or **21∶9 range** brings the HUD in from the edges and shows its width in pixels. Disabling the add-on keeps `uw-options.ini`. |
 | Sharper textures | Try a minimum of 2×, 4×, 8× or 16× anisotropic filtering. Original keeps the game's choice. |
 
 [Optional files](docs/install.md#optional-files) include Streamline, the Reflex 2 Frame Warp runtime, SDL3, VISE, NativeSettings, Variable Weather Everywhere and sixm. These are separate downloads from their makers.
@@ -129,9 +132,9 @@ Use **Settings → Appearance** to create a [Quick Play shortcut](launcher/READM
 
 ### Compare two runs
 
-1. In **FPS monitor → Design the F9 panel**, enable **Frame intervals**. If you have a supported NVIDIA card, you can also add temperature and board power. Open the F9 monitor in game. Check the source beside the percentiles. A render interval measures game frames. A submission interval measures calls to present frames. The display can still show different timing.
-2. After the run, open **Play → Session history**. Reports use focused samples at 85% GPU load or higher after the first minute of monitoring. Short sessions can have no report. Compare the same route with one change at a time. Look at p95 and p99, where lower values mean shorter delays among the slowest frames. Check the smallest recorded video memory margin as well.
-3. Choose **Image** in the report or comparison to preview a PNG. Copy it or save it locally. Run names, paths, chat and free-form log text stay out of the image. Missing measurements stay blank.
+1. In **FPS monitor → Design the F9 panel**, enable **Frame intervals**. If you have a supported NVIDIA card, you can also add temperature and board power. Set **Graph history** to **6**, **12** or **30 seconds** for a fixed time span. Open the F9 monitor in game. Check the source beside the percentiles. A render interval measures game frames. A submission interval measures calls to present frames. The display can still show different timing.
+2. After the run, open **Play → Session history**. Reports use focused samples at 85% GPU load or higher after the first minute of monitoring. Short sessions now say which condition was missing. Compare the same route with one change at a time. Look at p95 and p99, where lower values mean shorter delays among the slowest frames. Switch the timeline between load, base FPS, frame time, spacing, Reflex and VRAM. **Spacing** compares neighbouring submission intervals inside one batch; lower is steadier. Check the smallest recorded video memory margin as well.
+3. Choose **Image** in the report or comparison to preview a PNG. It keeps the chart view you selected. Copy it or save it locally. Run names, paths, chat and free-form log text stay out of the image. Missing measurements stay blank.
 
 If the report shows a smaller window than the output, the game is drawing a larger image than the window can show. Check your window mode and desktop size, especially if you play through a remote connection. The two sizes alone cannot tell you how many frames reached your display.
 

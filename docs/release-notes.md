@@ -1,22 +1,23 @@
-## Causeway 2.4.0 · Layer v56
+## Causeway 2.5.0 · Layer v57
 
-**Change a game setting before you launch.** Press **Ctrl+K**, search for **F10** and open the editor. You can search 35 settings, review the effect on frame timing and undo the last save. Your profile stays in place.
+**Read the run, not just the average.** The F9 monitor now has a fixed time axis. Open **Session history** to switch its timeline between load, base FPS, frame time, spacing, Reflex and VRAM, then export the same view as an image.
 
-### See where frames slow down
+### See how frames are spaced
 
-- **FPS monitor** now has an optional timing row. Check the median, p95, p99 and longest interval. The row says whether it measures rendered frames or submissions. With Streamline it shows rendered frames.
-- Add **temperature**, **board power** or both on supported NVIDIA systems. Readings come from the driver and stay hidden if the game GPU cannot be identified.
-- Open **Session history** to compare runs, check video memory headroom and preview a PNG to copy or save. The report uses numbers and preset labels. File paths and log messages stay out of it.
-- **Output and window size** in the report can reveal downscaling, including on a remote desktop. VI-Ultrawide shows what sets your resolution. **Center 16∶9** adjusts the HUD to suit the selected aspect ratio.
+- Choose **6**, **12** or **30 seconds** under **FPS monitor → Design the F9 panel → Graph history**, or set `LARP_PANEL_SECONDS`. Each column averages rendered frames and keeps its slowest frame marked in amber. Empty periods stay blank. P95 still uses the latest 120 rendered frames.
+- **Gap change** compares neighbouring output intervals inside one batch. A run with the same median and p95 can still be uneven; **Most uneven spacing** jumps to its roughest window. The comparison report and exported image include the new metric when the log has it.
+- Short or lightly loaded sessions now say why there is no frame report, such as lost focus, low GPU load or a session under one minute.
 
-### Controls and startup
+### Safer add-ons and settings
 
-- Switch the game settings key to **F6** if a mod uses F10. Try **Quick** or **Fast** controller polling in Controls. **Standard** remains the default.
-- DualSense trigger resets get a second chance if the first report fails. An optional throttle notch adds a bump around 70% of R2 travel. Fast mouse wheel steps remain separate after a late input check.
-- Sampler slots beyond the requested count keep linear filtering. **Yield at frame start** keeps the short wait enabled by default. A longer spin made the slowest frames worse in our local tests.
-- Changes to frame timing, audio and controls can reuse a warm startup index. A different rendering configuration still gets its own check. The shader cache key stays the same.
-- If a download finishes while you are playing or preparing shaders, the launcher can resume the update when idle. A successful shader clear also clears the ready message. Background file and cache checks ignore stale results.
+- Every managed add-on lists its source, selected files, destination and what an update keeps. **Remove** asks first and keeps settings such as `VarIableWeather.ini` or `uw-options.ini` unless you tick the box to delete them. Removal checks every listed file before moving anything.
+- A custom launch script keeps its own layer. Causeway shows **Manual** instead of offering a layer update that would replace it.
+- The launcher keeps live FPS and controller readings working after a very large burst of log lines.
+- F10 waits for 240 ms without another adjustment, or for the direction keys to be released, before applying a live change that resets the picture. Every step still saves, and closing F10 applies immediately. Set `LARP_F10_SETTLE=0` to reset on every step.
+- Pressing a movement stick or D-pad binding on the keyboard takes back map navigation after using the mouse cursor. Set `LARP_MAP_KEYS=0` for the earlier mouse behavior.
+- VI-Ultrawide width previews show **16∶9** and **21∶9** presets for the known output size, with the width in pixels at the lower limit. An example preview never supplies a value to save.
+- Play shows what the active profile requests, including the render scale and generated frames, and notes when F10 overrides a row.
 
-Keep your current play folder. The update preserves your profiles, settings and saves. To try a different frame cap for one run, choose **Play once** from a profile.
+Keep your current play folder. The update preserves your profiles, settings and saves. Three new layer switches restore the earlier behavior; see [all switches](https://github.com/Kam471/Causeway/blob/v2.5.0/docs/switches.md#layer-v57).
 
-[Measurements](https://github.com/Kam471/Causeway/blob/v2.4.0/docs/performance.md#layer-v56-measured-on-one-pc) · [Switches](https://github.com/Kam471/Causeway/blob/v2.4.0/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.4.0/CREDITS.md)
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.5.0/docs/port-notes.md) · [Switches](https://github.com/Kam471/Causeway/blob/v2.5.0/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.5.0/CREDITS.md)

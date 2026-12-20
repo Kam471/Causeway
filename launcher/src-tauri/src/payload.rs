@@ -630,7 +630,7 @@ pub fn install_payload(paths: &Paths) -> Result<PayloadReport> {
 /// nothing to do. No payload and no layer: an error the player can act on.
 pub fn ensure_payload(paths: &Paths) -> Result<Option<PayloadReport>> {
     // an older rig layout (its own script and exe names) keeps its own files untouched
-    if paths.bin.join("launch-200-fix.ps1").is_file() && !paths.bin.join("larp.exe").is_file() {
+    if !crate::update::layer_updates_supported(paths) {
         return Ok(None);
     }
     let dest_layer = paths.play.join("bin").join("larp.exe");

@@ -1,6 +1,6 @@
 # Causeway port notes
 
-[Layer v56 and launcher 2.4.0](#layer-v56-and-launcher-240) · [Layer v55 and launcher 2.3.0](#layer-v55-and-launcher-230) · [Layer v54 and launcher 2.2.2](#layer-v54-and-launcher-222) · [Layer v53 and launcher 2.2.1](#layer-v53-and-launcher-221) · [Layer v52 and launcher 2.2](#layer-v52-and-launcher-22) · [Layer v46 and launcher 2.1](#17-december-2026--layer-v46-and-launcher-21) · [Credits and licenses](../CREDITS.md)
+[Layer v57 and launcher 2.5.0](#layer-v57-and-launcher-250) · [Layer v56 and launcher 2.4.0](#layer-v56-and-launcher-240) · [Layer v55 and launcher 2.3.0](#layer-v55-and-launcher-230) · [Layer v54 and launcher 2.2.2](#layer-v54-and-launcher-222) · [Layer v53 and launcher 2.2.1](#layer-v53-and-launcher-221) · [Layer v52 and launcher 2.2](#layer-v52-and-launcher-22) · [Layer v46 and launcher 2.1](#17-december-2026--layer-v46-and-launcher-21) · [Credits and licenses](../CREDITS.md)
 
 ## Community larp UI port
 
@@ -700,3 +700,28 @@ See [source projects and proposals](../CREDITS.md#causeway-22-and-layer-v52), [t
 
 - Sampler slots beyond the requested count keep linear filtering. Descriptor staging only allocates the required span. The warm index can survive changes to pacing, input and audio while checking rendering settings separately. Shader cache keys stay the same.
 - The default frame wait still yields for the final 250 µs. A switch allows the full positive spin margin for comparison. See the [timing results and limits](performance.md#layer-v56-measured-on-one-pc) and [all twelve switches](switches.md#layer-v56).
+
+## Layer v57 and launcher 2.5.0
+
+### Reading a run
+
+- The F9 monitor can plot rendered frame times over a fixed 6, 12 or 30 second axis. Each column averages the frames that ended in it and draws the slowest frame as an amber peak. Empty periods stay blank instead of becoming zero. P95 still uses the latest 120 rendered frames, and the lows and submission gap statistics are unchanged. Unset keeps one point per rendered frame. The new switch is **LARP_PANEL_SECONDS**; the launcher layout editor exposes the same choices.
+- Session history can switch its timeline between load, base FPS, frame time, spacing, Reflex and VRAM when the log supplies that reading. The exported image keeps the selected chart. Output gap summaries now include the median and p95 change between neighbouring submission intervals inside one batch. A batch boundary does not create a pair, so a pause or generator change cannot appear as an uneven gap. Runs with the same median and p95 can still differ in spacing.
+- Sessions too short or too lightly loaded for a frame report explain which condition was missing, using counters rather than a window-activity history.
+
+### Launcher
+
+- Add-on details come from the built-in package plan: source, selected files, destination, checksum or signature and what an update keeps. Removal previews what will be deleted and keeps settings such as `VarIableWeather.ini` and `uw-options.ini` unless the player explicitly opts in. File removals use the same staged checks as installation, so a bad entry later in the list cannot leave a half-removed add-on.
+- A play folder with a custom launch script keeps its layer. The launcher reports it as manual and does not offer a bundled layer update or overwrite the script.
+- A burst of 200,000 log lines could exceed the browser call limit and stop live FPS and controller updates. Only the 8,000-line console history is bounded now, and a burst is appended in one pass.
+- VI-Ultrawide width previews offer 16:9 and 21:9 presets only when the output size is known, show the HUD width in pixels at the lower limit, and never feed a placeholder example into Save.
+- Play summarises the active profile's upscaler, scale and requested generated frames, and shows what F10 overrides on the output size, render scale and frame cap rows.
+
+### Controls
+
+- F10 saves every step immediately, but waits for 240 ms without another adjustment and release of the direction keys before applying live changes that need a picture reset. Closing the menu applies them at once, and returning to the current or already queued value skips the reset. Idea from CNF 1.0.17. Switch: **LARP_F10_SETTLE=0** restores a reset on every step.
+- While the map cursor is active, a fresh press of a movement stick binding or D-pad key takes navigation back from the mouse. Held keys and mouse drags do not compete. From FUNK 1.8.0. Switch: **LARP_MAP_KEYS=0** restores the earlier mouse behavior.
+- The F9 time axis follows FUNK 1.8.0. The change-between-intervals idea follows Ryuki v1.4.
+- **LARP_WARM_SESSION** now also covers command batching, DLSS evaluation inputs and swap-chain buffer count, 56 named runtime switches in total. Shader cache keys are unchanged. **LARP_SL_BUFFERS** is documented for all presentation paths: unset gives Streamline 4 and other paths 2.
+
+No rendering-path timing change shipped in v57. An adaptive wait experiment for direct NGX 4x was tested locally and is not part of this release.

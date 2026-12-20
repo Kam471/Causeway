@@ -1267,6 +1267,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_private_script_layout_keeps_its_layer_separate() {
+        let root = std::env::temp_dir().join(format!("cw-layer-layout-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(&paths.bin).unwrap();
+        let script = paths.bin.join("launch-200-fix.ps1");
+        let layer = paths.bin.join("larp.exe");
+        assert!(layer_updates_supported(&paths));
+        fs::write(&script, b"").unwrap();
+        assert!(!layer_updates_supported(&paths));
+        assert!(crate::payload::ensure_payload(&paths).unwrap().is_none());
+        assert!(!layer.exists());
+        fs::write(&layer, b"").unwrap();
+        assert!(layer_updates_supported(&paths));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn release_zips_unpack_safely_with_top_folder_stripped() {
         use std::io::Write;
         let root = std::env::temp_dir().join(format!("causeway-update-test-{}", std::process::id()));

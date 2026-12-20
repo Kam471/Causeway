@@ -11,6 +11,21 @@ function note(simple: string, detail: string, why: string, risk: Risk = 'safe', 
 }
 
 export const layerNotes: Record<string, Impact> = {
+  LARP_F10_SETTLE: note(
+    "Apply the last F10 choice once you stop adjusting.",
+    "Every step is still saved at once. Live changes that need a picture reset wait for 240 ms without another adjustment or until you release the direction keys. Closing F10 applies them immediately.",
+    "Returning to the current value skips the reset. Turn off to request a reset on every step.",
+  ),
+  LARP_MAP_KEYS: note(
+    "Take back map navigation with the keyboard.",
+    "After using the mouse on the map, press a movement stick binding or D-pad direction to control the map cursor again.",
+    "Held keys and mouse drags do not compete. Turn off to let mouse movement own the cursor until the map closes.",
+  ),
+  LARP_PANEL_SECONDS: note(
+    "Choose a fixed time axis for the F9 graph.",
+    "Plot 6, 12 or 30 seconds of rendered frames. Each column averages completed frames and keeps its slowest frame visible. Empty periods stay blank.",
+    "P95 still uses the latest 120 rendered frames and the lows and submission gap statistics are unchanged. Unset keeps one point per rendered frame.",
+  ),
   LARP_F10_ORDER: note(
     "Review in-game settings without starting the game.",
     "F10, the launch script and the editor honor a final default. Choose an override or hand the row back to the launcher.",

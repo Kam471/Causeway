@@ -5,7 +5,7 @@ import type { Layout, Tint } from './panel-layout'
 import './panel-editor.css'
 
 type View = 'monitor' | 'compact'
-type Editor = { sensors: boolean; pacing: boolean; saved: Layout; draft: Layout; view: View; open: boolean }
+type Editor = { trend: boolean; sensors: boolean; pacing: boolean; saved: Layout; draft: Layout; view: View; open: boolean }
 let editor: Editor | undefined
 
 const title = (s: string) => s[0].toUpperCase() + s.slice(1).replace('-', ' ')
@@ -20,7 +20,7 @@ function sample(guide: boolean, latency: boolean) {
     <span class="pe-shade"></span>
     <span class="pe-strip"><b>37 FPS</b> <i>FG 111</i> <span class="pe-low">27.0 ms　1% 28</span></span>
     <span class="pe-face">
-      <span class="pe-mast"><strong><i>▟</i> CAUSEWAY</strong> Streamline 3× <i>F9</i></span>
+      <span class="pe-mast"><strong><i>▟</i> CAUSEWAY</strong> Streamline 3× <span id="pe-period" hidden></span><i>F9</i></span>
       <span class="pe-rates">
         <span>Rendered<b>37 <small>FPS</small></b></span>
         <span>Reported output<b><i>111</i> <small>FPS</small></b></span>
@@ -28,7 +28,8 @@ function sample(guide: boolean, latency: boolean) {
       <span class="pe-plot">
         <span><span>Frame <b>27.0 ms</b></span><span>1% <b>28</b></span><span>0.1% <b>24</b></span></span>
         <svg viewBox="0 0 296 45" aria-hidden="true"><path d="M0 14H296 M0 30H296" stroke="#afc8df44"/>
-          <path d="M0 28L8 28 16 25 24 28 32 25 40 27 48 23 56 28 64 27 72 16 80 28 88 26 96 28 104 24 112 29 120 26 128 24 136 28 144 21 152 28 160 26 168 26 176 12 184 28 192 26 200 27 208 26 216 26 224 27 232 19 240 28 248 24 256 26 264 25 272 28 280 25 288 26 296 25" fill="none" stroke="#76ebcb" stroke-width="2.8"/></svg>
+          <path d="M0 28L8 28 16 25 24 28 32 25 40 27 48 23 56 28 64 27 72 16 80 28 88 26 96 28 104 24 112 29 120 26 128 24 136 28 144 21 152 28 160 26 168 26 176 12 184 28 192 26 200 27 208 26 216 26 224 27 232 19 240 28 248 24 256 26 264 25 272 28 280 25 288 26 296 25" fill="none" stroke="#76ebcb" stroke-width="2.8"/>
+          <path class="pe-peaks" d="M72 16V3 M176 12V1 M232 19V10" stroke="#ffc770" stroke-width="2.8"/></svg>
       </span>
       <span class="pe-gauges"><span>CPU <b>32%</b></span><span>GPU <b>96%</b></span><span>VRAM <b>9.3 GB</b></span></span>
       <span class="pe-sensors"><span>GPU sensors</span><b></b></span>
@@ -41,11 +42,11 @@ function sample(guide: boolean, latency: boolean) {
   </button>`
 }
 
-export function panelHtml(layout: Layout, start: string, guide: boolean, latency: boolean, enabled: boolean, locked: boolean, undo: boolean, pacing = false, sensors = false) {
+export function panelHtml(layout: Layout, start: string, guide: boolean, latency: boolean, enabled: boolean, locked: boolean, undo: boolean, pacing = false, sensors = false, trend = false) {
   // The monitor may redraw after other settings change. Keep an edit until
   // the layout itself changes, including when a profile replaces the layout.
-  if (!editor || editor.sensors !== sensors || editor.pacing !== pacing || panelEdits(editor.saved, layout).length) {
-    editor = { pacing, sensors, saved: layout, draft: { ...layout }, open: editor?.open ?? false,
+  if (!editor || editor.trend !== trend || editor.sensors !== sensors || editor.pacing !== pacing || panelEdits(editor.saved, layout).length) {
+    editor = { trend, pacing, sensors, saved: layout, draft: { ...layout }, open: editor?.open ?? false,
       view: editor?.view ?? (start === 'mini' || !enabled ? 'compact' : 'monitor') }
   }
   return `<details id="panel-editor" ${editor.open ? 'open' : ''}>
@@ -75,6 +76,10 @@ export function panelHtml(layout: Layout, start: string, guide: boolean, latency
           ${choice('rows', 'full', 'All')}${choice('rows', 'graph', 'Graph')}${choice('rows', 'rates', 'FPS only')}
         </div>
       </div>
+      ${trend ? '<div id="pe-history"><label class="pe-sensor-row">Graph history<select id="pe-seconds" aria-describedby="pe-span-hint">' +
+        '<option value="0">120 frames</option><option value="6">6 seconds</option><option value="12">12 seconds</option>' +
+        '<option value="30">30 seconds</option></select></label>' +
+        '<p class="pe-why" id="pe-span-hint">The line averages render times. Amber marks slow peaks. P95 still uses up to 120 frames.</p></div>' : ''}
       ${pacing ? '<label class="pe-pacing"><input id="pe-pacing" type="checkbox"> Frame intervals in milliseconds</label>' +
           '<p class="pe-why" id="pe-why">Streamline shows render intervals. With the footer on, you can count renders over 50 ms. Direct providers show submission gaps when available. Amber marks values over 1.5 times the median.</p>' : ''}
       ${sensors ? '<label class="pe-sensor-row">GPU sensors<select id="pe-sensors">' +
@@ -105,6 +110,7 @@ export function wirePanel(locked: () => boolean, save: (ops: Op[]) => Promise<vo
   const face = el('sample')
   const actions = Array.from(panel.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'))
   const detail = el('detail').querySelector('input')!
+  const seconds = panel.querySelector<HTMLSelectElement>('#pe-seconds')
   const pacing = panel.querySelector<HTMLInputElement>('#pe-pacing')
   const sensors = panel.querySelector<HTMLSelectElement>('#pe-sensors')
   const commit = el<HTMLButtonElement>('save')
@@ -136,6 +142,15 @@ export function wirePanel(locked: () => boolean, save: (ops: Op[]) => Promise<vo
       input.parentElement!.querySelector('output')!.textContent = d[key] + '%'
     }
     detail.checked = d.detail
+    if (seconds) {
+      const timed = d.seconds !== '0'
+      seconds.value = d.seconds
+      el('history').hidden = d.rows === 'rates'
+      el('span-hint').hidden = !timed
+      face.dataset.timed = String(timed)
+      el('period').hidden = !timed || d.rows === 'rates'
+      el('period').textContent = timed ? d.seconds + ' s' : ''
+    }
     face.dataset.pacing = String(d.pacing && !!pacing)
     if (pacing) {
       pacing.checked = d.pacing
@@ -171,6 +186,11 @@ export function wirePanel(locked: () => boolean, save: (ops: Op[]) => Promise<vo
   for (const key of ['scale', 'opacity'] as const) {
     const input = el<HTMLInputElement>(key)
     input.oninput = () => { state.draft[key] = input.valueAsNumber; update() }
+  }
+  if (seconds) seconds.onchange = () => {
+    const v = seconds.value
+    state.draft.seconds = v === '6' || v === '12' || v === '30' ? v : '0'
+    update()
   }
   if (sensors) sensors.onchange = () => {
     const v = sensors.value

@@ -297,6 +297,7 @@ pub(super) struct Menu {
     last_vks: Vec<u8>,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
+    resets: ResetEdits,
     /// Closed, and the title gets nothing while what closed it is held
     /// (bounded by [`SWALLOW_MAX`]).
     swallow: Option<Swallow>,
@@ -623,7 +624,11 @@ pub fn input(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     }
     // The mouse on the new look (the classic panel is the keyboard's and the pad's).
     let moused = !mouse.is_empty() && s.menu.open && !classic(s) && super::look::mouse(s, &mouse);
-    if (act != 0 || moused) && s.menu.open {
+    let settled = s.menu.resets.ready(now, held);
+    if settled {
+        flush_resets(s);
+    }
+    if (act != 0 || moused || settled) && s.menu.open {
         show(s);
     }
     true
@@ -647,6 +652,7 @@ fn post_close_step(swallow: &mut Option<Swallow>, held: u32, pad_buttons: u32, r
 }
 
 pub(super) fn close(s: &mut State) {
+    flush_resets(s);
     s.menu.open = false;
     s.menu.last_reset = None;
     s.menu.look.choosing = None;
@@ -806,8 +812,86 @@ pub(super) fn reset_row(s: &mut State, o: usize) {
     }
 }
 
-/// The file's value of option `o` becomes `to`: written to the file at
-/// once, and given to the title at once or at the next start.
+// A press can repeat after 350 ms, and a wheel or a pad can produce a
+// whole burst. Save every choice but offer only the last value of each
+// expensive row to the renderer. The check rides on the existing menu poll.
+const RESET_QUIET: Duration = Duration::from_millis(240);
+
+fn settle_resets() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_F10_SETTLE"))
+}
+
+#[derive(Default)]
+struct ResetEdits {
+    rows: Vec<usize>,
+    changed: Option<Instant>,
+}
+
+impl ResetEdits {
+    fn touch(&mut self, row: usize, now: Instant) {
+        if !self.rows.contains(&row) {
+            self.rows.push(row);
+        }
+        self.changed = Some(now);
+    }
+
+    fn ready(&self, now: Instant, held: u32) -> bool {
+        held & DIRECTIONS == 0 && self.changed.is_some_and(|t| now.saturating_duration_since(t) >= RESET_QUIET)
+    }
+
+    fn drain(&mut self) -> Vec<usize> {
+        self.changed = None;
+        std::mem::take(&mut self.rows)
+    }
+}
+
+fn changed_since_request(wanted: Pick, running: Pick, queued: Option<Pick>) -> bool {
+    wanted != queued.unwrap_or(running)
+}
+
+fn flush_resets(s: &mut State) {
+    for row in s.menu.resets.drain() {
+        let opt = &s.opts[row];
+        if changed_since_request(opt.wanted, opt.running, opt.queued) {
+            give_choice(s, row);
+        }
+    }
+}
+
+fn give_choice(s: &mut State, o: usize) -> String {
+    let opt = &mut s.opts[o];
+    let (def, to) = (opt.def, opt.wanted);
+    let when = match opt.when(s.live) {
+        w @ (When::Now | When::Reset) if !def.target.in_block() => {
+            opt.running = to;
+            super::ours(def, to.map(|i| def.choices[i].value));
+            if w == When::Now { "at once, by the layer" } else { "at the title's frame reset, which the layer asks for" }
+                .to_owned()
+        }
+        w @ (When::Now | When::Reset) => {
+            opt.queued = Some(to);
+            QUEUED.store(true, std::sync::atomic::Ordering::Release);
+            if w == When::Now { "at once" } else { "at once, by the title's frame reset" }.to_owned()
+        }
+        When::Start(why) => format!("at the next start ({why})"),
+    };
+    // An upscaler change makes the title's own temporal anti-aliasing
+    // redundant (or not): a TAA left at the title's default is written again.
+    if def.target == Target::Upscaler
+        && s.live
+        && let Some(taa) = s.opts.iter_mut().find(|opt| opt.def.key == "taa")
+        && taa.wanted.is_none()
+        && taa.running.is_none()
+        && taa.env.is_none()
+    {
+        taa.queued = Some(None);
+        QUEUED.store(true, std::sync::atomic::Ordering::Release);
+    }
+    when
+}
+
+/// Save the choice immediately. A live picture reset can wait for input to settle.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
@@ -829,39 +913,18 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
             format!("not written to {} ({e})", s.path.display())
         }
     };
-    let opt = &mut s.opts[o];
-    let when = match opt.when(s.live) {
-        w @ (When::Now | When::Reset) if !def.target.in_block() => {
-            opt.running = to;
-            super::ours(def, to.map(|i| def.choices[i].value));
-            if w == When::Now { "at once, by the layer" } else { "at the title's frame reset, which the layer asks for" }
-                .to_owned()
-        }
-        w @ (When::Now | When::Reset) => {
-            opt.queued = Some(to);
-            QUEUED.store(true, std::sync::atomic::Ordering::Release);
-            if w == When::Now { "at once" } else { "at once, by the title's frame reset" }.to_owned()
-        }
-        When::Start(why) => format!("at the next start ({why})"),
+    let when = if s.menu.open && matches!(s.opts[o].when(s.live), When::Reset) && settle_resets() {
+        s.menu.resets.touch(o, Instant::now());
+        "after the last adjustment".to_owned()
+    } else {
+        give_choice(s, o)
     };
     println!(
         "settings       menu: {} {} -> {}, {when}; {saved}",
         def.key,
         was,
-        opt.text(to)
+        s.opts[o].text(to)
     );
-    // An upscaler change makes the title's own temporal anti-aliasing
-    // redundant (or not): a TAA left at the title's default is written again.
-    if def.target == Target::Upscaler
-        && s.live
-        && let Some(taa) = s.opts.iter_mut().find(|opt| opt.def.key == "taa")
-        && taa.wanted.is_none()
-        && taa.running.is_none()
-        && taa.env.is_none()
-    {
-        taa.queued = Some(None);
-        QUEUED.store(true, std::sync::atomic::Ordering::Release);
-    }
 }
 
 /// Words of `text` in lines of at most `width` characters.
@@ -1150,6 +1213,37 @@ fn show_classic(s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reset_burst_waits_out_repeats_and_keeps_each_row_once() {
+        let mut edits = ResetEdits::default();
+        let t = Instant::now();
+        assert!(!edits.ready(t, 0));
+        edits.touch(3, t);
+        assert!(!edits.ready(t + REPEAT_AFTER, RIGHT));
+        edits.touch(3, t + REPEAT_AFTER);
+        let next = t + REPEAT_AFTER + REPEAT_EVERY;
+        edits.touch(4, next);
+        edits.touch(3, next);
+        assert!(!edits.ready(next, 0));
+        assert!(!edits.ready(next + RESET_QUIET - Duration::from_millis(1), 0));
+        assert!(edits.ready(next + RESET_QUIET, 0));
+        assert_eq!(edits.drain(), vec![3, 4]);
+        assert!(!edits.ready(next + RESET_QUIET, 0));
+        edits.touch(7, next);
+        assert_eq!(edits.drain(), vec![7]); // closing early
+        assert!(edits.drain().is_empty());
+    }
+
+    #[test]
+    fn returning_to_the_current_or_already_queued_value_needs_no_reset() {
+        assert!(!changed_since_request(None, None, None));
+        assert!(!changed_since_request(Some(2), Some(2), None));
+        assert!(!changed_since_request(None, Some(1), Some(None)));
+        assert!(!changed_since_request(Some(2), None, Some(Some(2))));
+        assert!(changed_since_request(None, Some(2), None));
+        assert!(changed_since_request(Some(1), Some(1), Some(Some(2))));
+    }
 
     #[test]
     fn both_mouse_sliders_start_in_the_middle_and_stop_at_their_limits() {

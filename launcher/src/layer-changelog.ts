@@ -25,6 +25,16 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 57,
+    addedSwitches: ['LARP_F10_SETTLE', 'LARP_MAP_KEYS', 'LARP_PANEL_SECONDS'],
+    name: 'Steadier F10 and map controls',
+    summary: 'Apply the last F10 choice once, keep keyboard map navigation and plot the F9 graph on a time axis.',
+    groups: [
+      { title: 'Settings and controls', items: ['F10 saves every step and applies a picture reset once you stop adjusting or close the menu.', 'A direction key takes back map navigation after using the mouse cursor.'] },
+      { title: 'F9 monitor', items: ['Plot rendered frames over 6, 12 or 30 seconds. Each column keeps its slowest frame visible.'] },
+    ],
+  },
+  {
     version: 56,
     addedSwitches: ['LARP_F10_ORDER', 'LARP_DS_RELEASE_RETRY', 'LARP_PANEL_PACING', 'LARP_MENU_SHORTCUT', 'LARP_SHORT_SPIN', 'LARP_DS_NOTCH', 'LARP_SAMPLER_FILL', 'LARP_WHEEL_RELEASE', 'LARP_PAD_POLL_MS', 'LARP_WARM_SESSION', 'LARP_PANEL_SENSORS', 'LARP_WINDOW_REPORT'],
     name: 'In-game settings',

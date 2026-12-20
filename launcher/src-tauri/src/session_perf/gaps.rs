@@ -12,6 +12,8 @@ pub(super) struct Counts {
     short: u64,
     long: u64,
     peak_us: u32,
+    pairs: u64,
+    change_us: u64,
 }
 
 impl Counts {
@@ -24,6 +26,8 @@ impl Counts {
         self.short += other.short;
         self.long += other.long;
         self.peak_us = self.peak_us.max(other.peak_us);
+        self.pairs += other.pairs;
+        self.change_us += other.change_us;
     }
 }
 
@@ -37,6 +41,8 @@ pub(super) struct Group {
     median_ms: f64,
     p95_ms: Option<f64>,
     p99_ms: Option<f64>,
+    change_median_ms: Option<f64>,
+    change_p95_ms: Option<f64>,
     gaps_by_cap: [GapWindow; 3],
 }
 
@@ -115,13 +121,22 @@ struct Histogram {
     gaps_by_cap: [GapWindow; 3],
     counts: Counts,
     buckets: Vec<u32>,
+    changes: Vec<u32>,
 }
 
 impl Histogram {
     fn percentile(&self, pct: u64) -> f64 {
-        let rank = (self.counts.count * pct).div_ceil(100);
+        Self::of(&self.buckets, self.counts.count, pct)
+    }
+
+    fn change(&self, pct: u64, samples: u64) -> Option<f64> {
+        (self.counts.pairs >= samples).then(|| Self::of(&self.changes, self.counts.pairs, pct))
+    }
+
+    fn of(buckets: &[u32], count: u64, pct: u64) -> f64 {
+        let rank = (count * pct).div_ceil(100);
         let mut total = 0;
-        self.buckets
+        buckets
             .iter()
             .position(|&n| {
                 total += u64::from(n);
@@ -144,6 +159,17 @@ impl Histogram {
             counts.long += u64::from(us * 60 > 1_000_000);
             counts.peak_us = counts.peak_us.max(us);
             let slot = &mut self.buckets[(us as usize + 50) / 100];
+            *slot = slot.saturating_add(1);
+        }
+        // The layer may discard the beginning of a long batch. A new
+        // batch can also follow a pause, focus loss or generator change.
+        // Only compare neighbours that arrived together. Work on exact
+        // durations before rounding, so two equal gaps mean zero change.
+        for pair in times.windows(2) {
+            let delta = pair[0].abs_diff(pair[1]);
+            counts.pairs += 1;
+            counts.change_us += u64::from(delta);
+            let slot = &mut self.changes[(delta as usize + 50) / 100];
             *slot = slot.saturating_add(1);
         }
         self.counts.merge(counts);
@@ -185,6 +211,7 @@ impl Samples {
                 gaps_by_cap: [GapWindow::default(); 3],
                 counts: Counts::default(),
                 buckets: vec![0; CAP + 1],
+                changes: vec![0; CAP + 1],
             })
             .add(&batch.times[..batch.n], target, window);
     }
@@ -198,6 +225,8 @@ impl Samples {
                 counts: stats.counts,
                 gaps_by_cap: stats.gaps_by_cap,
                 median_ms: stats.percentile(50),
+                change_median_ms: stats.change(50, 10),
+                change_p95_ms: stats.change(95, 20),
                 p95_ms: (stats.counts.count >= 20).then(|| stats.percentile(95)),
                 p99_ms: (stats.counts.count >= 100).then(|| stats.percentile(99)),
             })
@@ -208,6 +237,47 @@ impl Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_changes_keep_order_and_do_not_bridge_batches() {
+        // Same gaps. Run A alternates every time, B changes once.
+        fn group(equal_first: bool) -> (Counts, Group) {
+            let mut gaps = Samples::default();
+            let mut window = Counts::default();
+            for i in 0..2 {
+                let t = format!("2026-12-20T12:00:0{i}.0Z");
+                let list = (0..11)
+                    .map(|n| {
+                        if (if equal_first { n < 6 } else { n % 2 == 0 }) ^ (i == 1) {
+                            "6051"
+                        } else {
+                            "9999"
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                gaps.queue(&t, &format!("v1 path=NGX target=4 us={list}"));
+                gaps.record(&t, "NGX", 4, &mut window);
+                if i == 0 {
+                    let h = gaps.groups.get(&("NGX", 4)).unwrap();
+                    assert_eq!(h.change(95, 20), None);
+                    assert_eq!(h.change(50, 10), Some(if equal_first { 0. } else { 3.9 }));
+                }
+            }
+            (window, gaps.finish().pop().unwrap())
+        }
+        let (w, a) = group(false);
+        let (x, b) = group(true);
+        assert_eq!(a.median_ms, b.median_ms);
+        assert_eq!(a.p95_ms, b.p95_ms);
+        assert_eq!(a.counts, w);
+        assert_eq!(w.pairs, 20);
+        assert_eq!(w.change_us, 20 * 3948);
+        assert_eq!(x.change_us, 2 * 3948);
+        assert_eq!(a.change_median_ms, Some(3.9));
+        assert_eq!(b.change_median_ms, Some(0.));
+        assert_eq!(b.change_p95_ms, Some(3.9));
+    }
 
     #[test]
     fn gap_bands_use_exact_times_and_strict_boundaries() {
@@ -226,12 +296,16 @@ mod tests {
             counts: Counts::default(),
             gaps_by_cap: [GapWindow::default(); 3],
             buckets: vec![0; CAP + 1],
+            changes: vec![0; CAP + 1],
         };
         let mut total = Counts::default();
         h.add(&[4166, 4167, 12499], 4, &mut total);
         h.add(&[12500, 12501], 4, &mut total);
         assert_eq!(h.counts, total);
         assert_eq!(total.count, 5);
+        assert_eq!(total.pairs, 3);
+        assert_eq!(total.change_us, 8334);
+        assert_eq!(h.change(50, 10), None);
         assert_eq!(
             h.gaps_by_cap[0],
             GapWindow {

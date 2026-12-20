@@ -1,7 +1,7 @@
 import { memoryFacts } from './memory-trail.ts'
 import type { SessionRecap } from './recap.ts'
 import { formatDuration, formatWhen, singleShare } from './recap.ts'
-import { capReference, gapReference, reflexTiming, requestedMode, slowShare, spanText, submissionGroups } from './run-health.ts'
+import { capReference, gapChange, gapReference, reflexTiming, requestedMode, slowShare, spanText, submissionGroups } from './run-health.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
@@ -118,6 +118,13 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
       if (x?.p99Ms != null || y?.p99Ms != null) {
         metrics.push({ label: key + ' gap p99 (ms)', a: x?.p99Ms ?? null, b: y?.p99Ms ?? null, digits: 1 })
       }
+      const dx = gapChange(x), dy = gapChange(y)
+      if (dx || dy) {
+        metrics.push({ label: key + ' gap change median (ms)', a: dx?.median ?? null, b: dy?.median ?? null, digits: 1 })
+        if (dx?.p95 != null || dy?.p95 != null) {
+          metrics.push({ label: key + ' gap change p95 (ms)', a: dx?.p95 ?? null, b: dy?.p95 ?? null, digits: 1 })
+        }
+      }
       const u = x && gapReference(x, a.frameCap), v = y && gapReference(y, b.frameCap)
       if (x && y && u && v && u.hz === v.hz) {
         const mark = key + ' at ' + u.hz + ' FPS'
@@ -130,6 +137,9 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
         metrics.push({ label: key + ' under 4 ms (%)', a: 100 * x.short / x.count, b: 100 * y.short / y.count, digits: 1 },
           { label: key + ' over 16.67 ms (%)', a: 100 * x.long / x.count, b: 100 * y.long / y.count, digits: 1 })
       }
+    }
+    if ([...first, ...second].some(g => gapChange(g))) {
+      notes.push('Gap change measures how much consecutive intervals differ within each batch. Smaller is steadier.')
     }
     notes.push('Output gaps measure CPU time between accepted DXGI calls for each generation target. Streamline handles its own intermediate frames. Display timing is unavailable.')
   }

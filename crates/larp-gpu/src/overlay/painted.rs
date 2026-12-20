@@ -8,6 +8,7 @@ mod dashboard;
 mod sensors;
 mod paint;
 mod small;
+mod trend;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -132,6 +133,8 @@ impl Recorder {
                     ((now - at + f64::from(ms)).min(MINUTE_MS) / 1000.0).ceil() as u32
                 }),
                 tenth: lows.filter(|_| self.minute.len() >= 1000).map(|[_, ms, _]| 1000.0 / ms),
+                trend: dashboard::graph_seconds()
+                    .map(|seconds| trend::collect(seconds, now, self.minute.iter().rev().copied())),
                 times: self.minute.iter().skip(self.minute.len().saturating_sub(dashboard::POINTS)).map(|p| p.1).collect(),
             }),
             height,

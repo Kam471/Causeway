@@ -808,9 +808,40 @@ fn nav_keys(held: impl Fn(u8) -> bool, captured: &mut u32) -> u32 {
     result
 }
 
+// A held movement key must not fight a subsequent mouse move or drag.
+// Match the user's two stick bindings and D-pad, including remapped keys.
+fn map_keys_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MAP_KEYS"))
+}
+
+#[derive(Default)]
+struct MapKeys(Option<[u64; 4]>);
+
+impl MapKeys {
+    fn take_over(&mut self, b: &Bindings, keys: &[KeyState], dragging: bool) -> bool {
+        let mut down = [0u64; 4];
+        for key in keys {
+            let vk = key.virtual_key;
+            if is_mouse_button(vk) || matches!(vk, WHEEL_UP | WHEEL_DOWN) {
+                continue;
+            }
+            if b.axes[2..].iter().any(|a| a.contains(&vk))
+                || b.buttons.iter().any(|&(k, bit)| k == vk && bit & (UP | DOWN | LEFT | RIGHT) != 0)
+                || b.dpad_keys && nav_direction(vk) != 0 && key_held(keys, 0xA4)
+            {
+                down[usize::from(vk) / 64] |= 1 << (vk % 64);
+            }
+        }
+        let old = self.0.replace(down);
+        !dragging && old.is_some_and(|old| down.into_iter().zip(old).any(|(new, was)| new & !was != 0))
+    }
+}
+
 #[derive(Default)]
 struct Mouse {
     nav_captured: u32,
+    map_keys: MapKeys,
     pressure: super::pressure::Keys,
     pedal: super::pedal::Pedal,
     window: usize,
@@ -840,7 +871,8 @@ impl Mouse {
             Default::default()
         };
         let nav_captured = if window != 0 && window == self.window { self.nav_captured } else { 0 };
-        *self = Self { window, pedal, nav_captured, pressure: std::mem::take(&mut self.pressure), ..Self::default() };
+        let map_keys = if window != 0 && window == self.window { std::mem::take(&mut self.map_keys) } else { MapKeys::default() };
+        *self = Self { window, pedal, nav_captured, map_keys, pressure: std::mem::take(&mut self.pressure), ..Self::default() };
     }
 }
 
@@ -1130,6 +1162,14 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     }
     let swallowed = SWALLOWED.fetch_and(physical, Relaxed) & physical;
     let ui_pad = super::menumouse::pad(ui, physical);
+    if ui == UiMode::Map && map_keys_on() {
+        let dragging = physical & ((1 << 1) | (1 << 4)) != 0;
+        if m.map_keys.take_over(b, keys, dragging) {
+            super::menumouse::set_map_cursor_active(false);
+        }
+    } else {
+        m.map_keys = MapKeys::default();
+    }
     static START: OnceLock<Instant> = OnceLock::new();
     let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
     let wheel_key = wheel().poll(ms);
@@ -1618,6 +1658,31 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_fresh_map_direction_takes_back_the_pointer() {
+        use super::{KeyState, MapKeys, Mouse, PC_KEYS, UP, WHEEL_UP, parse};
+        let mut b = parse(PC_KEYS).unwrap();
+        b.axes[2] = vec![b'J', WHEEL_UP, 1];
+        b.dpad_keys = false;
+        b.buttons.push((b'Z', UP));
+        let key = |virtual_key| KeyState { virtual_key, ..Default::default() };
+        let mut map = MapKeys::default();
+        // Entering while walking, or holding a key while moving the mouse.
+        assert!(!map.take_over(&b, &[key(b'W')], false));
+        assert!(!map.take_over(&b, &[key(b'W')], false));
+        assert!(!map.take_over(&b, &[key(b'A'), key(1), key(WHEEL_UP)], false));
+        assert!(map.take_over(&b, &[key(b'J')], false));
+        assert!(map.take_over(&b, &[key(b'J'), key(b'Z')], false));
+        assert!(!map.take_over(&b, &[], false));
+        assert!(!map.take_over(&b, &[key(b'J')], true));
+        assert!(!map.take_over(&b, &[key(b'J')], false));
+        let mut m = Mouse { window: 1, map_keys: map, ..Mouse::default() };
+        m.reset_motion(1);
+        assert!(!m.map_keys.take_over(&b, &[key(b'J')], false));
+        m.reset_motion(0);
+        assert!(m.map_keys.0.is_none());
+    }
+
     #[test]
     fn late_wheel_poll_reports_a_whole_release_before_the_next_press() {
         use super::{Wheel, WHEEL_UP};

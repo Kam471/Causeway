@@ -260,3 +260,11 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 - [Vertex v3.1.8](https://git.gtahub.st/proneon/Vertex/releases/tag/v3.1.8) motivated the frame wait comparison. Causeway exposes the choice between the existing short spin and the full configured margin.
 - Mattouriste's [VODKA #4748](https://github.com/skuza-oss/vodka/pull/4748) prompted another test of shader readiness. Causeway tracks which game folder, driver, build and mode prepared the cache and invalidates the result when you clear it.
 - Selene0623's [VI-Ultrawide #27](https://github.com/outcome/VI-Ultrawide/pull/27) informed our review of resolution and field of view. Causeway keeps the add-on's resolution keys intact. It also extends the existing layer warning about a smaller window with a session history of both sizes.
+
+### Causeway 2.5.0
+
+- [CNF Inevitable Build](https://git.gtahub.st/Thanontos/CNF-Inevitable-Build) v1.0.17 informed waiting for F10 input to settle before applying a picture reset. Causeway adds its own 240 ms quiet check and immediate apply on close.
+- [funk-larp v1.8.0](https://github.com/funkyraptorzz/funk-larp/releases/tag/v1.8.0) inspired keyboard takeover of the map cursor and the fixed time axis in the F9 monitor. Causeway keeps mouse drags separate and preserves its existing P95 and low-frame statistics.
+- [Ryuki v1.4](https://github.com/YukiRyuu/ryuki-v1/releases/tag/v1.4) suggested comparing the change between neighbouring intervals. Causeway measures pairs only within one submission batch and leaves older logs without the reading unchanged.
+- [VODKA #4759](https://github.com/skuza-oss/vodka/pull/4759) by notgoodatstocks (commit `6ffa66e`) prompted the warm-index audit for command-list batching, DLSS evaluation inputs and swap-chain buffer count.
+- [VI-Ultrawide 0.1.11](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11) remains the pinned add-on. Its editor now shows width presets and lower-limit pixel widths from the launcher's own layout geometry.

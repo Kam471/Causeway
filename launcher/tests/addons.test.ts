@@ -4,11 +4,29 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { adjustments, percentage, type Options } from '../src/ultrawide-options.ts'
 
-import { STATUS_TEXT, addonGuide, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
+import { STATUS_TEXT, addonGuide, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, packageSource, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
 import type { Addon } from '../src/addons-data.ts'
 
 const row = (id: string, status: Addon['status'], needed = true, byGame = false, optional = false): Addon => ({
   id, name: id, why: '', size: 1, status, needed, byGame, optional,
+})
+
+test('package details copy a publisher release page and never expose a direct install action', () => {
+  const describe = (source: string, signer: string | null = null) => packageSource({
+    source, signer, target: 'bin', sha256: '', selected: [], preserved: [], removable: [], settings: [],
+  })
+  assert.deepEqual(describe('https://github.com/a/add-on/releases/download/v1.0.0/one.zip'), {
+    title: 'a/add-on · v1.0.0', asset: 'one.zip', release: 'https://github.com/a/add-on/releases/tag/v1.0.0',
+  })
+  assert.equal(describe('https://git.gtahub.st/a/add-on/releases/download/test/app.zip').release,
+    'https://git.gtahub.st/a/add-on/releases/tag/test')
+  assert.equal(describe('https://aka.ms/stable.exe', 'Publisher').title, 'aka.ms')
+  for (const source of ['http://github.com/a/b/releases/download/t/c.dll', 'https://example.org',
+    'https://github.com.invalid/a/b/releases/download/t/c.dll', 'about:blank', '@',
+    'https://user@github.com/a/b/releases/download/v1/a.zip', 'https://github.com/a/b/releases/download/t/a.exe?q=1',
+    'https://github.com/a/b/releases/download/t%2Fx/a.exe']) {
+    assert.equal(describe(source).release, '')
+  }
 })
 
 test('installed add-on guidance follows the active keys and avoids unresolved folders', () => {

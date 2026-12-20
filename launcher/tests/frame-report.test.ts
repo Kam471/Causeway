@@ -33,6 +33,23 @@ test('image model contains only the chosen measurements', () => {
   assert.match(reportCaption([report, mixed]), /Baseline.*\nComparison/)
 })
 
+test('the selected chart uses trusted names, valid pairs and a single verified target', () => {
+  const sample = { ...data.submissions[0], pairs: 40, changeUs: 56000, changeMedianMs: 1, changeP95Ms: 4.2 }
+  const s = { ...data, submissions: [sample], bands: [data.bands[0], { ...data.bands[1], gaps: sample }] }
+  const a = frameReport(s, 30, 'spacing')!
+  assert.deepEqual(a.trend, [null, 1.4])
+  assert.deepEqual(a.change, { median: 1, p95: 4.2 })
+  assert.equal(a.unit, ' ms')
+  assert.match(reportCaption([a]), /4.2 ms p95 gap change · Mean gap change by time window/)
+  const old = frameReport(s, 30, 'private-marker')!
+  assert.equal(old.chart, 'Base FPS')
+  assert.equal(old.change?.p95, 4.2)
+  assert.ok(!JSON.stringify(old).includes('private-marker'))
+  assert.equal(frameReport({ ...s, modes: [] }, 30)?.change, null)
+  assert.equal(frameReport(s, 30, 'frame')?.trend[1], 40)
+  assert.equal(frameReport(s, 30, 'load')?.trend[1], 30)
+})
+
 test('only bounded window dimensions and sample counts enter a report', () => {
   const window = { last: [5120, 1440, 1024, 768], samples: 25, scaledDown: 18, changed: true }
   const report = frameReport({ ...data, window })!

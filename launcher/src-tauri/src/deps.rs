@@ -21,6 +21,7 @@ mod ultrawide;
 pub mod uw_options;
 pub mod vise;
 mod deploy;
+mod receipt;
 
 /// The pinned list. The rig fills in the sha256 values after checking each file itself.
 pub const MANIFEST: &str = r#"[
@@ -393,6 +394,7 @@ pub struct DepView {
     pub by_game: bool,
     /// it has a remove button (installed, and the manifest lists what to delete)
     pub removable: bool,
+    pub package: Option<receipt::PackageInfo>,
 }
 
 /// Which `required_when` hold with the current choices: (multiplayer, in-game menu).
@@ -575,6 +577,7 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
                 status_at(paths, &d, is_present, records.installed.get(&d.id).map(String::as_str))
             };
             DepView {
+                package: receipt::describe(&d).ok(),
                 needed: !native_disabled && needed(&d, multiplayer, menu, weather),
                 optional: d.required_when == RequiredWhen::Optional,
                 by_game: matches!(d.install, Install::Game { .. }),
@@ -682,12 +685,12 @@ fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Res
 
 /// Deletes the files an add-on lists under `uninstall` (and its folder once empty), then its
 /// record. Never while the game runs, never a protected file.
-pub fn remove(paths: &Paths, id: &str) -> Result<String> {
+pub fn remove(paths: &Paths, id: &str, clear_settings: bool) -> Result<String> {
     let _guard = edit_guard()?;
-    remove_inner(paths, id)
+    remove_inner(paths, id, clear_settings)
 }
 
-fn remove_inner(paths: &Paths, id: &str) -> Result<String> {
+fn remove_inner(paths: &Paths, id: &str, clear_settings: bool) -> Result<String> {
     let dep = manifest().into_iter().find(|d| d.id == id).context("Unknown add-on")?;
     if id == ultrawide::ID {
         return ultrawide::toggle(&paths.bin, &dep, false);
@@ -695,52 +698,48 @@ fn remove_inner(paths: &Paths, id: &str) -> Result<String> {
     if dep.uninstall.is_empty() {
         bail!("{} can't be removed here", dep.name);
     }
+    let files = receipt::removal(&dep, clear_settings)?;
     match &dep.install {
-        Install::Unzip { target, .. } => delete_listed(paths, target, &dep.uninstall)?,
+        Install::Unzip { target, .. } => delete_listed(paths, target, &files)?,
         // a single-file add-on lists paths relative to the play folder (its one file)
-        Install::File { .. } => delete_file_listed(paths, &dep.uninstall)?,
+        Install::File { .. } => delete_file_listed(paths, &files)?,
         _ => bail!("{} can't be removed here", dep.name),
     }
     forget_record(&dep.id)?;
     Ok(format!("{} removed", dep.name))
 }
 
-/// Deletes files (relative to the play folder) and then each parent folder that is left
-/// empty. Protected files are never deleted.
+/// Use the install transaction for removals too. It checks the entire list,
+/// including junctions and file types, before moving even the first file.
 fn delete_file_listed(paths: &Paths, files: &[String]) -> Result<()> {
+    let mut checked = Vec::new();
     let mut parents = Vec::new();
-    for f in files {
-        let p = paths.play.join(rel_path(f)?);
+    for file in files {
+        let p = paths.play.join(rel_path(file)?);
         if protected(paths, &p) {
             continue;
         }
-        if p.is_file() {
-            fs::remove_file(&p).with_context(|| format!("Deleting {}", p.display()))?;
-        }
-        if let Some(dir) = p.parent() {
+        checked.push(file.clone());
+        if let Some(dir) = p.parent().filter(|d| *d != paths.play) {
             parents.push(dir.to_path_buf());
         }
     }
-    // only when nothing else is in it (remove_dir fails otherwise)
+    let mut stage = deploy::Stage::new(&paths.play)?;
+    deploy::apply(&mut stage, paths, &paths.play, &[], &[], &checked)?;
     for dir in parents {
-        let _ = fs::remove_dir(&dir);
+        let _ = fs::remove_dir(dir);
     }
     Ok(())
 }
 
-/// Deletes `files` (relative to `target`) and then `target` itself when nothing else is in it.
 fn delete_listed(paths: &Paths, target: &str, files: &[String]) -> Result<()> {
     let dir = paths.play.join(rel_path(target)?);
     if protected(paths, &dir) {
         bail!("That folder is never written");
     }
-    for f in files {
-        let p = dir.join(rel_path(f)?);
-        if p.is_file() && !protected(paths, &p) {
-            fs::remove_file(&p).with_context(|| format!("Deleting {}", p.display()))?;
-        }
-    }
-    // only when nothing else is in it
+    let mut stage = deploy::Stage::new(&paths.play)?;
+    deploy::apply(&mut stage, paths, &dir, &[], &[], files)?;
+    // An existing settings file or any unlisted file keeps the folder alive.
     let _ = fs::remove_dir(&dir);
     Ok(())
 }

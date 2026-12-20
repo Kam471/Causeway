@@ -42,12 +42,25 @@ export function widePreview(plan?: OutputPlan, hint?: OutputHint) {
   const actual = valid && from.width > from.height && from.width / from.height <= 6
   const w = actual ? from.width : 32, h = actual ? from.height : 9
   const title = actual ? w + ' × ' + h + (match || plan?.mode === 'manual' ? ' preview' : ' desktop preview') : '32∶9 example'
-  const ratio = 16 * h / (9 * w)
-  const center = ratio < 0.93 ? String(Math.round(ratio * 10000) / 10000) : ''
+  // An illustrative rectangle must never supply a value to Save.
+  const known = !!actual && (!!match || plan?.mode === 'manual' || plan?.mode === 'automatic')
+  const preset = (aspect: number) => {
+    const ratio = aspect * h / (9 * w)
+    return known && ratio >= 0.1 && ratio <= 0.93 ? String(Math.round(ratio * 10000) / 10000) : ''
+  }
+  const center = preset(16)
+  const cinema = preset(21)
   const detail = layer
     ? 'Causeway sets resolution. HUD size stays saved but has no effect. Field of view and safe zone limits still apply.'
     : plan?.mode === 'automatic' ? 'VI-Ultrawide requests the monitor resolution. HUD size applies when it controls the output.'
     : plan?.mode === 'manual' && actual ? 'VI-Ultrawide requests this size. HUD size applies when it controls the output.'
     : 'Check the resolution in uw-options.ini. HUD size only applies when VI-Ultrawide controls the output.'
-  return { w, h, title, center, layer, detail }
+  return { w, h, title, center, cinema, layer, detail, known }
+}
+
+export function horizontalGuide(view: ReturnType<typeof widePreview>, data: Options) {
+  const percent = percentage(data, 'safezone_min_x')
+  if (!view.known) return 'Example only · choose an output size for width presets'
+  const span = Math.round(view.w * percent / 100)
+  return `${span} px wide at the lower limit · ${Math.round((view.w - span) / 2)} px per side`
 }

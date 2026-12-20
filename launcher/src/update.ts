@@ -84,6 +84,7 @@ let layerProg: [number, number] = [0, 0]
 let layerError = ''
 let layerNote = ''
 let bundledPending: PendingLayer | null = null
+let manualLayer = false
 let layerPrompt: LayerOffer | null = null
 let layerSkippedBuild: string | null = null
 let layerPromptShownFor: string | null = null
@@ -185,10 +186,12 @@ export function onLayerInstalled(fn: (rebuild: boolean) => void): void {
 }
 
 /** main.ts, after every snapshot load: the bundled layer update waiting for a choice, if any */
-export function setBundledPending(pending: PendingLayer | null): void {
-  bundledPending = pending
+export function setBundledPending(pending: PendingLayer | null, manual = false): void {
+  manualLayer = manual
+  bundledPending = manual ? null : pending
   if (started) {
-    if (pending) {
+    if (manualLayer) layerPrompt = null
+    if (bundledPending) {
       if (checkAttempted) maybeAutoLayer()
     } else {
       if (layerPrompt?.source === 'bundled') layerPrompt = null
@@ -241,6 +244,7 @@ function bundledOffer(p: PendingLayer): LayerOffer {
 }
 
 function currentLayerOffer(): LayerOffer | null {
+  if (manualLayer) return null
   const b = bundledPending ? bundledOffer(bundledPending) : null
   const r = releaseOffer()
   if (b && r) return (r.version ?? 0) > (b.version ?? 0) ? r : b
@@ -273,6 +277,12 @@ function statusLine(): string {
 }
 
 function layerStatusHtml(): string {
+  if (manualLayer) {
+    const l = info?.layer
+    const release = l?.version && Number.isSafeInteger(l.version) ? ` Release layer v${l.version}.` : ''
+    const current = l?.current ? ` Installed ${esc(l.current)}.` : ''
+    return `<p class="setting-desc" id="custom-layer-note">This folder uses a custom launch script. Update the game layer separately. Launcher updates leave your layer and script in place.${current}${release}</p>`
+  }
   if (layerError) return `<p class="cw-addon-err">${esc(layerError)}</p>`
   if (layerBusy) {
     const p = percent(layerProg[0], layerProg[1])
@@ -289,6 +299,7 @@ function layerStatusHtml(): string {
 }
 
 function layerActionHtml(): string {
+  if (manualLayer) return '<span class="cw-ro">Manual</span>'
   if (layerBusy) return '<span class="cw-ro">Updating layer</span>'
   if (currentLayerOffer()) return '<button type="button" class="btn sm primary" data-cw-update="layer-update">Update layer</button>'
   return ''
@@ -376,7 +387,7 @@ function rowInner(): string {
       <div class="setting-control-cell">${layerAction}</div>
     </div>` : ''}
     ${preference('autoInstall', 'Automatic launcher updates', restartNow() ? 'Download a verified release and restart Causeway when ready.' : 'Download quietly and install when you quit. The next launch uses the update.', autoLauncher)}
-    ${preference('autoLayer', 'Automatic layer updates', 'Update the layer at launch. Ask first if the pipelines need rebuilding.', autoLayer)}
+    ${manualLayer ? '' : preference('autoLayer', 'Automatic layer updates', 'Update the layer at launch. Ask first if the pipelines need rebuilding.', autoLayer)}
     ${preference('offline', 'Stay offline', 'Pause update checks, friends, remote images and Discord status. Manual add-on downloads remain available.', offline())}
     <details class="coast-expand" id="update-advanced">
       <summary>Test builds, console and manual checks</summary>

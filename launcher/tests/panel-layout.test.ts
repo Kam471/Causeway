@@ -19,6 +19,16 @@ test('GPU sensors are optional and change in one supported operation', () => {
 
 const read = (raw: Record<string, string>) => readLayout(key => raw[key.slice('LARP_PANEL_'.length)] ?? '')
 
+test('graph history accepts supported windows and restores the frame count', () => {
+  for (const invalid of ['', '0', '12.5', '10', '060']) assert.equal(read({ SECONDS: invalid }).seconds, '0')
+  for (const value of ['6', '12', '30']) {
+    const next = read({ SECONDS: value })
+    assert.equal(next.seconds, value)
+    assert.deepEqual(panelEdits(defaultLayout, next), [{ name: 'LARP_PANEL_SECONDS', on: true, val: '"' + value + '"' }])
+    assert.deepEqual(panelEdits(next, defaultLayout), [{ name: 'LARP_PANEL_SECONDS', on: false, val: null }])
+  }
+})
+
 test('all F9 controls exist in the shipped script and match the native palette', () => {
   const script = readFileSync(new URL('../../package/play/bin/launch.ps1', import.meta.url), 'utf8')
   const source = readFileSync(new URL('../../crates/larp-gpu/src/overlay/panels.rs', import.meta.url), 'utf8')
@@ -34,7 +44,7 @@ test('all F9 controls exist in the shipped script and match the native palette',
 })
 
 test('F9 defaults and malformed script values leave unrelated edits alone', () => {
-  assert.deepEqual(defaultLayout, { x: 0, y: 0, scale: 100, opacity: 50, tint: 'black', rows: 'full', detail: true, pacing: false, sensors: '0' })
+  assert.deepEqual(defaultLayout, { x: 0, y: 0, scale: 100, opacity: 50, tint: 'black', rows: 'full', detail: true, pacing: false, sensors: '0', seconds: '0' })
   const malformed = read({ COLOR: '__proto__', CORNER: '111x1', SCALE: '-3', OPACITY: '1.2', ROWS: 'g', SMALL_DETAIL: 'yes' })
   assert.deepEqual(malformed, defaultLayout)
   assert.deepEqual(panelEdits(malformed, { ...malformed, tint: 'navy' }), [

@@ -241,8 +241,55 @@ impl SessionPerf {
     }
 }
 
+/// Explain a short or lightly loaded session without weakening the criteria
+/// for a performance report. Durations are relative to the first valid row.
+/// Keep only counters and paired dimensions. No history of window activity.
+#[derive(Default, Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Coverage {
+    pub(crate) last_second: u32,
+    samples: u32,
+    after_warmup: u32,
+    known_focus: u32,
+    focused: u32,
+    known_gpu: u32,
+    peak_gpu: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<Window>,
+}
+
+impl Coverage {
+    fn note(&mut self, second: u32, row: &Row, pixels: Option<[u32; 4]>) {
+        if second > 7 * 86400 || second < self.last_second {
+            return;
+        }
+        self.last_second = second;
+        self.samples = self.samples.saturating_add(1);
+        if row.focus == Some(true)
+            && let Some(size) = pixels
+        {
+            self.window.get_or_insert_with(Window::default).record(size);
+        }
+        if second < WARMUP {
+            return;
+        }
+        self.after_warmup = self.after_warmup.saturating_add(1);
+        if let Some(focus) = row.focus {
+            self.known_focus = self.known_focus.saturating_add(1);
+            if focus {
+                self.focused = self.focused.saturating_add(1);
+                if let Some(load) = row.gpu {
+                    self.known_gpu = self.known_gpu.saturating_add(1);
+                    self.peak_gpu = self.peak_gpu.max(load);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PerfAccumulator {
+    coverage: Coverage,
     window: Option<Sizes>,
     first: Option<i64>,
     last_busy: Option<i64>,
@@ -271,6 +318,8 @@ struct Row {
     output: f64,
     target: u32,
     busy: bool,
+    focus: Option<bool>,
+    gpu: Option<u8>,
     memory: Option<Memory>,
     span: u64,
     times: [u32; 240],
@@ -308,6 +357,8 @@ fn parse(msg: &str) -> Option<Row> {
         output,
         target: if provider == "Off" { 1 } else { target },
         busy: focus == "1" && gpu >= i16::from(MIN_GPU),
+        focus: (focus != "-1").then_some(focus == "1"),
+        gpu: u8::try_from(gpu).ok(),
         memory: (budget != 0).then_some(Memory {
             used_mib: used,
             budget_mib: budget,
@@ -384,6 +435,9 @@ impl PerfAccumulator {
         let Ok(elapsed) = u32::try_from(t - start) else {
             return;
         };
+        if self.elapsed_us == 0 {
+            self.coverage.note(elapsed, &row, self.window.and_then(|s| s.recent(stamp)));
+        }
         if !(WARMUP..=7 * 86400).contains(&elapsed) || !row.busy {
             self.streak_ms = 0;
             self.busy_since = None;
@@ -467,6 +521,10 @@ impl PerfAccumulator {
         }
     }
 
+    pub(crate) fn incomplete(&self) -> Option<Coverage> {
+        (self.elapsed_us == 0 && self.coverage.samples > 0).then(|| self.coverage.clone())
+    }
+
     pub fn finish(self) -> Option<SessionPerf> {
         if self.elapsed_us == 0 {
             return None;
@@ -500,6 +558,40 @@ mod tests {
     use super::*;
     const ONE: &str = "v1 render=4.00 output=4.00 path=Streamline target=4 focus=1 gpu=95 vram=6000/5700 us=100000,200000,300000,400000";
     const TIMING: &str = "Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 44100 us, p95 59000 us; sim start to present start median 30251 us, p95 48900 us; present end to GPU render end no samples";
+
+    #[test]
+    fn short_sessions_explain_missing_frames_without_using_startup_timings() {
+        let mut p = PerfAccumulator::default();
+        assert_eq!(p.incomplete(), None);
+        let start = "2026-01-01T00:00:00Z";
+        let early = "2026-01-01T00:00:59Z";
+        p.push(start, "invalid");
+        assert_eq!(p.incomplete(), None);
+        p.push(start, ONE);
+        p.window_size(early, "v1 output=3840x1080 client=1024x768");
+        p.push(early, ONE);
+        let c = p.incomplete().unwrap();
+        assert_eq!((c.samples, c.last_second, c.after_warmup), (2, 59, 0));
+        assert_eq!(c.window.as_ref().unwrap().scaled_down, 1);
+        assert!(p.finish().is_none());
+    }
+
+    #[test]
+    fn unavailable_focus_background_missing_gpu_and_low_load_stay_distinct() {
+        let mut p = PerfAccumulator::default();
+        p.push("2026-01-01T00:00:00Z", ONE);
+        p.push("2026-01-01T00:01:00Z", &ONE.replace("focus=1", "focus=-1"));
+        p.push("2026-01-01T00:01:01Z", &ONE.replace("focus=1", "focus=0"));
+        p.push("2026-01-01T00:01:02Z", &ONE.replace("gpu=95", "gpu=-1"));
+        p.push("2026-01-01T00:01:03Z", &ONE.replace("gpu=95", "gpu=84"));
+        p.push("2026-01-01T00:01:02Z", &ONE.replace("gpu=95", "gpu=83"));
+        p.push("2026-04-01T00:01:05Z", ONE);
+        let c = p.incomplete().unwrap();
+        assert_eq!((c.samples, c.after_warmup, c.known_focus, c.focused, c.known_gpu, c.peak_gpu), (5, 4, 3, 2, 1, 84));
+        p.push("2026-01-01T00:01:04Z", &ONE.replace("gpu=95", "gpu=85"));
+        assert_eq!(p.incomplete(), None);
+        assert_eq!(p.finish().unwrap().frames, 4);
+    }
 
     #[test]
     fn scaled_windows_use_only_fresh_foreground_pairs() {

@@ -24,6 +24,9 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(57, "LARP_F10_SETTLE", r#""0""#),
+    row(57, "LARP_MAP_KEYS", r#""0""#),
+    row(57, "LARP_PANEL_SECONDS", r#""12""#),
     row(56, "LARP_F10_ORDER", r#""0""#),
     row(56, "LARP_DS_RELEASE_RETRY", r#""0""#),
     row(56, "LARP_PANEL_SENSORS", r#""1""#),
@@ -189,6 +192,7 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         ),
         "LARP_PANEL_SCALE" => number(50, 200),
         "LARP_PANEL_OPACITY" => number(0, 100),
+        "LARP_PANEL_SECONDS" => matches!(value, "6" | "12" | "30"),
         "LARP_PANEL_ROWS" => matches!(value, "full" | "graph" | "rates"),
         "LARP_ALIAS_OWN" => matches!(value, "auto" | "off" | "26"),
         "LARP_WORKER_STACK_MB" => number(0, 128),
@@ -308,7 +312,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 103);
+        assert_eq!(names.len(), 106);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
