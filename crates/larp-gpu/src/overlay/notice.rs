@@ -66,6 +66,21 @@ pub fn clear(name: &'static str) {
     take_away(|shown| shown.is_some_and(|(n, _)| n == name));
 }
 
+/// A held input can update ten times a second. It owns its lifetime, so
+/// don't spawn a timer thread or write a log line per step. Keep other
+/// notices (for instance a disconnected controller) in front.
+pub fn status(name: &'static str, lines: &[&str]) {
+    if !on() || lines.is_empty() {
+        return;
+    }
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if shown.is_some_and(|(other, _)| other != name) {
+        return;
+    }
+    *shown = Some((name, NUMBER.fetch_add(1, Ordering::Relaxed) + 1));
+    super::show_at_bottom(panel(lines));
+}
+
 fn take_away(this: impl FnOnce(Option<(&'static str, u64)>) -> bool) {
     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     if this(*shown) {

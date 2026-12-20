@@ -23,7 +23,7 @@
 //!      `INPUT_HUD_QUICK_SELECT_NEXT/PREV_ITEM`
 //!    - `H` -> `INPUT_VEH_HEADLIGHT_NEXT` (headlights without also ducking)
 //!    - `G` -> `INPUT_QUICK_THROW_AIM`, `INPUT_DETONATE`, `INPUT_SCOPED_DETONATE`
-//!    - `X` -> `INPUT_SWITCH_SHOULDER`
+//!    - X (B with adjustable trigger keys) -> `INPUT_SWITCH_SHOULDER`
 //!    - `Ctrl` -> `INPUT_DIVE`
 //!    - `Mouse2` -> `INPUT_VEH_CAR_AIM`, `INPUT_VEH_BOAT_AIM`
 //!
@@ -260,7 +260,10 @@ pub(crate) fn config() -> Config {
 /// The key that is each action's button: `input_update` decides when it is held.
 const KEY_HEADLIGHTS: u8 = b'H';
 const KEY_QUICK_THROW: u8 = b'G';
-const KEY_SWITCH_SHOULDER: u8 = b'X';
+// X alone must never fire both adjustable RT and a shoulder swap.
+fn shoulder_key(pressure_keys: bool) -> u8 {
+    if pressure_keys { b'B' } else { b'X' }
+}
 /// Generic Ctrl (either side).
 const KEY_DIVE: u8 = 0x11;
 /// `Mouse2`.
@@ -1397,7 +1400,7 @@ unsafe fn feed_slots(base: usize, cfg: Config) {
         wheel_dir == Some(WheelDir::Up) && radial,    // SLOT_WHEEL_PREV_HUD
         cfg.headlights && in_world && vk_down(KEY_HEADLIGHTS), // SLOT_HEADLIGHTS
         cfg.quick_throw && in_world && vk_down(KEY_QUICK_THROW), // SLOT_QUICK_THROW
-        cfg.switch_shoulder && in_world && vk_down(KEY_SWITCH_SHOULDER), // SLOT_SWITCH_SHOULDER
+        cfg.switch_shoulder && in_world && vk_down(shoulder_key(mnk::pressure_keys())), // SLOT_SWITCH_SHOULDER
         cfg.dive && in_world && vk_down(KEY_DIVE),    // SLOT_DIVE
         cfg.vehicle_aim && vehicle_aim_allowed && vk_down(KEY_VEHICLE_AIM), // SLOT_VEHICLE_AIM
     ];
@@ -1431,6 +1434,12 @@ unsafe fn feed_slots(base: usize, cfg: Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjustable_trigger_keys_leave_the_camera_alone() {
+        assert_eq!(shoulder_key(false), b'X');
+        assert_eq!(shoulder_key(true), b'B');
+    }
 
     #[test]
     fn joaat_matches_known_gtavi_controls() {

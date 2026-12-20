@@ -9,6 +9,7 @@ import { verifyUpdateFlow } from './updates.mjs'
 import { verifyWelcome } from './welcome.mjs'
 import { verifyCoop } from './coop.mjs'
 import { verifyPanel } from './panel.mjs'
+import { verifyIniReview } from './ini.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const mock = readFileSync(new URL('./mock.js', import.meta.url), 'utf8')
@@ -381,7 +382,7 @@ try {
         }
         return structuredClone(await invoke('load'))
       }
-      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM'].includes(args.ops?.[0]?.name)) {
+      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM', 'LARP_TRIGGER_KEYS'].includes(args.ops?.[0]?.name)) {
         if (args.ops[0].name === 'LARP_DS_BT_HAPTICS') window.padEdits.push(args.ops)
         const op = args.ops[0]
         const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
@@ -412,10 +413,17 @@ try {
   await full.click('[data-seg="input"][data-val="kbm"]')
   await full.waitForSelector('[data-seg="input"][data-val="kbm"][aria-pressed="true"]')
   assert.ok(await full.locator('#game-keys').evaluate(el => el.open && el.innerText.includes('Mouse 4')))
+  const triggerKeys = full.locator('[data-feat="LARP_TRIGGER_KEYS"]')
+  assert.ok(!await triggerKeys.isChecked())
+  await triggerKeys.locator('..').click()
+  await full.waitForSelector('[data-feat="LARP_TRIGGER_KEYS"]:checked', { state: 'attached' })
+  assert.match(await full.innerText('#game-keys'), /Z \/ X/)
+  assert.match(await full.innerText('#game-keys'), /5% steps/)
   assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
   await full.click('[data-seg="input"][data-val="pad"]')
   await full.waitForSelector('[data-seg="input"][data-val="pad"][aria-pressed="true"]')
   assert.ok(!(await full.innerText('#game-keys')).includes('Mouse 4'))
+  assert.equal(await triggerKeys.count(), 0)
   await full.click('[data-seg="input"][data-val="auto"]')
   await full.waitForSelector('[data-seg="input"][data-val="auto"][aria-pressed="true"]')
   await full.click('#game-keys summary')
@@ -732,6 +740,7 @@ try {
   await full.waitForFunction(() => window.imported.length === 1)
   assert.deepEqual(await full.evaluate(() => window.imported), [{ dir: 'fixtures', selection: 'a' }])
   assert.deepEqual(errors, [])
+  await verifyIniReview(browser, url, mock)
   console.log('Launcher interaction checks passed with ' + shipped.length + ' shipped switches.')
   await verifyUpdateFlow(browser, url, mock)
   await verifyWelcome(browser, url, mock)

@@ -13,6 +13,9 @@ pub fn publish(path: &Path, text: &str, verify: impl FnOnce() -> Result<()>) -> 
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         drop(file);
+        if fs::read(&tmp)? != text.as_bytes() {
+            anyhow::bail!("The staged settings did not match. Your file is unchanged.");
+        }
         verify()?;
         fs::rename(&tmp, path).context("Could not replace the settings file")
     })();

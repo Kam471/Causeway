@@ -33,6 +33,12 @@ test('The in-game key guide reflects the selected profile and actual switches', 
   assert.deepEqual(guideRows({ ...hot, menu: true }).map(([key]) => key), ['F9', 'L3 + R3', 'F10', 'View + Menu', 'Backspace'])
   const standard = guideRows({ ...full, builtin: false }).map(([key]) => key)
   assert.ok(standard.includes('Left click') && !standard.includes('Mouse 4'))
+  const precision = { ...full, triggerKeys: true }
+  assert.ok(guideRows({ ...precision, shoulder: true }).some(([key]) => key === 'B'))
+  assert.ok(guideRows({ ...full, shoulder: true }).some(([key]) => key === 'X'))
+  assert.equal(guideRows(precision).filter(([key]) => key === 'Z / X' || key === '− / +').length, 2)
+  assert.ok(!guideRows({ ...precision, builtin: false }).some(([key]) => key === '− / +'))
+  assert.ok(!keys.includes('Z / X'))
 })
 
 import {

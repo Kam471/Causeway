@@ -38,6 +38,7 @@ mod drop_pause;
 mod mouse;
 mod padcursor;
 mod padwatch;
+mod pressure;
 pub(crate) use mnk::aim_settings;
 pub(crate) mod strength;
 

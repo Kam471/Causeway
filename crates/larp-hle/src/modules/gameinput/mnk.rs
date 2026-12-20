@@ -416,6 +416,8 @@ struct Bindings {
     /// full press as before) at which keys and mouse buttons press LT and RT
     /// (`super::strength`).
     key_strength: f32,
+    /// Independent Z/X levels are only defined on the built-in layout.
+    pressure_keys: bool,
 }
 
 fn key(name: &str) -> Option<u8> {
@@ -485,6 +487,7 @@ fn parse(file: &str) -> Result<Bindings, String> {
         flight: false,
         flight_mouse: false,
         key_strength: strength::FULL,
+        pressure_keys: false,
     };
     for (i, line) in file.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -700,6 +703,8 @@ fn config() -> Option<&'static Bindings> {
             match bindings {
                 Ok(mut b) => {
                     apply_env(&mut b);
+                    b.pressure_keys = file.is_none()
+                        && std::env::var("LARP_TRIGGER_KEYS").is_ok_and(|v| flag(&v) == Some(true));
                     // The launcher's rows over bindings.ini, as its other mouse rows are.
                     if let Some(v) = env_multiplier("LARP_MOUSE_SENS_VEHICLE") {
                         b.aim.vehicle = v;
@@ -719,6 +724,7 @@ fn config() -> Option<&'static Bindings> {
                         vehicle = b.aim.vehicle,
                         aircraft = b.aim.aircraft,
                         key_strength = %strength::text(b.key_strength),
+                        pressure_keys = b.pressure_keys,
                         "mouse and keyboard: direct layout active"
                     );
                     Some(b)
@@ -736,6 +742,10 @@ pub(crate) fn enabled() -> bool {
     config().is_some()
 }
 
+pub(crate) fn pressure_keys() -> bool {
+    config().is_some_and(|b| b.pressure_keys)
+}
+
 /// The cursor is hidden: mouse and keyboard on, F10 closed, the cursor held
 /// at the window's centre for the look.
 pub(crate) fn hides_cursor() -> bool {
@@ -744,6 +754,7 @@ pub(crate) fn hides_cursor() -> bool {
 
 #[derive(Default)]
 struct Mouse {
+    pressure: super::pressure::Keys,
     window: usize,
     velocity: [f32; 2],
     stick: [f32; 2],
@@ -757,6 +768,14 @@ struct Mouse {
     /// clear); `None` when that drag's key is not held.
     drag_left: Option<[f32; 2]>,
     drag_right: Option<[f32; 2]>,
+}
+
+impl Mouse {
+    // Motion resets every poll while the cursor is free or in a menu.
+    // Preserve key levels and repeat timing across those resets.
+    fn reset_motion(&mut self, window: usize) {
+        *self = Self { window, pressure: std::mem::take(&mut self.pressure), ..Self::default() };
+    }
 }
 
 fn mouse() -> MutexGuard<'static, Mouse> {
@@ -861,20 +880,22 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
     if MENU_OPEN.load(Relaxed) || hwnd.is_null() || pid != std::process::id() {
         crate::mouselook::set_captured(hwnd, false);
-        *m = Mouse::default();
+        m.pressure.release();
+        m.reset_motion(0);
         *wheel() = Wheel::default();
         crate::native_actions::clear_wheel();
         return Some(PadState::default());
     }
     if m.window != hwnd as usize {
-        *m = Mouse { window: hwnd as usize, ..Default::default() };
+        m.pressure.release();
+        m.reset_motion(hwnd as usize);
     }
     // GIMZZY: F2 freed the pointer: the mouse is not the game's at all (no look, no buttons, no wheel);
     // the keyboard still plays.
     let free = larp_gpu::cursor_free();
     if free {
         crate::mouselook::set_captured(hwnd, false);
-        *m = Mouse { window: hwnd as usize, ..Default::default() };
+        m.reset_motion(hwnd as usize);
         *wheel() = Wheel::default();
         crate::native_actions::clear_wheel();
     }
@@ -1005,7 +1026,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         m.update_positional_stick(delta, b.sensitivity);
     } else if crate::mouselook::installed() && !crate::mouselook::captured() {
         // A menu: the cursor is the title's and the player's, not the look's.
-        *m = Mouse { window: hwnd as usize, ..Default::default() };
+        m.reset_motion(hwnd as usize);
     } else if elapsed >= Duration::from_millis(8) {
         let displacement = recenter(hwnd, m.centered);
         let delta = if m.centered { displacement.unwrap_or_default() } else { [0, 0] };
@@ -1055,7 +1076,16 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || physical & (1 << vk) != 0),
         _ => key_held(keys, vk),
     };
-    let axes = b.axes.each_ref().map(|keys| u8::from(keys.iter().copied().any(held)) as f32);
+    let mut axes = b.axes.each_ref().map(|keys| u8::from(keys.iter().copied().any(held)) as f32);
+    if b.pressure_keys {
+        // Some scripted activities appear as menus. Allow deliberate
+        // keyboard trigger presses there but never scale the map's zoom.
+        if map_wheel || ui == UiMode::Map {
+            m.pressure.release();
+        } else {
+            [axes[0], axes[1]] = m.pressure.sample(now, held, b.key_strength);
+        }
+    }
     let moving = axes[2..6].iter().any(|a| *a != 0.0);
     let sprint_wanted = ui == UiMode::None && !map_wheel && moving && b.sprint.iter().copied().any(held);
     let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);

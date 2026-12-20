@@ -544,9 +544,10 @@ export const META: Record<string, Meta> = {
   LARP_KBM_RETURN: ['Keyboard takes control back', 'input', '1.5 s after the pad goes idle', B],
   LARP_IGNORE_PADS: ['Hide pads from the game', 'input', 'Physical pads are hidden from the game', B],
   // mouse and keyboard play (ab-1219). the two multipliers show 1 while their line is off: a multiplier's neutral value
-  LARP_NATIVE_ACTIONS: ["The game's own PC actions", 'input', 'Wheel = weapons, H headlights, G throw, X shoulder swap, Ctrl dive', B],
+  LARP_NATIVE_ACTIONS: ["The game's own PC actions", 'input', 'Wheel weapons, H headlights, G throw, X swaps shoulder (B with trigger keys)', B],
   LARP_WHEEL_ANCHOR_ACTIVE: ['Wheel weapons after loading', 'input', 'Wheel weapons work after loading, not anchored during it. 0 = old', INV],
   LARP_KEYBOARD_DRIVING: ['Keyboard driving', 'input', 'WASD pedals and steering, Space handbrake, G Q H horn, radio, lights', B],
+  LARP_TRIGGER_KEYS: ['Adjustable trigger keys', 'input', 'With built-in PC controls, hold Z or X and tap - or + to adjust LT or RT.', B],
   LARP_FLIGHT_KEYS: ['Keyboard flight controls', 'input', 'In the pilot seat', B],
   LARP_FLIGHT_MOUSE: ['Mouse flies aircraft', 'input', 'The mouse pitches and rolls planes and helis', B],
   LARP_WALK_KEY: ['Walk key', 'input', 'Hold to walk. A key like L, or Mouse4', { kind: 'text' }],

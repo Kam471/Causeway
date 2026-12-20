@@ -1719,12 +1719,14 @@ function keyGuide() {
   }
   const keyboard = controlOn('LARP_KEYBOARD')
   const mode = inputMode(keyboard, read('LARP_CONTROLS'))
-  const builtin = mode === 'kbm' && keyboard && controlOn('LARP_BUILTIN_BINDINGS')
+  const builtin = mode === 'kbm' && keyboard && controlOn('LARP_BUILTIN_BINDINGS') && !read('LARP_MNK_BINDINGS')
   return {
     mode, builtin, menu: controlOn('LARP_MENU'), live: controlOn('LARP_LIVE_MOUSE'),
     quickHide: controlOn('LARP_F9_GUIDE'), walk: read('LARP_WALK_KEY'),
     meterPad: controlOn('LARP_PERF_PAD'), padMenu: controlOn('LARP_MENU_PAD'), reset: controlOn('LARP_MENU_KEYS'),
     driving: controlOn('LARP_KEYBOARD_DRIVING'), flying: controlOn('LARP_FLIGHT_KEYS'), drag: controlOn('LARP_STICK_DRAG'),
+    triggerKeys: builtin && controlOn('LARP_TRIGGER_KEYS'),
+    shoulder: /^(1|on|true|yes|all)$/i.test(read('LARP_NATIVE_ACTIONS')) || read('LARP_NATIVE_ACTIONS').split(',').some(v => /^(camera|shoulder)$/i.test(v.trim())),
   }
 }
 
@@ -1762,6 +1764,15 @@ function inputRow(): string {
 }
 
 /* only when the daily script has its line */
+function triggerKeysRow(): string {
+  const g = keyGuide()
+  const keys = sw('LARP_TRIGGER_KEYS')
+  if (!g.builtin || !keys) return ''
+  return quickRow('Adjustable trigger keys', 'Hold Z or X, then use − or + to adjust LT or RT.' + (g.shoulder ? ' Moves shoulder swap to B.' : ''),
+    toggle('aria-label="Adjustable trigger keys" data-feat="LARP_TRIGGER_KEYS"', g.triggerKeys, running() || starting),
+    { mod: !!keys.overridden, info: keys.name })
+}
+
 function gyroRow(): string {
   const motion = sw('LARP_GYRO_AIM')
   if (!motion) return ''
@@ -1929,33 +1940,69 @@ function coopWarnHtml(): string {
 }
 
 
-/** the settings.ini rows that win over the launcher's switches, on the Play page with a one-click reset,
- * plus the read-only audit line (unknown/risky keys) with its own dismiss; the audit never writes */
+// Compare in-game overrides before handing selected rows to the launcher.
+// Treat the revision as opaque. A file change clears stale selections.
+let iniReview = { stamp: '', open: false, picked: new Set<string>() }
+
 function iniShadowHtml(): string {
   const s = snap?.iniShadows
-  if (!s) return '<div id="cw-ini-shadow" hidden></div>'
+  const empty = '<div id="cw-ini-shadow" hidden></div>'
+  if (!s) return empty
   const audit = { unknownKeys: s.unknownKeys ?? [], riskyUntested: s.riskyUntested ?? [], untestedCount: s.untestedCount ?? 0 }
   if (audit.riskyUntested.length) kickIniAuditDetect()
   const auditLines = iniAuditLines(audit, iniAuditLowVram(), iniAuditDetected ? vramGb(iniAuditDetected) : 8)
   const stampKey = `${s.path}|${s.stamp}`
-  const showShadows = !!s.rows.length && store(INI_WARN_DISMISS_KEY) !== stampKey
+  const dismissed = store(INI_WARN_DISMISS_KEY) === stampKey
+  const show = !!s.rows.length && !dismissed
   const showAudit = !!auditLines.length && store(INI_AUDIT_DISMISS_KEY) !== stampKey
-  if (!showShadows && !showAudit) return '<div id="cw-ini-shadow" hidden></div>'
-  const parts: string[] = []
-  if (showShadows) {
-    const labelOf = (r: { var: string; row: string }): string => {
-      const view = sw(r.var)
-      return view ? featureOf(view).label : r.var
-    }
-    const names = s.rows.map(labelOf).join(', ')
-    const details = s.rows.map(r => `${r.var}: ${r.iniValue} (launcher: ${r.launcherVal ? showVal(r.launcherVal) : 'not set'})`).join('; ')
-    parts.push(`<span><b>Game settings win:</b> in the game settings you set ${esc(names)} — ${esc(details)}. <button type="button" class="btn sm" data-action="ini-reset"${running() ? ' disabled title="Close the game first"' : ''}>${icons.revert}<span>Use launcher values</span></button> <button type="button" class="btn sm ghost" data-action="ini-dismiss" title="Hide this notice until the game settings change">${icons.close}<span>Dismiss</span></button></span>`)
-  }
-  if (showAudit) {
-    const full = [...audit.unknownKeys, ...audit.riskyUntested].join(', ')
-    parts.push(`<span title="${esc(full)}">${auditLines.map(l => esc(l)).join('<br>')} <button type="button" class="btn sm ghost" data-action="ini-audit-dismiss" title="Hide this notice until the game settings change">${icons.close}<span>Dismiss</span></button></span>`)
-  }
-  return `<div class="cw-coop-warn" id="cw-ini-shadow" role="status"><span class="dot warn" aria-hidden="true"></span>${parts.join('<br>')}</div>`
+  if (!show && !showAudit && (!s.canUndo || dismissed)) return empty
+  if (iniReview.stamp !== s.stamp) iniReview = { stamp: s.stamp, open: false, picked: new Set() }
+  const { open, picked } = iniReview
+  const lock = running() || starting || busy
+  const disable = lock ? ' disabled title="Close the game before changing these settings"' : ''
+  const undo = s.canUndo ? `<button type="button" class="btn sm ghost" data-action="ini-undo"${disable}>${icons.revert}Undo</button>` : ''
+  const count = s.rows.length
+  const label = count === 1 ? '1 in-game setting takes priority' : count + ' in-game settings take priority'
+  const dismiss = '<button type="button" class="btn sm ghost" data-action="ini-dismiss">Dismiss</button>'
+  const header = show ? `<div class="ini-top"><strong>${label}</strong>
+      <button type="button" class="btn sm" data-action="ini-toggle" aria-expanded="${open}" aria-controls="ini-options">${open ? 'Close' : 'Review'}</button>
+      ${undo}${dismiss}</div>`
+    : s.canUndo && !dismissed ? `<div class="ini-top"><strong>In-game settings updated</strong>${undo}${dismiss}</div>` : ''
+  const rows = show && open ? s.rows.map(r => {
+    const view = sw(r.var)
+    const title = r.var === 'LARP_FRAME_RATE' ? 'Frame cap' : view ? featureOf(view).label : r.row.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
+    const value = r.var === 'LARP_FRAME_RATE' && r.launcherVal?.includes('$opt') && snap?.frameRate
+      ? snap.frameRate : r.launcherVal ? showVal(r.launcherVal) : 'Default'
+    return `<label class="ini-row"><input type="checkbox" data-ini-row="${esc(r.row)}"${picked.has(r.row) ? ' checked' : ''}${disable}>
+      <span class="ini-key" title="${esc(r.var)}">${esc(title)}</span><span>${esc(r.iniValue)}</span><span>${esc(value)}</span></label>`
+  }).join('') : ''
+  const options = show ? `<div id="ini-options"${open ? '' : ' hidden'}>
+    <p>Choose which settings the launcher should control. Unchecked rows stay with F10.</p>
+    <div class="ini-row ini-header"><input type="checkbox" aria-label="Select all in-game overrides" data-ini-all${picked.size === count ? ' checked' : ''}${disable}>
+      <span>Setting</span><span>In game</span><span>Launcher</span></div>
+    ${rows}
+    <div class="ini-end"><span>${lock ? 'Close the game first.' : 'Keeps a backup beside settings.ini.'}</span>
+      <button class="btn sm primary" type="button" data-action="ini-reset"${lock || !picked.size ? ' disabled' : ''}>Use launcher for ${picked.size} selected</button>
+    </div></div>` : ''
+  const full = [...audit.unknownKeys, ...audit.riskyUntested].join(', ')
+  const notes = showAudit ? `<div class="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span>
+    <span title="${esc(full)}">${auditLines.map(l => esc(l)).join('<br>')} <button type="button" class="btn sm ghost" data-action="ini-audit-dismiss">Dismiss</button></span></div>` : ''
+  return `<section id="cw-ini-shadow" aria-label="In-game settings">${header ? `<div class="ini-review">${header}${options}</div>` : ''}${notes}</section>`
+}
+
+function selectIniRows(t: HTMLInputElement) {
+  const host = t.closest('#ini-options')
+  if (!host || running() || starting || busy) return
+  const all = host.querySelector<HTMLInputElement>('[data-ini-all]')!
+  const inputs = Array.from(host.querySelectorAll<HTMLInputElement>('[data-ini-row]'))
+  if (t === all) inputs.forEach(el => { el.checked = t.checked })
+  const selected = inputs.filter(el => el.checked)
+  iniReview.picked = new Set(selected.map(el => el.dataset.iniRow!))
+  all.checked = selected.length === inputs.length
+  all.indeterminate = !!selected.length && !all.checked
+  const button = host.querySelector<HTMLButtonElement>('[data-action="ini-reset"]')!
+  button.disabled = !selected.length
+  button.textContent = 'Use launcher for ' + selected.length + ' selected'
 }
 
 /** the last-co-op-session recap under the multiplayer rows: outcome chip, counts, the
@@ -3023,7 +3070,7 @@ function renderAdjustments(plain: boolean): string {
       }
       case 'input':
         return [
-          inputRow(), gameKeys(), promptsRow(),
+          inputRow(), triggerKeysRow(), gameKeys(), promptsRow(),
           pillRow('Gameplay', 'Right-click an option for details', QUICK.qol, plain),
           plain ? '' : pillRow('Controller', padLabel(sw('LARP_DS_BT_HAPTICS') ? latestPad : 'none'), QUICK.pad, false),
           plain ? '' : gyroRow(),
@@ -3879,7 +3926,7 @@ function resetSettingsReview(): void {
 }
 
 async function handleReviewError(error: unknown): Promise<void> {
-  if (String(error).includes('Settings changed on disk')) {
+  if (/Settings changed on disk|settings\.ini changed since|frame cap changed/i.test(String(error))) {
     undoState = null
     resetSettingsReview()
     try { await reload() } catch (readError) {
@@ -6424,6 +6471,10 @@ function renderPane(): void {
   switch (tab) {
     case 'play':
       pane.innerHTML = renderPlay()
+      if (iniReview.picked.size) {
+        const all = pane.querySelector<HTMLInputElement>('[data-ini-all]')
+        if (all) all.indeterminate = !all.checked
+      }
       if (sessionsVisible) {
         void loadHistory()
       }
@@ -6750,10 +6801,25 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')
       break
-    case 'ini-reset': {
-      const s = snap?.iniShadows
-      await apply('reset_ini_rows', { stamp: s?.stamp ?? '' })
-      if (!snap?.iniShadows.rows.length) setNotice('In-game rows reset to default. A copy is beside settings.ini: settings.ini.causeway-bak-…')
+    case 'ini-toggle':
+      iniReview.open = !iniReview.open
+      redrawPreservingFocus()
+      document.querySelector<HTMLButtonElement>('[data-action="ini-toggle"]')?.focus({ preventScroll: true })
+      break
+    case 'ini-reset':
+    case 'ini-undo': {
+      if (!snap || starting || running() || busy) return
+      const s = snap.iniShadows
+      const undo = name === 'ini-undo'
+      const rows = [...iniReview.picked]
+      if (s.stamp !== iniReview.stamp || (undo ? !s.canUndo : !rows.length)) return
+      await apply('reset_ini_rows', {
+        stamp: s.stamp, expected: snap.reviewKey, expectedFrameRate: snap.frameRate,
+        change: undo ? { op: 'undo' } : { op: 'reset', rows },
+      }, () => {
+        iniReview = { stamp: snap?.iniShadows.stamp ?? '', open: !undo && !!snap?.iniShadows.rows.length, picked: new Set() }
+        setNotice(undo ? 'Restored your previous in-game settings.' : 'Launcher choices applied. A backup is next to settings.ini.')
+      })
       break
     }
     case 'ini-dismiss': {
@@ -7730,6 +7796,7 @@ function wireEvents(): void {
     const t = event.target as HTMLInputElement | HTMLSelectElement
     const d = t.dataset
     const checked = (t as HTMLInputElement).checked
+    if (t.hasAttribute('data-ini-row') || t.hasAttribute('data-ini-all')) return selectIniRows(t as HTMLInputElement)
     if (t.hasAttribute('data-frame-pair')) {
       const pair = currentPairs().find(p => p.id === t.value)
       if (!snap || !pair || running() || starting || busy) return
