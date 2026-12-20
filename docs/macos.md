@@ -80,7 +80,8 @@ for a given OS, Wine build or GPU.
 | Environment | What was exercised |
 |---|---|
 | [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes and all 176 texture subresources matched, including BC1 and BC7. |
-| Wine 10 on Linux | Synthetic guest checks on an x64 host. The software D3D12 driver accepted a frame and lacked required features. This exercises the guest boundary independently of Rosetta and D3DMetal. |
+| Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. A frame was accepted, but neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
+| Windows software adapter | The runtime parallel and serial shaders each passed the same four-part comparison on WARP. |
 | Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
 
 Earlier checks on arm64 macOS 27.2 covered the following.
@@ -138,6 +139,25 @@ For a quicker build while developing use `--debug` before the folder. Both build
 the layer's x86-64-v3 target. They include the public stubs and notices. They omit private
 data, shader replacements, Windows runtimes, Wine and commercial translation software.
 Keep this test folder separate from a working Windows install.
+
+The default build needs no external shader compiler. For a guest with an additional
+64-thread argument clamp, choose **one** trusted local DXC that can compile Shader Model
+6.0. This step is optional. Use an absolute path and keep the compiler and its validator
+together. For example, if your graphics toolkit supplies a DXC library, run
+
+```sh
+CAUSEWAY_DXC_LIBRARY="/absolute/path/to/libdxcompiler.dylib" \
+  bash tools/macos/build-guest.sh "$HOME/Causeway guest with DXC"
+```
+
+For a native command-line compiler use `CAUSEWAY_HELPER_DXC="/absolute/path/to/dxc"`
+instead. The library option builds a small host tool for the library's architecture.
+An Intel-only library requires Rosetta. No compiler, toolkit or DLL is redistributed.
+Both two-part and four-part versions are built from the layer's own HLSL. The build
+rejects incomplete compiler output. On Wine the guest tries the embedded shader first
+and retries runtime compilation if the driver refuses it. **D3D12 frame** reports
+`precompiled`, `parallel` or `serial` after the GPU result matches. See
+[Wine shader helpers](#wine-shader-helpers) for the runtime fallback and opt-out.
 
 With a configured Wine environment and a dedicated prefix, run each step separately.
 The executable must come from this branch. Older Windows releases can still run `config`.

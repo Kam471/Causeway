@@ -2,7 +2,10 @@
 # Build the x64 guest with the repository's public stubs. Never install Wine,
 # modify a bottle, or overwrite a Windows package or an existing user folder.
 set -euo pipefail
-usage() { echo 'Usage: bash tools/macos/build-guest.sh [--debug] NEW_FOLDER'; }
+usage() {
+  echo 'Usage: bash tools/macos/build-guest.sh [--debug] NEW_FOLDER'
+  echo 'Optional: CAUSEWAY_HELPER_DXC or CAUSEWAY_DXC_LIBRARY (trusted absolute path).'
+}
 fail() { echo "Causeway: $*" >&2; exit 1; }
 
 profile=release
@@ -21,11 +24,47 @@ target=x86_64-pc-windows-gnullvm
 export ZIG="${ZIG:-zig}"
 command -v "$ZIG" >/dev/null || fail "Install Zig 0.15.2 or set ZIG to its absolute path."
 [[ $("$ZIG" version) == 0.15.2 ]] || fail "Use Zig 0.15.2 for the pinned MinGW headers and C++ runtime."
+command -v rustup >/dev/null || fail "Install rustup first."
+if [[ -n ${CAUSEWAY_HELPER_DXC:-} && -n ${CAUSEWAY_DXC_LIBRARY:-} ]]; then
+  fail "Choose either a DXC executable or a DXC library."
+fi
+if [[ -n ${CAUSEWAY_HELPER_DXC:-} ]]; then
+  [[ $CAUSEWAY_HELPER_DXC == /* && -f $CAUSEWAY_HELPER_DXC && -x $CAUSEWAY_HELPER_DXC ]] ||
+    fail "Set CAUSEWAY_HELPER_DXC to a trusted executable's absolute path."
+fi
+if [[ -n ${CAUSEWAY_DXC_LIBRARY:-} ]]; then
+  [[ $CAUSEWAY_DXC_LIBRARY == /* && -f $CAUSEWAY_DXC_LIBRARY ]] ||
+    fail "Set CAUSEWAY_DXC_LIBRARY to a trusted library's absolute path."
+fi
+rustup toolchain install --no-self-update
+compiler=$(rustup which rustc)
+export PATH="$(dirname "$compiler"):$PATH"
 rustup target add "$target"
 unset LARP_TITLE_DATA LARP_SHADERS_DIR LARP_SHADERS_610_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export CARGO_TARGET_DIR="$PWD/target/guest"
 bin=$CARGO_TARGET_DIR/bin
 mkdir -p "$bin"
+if [[ -n ${CAUSEWAY_DXC_LIBRARY:-} ]]; then
+  # The compiler is a build-host tool, independent of the guest target.
+  # Never scan app bundles or change the installed toolkit.
+  export CAUSEWAY_HELPER_DXC="$bin/dxc-library"
+  flags=(-std=c++17 -O2 -Wall -Wextra -Werror tools/macos/dxc-library.cpp -o "$CAUSEWAY_HELPER_DXC")
+  if [[ $(uname -s) == Darwin ]]; then
+    arch=arm64
+    if ! lipo "$CAUSEWAY_DXC_LIBRARY" -verify_arch arm64 2>/dev/null; then
+      lipo "$CAUSEWAY_DXC_LIBRARY" -verify_arch x86_64 ||
+        fail "The DXC library needs an arm64 or x86_64 slice."
+      arch=x86_64
+      echo "The selected DXC library is Intel-only. The build tool will need Rosetta."
+    fi
+    xcrun clang++ -arch "$arch" "${flags[@]}"
+  else
+    c++ "${flags[@]}" -ldl
+  fi
+fi
+if [[ -n ${CAUSEWAY_HELPER_DXC:-} ]]; then
+  echo "Building both sizes of the layer's parallel argument clamp with the selected DXC."
+fi
 for name in zcc zcxx zar zlink llvm-dlltool x86_64-w64-mingw32-dlltool dlltool; do
   ln -sf "$PWD/tools/macos/zig-tool.sh" "$bin/$name"
 done

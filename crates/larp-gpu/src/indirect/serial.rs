@@ -32,7 +32,7 @@ pub(super) fn make(device: &ID3D12Device) -> windows::core::Result<Clamp> {
             crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 2),
         ],
     )?;
-    create_pipeline(device, root, &code, true)
+    create_pipeline(device, root, &code, Mode::Serial)
 }
 
 fn ranges(records: u32) -> impl Iterator<Item = [u32; 2]> {

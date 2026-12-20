@@ -33,8 +33,21 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: Exercise guest CPU, threads, memory and device reporting without a title
         run: cargo run --locked -p larp -- guest-check --memory --devices
-      - name: Verify both indirect argument shaders on WARP
-        run: cargo test --locked -p larp-gpu --lib warp_checks_both_indirect_pipelines -- --ignored --nocapture
+      - name: Compare runtime and precompiled indirect shaders on WARP
+        shell: pwsh
+        run: |
+          $kit = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $compiler = Get-ChildItem -Path "$kit\10.0.*\x64\dxc.exe" -File |
+            Where-Object { Test-Path (Join-Path $_.DirectoryName 'dxil.dll') } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $compiler) { throw 'Windows SDK with x64 DXC and its validator is required' }
+          $env:CAUSEWAY_HELPER_DXC = $compiler.FullName
+          foreach ($parts in @('0', '1')) {
+            $env:LARP_INDIRECT_SPLIT4 = $parts
+            cargo test --locked -p larp-gpu --lib warp_checks_both_indirect_pipelines -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   launcher:
     runs-on: windows-latest
@@ -100,6 +113,12 @@ jobs:
           else
             node tools/macos/verify.mjs
           fi
+      - name: Check the optional DXC library adapter for both toolkit architectures
+        run: |
+          for arch in arm64 x86_64; do
+            xcrun clang++ -arch "$arch" -std=c++17 -O2 -Wall -Wextra -Werror \
+              tools/macos/dxc-library.cpp -o "$RUNNER_TEMP/dxc-library-$arch"
+          done
       - name: Cross-build the x64 Windows guest on Apple Silicon
         run: |
           python3 -m venv "$RUNNER_TEMP/zig"

@@ -28,6 +28,10 @@ pub mod console;
 #[cfg(any(windows, test))]
 mod d3dmetal;
 
+#[cfg(test)]
+#[path = "indirect/container.rs"]
+mod helper_container;
+
 #[cfg(target_os = "macos")]
 pub mod metal {
     pub use larp_metal::{Report, SystemInfo, Timings, check, system_info};

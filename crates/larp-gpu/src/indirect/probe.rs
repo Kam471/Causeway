@@ -178,12 +178,18 @@ pub(crate) fn check(device: &ID3D12Device) -> Result<()> {
 }
 
 fn exercise(device: &ID3D12Device, clamp: super::Clamp) -> Result<()> {
-    let mode = if clamp.serial { "serial" } else { "parallel" };
+    let serial = clamp.mode == super::Mode::Serial;
+    let mode = match clamp.mode {
+        super::Mode::Parallel => "parallel",
+        super::Mode::Serial => "serial",
+        #[cfg(larp_helper_dxc)]
+        super::Mode::Precompiled => "precompiled",
+    };
     let common = D3D12_RESOURCE_STATE_COMMON;
     let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    let state = if clamp.serial { common } else { write };
+    let state = if serial { common } else { write };
     let upload = buffer(
         device,
         D3D12_HEAP_TYPE_UPLOAD,
@@ -222,7 +228,7 @@ fn exercise(device: &ID3D12Device, clamp: super::Clamp) -> Result<()> {
         ]);
         let budget = Budget {
             gpu: current.GetGPUVirtualAddress(),
-            snapshot: clamp.serial.then_some((&current, &prior)),
+            snapshot: serial.then_some((&current, &prior)),
         };
         for (index, case) in CASES.iter().enumerate() {
             let at = case.start as u64 * 4;
@@ -249,7 +255,7 @@ fn exercise(device: &ID3D12Device, clamp: super::Clamp) -> Result<()> {
             // Fix the order of the parallel path's budget updates as well.
             // Every output record is disjoint. The serial path transitions
             // the budget for each snapshot internally.
-            if !clamp.serial {
+            if !serial {
                 list.ResourceBarrier(&[host::uav_barrier_or_global(&current)]);
             }
             if index + 2 >= CASES.len() {
@@ -328,5 +334,7 @@ fn warp_checks_both_indirect_pipelines() -> Result<()> {
         super::make_from(&device, &super::source_for(split()))?,
     )?;
     exercise(&device, super::serial::make(&device)?)?;
+    #[cfg(larp_helper_dxc)]
+    exercise(&device, super::precompiled(&device)?)?;
     Ok(())
 }
