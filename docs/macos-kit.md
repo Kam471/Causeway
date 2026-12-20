@@ -78,6 +78,7 @@ the guest. Look for 32 verified `motorReplies`. A count of zero connected or
 haptics-capable pads is valid. This test never reads a physical button or plays rumble.
 For a paired device, open **Mac setup → Test controllers…** to see live buttons,
 trigger levels and stick positions in the app. The readings stay in memory.
+Use **Test vibration** for one short pulse on the selected controller.
 Add `--audio` for a silent playback clock and buffer test on the default output.
 Use `--spatial` to send silence through two static audio objects. You can combine both options.
 If only the second check fails, turn on **Settings → Wine → Input and audio → Stereo for spatial audio** and repeat it.

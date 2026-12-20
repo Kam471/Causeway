@@ -51,7 +51,7 @@ impl Monitor {
     }
 
     pub fn sample(&mut self, sequence: u64) -> Pads {
-        let pads = sample(&mut self.slots);
+        let pads = self.slots.assign(&read_all(None));
         if let Some(motors) = &mut self.motors
             && motors.update(sequence, self.slots.0).is_err()
         {
@@ -61,8 +61,46 @@ impl Monitor {
     }
 }
 
-pub(super) fn sample(slots: &mut Slots) -> Pads {
-    let inputs = autoreleasepool(|_| {
+/// Use a private, process-local number for the lifetime of each
+/// GCController. A replacement can reuse a disconnected object's address
+/// between polls. Never use a device name, serial number or player index.
+fn identity(pad: &GCController) -> usize {
+    use objc2::ffi::{OBJC_ASSOCIATION_RETAIN, objc_getAssociatedObject, objc_setAssociatedObject};
+    use objc2_foundation::NSNumber;
+    use std::sync::Mutex;
+    static NEXT: Mutex<usize> = Mutex::new(1);
+    let key = std::ptr::addr_of!(NEXT).cast();
+    let object = std::ptr::from_ref(pad).cast();
+    // SAFETY: this private key is used only for immutable NSNumber
+    // objects retained by this controller. Serialize their first lookup
+    // and creation. The caller keeps the controller alive during use.
+    unsafe {
+        let mut next = NEXT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = objc_getAssociatedObject(object, key).cast::<NSNumber>();
+        if !current.is_null() {
+            return (*current).as_usize();
+        }
+        let id = *next;
+        *next = id.wrapping_add(1);
+        let value = NSNumber::new_usize(id);
+        objc_setAssociatedObject(
+            object.cast_mut(),
+            key,
+            Retained::as_ptr(&value).cast_mut().cast(),
+            OBJC_ASSOCIATION_RETAIN,
+        );
+        id
+    }
+}
+
+pub(super) fn pulse(id: usize, allowed: impl Fn() -> bool) -> bool {
+    motors::pulse(id, allowed)
+}
+
+pub(super) fn read_all(mut capable: Option<&mut Vec<usize>>) -> Vec<(usize, Pad)> {
+    autoreleasepool(|_| {
         // SAFETY: retain controllers for this iteration. Read axes and
         // buttons from a single captured snapshot. A connecting or
         // non-extended device can have no usable profile.
@@ -71,15 +109,19 @@ pub(super) fn sample(slots: &mut Slots) -> Pads {
             let mut inputs = Vec::with_capacity(all.count());
             for index in 0..all.count() {
                 let live = all.objectAtIndex(index);
-                let id = Retained::as_ptr(&live) as usize;
                 if let Some(pad) = live.capture().extendedGamepad() {
+                    let id = identity(&live);
+                    if let Some(motors) = &mut capable
+                        && live.haptics().is_some()
+                    {
+                        motors.push(id);
+                    }
                     inputs.push((id, read(&pad)));
                 }
             }
             inputs
         }
-    });
-    slots.assign(&inputs)
+    })
 }
 
 impl Drop for Monitor {
@@ -134,6 +176,12 @@ pub(super) fn check() -> anyhow::Result<()> {
         let (observed, click) = unsafe {
             let controller = GCController::controllerWithExtendedGamepad();
             anyhow::ensure!(controller.isSnapshot(), "Expected a controller snapshot.");
+            let id = identity(&controller);
+            let second = GCController::controllerWithExtendedGamepad();
+            anyhow::ensure!(
+                id == identity(&controller) && id != identity(&second),
+                "Cannot distinguish connected controller slots."
+            );
             let profile = controller
                 .extendedGamepad()
                 .ok_or_else(|| anyhow::anyhow!("No extended controller profile."))?;

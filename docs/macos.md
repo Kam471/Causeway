@@ -535,6 +535,12 @@ stick in a circle and squeeze each trigger. Expect a smooth change from 0% to
 uses the native macOS input path. It pauses when you switch apps, stops on
 **Done** or Escape, and never records input or starts Wine.
 
+Select **Test vibration** to request one light 75 ms pulse on the selected
+controller. It works without changing the Play settings. The button is disabled
+for a controller without haptics. **Pulse sent** means Core Haptics accepted
+the request. Check by touch. Wait a second between tests. Switching apps,
+closing the dialog or a disconnect can cancel a pending request.
+
 Run **Audio & input** for the XInput count, then
 **Apple controllers** for the number of macOS extended profiles. The second test
 uses an Apple Game Controller snapshot with known values, then sends 32 generated

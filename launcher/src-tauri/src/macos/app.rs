@@ -66,11 +66,27 @@ async fn mac_choose(
 async fn mac_gamepads(
     window: tauri::WebviewWindow,
     desktop: State<'_, Desktop>,
-) -> Rpc<Option<[Option<gamepads::Sample>; larp_core::apple_pad::SLOTS]>> {
+) -> Rpc<Option<[Option<gamepads::viewer::Sample>; larp_core::apple_pad::SLOTS]>> {
     if !window.is_focused().map_err(|e| e.to_string())? || desktop.busy() {
         return Ok(None);
     }
-    Ok(Some(gamepads::preview()))
+    Ok(Some(gamepads::viewer::preview()))
+}
+
+#[tauri::command]
+fn mac_gamepads_end() {
+    gamepads::viewer::close();
+}
+
+#[tauri::command]
+async fn mac_test_vibration(window: tauri::WebviewWindow, slot: usize, revision: u32) -> Rpc<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        gamepads::viewer::pulse(slot, revision, || {
+            window.is_focused().unwrap_or(false) && !window.state::<Desktop>().busy()
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -333,6 +349,8 @@ pub fn run() -> Result<()> {
             mac_choose,
             mac_new_prefix,
             mac_gamepads,
+            mac_gamepads_end,
+            mac_test_vibration,
             mac_forget,
             mac_options,
             mac_finder,

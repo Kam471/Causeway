@@ -87,7 +87,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 
 If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 
-Use **Mac setup → Test controllers…** to check the buttons, sticks and triggers before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Input and audio → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Enable **Controller vibration** alongside it for short pulses on supported gamepads. Both options start off.
+Use **Mac setup → Test controllers…** to check buttons, sticks, triggers and an optional vibration pulse before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Input and audio → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Enable **Controller vibration** alongside it for short pulses on supported gamepads. Both options start off.
 
 On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → Meshes and rays → [Ray traversal](docs/macos.md#ray-traversal)** on **Auto** for the first test. It selects software traversal if the driver lacks DXR 1.1. This can be slow. The in-game ray tracing setting controls quality separately.
 

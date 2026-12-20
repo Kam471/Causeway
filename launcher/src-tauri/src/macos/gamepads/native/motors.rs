@@ -213,8 +213,7 @@ impl Drop for Motor {
 }
 
 struct Device {
-    // Retain the original controller while an engine is alive. The address
-    // held by the native slot cannot be recycled for a new device.
+    // Keep the original controller alive as long as its engine.
     pad: Retained<GCController>,
     handles: Vec<Motor>,
     expires: Instant,
@@ -247,8 +246,41 @@ impl Device {
     }
 
     fn id(&self) -> usize {
-        Retained::as_ptr(&self.pad) as usize
+        super::identity(&self.pad)
     }
+}
+
+/// One foreground-only test, independent from the Play setting. The
+/// blocking worker owns all engines and waits for the finite pulse before
+/// dropping them. No test command is ever broadcast.
+pub(super) fn pulse(id: usize, allowed: impl Fn() -> bool) -> bool {
+    autoreleasepool(|_| {
+        let connected = || {
+            // SAFETY: use only the current, retained controller list.
+            unsafe {
+                let controllers = GCController::controllers();
+                (0..controllers.count())
+                    .map(|i| controllers.objectAtIndex(i))
+                    .find(|pad| super::identity(pad) == id)
+            }
+        };
+        let Some(mut device) = connected().and_then(Device::new) else {
+            return false;
+        };
+        if connected().is_none() || !allowed() {
+            return false;
+        }
+        let levels = channels([u16::MAX / 4; 2], device.handles.len() == 2);
+        let expires = Instant::now() + Duration::from_millis(100);
+        let stop = AtomicBool::new(false);
+        let sent = device.handles.iter_mut().zip(levels).all(|(motor, level)| {
+            motor.update(level, expires, &stop).is_some() && motor.player.is_some()
+        });
+        if sent {
+            std::thread::sleep(Duration::from_millis(95));
+        }
+        sent
+    })
 }
 
 fn apply(devices: &mut Vec<Device>, request: Option<Demand>, stopped: &AtomicBool) {
@@ -273,7 +305,7 @@ fn apply(devices: &mut Vec<Device>, request: Option<Demand>, stopped: &AtomicBoo
             let controllers = GCController::controllers();
             for index in 0..controllers.count() {
                 let pad = controllers.objectAtIndex(index);
-                let id = Retained::as_ptr(&pad) as usize;
+                let id = super::identity(&pad);
                 if targeted(id)
                     && !devices.iter().any(|device| device.id() == id)
                     && !stopped.load(Ordering::Acquire)

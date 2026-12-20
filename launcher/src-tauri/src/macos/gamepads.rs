@@ -32,37 +32,7 @@ impl Drop for Feed {
     }
 }
 
-/// Only the focused, open test dialog requests these values. Never
-/// enable background monitoring or send an identity to the WebView.
-#[cfg(target_os = "macos")]
-#[derive(serde::Serialize)]
-pub(super) struct Sample {
-    buttons: u16,
-    triggers: [u8; 2],
-    axes: [i16; 4],
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn preview() -> [Option<Sample>; SLOTS] {
-    static VIEW: std::sync::LazyLock<std::sync::Mutex<Slots>> =
-        std::sync::LazyLock::new(Default::default);
-    let mut slots = VIEW
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    native::sample(&mut slots).map(|slot| {
-        slot.map(
-            |Pad {
-                 buttons,
-                 axes,
-                 triggers,
-             }| Sample {
-                buttons,
-                axes,
-                triggers,
-            },
-        )
-    })
-}
+pub(super) mod viewer;
 
 /// Keep each device in its original slot, even if the framework returns
 /// a different order. Identities are local to the sampler and never sent.

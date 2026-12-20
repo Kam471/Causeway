@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import './macos-gamepads.css'
 
-type Pad = { buttons: number; triggers: [number, number]; axes: [number, number, number, number] }
+type Pad = { haptics: boolean; revision: number; buttons: number; triggers: [number, number]; axes: [number, number, number, number] }
 type Snapshot = (Pad | null)[] | null
 
 const control = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById('pads-' + id) as T
@@ -57,6 +57,8 @@ export function setupGamepads() {
   const status = control('status')
   const reading = control('reading')
   const face = control('face')
+  const vibrate = control<HTMLButtonElement>('vibrate')
+  const feedback = control('feedback')
   const sides = [side(0), side(1)]
   control('directions').append(signal('↑', 1), signal('←', 4), signal('→', 8), signal('↓', 2))
   control('middle').append(signal('LB', 256), signal('RB', 512), signal('View', 32),
@@ -67,6 +69,22 @@ export function setupGamepads() {
   let timer: number | undefined
   let last: Snapshot = null
   let selected = ''
+  let pending = false
+  let ready = 0
+  let response: { key: string; text: string } | null = null
+
+  function selection(pad?: Pad | null) {
+    return pad?.haptics ? list.value + '/' + pad.revision : ''
+  }
+
+  function showFeedback(pad?: Pad | null) {
+    const key = selection(pad)
+    if (response?.key !== key) response = null
+    vibrate.disabled = !key || pending || performance.now() < ready
+    list.disabled = pending
+    const note = response?.text ?? (key ? 'Try one short, light pulse.' : pad ? 'Vibration unavailable.' : 'No input is recorded.')
+    if (feedback.textContent !== note) feedback.textContent = note
+  }
 
   function present(snapshot: Snapshot, message?: string) {
     last = snapshot
@@ -78,6 +96,7 @@ export function setupGamepads() {
     if (slots.length) selected = list.value
     list.hidden = !slots.length
     const pad = list.value ? snapshot?.[Number(list.value)] : null
+    showFeedback(pad)
     face.dataset.active = String(!!pad)
     const buttons: string[] = []
     for (const mark of signals) {
@@ -94,9 +113,30 @@ export function setupGamepads() {
     reading.setAttribute('aria-label', pad ? [reading.textContent, ...positions].join('. ') : '')
   }
 
+  vibrate.addEventListener('click', async () => {
+    const pad = last?.[Number(list.value)]
+    if (!dialog.open || document.hidden || !document.hasFocus() || !pad?.haptics || vibrate.disabled) return
+    const token = serial
+    const key = selection(pad)
+    pending = true
+    ready = performance.now() + 1050
+    response = { key, text: 'Sending pulse…' }
+    showFeedback(pad)
+    try {
+      const sent = await invoke<boolean>('mac_test_vibration', { slot: Number(list.value), revision: pad.revision })
+      if (token === serial) response = { key, text: sent ? 'Pulse sent.' : 'Pulse skipped. Try again.' }
+    } catch {
+      if (token === serial) response = { key, text: 'Could not send a pulse.' }
+    } finally {
+      pending = false
+      if (dialog.open) showFeedback(last?.[Number(list.value)])
+    }
+  })
+
   function stop() {
     serial++
     window.clearTimeout(timer)
+    if (last) void invoke('mac_gamepads_end').catch(() => {})
     present(null)
   }
 

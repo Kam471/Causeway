@@ -52,6 +52,8 @@ try {
           case 'mac_status': return structuredClone(session)
           case 'mac_metal': return { device: 'Test device', summary: 'Synthetic transfers\np95 test result' }
           case 'mac_gamepads': return structuredClone(window.mock.pads)
+          case 'mac_gamepads_end': return
+          case 'mac_test_vibration': return true
           case 'mac_rosetta': return { passed: true, summary: 'Synthetic arithmetic passed.' }
           case 'mac_finder': return
           case 'mac_saves': {
@@ -322,12 +324,14 @@ try {
   await page.waitForFunction(() => document.querySelector('#pads-status').textContent.includes('Connect'))
   await menu('settings')
   assert.ok(await page.locator('#pads-dialog').isVisible())
-  const held = { buttons: 0x1001, triggers: [0, 255], axes: [-32768, 0, 0, 32767] }
-  const second = { buttons: 0x2000, triggers: [128, 0], axes: [0, -32768, 0, 0] }
+  const held = { revision: 2, haptics: false, buttons: 0x1001, triggers: [0, 255], axes: [-32768, 0, 0, 32767] }
+  const second = { revision: 7, haptics: true, buttons: 0x2000, triggers: [128, 0], axes: [0, -32768, 0, 0] }
   await mock({ pads: [held, null, second, null] })
   await page.waitForSelector('#pads-face[data-active=true]')
   assert.equal(await page.locator('#pads-list option').count(), 2)
   assert.equal(await text('#pads-reading'), 'Pressed ↑  ·  A')
+  assert.ok(await page.isDisabled('#pads-vibrate'))
+  assert.match(await text('#pads-feedback'), /unavailable/)
   assert.equal(await page.locator('.pad-signal.pressed').count(), 2)
   assert.equal(await page.locator('#pads-triggers progress').last().evaluate(el => el.value), 255)
   assert.equal(await page.locator('#pads-sticks b').first().evaluate(el => el.style.left), '8%')
@@ -340,7 +344,18 @@ try {
   }
   await page.selectOption('#pads-list', '2')
   assert.equal(await text('#pads-reading'), 'Pressed B')
-  await mock({ pads: [held, null, { ...second, buttons: 0xf3ff }, null] })
+  assert.equal((await calls('mac_test_vibration')).length, 0)
+  await click('#pads-vibrate')
+  await page.waitForFunction(() => document.querySelector('#pads-feedback').textContent === 'Pulse sent.')
+  assert.deepEqual((await calls('mac_test_vibration')).map(c => c.args), [{ slot: 2, revision: 7 }])
+  assert.ok(await page.isDisabled('#pads-vibrate'))
+  await mock({ pads: [held, null, { ...second, revision: 8 }, null] })
+  await page.waitForFunction(() => document.querySelector('#pads-feedback').textContent.includes('short'))
+  await mock({ fail: 'mac_test_vibration' })
+  await click('#pads-vibrate')
+  await page.waitForFunction(() => document.querySelector('#pads-feedback').textContent.includes('Could not send'))
+  assert.equal(await page.locator('#pads-dialog img').count(), 0)
+  await mock({ fail: null, pads: [held, null, { ...second, buttons: 0xf3ff }, null] })
   await page.waitForFunction(() => document.querySelectorAll('.pad-signal.pressed').length === 14)
   assert.ok(await page.locator('#pads-dialog').evaluate(el =>
     el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth))
@@ -363,6 +378,8 @@ try {
   await page.waitForSelector('#pads-face[data-active=true]')
   await page.keyboard.press('Escape')
   await page.waitForSelector('#pads-dialog[open]', { state: 'detached' })
+  assert.ok((await calls('mac_gamepads_end')).length >= 2)
+  assert.equal((await calls('mac_test_vibration')).length, 2)
   const stoppedAt = (await calls('mac_gamepads')).length
   await click('#pads-open')
   await page.waitForSelector('#pads-face[data-active=true]')

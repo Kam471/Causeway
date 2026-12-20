@@ -107,7 +107,8 @@
         </div>
         <p id="pads-reading" role="group" aria-live="off"></p>
         <div class="below">
-          <p>Reads gamepads only while this window is active. No Wine, recording or rumble.</p>
+          <p id="pads-feedback" role="status">No input is recorded.</p>
+          <button id="pads-vibrate" aria-describedby="pads-feedback" disabled>Test vibration</button>
           <button id="pads-close" class="suggested" autofocus>Done</button>
         </div>
       </dialog>
