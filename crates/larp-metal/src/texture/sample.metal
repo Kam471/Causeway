@@ -69,10 +69,10 @@ kernel void sample_offsets(texture2d<float> image [[texture(0)]],
         const uint base = 416 + first;
         values[base] = image.sample(nearestPoint, uv, gradient2d(span, span.yx)).r;
         values[base + 64] = image.sample(nearestPoint, uv, gradient2d(span, span.yx), min_lod_clamp(lod)).r;
-        const float2 wideX(as_type<half2>(0x00003000u));
-        const float2 shortX(as_type<half2>(0x00002c00u));
-        const float2 wideY(as_type<half2>(0x30000000u));
-        const float2 tallY(as_type<half2>(0x38000000u));
+        const float2 wideX = float2(as_type<half2>(0x00003000u));
+        const float2 shortX = float2(as_type<half2>(0x00002c00u));
+        const float2 wideY = float2(as_type<half2>(0x30000000u));
+        const float2 tallY = float2(as_type<half2>(0x38000000u));
         values[base + 128] = image.sample(nearestPoint, uv, gradient2d(wideY, shortX)).r;
         values[base + 192] = image.sample(nearestPoint, uv, gradient2d(shortX, tallY), min_lod_clamp(lod)).r;
         values[base + 256] = image.sample(nearestPoint, uv, gradient2d(shortX.yx, wideX), offset).r;
