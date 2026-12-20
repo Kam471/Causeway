@@ -83,7 +83,7 @@ function checkoutInfo(call, env) {
   }
 }
 
-export function verify({ home, wine, kit, call = invoke.bind(null, kit ?? checkout), print = console.log }) {
+export function verify({ home, wine, rosetta = false, kit, call = invoke.bind(null, kit ?? checkout), print = console.log }) {
   const metadata = kit ? checkKit(kit) : null
   const dir = newFolder(home)
   const app = kit ? join(kit, 'Causeway.app') : join(checkout, 'launcher/src-tauri/target/release/bundle/macos/Causeway.app')
@@ -97,7 +97,7 @@ export function verify({ home, wine, kit, call = invoke.bind(null, kit ?? checko
   const source = metadata ?? checkoutInfo(call, clean)
   const report = {
     checkout: source.revision, modified: source.modified, kitGuest: source.guest ?? null,
-    guestRequested: wine, steps: {}, hardware: null, indexedCases: null,
+    guestRequested: wine, rosettaRequested: rosetta, steps: {}, hardware: null, indexedCases: null,
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
   print('Private results in ' + dir)
@@ -163,6 +163,20 @@ export function verify({ home, wine, kit, call = invoke.bind(null, kit ?? checko
       })
     }
   }
+  if (rosetta) {
+    // Never request translation during a native-only check. This is the
+    // same AVX request as the launcher's explicit D3DMetal profile.
+    const tool = kit ? join(kit, 'Tools/rosetta') : join(checkout, 'target/macos/rosetta')
+    const signed = step('Rosetta tool signature', '/usr/bin/codesign', ['--verify', '--strict', tool])
+    const x64 = step('Rosetta tool architecture', '/usr/bin/lipo', [tool, '-verify_arch', 'x86_64'])
+    if (signed && x64) {
+      step('Rosetta arithmetic', tool, [], {
+        env: { ...clean, ROSETTA_ADVERTISE_AVX: '1' },
+        accept: text => text.includes('Rosetta: translated x86_64 process confirmed.') &&
+          text.includes('CPU: x86-64-v3 arithmetic matched.'),
+      })
+    }
+  }
   if (signature && armApp && wine) {
     for (const name of ['paths', 'runtime', 'memory', 'devices', 'graphics']) {
       step('Wine ' + name, launcher, ['--test-layer', name], {
@@ -178,9 +192,9 @@ export function verify({ home, wine, kit, call = invoke.bind(null, kit ?? checko
 
 if (process.argv[1] && realpathSync(process.argv[1]) === here) {
   const args = process.argv.slice(2)
-  if (new Set(args).size !== args.length || args.some(arg => !['--kit', '--wine'].includes(arg))) {
-    console.log('Usage: node tools/macos/verify.mjs [--wine] or node Tools/verify.mjs --kit [--wine]')
-    console.log('Tests an existing Apple Silicon build. --wine also runs five tests with the saved Wine profile.')
+  if (new Set(args).size !== args.length || args.some(arg => !['--kit', '--wine', '--rosetta'].includes(arg))) {
+    console.log('Usage: node tools/macos/verify.mjs [--rosetta] [--wine] or node Tools/verify.mjs --kit [--rosetta] [--wine]')
+    console.log('Tests an Apple Silicon build. --rosetta checks x64 translation. --wine runs five tests with the saved profile.')
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 2
   } else if (process.platform !== 'darwin' || process.arch !== 'arm64') {
     console.error('Use native arm64 Node on an Apple Silicon Mac.')
@@ -188,7 +202,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === here) {
   } else {
     try {
       const kit = args.includes('--kit') ? resolve(dirname(here), '..') : undefined
-      const result = verify({ home: homedir(), wine: args.includes('--wine'), kit })
+      const result = verify({ home: homedir(), wine: args.includes('--wine'), rosetta: args.includes('--rosetta'), kit })
       process.exitCode = result.ok ? 0 : 1
     } catch (error) {
       console.error(error.message)

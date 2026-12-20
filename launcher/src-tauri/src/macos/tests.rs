@@ -488,7 +488,7 @@ fn command_line_guest_check_requires_a_result_and_releases_the_session_lock() {
     fs::write(
         &wine,
         r#"#!/bin/sh
-printf 'CPU: ok\nThreads: ok\nExceptions: ok\nGuest checks passed.\n'
+printf 'CPU: x86-64-v3 arithmetic matched.\nThreads: ok\nExceptions: ok\nGuest checks passed.\n'
 "#,
     )
     .unwrap();

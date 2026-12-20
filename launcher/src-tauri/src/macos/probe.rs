@@ -65,7 +65,11 @@ impl Expectation {
                 cache: folder("LARP_CACHE_DIR")?,
                 data: folder("LARP_DATA_DIR")?,
             },
-            Action::Runtime => Self::Check(&["CPU:", "Threads:", "Exceptions:"]),
+            Action::Runtime => Self::Check(&[
+                "CPU: x86-64-v3 arithmetic matched.",
+                "Threads:",
+                "Exceptions:",
+            ]),
             Action::Memory => Self::Check(&[
                 "Memory: dirty pages",
                 "Memory: 64 KiB aliases",

@@ -27,7 +27,7 @@ const jobs: Record<Action, string> = {
   graphics: 'D3D12 frame', play: 'Game',
 }
 const testNotes = new Map([
-  ['runtime', 'Tests x64 features, the clock, threads and exceptions.'],
+  ['runtime', 'Checks x64 arithmetic, the clock, threads and exceptions.'],
   ['memory', 'Tests dirty pages, remapping and partial memory commits.'],
   ['devices', 'Reports playback format and input counts. No sound or recording.'],
   ['graphics', 'Presents four D3D12 frames at two sizes in a temporary window.'],

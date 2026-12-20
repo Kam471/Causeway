@@ -118,6 +118,20 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/zig.txt"
           export ZIG="$(python -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')"
           bash tools/macos/make-kit.sh --test --debug-guest "$RUNNER_TEMP/Mac kit"
+      - name: Test x64 arithmetic if the runner has Rosetta
+        run: |
+          if [[ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]]; then
+            tool="$RUNNER_TEMP/Mac kit/Causeway Mac/Tools/rosetta"
+            status=0
+            ROSETTA_ADVERTISE_AVX=1 "$tool" || status=$?
+            if [[ $status == 2 ]]; then
+              echo "This runner does not advertise x86-64-v3. Wine guest testing requires another Mac."
+            else
+              exit "$status"
+            fi
+          else
+            echo "Rosetta is absent. The kit's x64 tool still needs testing on a Mac with Rosetta."
+          fi
       - name: Verify the extracted kit when the runner exposes a GPU
         run: |
           kit="$RUNNER_TEMP/Mac kit/Causeway Mac"

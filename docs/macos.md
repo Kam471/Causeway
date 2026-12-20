@@ -161,6 +161,27 @@ and retries runtime compilation if the driver refuses it. **D3D12 frame** report
 `precompiled`, `parallel` or `serial` after the GPU result matches. See
 [Wine shader helpers](#wine-shader-helpers) for the runtime fallback and opt-out.
 
+### Test Rosetta before Wine
+
+The optional x86_64 helper uses the baseline instruction set to check the processor
+before running any advanced instructions. Building it adds the x86_64 Apple Rust
+standard library to the pinned toolchain. It does not install or start Rosetta.
+
+```sh
+bash tools/macos/build-rosetta.sh
+ROSETTA_ADVERTISE_AVX=1 target/macos/rosetta
+```
+
+Run the second command on Apple Silicon with Rosetta installed. It confirms the process
+is translated, checks CPUID and XGETBV, then compares variable shifts, fused rounding,
+half conversions, integer bit operations and byte order against exact values. Exit 2 means
+required features are missing. Exit 1 indicates another failure, such as an arithmetic
+mismatch. A translated process that cannot start may also fail before printing a result.
+The AVX request affects this command only. The guest checks the same calculations again
+inside Wine, whose reported capabilities may differ.
+
+### Exercise the guest
+
 With a configured Wine environment and a dedicated prefix, run each step separately.
 The executable must come from this branch. Older Windows releases can still run `config`.
 
@@ -175,7 +196,7 @@ cd "$HOME/Causeway guest/play"
 
 Set `WINE` to the executable and export `WINEPREFIX` before running those commands. Use
 `bin\larp.exe guest-check` directly on Windows. Every check exercises the CPU features
-reported to the translated process, thread-local storage, the Windows performance counter
+and arithmetic in the translated process, thread-local storage, the Windows performance counter
 across threads and a handled Windows exception. Run the optional checks separately to keep
 one failure from hiding another.
 

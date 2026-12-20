@@ -48,6 +48,15 @@ comparing runs.
   (⌘R). Change the frame cap, quit with ⌘Q and reopen to confirm the setting persists.
   Restore the previous value.
 
+### Check Rosetta independently
+
+With Rosetta already installed, run `node Tools/verify.mjs --kit --rosetta` from a kit.
+From a checkout, run `bash tools/macos/build-rosetta.sh` and then
+`node tools/macos/verify.mjs --rosetta`. This adds the signed x64 tool's architecture
+and [arithmetic checks](macos.md#test-rosetta-before-wine) to the report. Omit the
+flag for native-only tests. A missing Rosetta installation or AVX capability affects
+the x64 path independently of the arm64 app.
+
 ## 2. Check the guest
 
 This step needs Zig 0.15.2, a trusted Wine installation, an initialized test prefix and x64
@@ -106,7 +115,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | --- | --- | --- |
 | Commit, OS, RAM, power mode | | |
 | Native signature, draw, indexed rendering, textures, transfers | | |
-| Wine build and graphics runtime | | |
+| Rosetta arithmetic, Wine build and graphics runtime | | |
 | Paths, runtime and memory | | |
 | Playback endpoint and controller count | | |
 | D3D12 requirements, draw and Present | | |

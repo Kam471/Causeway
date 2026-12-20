@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
-use super::cpu_guard::{RequiredIsa, detect_host_features, missing_features};
+mod isa;
 
 #[derive(clap::Args, Debug, Default, PartialEq, Eq)]
 pub(super) struct Checks {
@@ -114,13 +114,8 @@ fn exceptions() -> Result<()> {
 }
 
 pub(super) fn run(checks: Checks) -> Result<()> {
-    let missing = missing_features(RequiredIsa::X86_64V3, detect_host_features());
-    ensure!(
-        missing.is_empty(),
-        "x86-64-v3 features missing: {}",
-        missing.join(", ")
-    );
-    println!("CPU: the guest reports the layer's x86-64-v3 features.");
+    isa::check().map_err(anyhow::Error::msg)?;
+    println!("CPU: x86-64-v3 arithmetic matched.");
     let frequency = threads().context("Thread, clock and TLS check")?;
     println!(
         "Threads: independent thread-local values matched. Clock advanced across threads (reported frequency {frequency} Hz)."

@@ -26,14 +26,18 @@ function trace(warmup = 32) {
   return rows.join('\n') + '\n'
 }
 
-function fixture(home, wine, change = () => {}, kit) {
+function fixture(home, wine, change = () => {}, kit, rosetta = false) {
   const calls = []
   const call = (file, args, env) => {
     const tool = basename(file)
     calls.push([tool, ...args])
     if (tool === 'xtask') return spawnSync(kit ? 'target/debug/xtask' : file, args, { encoding: 'utf8' })
     const result = { status: 0, stderr: 'private diagnostic ' + home, stdout: '' }
-    switch (args[0]) {
+    if (tool === 'rosetta') {
+      assert.deepEqual(args, [])
+      assert.equal(env.ROSETTA_ADVERTISE_AVX, '1')
+      result.stdout = 'Rosetta: translated x86_64 process confirmed.\nCPU: x86-64-v3 arithmetic matched.\n'
+    } else switch (args[0]) {
       case 'rev-parse': result.stdout = '1'.repeat(40); break
       case 'status': result.stdout = ' M ' + home; break
       case '--dry-run':
@@ -52,7 +56,7 @@ function fixture(home, wine, change = () => {}, kit) {
     change(result, tool, args)
     return result
   }
-  const report = verify({ home, wine, kit, call, print() {} })
+  const report = verify({ home, wine, rosetta, kit, call, print() {} })
   return { report, calls }
 }
 
@@ -138,7 +142,7 @@ function stagedKit(t) {
   const kit = sandbox(t)
   for (const name of [
     'Causeway.app/Contents/MacOS/causeway', 'Guest/play/bin/larp.exe',
-    'Tools/larp', 'Tools/xtask', 'Tools/kit.mjs', 'Tools/verify.mjs',
+    'Tools/larp', 'Tools/xtask', 'Tools/rosetta', 'Tools/kit.mjs', 'Tools/verify.mjs',
   ]) {
     const file = join(kit, name)
     mkdirSync(dirname(file), { recursive: true })
@@ -164,6 +168,30 @@ test('a moved kit reports its build, uses no git and checks the guest before run
   let launched = false
   assert.throws(() => verify({ home, kit, call() { launched = true } }), /Kit file differs/)
   assert.equal(launched, false)
+})
+
+test('Rosetta runs only when requested and requires a signed x64 tool and both confirmations', t => {
+  const kit = stagedKit(t)
+  writeKit(kit, '4'.repeat(40), false, 'release')
+  const run = (change, requested = true) => fixture(sandbox(t), false, change, kit, requested)
+  const disabled = run(undefined, false)
+  assert.equal(disabled.report.rosettaRequested, false)
+  assert.ok(!disabled.calls.some(([tool]) => tool === 'rosetta'))
+  const enabled = run()
+  assert.equal(enabled.report.ok, true)
+  assert.equal(enabled.report.steps['Rosetta arithmetic'], 'pass')
+  assert.ok(!enabled.calls.some(([, action]) => action === '--test-layer'))
+  for (const bad of ['codesign', 'lipo']) {
+    const result = run((record, tool, args) => {
+      if (tool === bad && args.includes(join(kit, 'Tools/rosetta'))) record.status = 1
+    })
+    assert.equal(result.report.ok, false)
+    assert.ok(!result.calls.some(([tool]) => tool === 'rosetta'))
+  }
+  const incomplete = run((record, tool) => {
+    if (tool === 'rosetta') record.stdout = 'CPU: x86-64-v3 arithmetic matched.'
+  })
+  assert.equal(incomplete.report.steps['Rosetta arithmetic'], 'fail')
 })
 
 test('kit source fields are bounded and file links cannot substitute for copied binaries', t => {

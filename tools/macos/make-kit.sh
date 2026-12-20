@@ -45,6 +45,7 @@ fi
 compiler=$(rustup which rustc)
 export PATH="$(dirname "$compiler"):$PATH"
 cargo build --locked --release -p xtask
+bash tools/macos/build-rosetta.sh
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 root="$stage/Causeway Mac"
@@ -55,7 +56,7 @@ else
   bash tools/macos/build-guest.sh "$root/Guest"
 fi
 ditto launcher/src-tauri/target/release/bundle/macos/Causeway.app "$root/Causeway.app"
-cp target/release/larp target/release/xtask tools/macos/kit.mjs tools/macos/verify.mjs "$root/Tools/"
+cp target/release/larp target/release/xtask target/macos/rosetta tools/macos/kit.mjs tools/macos/verify.mjs "$root/Tools/"
 cp docs/macos-kit.md "$root/Read Me.md"
 cp LICENSE COPYRIGHT-GIMZZY.txt CREDITS.md CREDITS-HOMIE.txt THIRD-PARTY-NOTICES.txt "$root/"
 [[ $(git rev-parse --verify HEAD) == "$revision" ]] || fail "The checkout changed during the build. Rebuild the kit."
@@ -75,6 +76,9 @@ for tool in "$exe" "$copy/Tools/larp" "$copy/Tools/xtask"; do
   lipo "$tool" -verify_arch arm64
 done
 file "$copy/Guest/play/bin/larp.exe" | grep -E 'PE32\+.*x86-64'
+[[ -x "$copy/Tools/rosetta" ]] || fail "The extracted Rosetta tool is not executable."
+lipo "$copy/Tools/rosetta" -verify_arch x86_64
+codesign --verify --strict "$copy/Tools/rosetta"
 mkdir "$stage/Profile"
 (
   cd "$copy"

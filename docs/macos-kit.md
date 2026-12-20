@@ -1,7 +1,7 @@
 # Causeway for Apple Silicon · Test kit
 
 This is a developer build for testing on Macs. It includes an ad hoc signed Mac app,
-native command-line tools and a separate x64 Windows test guest. The guest contains public
+native command-line tools, an x86_64 Mac test and a separate x64 Windows test guest. The guest contains public
 stubs. No games, game assets, private fixes, Wine distribution or translation libraries
 are included. Gameplay on Apple Silicon is unverified.
 
@@ -30,6 +30,19 @@ node Tools/verify.mjs --kit
 
 Use the same ZIP on both Macs. The report records the source revision and guest build
 profile. It does not measure game performance. A debug guest is for diagnostics only.
+
+## Optional Rosetta check
+
+With Rosetta installed, test x64 translation before setting up Wine.
+
+```sh
+node Tools/verify.mjs --kit --rosetta
+```
+
+For a single check without Node, run `ROSETTA_ADVERTISE_AVX=1 Tools/rosetta`. The tool
+checks the current process is translated and runs the same arithmetic as the Windows
+guest. It installs nothing. If macOS offers to install Rosetta, that is a separate choice.
+A pass covers this set of instructions. Wine can expose different CPU features.
 
 ## Optional Wine checks
 
