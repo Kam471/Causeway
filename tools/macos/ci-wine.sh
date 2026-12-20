@@ -168,28 +168,55 @@ done
 # Rosetta and the fresh Wine prefix. The hosted VM lacks a D3D12 bridge.
 info=$("$kit/Tools/larp" metal-info)
 if [[ "$info" != *"No default Metal device."* ]]; then
-  if ! "$app" --checks --rosetta --wine --loader >checks.log 2>&1; then
-    grep '^FAIL  ' checks.log || true
+  failed=0
+  for attempt in 1 2; do
+    if ! "$app" --checks --rosetta --wine --loader >checks.log 2>&1; then
+      failed=1
+      grep '^FAIL  ' checks.log || true
+    fi
+  done
+  reports=("$HOME"/Library/Logs/Causeway/Checks-*/summary.json)
+  if [[ $failed != 0 ]]; then
+    # Only publish fixed labels from the two disposable runs. Never copy
+    # any guest log text, file name, command line or bundle path into CI.
+    node - "${reports[@]}" <<'NODE'
+const { existsSync, readFileSync } = require('node:fs')
+for (const file of process.argv.slice(2).sort()) {
+  if (!existsSync(file)) continue
+  const report = JSON.parse(readFileSync(file, 'utf8'))
+  const keys = ['pageBytes', 'aliases', 'partialCommit', 'stores', 'wideStores', 'clears', 'writeBacks', 'pressureChecks']
+  const memory = report.guest?.memory || {}
+  console.log('Memory receipts present:', keys.filter(k => Object.hasOwn(memory, k)).join(', ') || 'none')
+}
+NODE
+    for item in 'XMemVirtualAlloc failed' 'Map physical page failed' 'Physical aliases did not share' \
+      'GetWriteWatch failed' 'Write-watch missed' 'partial commit changed' 'Replace a placeholder' \
+      'Commit across private' 'Unexpected Mac memory pressure transition' 'Timed out reading the Mac input test' \
+      'Cannot query vector' 'Vector checks require' 'wrong lanes' 'wrong page' 'changed registers' \
+      'Cache-line clear' 'Cache write-back' 'Unhandled exception'; do
+      if grep -qF "$item" "$HOME"/Library/Logs/Causeway/memory-*.log; then echo "Observed $item"; fi
+    done
     echo 'The packaged launcher did not complete its checks.' >&2
     exit 1
   fi
-  reports=("$HOME"/Library/Logs/Causeway/Checks-*/summary.json)
-  [[ ${#reports[@]} == 1 && -f ${reports[0]} ]]
-  node - "${reports[0]}" "$(git -C "$checkout" rev-parse HEAD)" <<'NODE'
+  [[ ${#reports[@]} == 2 && -f ${reports[0]} && -f ${reports[1]} ]]
+  node - "$(git -C "$checkout" rev-parse HEAD)" "${reports[@]}" <<'NODE'
 const { readFileSync, statSync } = require('node:fs')
-const [file, revision] = process.argv.slice(2)
-const raw = readFileSync(file, 'utf8')
-const report = JSON.parse(raw)
-const valid = report.source === 'launcher' && report.ok && report.cancelled === false &&
-  report.checkout === revision && report.graphicsRequested === false &&
-  Object.keys(report.steps).length === 16 && Object.values(report.steps).every(x => x === 'pass') &&
-  report.guest.devices.shortcutCases === 30 && report.guest.files.hostVerified === true &&
-  report.guest.gamepads.hostVerified === true && report.guest.loader.reportPairs === 256 &&
-  report.indexedCases > 0 && report.indexedCases === report.generatedCases &&
-  !raw.includes(process.env.HOME) && !raw.includes('play/bin') && (statSync(file).mode & 0o777) === 0o600
-if (!valid) throw new Error('The launcher report was incomplete or exposed a private path.')
+const [revision, ...files] = process.argv.slice(2)
+for (const file of files) {
+  const raw = readFileSync(file, 'utf8')
+  const report = JSON.parse(raw)
+  const valid = report.source === 'launcher' && report.ok && report.cancelled === false &&
+    report.checkout === revision && report.graphicsRequested === false &&
+    Object.keys(report.steps).length === 16 && Object.values(report.steps).every(x => x === 'pass') &&
+    report.guest.memory.pressureChecks === 8 && report.guest.devices.shortcutCases === 30 && report.guest.files.hostVerified === true &&
+    report.guest.gamepads.hostVerified === true && report.guest.loader.reportPairs === 256 &&
+    report.indexedCases > 0 && report.indexedCases === report.generatedCases &&
+    !raw.includes(process.env.HOME) && !raw.includes('play/bin') && (statSync(file).mode & 0o777) === 0o600
+  if (!valid) throw new Error('The launcher report was incomplete or exposed a private path.')
+}
 NODE
-  node "$kit/Tools/compare.mjs" "${reports[0]}" "${reports[0]}" >comparison.md
+  node "$kit/Tools/compare.mjs" "${reports[0]}" "${reports[1]}" >comparison.md
   grep -q '^# Causeway Mac comparison' comparison.md
   echo 'Packaged launcher checks and summary comparison passed.'
 fi
