@@ -573,6 +573,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Ask for sizes at the level selected by each writable texture view.',
     detail: 'This sets an explicit mip operand for writable texture queries on D3DMetal. Toggling it switches shader caches. Windows and other Wine profiles keep their existing shaders.',
   },
+  LARP_METAL_PRESENT_MAX: {
+    fps: 'not measured', risk: 'watch', why: 'A smaller final image can make text and fine details softer.',
+    speed: 'meh', picture: 'meh', pictureText: 'can reduce detail',
+    simple: 'Try a smaller swap chain when the Mac runs low on memory.',
+    detail: 'D3DMetal keeps the aspect ratio. The game renders at its chosen resolution. A smaller final image can require an extra draw. The limit pauses during frame generation and Frame Warp.',
+  },
   LARP_METAL_LIGHT_COPY: {
     fps: 'not measured', risk: 'watch', why: 'The extra texture and copies can increase memory use and frame time.',
     speed: 'meh', picture: 'meh', pictureText: 'may restore light colors',

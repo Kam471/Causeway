@@ -84,6 +84,12 @@ comparing runs.
 - Try **Settings** (⌘,), **Console** (⌘L), dark and light appearance, resizing and **Recheck**
   (⌘R). Change the frame cap, quit with ⌘Q and reopen to confirm the setting persists.
   Restore the previous value.
+- Move the launcher between built-in and external displays if available. Confirm
+  that **Fit** updates and your selected resolution stays put. For D3DMetal
+  Play, compare **Presentation limit → Off** and **1280 × 720** at the same
+  higher game resolution with frame generation and Frame Warp off. Check
+  menu text, overlay alignment, window resizing and borderless mode. Repeat
+  both settings with a warm cache before comparing memory or timing.
 
 ### Check Rosetta independently
 

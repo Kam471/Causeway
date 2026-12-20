@@ -46,6 +46,7 @@ larp-title.workspace = true
 cc = "1"
 
 [dev-dependencies]
+larp-core.workspace = true
 larp-shader.workspace = true
 md5 = "0.8.1"
 zlib-rs.workspace = true

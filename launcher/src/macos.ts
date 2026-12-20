@@ -22,6 +22,7 @@ type Options = {
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
   legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; borderless: boolean | null; rayTracing: string | null
+  presentMax: 720 | 1080 | 1440 | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
 type Overview = {
@@ -228,6 +229,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   display.render(snapshot.resolutions, snapshot.options.resolution)
   select('window-mode').value = snapshot.options.borderless == null ? '' : snapshot.options.borderless ? 'borderless' : 'window'
+  select('present-max').value = String(snapshot.options.presentMax ?? '')
   select('ray-walks').value = snapshot.options.rayWalks
   select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
@@ -520,6 +522,7 @@ function saveOptions(baseline = false) {
     resolution: select('resolution').value || null,
     borderless: select('window-mode').value ? select('window-mode').value === 'borderless' : null,
     rayTracing: select('rays').value || null,
+    presentMax: (Number(select('present-max').value) || null) as Options['presentMax'],
     rayWalks: select('ray-walks').value as Options['rayWalks'],
   }
   if (baseline) Object.assign(options, { seriesS: true, resolution: '1280x720', frameRate: 30, rayTracing: 'off' })

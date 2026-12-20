@@ -94,7 +94,7 @@ To repeat one test, use **Play → Test layer**. Open **Console** with **⌘L** 
 
 If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 
-In [**Mac setup → Display resolution**](docs/macos.md#match-the-display), **Fit** marks a size for the current screen. Start at 1280 × 720 to reduce the workload. Choose **Windowed** or **Borderless** separately under **Game window**.
+In [**Mac setup → Display resolution**](docs/macos.md#match-the-display), **Fit** marks a size for the current screen. Start at 1280 × 720 to reduce the workload. Choose **Windowed** or **Borderless** separately under **Game window**. To keep the game resolution and reduce the final buffer size, try the [D3DMetal presentation limit](docs/macos.md#limit-the-final-image).
 
 Use **Mac setup → Test controllers…** to check buttons, sticks, triggers and an optional vibration pulse before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Input and audio → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Enable **Controller vibration** alongside it for short pulses on supported gamepads. Both options start off.
 

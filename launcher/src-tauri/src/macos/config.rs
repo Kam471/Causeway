@@ -93,6 +93,7 @@ pub struct Options {
     pub legacy_volume: bool,
     pub legacy_size: bool,
     pub light_copy: bool,
+    pub present_max: Option<u16>,
     pub legacy_atomics: bool,
     pub legacy_ballot: bool,
     pub umax: bool,
@@ -139,6 +140,10 @@ impl Options {
                     .iter()
                     .any(|mode| mode.name == value)),
             "Choose a listed resolution or the in-game setting."
+        );
+        ensure!(
+            matches!(self.present_max, None | Some(720 | 1080 | 1440)),
+            "Choose a listed presentation limit or Off."
         );
         ensure!(
             matches!(
@@ -564,6 +569,11 @@ impl Profile {
         }
         if let Some(fps) = self.options.frame_rate {
             command.env("LARP_FRAME_RATE", fps.to_string());
+        }
+        if self.options.d3d_metal
+            && let Some(max) = self.options.present_max
+        {
+            command.env("LARP_METAL_PRESENT_MAX", max.to_string());
         }
         if let Some(borderless) = self.options.borderless {
             command.env("LARP_FULLSCREEN", if borderless { "on" } else { "off" });

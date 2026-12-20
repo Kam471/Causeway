@@ -339,6 +339,7 @@ fn supported_display_sizes_and_window_styles_only_reach_play() {
     let original = launch(&profile, Action::Play);
     assert!(!original.contains_key("LARP_FULLSCREEN"));
     assert!(!original.contains_key("LARP_RESOLUTION"));
+    assert!(!original.contains_key("LARP_METAL_PRESENT_MAX"));
     for mode in overview.resolutions {
         profile.options.resolution = Some(mode.to_owned());
         for borderless in [false, true] {
@@ -351,10 +352,30 @@ fn supported_display_sizes_and_window_styles_only_reach_play() {
             );
         }
     }
+    for cap in [720, 1080, 1440] {
+        profile.options.present_max = Some(cap);
+        for metal in [false, true] {
+            profile.options.d3d_metal = metal;
+            let play = launch(&profile, Action::Play);
+            assert_eq!(
+                play.get("LARP_METAL_PRESENT_MAX").cloned(),
+                metal.then(|| cap.to_string())
+            );
+            assert_eq!(
+                play["LARP_RESOLUTION"],
+                larp_core::display::OUTPUTS.last().unwrap().name
+            );
+        }
+    }
     for action in [Action::Graphics, Action::Check, Action::Preflight] {
         let probe = launch(&profile, action);
+        assert!(!probe.contains_key("LARP_METAL_PRESENT_MAX"));
         assert!(!probe.contains_key("LARP_RESOLUTION"));
         assert!(!probe.contains_key("LARP_FULLSCREEN"));
+    }
+    for unsupported in [0, 1, 360, 900, 2160, u16::MAX] {
+        profile.options.present_max = Some(unsupported);
+        assert!(profile.options.validate().is_err());
     }
 }
 
@@ -428,6 +449,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_lock_recovery
             && !old.legacy_volume
             && !old.legacy_size
+            && old.present_max.is_none()
             && !old.light_copy
             && !old.legacy_atomics
             && !old.legacy_ballot
@@ -479,6 +501,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_METAL_LOCK_RECOVERY"
         || k == "LARP_METAL_VOLUME_READS"
         || k == "LARP_METAL_UAV_SIZE"
+        || k == "LARP_METAL_PRESENT_MAX"
         || k == "LARP_METAL_LIGHT_COPY"
         || k == "LARP_METAL_ATOMIC_LOCKS"
         || k == "LARP_METAL_LOCK_BALLOT"

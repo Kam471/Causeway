@@ -166,6 +166,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_METAL_LOCK_RECOVERY = "0"  # D3DMetal: leave abandoned image locks alone.
 # $env:LARP_METAL_VOLUME_READS = "0"  # D3DMetal: keep writable to readable 3D texture transitions in the original queue call.
 # $env:LARP_METAL_UAV_SIZE = "0"  # Restore implicit writable texture levels on Wine with D3DMetal
+# $env:LARP_METAL_PRESENT_MAX = "720"  # D3DMetal: bound the final image to 720, 1080 or 1440p
 # $env:LARP_METAL_LIGHT_COPY = "1"  # D3DMetal: copy packed lighting to a separate texture
 # $env:LARP_METAL_ATOMIC_LOCKS = "0"  # Restore native 64-bit image atomics on Wine with D3DMetal
 # $env:LARP_METAL_LOCK_BALLOT = "0"  # D3DMetal: use the shorter image lock vote

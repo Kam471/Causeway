@@ -819,7 +819,8 @@ layer continues to drop the affected indirect execution for safety.
 
 **D3D12 frame** draws the scene and a separate user interface through the same
 composition code as Play. The guest compares all four channels of 11,776 pixels with
-a CPU reference. It checks thin lines and transparent gaps at 3× reduction,
+a CPU reference. It checks the scene and translucent interface together at
+3× reduction,
 a 32∶9 interface scaled from 192 × 54 to 128 × 36, a centred 16∶9 interface
 over a 16∶10 scene and premultiplied UI colors over an
 HDR10 scene at 200 nits paper white. The tolerance is one step per 8-bit color
@@ -1034,6 +1035,34 @@ Use **Game window → Windowed** to keep other windows in view or **Borderless**
 to fill the Wine display. Choose **In-game setting** to leave window mode alone.
 These options take effect on the next Play. They leave the fixed test sizes in
 **D3D12 frame** alone.
+
+### Limit the final image
+
+**Settings → D3DMetal → Textures → Presentation limit** bounds the final
+composition and DXGI swap chain after rendering and upscaling. Leave it **Off**
+for the original output. A smaller image can save buffer space on a Mac with
+limited memory. It also reduces detail, changes the size of the layer's frame
+captures and can add a draw to scale the scene. The game keeps its selected
+resolution. Set a lower **Display resolution** instead if you also need to
+reduce the game's own workload.
+
+| Limit | 3840 × 2160 source | 3840 × 2400 source | 5120 × 1440 source |
+| --- | --- | --- | --- |
+| 1280 × 720 | 1280 × 720 | 1152 × 720 | 1280 × 360 |
+| 1920 × 1080 | 1920 × 1080 | 1728 × 1080 | 1920 × 540 |
+| 2560 × 1440 | 2560 × 1440 | 2304 × 1440 | 2560 × 720 |
+
+The aspect ratio is preserved to the nearest even pixel. Smaller images stay
+at their original size. At four bytes per pixel a single 3840 × 2160 buffer
+holds 31.64 MiB before alignment. A 1280 × 720 buffer holds 3.52 MiB. These
+figures exclude the scene, textures, intermediate buffers and driver overhead.
+Actual memory savings and frame times need a comparison on each Mac.
+
+The cap applies to **Play** with the D3DMetal profile. Frame generation requests,
+active frame generation and active Frame Warp bypass the limit so their history
+and copies retain their original sizes. The standalone graphics check keeps its
+fixed dimensions. This setting follows [WinMac's presentation limit](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/docs/macos.md#presented-planes)
+and leaves the shader cache unchanged.
 
 ### Start with a smaller workload
 

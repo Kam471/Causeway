@@ -52,11 +52,30 @@ impl Case {
         .map(|c| c & max)
     }
 
+    pub fn scene_size(self) -> [usize; 2] {
+        if self == Self::Smaller {
+            self.overlay_size()
+        } else {
+            [self.width(), self.height()]
+        }
+    }
+
     pub fn background(self) -> Vec<u32> {
         let bits = if self == Self::Hdr { 10 } else { 8 };
-        (0..self.count())
+        let [width, height] = self.scene_size();
+        (0..width * height)
             .map(|i| {
-                let [r, g, b] = self.scene(i % self.width(), i / self.width());
+                let (x, y) = (i % width, i / width);
+                let [r, g, b] = if self == Self::Smaller {
+                    // Both layers shrink when presentation is capped. The
+                    // centre of each 3x3 block is 8 levels above the mean
+                    // and its eight neighbours are one below the mean.
+                    let extra = if (x % 3, y % 3) == (1, 1) { 9 } else { 0 };
+                    self.scene(x / 3, y / 3)
+                        .map(|c| c.clamp(1, 247) - 1 + extra)
+                } else {
+                    self.scene(x, y)
+                };
                 r | (g << bits) | (b << (2 * bits)) | (u32::MAX << (3 * bits))
             })
             .collect()
@@ -125,7 +144,13 @@ impl Case {
 
     fn expected(self, i: usize, area: bool, premult: bool) -> [u32; 4] {
         let (x, y) = (i % self.width(), i / self.width());
-        let background = self.scene(x, y);
+        let background = self.scene(x, y).map(|v| {
+            if self == Self::Smaller {
+                v.clamp(1, 247) + if area { 0 } else { 8 }
+            } else {
+                v
+            }
+        });
         let [r, g, b, a] = self.coverage(x, y, area);
         let mut result = [0; 4];
         let (fg, max, alpha) = if self == Self::Hdr {
@@ -224,10 +249,32 @@ mod tests {
     }
 
     #[test]
+    fn a_capped_scene_has_distinct_centre_and_area_values() {
+        let case = Case::Smaller;
+        let pixels = case.background();
+        let [width, height] = case.scene_size();
+        assert_eq!([width, height], [3 * WIDTH, 3 * HEIGHT]);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let start = y * 3 * width + x * 3;
+                for (index, expected) in case.scene(x, y).into_iter().enumerate() {
+                    let read = |offset: usize| (pixels[start + offset] >> (8 * index)) & 255;
+                    let sum: u32 = (0..9).map(|i| read((i / 3) * width + i % 3)).sum();
+                    assert_eq!(sum, 9 * expected.clamp(1, 247));
+                    assert_eq!(read(width + 1), sum / 9 + 8);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_channel_and_case_is_checked_including_the_centre_and_the_edges() {
         for case in CASES {
             let pixels = case.count();
-            assert_eq!(case.background().len(), pixels);
+            assert_eq!(
+                case.background().len(),
+                case.scene_size().into_iter().product::<usize>()
+            );
             assert_eq!(
                 case.overlay().len(),
                 case.overlay_size().into_iter().product::<usize>()

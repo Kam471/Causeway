@@ -7,6 +7,8 @@ pub(crate) mod atomics;
 mod mesh;
 #[cfg(windows)]
 pub(crate) use mesh::replay_pixel;
+#[cfg(any(test, windows))]
+pub(crate) mod present;
 mod shaders;
 mod views;
 pub(crate) mod volume;

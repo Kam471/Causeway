@@ -14767,11 +14767,12 @@ impl Host {
         // output and of its shape (`crate::planes::ultrawide_ui`): the
         // picture keeps the output's size and the plane is drawn down into it.
         let wide = u64::from(own.0) * 2160 > u64::from(own.1) * 3840;
-        let (width, height) = if centred || (crate::planes::ultrawide_ui() && wide) {
+        let picture = if centred || (crate::planes::ultrawide_ui() && wide) {
             own
         } else {
             over.iter().fold(own, |(w, h), plane| (w.max(plane.2), h.max(plane.3)))
         };
+        let (width, height) = crate::d3dmetal::present::size(picture);
         // The first plane is copied where it has the picture's size, and
         // drawn stretched where it has not; drawn too under a centred plane,
         // whose draw reads it (`crate::planes::menu_sides`).

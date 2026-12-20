@@ -474,6 +474,16 @@
         </div>
         <div class="group" id="texture-options" hidden>
           <div class="row">
+            <div class="detail">
+              <label for="present-max">Presentation limit</label>
+              <p id="present-max-note">Limit the final image to save memory. Text may look softer.</p>
+            </div>
+            <select id="present-max" aria-describedby="present-max-note">
+              <option value="">Off</option><option value="720">1280 × 720</option>
+              <option value="1080">1920 × 1080</option><option value="1440">2560 × 1440</option>
+            </select>
+          </div>
+          <div class="row">
             <div class="detail"><label for="metal-volume">Separate 3D texture reads</label><p id="metal-volume-note">Start a separate submission after writes to avoid stale texels.</p></div>
             <input type="checkbox" role="switch" id="metal-volume" aria-describedby="metal-volume-note">
           </div>

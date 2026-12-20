@@ -136,7 +136,7 @@ pub fn check_planes() -> Result<String> {
             let mut target = Target::plane(&device, case)?;
             let size = [case.width(), case.height()];
             let format = target.texture.pixelFormat();
-            let scene = source(&device, format, size, &case.background())?;
+            let scene = source(&device, format, case.scene_size(), &case.background())?;
             let overlay = source(
                 &device,
                 MTLPixelFormat::RGBA8Unorm,
@@ -172,7 +172,12 @@ pub fn check_planes() -> Result<String> {
                     .renderCommandEncoderWithDescriptor(&pass)
                     .context("Metal plane encoder")?;
                 encoder.setRenderPipelineState(pipeline);
-                draw(&encoder, &scene, [width, height, 0.0, 0.0], [0, 0]);
+                draw(
+                    &encoder,
+                    &scene,
+                    [width, height, 0.0, 0.0],
+                    [u32::from(area), 0],
+                );
                 draw(
                     &encoder,
                     &overlay,

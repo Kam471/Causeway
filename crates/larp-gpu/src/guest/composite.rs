@@ -67,7 +67,8 @@ fn render(device: &ID3D12Device, case: Case, pass: Pass) -> Result<Pass> {
         hdr,
         paper_white: WHITE,
     };
-    let scene = texture(device, size, format, false)?;
+    let scene_size = case.scene_size().map(|v| v as u32);
+    let scene = texture(device, scene_size, format, false)?;
     let overlay = texture(device, ui_size, FORMAT, false)?;
     let target = texture(device, size, format, true)?;
     let base_pixels = upload(device, &case.background())?;
@@ -98,7 +99,7 @@ fn render(device: &ID3D12Device, case: Case, pass: Pass) -> Result<Pass> {
         let list: ID3D12GraphicsCommandList =
             device.CreateCommandList(0, direct, &allocator, None)?;
         for (pixels, source, rows) in [
-            (&base_pixels, &scene, layout(size, format)),
+            (&base_pixels, &scene, layout(scene_size, format)),
             (&ui_pixels, &overlay, layout(ui_size, FORMAT)),
         ] {
             list.CopyTextureRegion(

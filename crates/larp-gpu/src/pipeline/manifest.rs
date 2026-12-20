@@ -74,6 +74,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_WARM_PROFILES",
     // Direct presentation scheduling never changes a pipeline or shader.
     "LARP_NGX_PACING",
+    // Final swap-chain dimensions only. Guest shader and pipeline inputs stay the same.
+    "LARP_METAL_PRESENT_MAX",
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -1246,6 +1248,7 @@ mod tests {
             ("LARP_NO_ADVISOR", "1"),
             ("LARP_STRETCH", "1"),
             ("LARP_DISPLAY_MODE", "borderless"),
+            ("LARP_METAL_PRESENT_MAX", "720"),
             ("LARP_DS_TRIGGERS", "0"),
             ("LARP_DS_TRIGGER_STRENGTH", "weak"),
             ("LARP_DS_LIGHTBAR", "red"),
