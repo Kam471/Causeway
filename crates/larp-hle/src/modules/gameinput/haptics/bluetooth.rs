@@ -42,14 +42,14 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 /// One 3 kHz signed 8-bit sample from a 48 kHz block, after gain.
-fn sample(block: &[[f32; 2]], side: usize, gain: f32) -> i8 {
+fn sample(block: &[[f32; 2]], side: usize, gain: f32, level: f32) -> i8 {
     let sum: f32 = block
         .iter()
         .map(|f| (f[side] * gain).clamp(-1.0, 1.0))
         .sum();
     // Zero-pad the tail so a partial group cannot amplify one sample.
     let mean = sum / DECIMATION as f32;
-    (mean * 127.0).round().clamp(-128.0, 127.0) as i8
+    (mean * level * 127.0).round().clamp(-128.0, 127.0) as i8
 }
 
 /// Builds report `0x32` from 48 kHz frames. `frames` holds at most
@@ -60,6 +60,7 @@ fn build(
     counter: u8,
     frames: &[[f32; 2]],
     gain: f32,
+    level: f32,
     out: &mut [u8; REPORT_SIZE],
 ) -> bool {
     out.fill(0);
@@ -75,7 +76,7 @@ fn build(
     let mut signal = false;
     for (i, block) in frames.chunks(DECIMATION).take(FRAMES).enumerate() {
         for side in 0..2 {
-            let s = sample(block, side, gain);
+            let s = sample(block, side, gain, level);
             out[PCM_OFFSET + i * 2 + side] = s as u8;
             signal |= s != 0;
         }
@@ -122,7 +123,7 @@ impl BtHaptics {
             return false;
         }
         self.idle = IDLE_REPORTS;
-        build(self.seq, self.counter, &[], 1.0, out);
+        build(self.seq, self.counter, &[], 1.0, 1.0, out);
         self.seq = (self.seq + 1) & 0x0F;
         self.counter = self.counter.wrapping_add(1);
         true
@@ -153,7 +154,8 @@ impl BtHaptics {
         if got == 0 && self.idle >= IDLE_REPORTS {
             return false;
         }
-        let signal = build(self.seq, self.counter, &self.frames[..got], gain, out);
+        let level = super::super::pad_tune::vibration();
+        let signal = build(self.seq, self.counter, &self.frames[..got], gain, level, out);
         if signal {
             self.idle = 0;
         } else if self.idle >= IDLE_REPORTS {
@@ -174,7 +176,7 @@ mod tests {
     #[test]
     fn a_silent_report_has_the_known_layout_and_crc() {
         let mut out = [0u8; REPORT_SIZE];
-        assert!(!build(0, 0, &[], 1.0, &mut out));
+        assert!(!build(0, 0, &[], 1.0, 1.0, &mut out));
         assert_eq!(
             &out[..13],
             &[0x32, 0, 0x91, 7, 0xFE, 0, 0, 0, 0, 0xFF, 0, 0x92, 64]
@@ -194,7 +196,7 @@ mod tests {
             *f = [if i < DECIMATION { 0.5 } else { 0.0 }, -2.0];
         }
         let mut out = [0u8; REPORT_SIZE];
-        assert!(build(3, 9, &frames, 1.5, &mut out));
+        assert!(build(3, 9, &frames, 1.5, 1.0, &mut out));
         assert_eq!(out[1], 3 << 4);
         assert_eq!(out[10], 9);
         assert_eq!(out[PCM_OFFSET] as i8, (0.75f32 * 127.0).round() as i8);
@@ -202,6 +204,17 @@ mod tests {
         assert_eq!(out[PCM_OFFSET + 2] as i8, 0);
         let crc = crc32(&out[..CRC_OFFSET]);
         assert_eq!(&out[CRC_OFFSET..], &crc.to_le_bytes());
+    }
+
+    #[test]
+    fn wireless_level_is_applied_after_clipping_before_rounding() {
+        let frames = [[-4.0, 2.0]; DECIMATION];
+        let mut out = [0u8; REPORT_SIZE];
+        assert!(build(1, 2, &frames, 8.0, 0.5, &mut out));
+        assert_eq!(out[PCM_OFFSET] as i8, -64);
+        assert_eq!(out[PCM_OFFSET + 1] as i8, 64);
+        assert!(!build(1, 2, &frames, 8.0, 0.0, &mut out));
+        assert_eq!(&out[CRC_OFFSET..], &crc32(&out[..CRC_OFFSET]).to_le_bytes());
     }
 
     #[test]

@@ -11,6 +11,95 @@ use std::{fs, io::ErrorKind, path::Path};
 
 pub mod portable;
 
+/// A temporary launch uses the same identities as Details. The front end
+/// can request a reviewed profile but cannot supply values for the script.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Trial {
+    name: String,
+    revision: String,
+    expected: String,
+    expected_frame_rate: String,
+}
+
+// The script reads the cap from options.ini. Deliberately unquoted, it
+// isn't a normal switch and must stay out of the editable switch catalog.
+// Accept exactly one stock assignment. Leave custom expressions alone.
+fn cap_line(daily: &model::Daily) -> Option<usize> {
+    let mut found = None;
+    for (i, line) in daily.lines.iter().enumerate() {
+        if !line.contains('$') {
+            continue;
+        }
+        let text = line.trim();
+        let pattern = text.to_ascii_lowercase();
+        if !pattern.contains("env:larp_frame_rate") {
+            continue;
+        }
+        if found.is_some() || text != "$env:LARP_FRAME_RATE = $opt['frame_rate']" {
+            return None;
+        }
+        found = Some(i);
+    }
+    found
+}
+
+fn unavailable(
+    paths: &Paths,
+    daily: &model::Daily,
+    state: &State,
+    choices: &State,
+    skipped: usize,
+    cap: Option<u32>,
+) -> Option<&'static str> {
+    if skipped != 0 {
+        return Some("This profile has unavailable settings. Choose Use to apply the supported choices.");
+    }
+    if crate::rig::next_start(paths).is_some() {
+        return Some("F10 requested a special start. Use Play first, then try this profile.");
+    }
+    if state.effective(daily, "LARP_DATA_DIR") != choices.effective(daily, "LARP_DATA_DIR") {
+        return Some("This profile changes the save location. Choose a profile with your current save location.");
+    }
+    if crate::varweather::multiplayer_on(daily, state) || crate::varweather::multiplayer_on(daily, choices) {
+        return Some("Play once needs a solo setup. Use the profile and review your co-op settings first.");
+    }
+    if let Some(fps) = cap
+        && (cap_line(daily).is_none()
+            || choices.overrides.contains_key("LARP_FRAME_RATE")
+            || !matches!(fps, 30 | 40 | 60))
+    {
+        return Some("The launch script has a custom cap. Try a profile without a saved cap.");
+    }
+    None
+}
+
+impl Trial {
+    /// Called before preparation and again just before writing the run copy.
+    /// Never replace launcher.json or options.ini, even for a moment. This
+    /// also leaves the next ordinary start alone after a failed spawn.
+    pub fn resolve(&self, paths: &Paths) -> Result<(model::Daily, State, Option<u32>)> {
+        let (mut daily, mut state) = checked(paths, &self.name, &self.expected, &self.revision)?;
+        let cap = state.profiles[&self.name].frame_rate;
+        let (choices, skipped) = state.profile_choices(&daily, &self.name)
+            .context("The profile changed. Review its details again.")?;
+        if let Some(reason) = unavailable(paths, &daily, &state, &choices, skipped, cap) {
+            bail!("{reason}");
+        }
+        state.overrides = choices.overrides;
+        state.series_s = choices.series_s;
+        state.intro = choices.intro;
+        if let Some(fps) = cap {
+            reviewed_cap(read_options(&paths.options)?.as_deref(), &self.expected_frame_rate)?;
+            let row = cap_line(&daily).context("Could not set a temporary frame cap.")?;
+            // Both preparation and Play rewrite this in-memory copy. Only
+            // the three reviewed integers can reach the assignment here.
+            daily.lines[row] = format!("$env:LARP_FRAME_RATE = \"{fps}\"");
+        }
+        Ok((daily, state, cap))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CapChange {
     pub expected: String,
@@ -207,9 +296,11 @@ pub struct Change {
 }
 
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Preview {
     changes: Vec<Change>,
     skipped: usize,
+    trial_block: Option<&'static str>,
 }
 
 // No network details, paths or arbitrary text from another saved profile cross
@@ -250,6 +341,9 @@ fn display(name: &str, option: Option<model::Value>) -> Option<model::Value> {
             .strip_prefix('"')
             .and_then(|v| v.strip_suffix('"'))
             .unwrap_or(&o.val);
+        if matches!(key, "PAD_FACE" | "PAD_TUNE") {
+            return model::optional_allowed(name, &o.val);
+        }
         let mode = model::is_optional_switch(name)
             || matches!(
                 key,
@@ -317,7 +411,8 @@ pub fn preview(
             }
         })
         .collect();
-    Ok(Preview { changes, skipped })
+    let trial_block = unavailable(paths, &daily, &state, &next, skipped, state.profiles[name].frame_rate);
+    Ok(Preview { changes, skipped, trial_block })
 }
 
 pub fn apply(
@@ -343,6 +438,22 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[test]
+    fn preview_only_carries_known_gamepad_values() {
+        let visible = |name, v: &str| display(name, Some(model::Value {
+            on: true,
+            val: format!("\"{v}\""),
+        })).is_some();
+        for value in ["0x0x0", "4x90x13s", "08x13x00"] {
+            assert!(visible("LARP_PAD_TUNE", value));
+        }
+        for value in ["91x0x0", "ab", "8x4", "1x1x1x1", "4x+8x4", "8x8x8ss", "mine"] {
+            assert!(!visible("LARP_PAD_TUNE", value));
+        }
+        assert!(visible("LARP_PAD_FACE", "both"));
+        assert!(!visible("LARP_PAD_FACE", "unknown"));
+    }
+
     fn fixture() -> Paths {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -366,6 +477,160 @@ mod tests {
 
     fn revision(p: &Paths, name: &str) -> String {
         p.load_state(&p.read_daily().unwrap()).profiles[name].revision()
+    }
+
+    #[test]
+    fn trial_only_recognizes_the_unique_options_assignment() {
+        let row = "$env:LARP_FRAME_RATE = $opt['frame_rate']";
+        assert_eq!(cap_line(&model::Daily::parse(&format!("# title\n{row}\n"))), Some(1));
+        for custom in [
+            format!("{row}\n{row}"),
+            format!("{row}\n$Env:larp_frame_rate = 12"),
+            format!("{row}; $other = 1"),
+            format!("# {row}"),
+            "$env:LARP_FRAME_RATE = \"30\"".into(),
+            "$env:LARP_FRAME_RATE = $personal".into(),
+        ] {
+            assert_eq!(cap_line(&model::Daily::parse(&custom)), None);
+        }
+    }
+
+    #[test]
+    fn play_once_produces_matching_launch_and_preparation_copies() {
+        use crate::precompile::{Start, script_lines};
+        let p = fixture();
+        fs::write(&p.src, include_bytes!("../../../package/play/bin/launch.ps1")).unwrap();
+        let daily = p.read_daily().unwrap();
+        let mut state = p.load_state(&daily);
+        for (name, value) in [
+            ("LARP_FRAME_GENERATION", "3"),
+            ("LARP_UPSCALER", "dlss"),
+            ("LARP_UPSCALER_SCALE", "0.4"),
+        ] {
+            assert!(state.set(&daily, name, true, Some(format!("\"{value}\""))));
+        }
+        state.save_profile("Once").unwrap();
+        state.profiles.get_mut("Once").unwrap().frame_rate = Some(40);
+        state.overrides.clear();
+        p.save_state(&state).unwrap();
+        let originals = || [&p.src, &p.state, &p.options].map(|f| fs::read(f).unwrap());
+        let keep = originals();
+        let request = || Trial {
+            name: "Once".into(), revision: revision(&p, "Once"),
+            expected: key(&p), expected_frame_rate: "30".into(),
+        };
+        let mode = Start::Once(request());
+        let before = mode.script(&p).unwrap();
+        let pre = script_lines(&before, &[], &p.exe_name()).unwrap().join("\n");
+        let (script, choices, cap) = request().resolve(&p).unwrap();
+        assert_eq!(cap, Some(40));
+        p.write_run(&script, &choices).unwrap();
+        let run = fs::read_to_string(&p.run).unwrap();
+        for line in [
+            "$env:LARP_FRAME_RATE = \"40\"",
+            "$env:LARP_FRAME_GENERATION = \"3\"",
+            "$env:LARP_UPSCALER = \"dlss\"",
+            "$env:LARP_UPSCALER_SCALE = \"0.4\"",
+        ] {
+            for copy in [&pre, &run] {
+                assert_eq!(copy.lines().filter(|l| l.trim_start().starts_with(line)).count(), 1);
+            }
+        }
+        let after = Start::Regular(None).script(&p).unwrap();
+        assert_eq!(after, daily.lines);
+        assert_eq!(originals(), keep);
+        fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn trial_uses_the_same_cap_for_both_steps_and_never_edits_settings() {
+        let p = fixture();
+        fs::write(&p.src, concat!(
+            "$env:LARP_FRAME_RATE = $opt['frame_rate']\r\n",
+            "$env:LARP_FRAME_GENERATION = \"4\"\r\n",
+            "$env:LARP_COOP = \"off\"\r\n",
+        )).unwrap();
+        let daily = p.read_daily().unwrap();
+        let mut user = p.load_state(&daily);
+        user.series_s = true;
+        user.intro = true;
+        assert!(user.set(&daily, "LARP_FRAME_GENERATION", true, Some("\"3\"".into())));
+        user.save_profile("Trial").unwrap();
+        user.profiles.get_mut("Trial").unwrap().frame_rate = Some(40);
+        user.overrides.clear();
+        user.series_s = false;
+        user.intro = false;
+        p.save_state(&user).unwrap();
+        let trial = Trial {
+            name: "Trial".into(), revision: revision(&p, "Trial"), expected: key(&p),
+            expected_frame_rate: "30".into(),
+        };
+        let files = || [&p.state, &p.src, &p.options].map(|f| fs::read(f).unwrap());
+        let before = files();
+        for _ in 0..2 {
+            let (d, state, fps) = trial.resolve(&p).unwrap();
+            assert!(state.series_s && state.intro);
+            assert_eq!(fps, Some(40));
+            let (lines, _) = model::rewrite(&d, &state);
+            assert_eq!(lines[0], "$env:LARP_FRAME_RATE = \"40\"");
+            assert_eq!(lines[1], "$env:LARP_FRAME_GENERATION = \"3\"");
+            p.write_run(&d, &state).unwrap();
+            assert_eq!(files(), before);
+        }
+        let unchanged = p.load_state(&daily);
+        assert!(!unchanged.series_s && !unchanged.intro);
+        p.write_run(&daily, &unchanged).unwrap();
+        let run = fs::read_to_string(&p.run).unwrap();
+        assert!(run.contains("$env:LARP_FRAME_RATE = $opt['frame_rate']"));
+        assert!(run.contains("$env:LARP_FRAME_GENERATION = \"4\""));
+        assert_eq!(files(), before);
+        fs::write(&p.options, "frame_rate = 60\r\n").unwrap();
+        assert!(trial.resolve(&p).is_err());
+        fs::write(&p.options, &before[2]).unwrap();
+        user.profiles.get_mut("Trial").unwrap().intro = false;
+        p.save_state(&user).unwrap();
+        assert!(trial.resolve(&p).is_err());
+        user.profiles.get_mut("Trial").unwrap().intro = true;
+        p.save_state(&user).unwrap();
+        fs::write(&p.src, "$env:LARP_FRAME_RATE = \"55\"\r\n").unwrap();
+        assert!(trial.resolve(&p).is_err());
+        fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn trial_preserves_custom_caps_and_rejects_changes_of_save_location_or_coop() {
+        let p = fixture();
+        let text = concat!(
+            "$env:LARP_FRAME_RATE = \"50\"\r\n",
+            "$env:LARP_DATA_DIR = \"current\"\r\n",
+            "$env:LARP_COOP = \"off\"\r\n",
+        );
+        fs::write(&p.src, text).unwrap();
+        let d = p.read_daily().unwrap();
+        let mut user = p.load_state(&d);
+        user.save_profile("Uncapped").unwrap();
+        p.save_state(&user).unwrap();
+        let trial = || Trial {
+            name: "Uncapped".into(), revision: revision(&p, "Uncapped"),
+            expected: key(&p), expected_frame_rate: "30".into(),
+        };
+        let (_, probe, fps) = trial().resolve(&p).unwrap();
+        assert_eq!(fps, None);
+        assert!(probe.overrides.is_empty());
+        user.profiles.get_mut("Uncapped").unwrap().frame_rate = Some(40);
+        p.save_state(&user).unwrap();
+        assert!(trial().resolve(&p).is_err());
+        for (k, v) in [("LARP_COOP", "host"), ("LARP_DATA_DIR", "alternate")] {
+            user.overrides.clear();
+            assert!(user.set(&d, k, true, Some(format!("\"{v}\""))));
+            user.save_profile("Uncapped").unwrap();
+            user.profiles.get_mut("Uncapped").unwrap().frame_rate = None;
+            user.overrides.clear();
+            p.save_state(&user).unwrap();
+            let result = trial().resolve(&p);
+            assert!(result.is_err());
+        }
+        fs::remove_dir_all(&p.root).unwrap();
     }
 
     #[test]

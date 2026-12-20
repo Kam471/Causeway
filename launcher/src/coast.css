@@ -1,5 +1,24 @@
 /* Coast. Use palette tokens everywhere except the illustrated title area. */
 :root[data-theme="coast"] { color-scheme: dark; }
+/* Sunrise builds inside the static silhouette. The wordmark, navigation
+   and hit targets keep their final positions from the first paint. */
+@keyframes coast-sunrise {
+  from { transform: translateY(60px); }
+  to { transform: translateY(0); }
+}
+@keyframes coast-draw-arch {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0); }
+}
+@keyframes coast-tide {
+  from { transform: translateY(25px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mark-arrive .mark-sun { animation: coast-sunrise 310ms cubic-bezier(.18,.85,.25,1) backwards; }
+  .mark-arrive .mark-arch { animation: coast-draw-arch 315ms 90ms cubic-bezier(.25,.8,.25,1) backwards; }
+  .mark-arrive .mark-tide { animation: coast-tide 270ms 190ms ease-out backwards; }
+}
 /* Short windows scroll the navigation inside its row. An implicit grid
    minimum used to let both the rail and canvas cover part of Play. */
 #app-frame .shell { grid-template-rows: minmax(0, 1fr); }

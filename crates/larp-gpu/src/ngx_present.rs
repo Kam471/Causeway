@@ -74,6 +74,59 @@ pub(crate) fn deadline(interval: Duration, count: u32, i: u32) -> Duration {
     slot * (i + 1) - lead
 }
 
+/// Direct NGX at 4x. The first flip can run while the GPU is finishing
+/// the copy. The previous anchor gives every group the same early paint
+/// allowance, even if that wait already covered most of a display slot.
+/// Credit only the portion still longer than one slot, after subtracting
+/// the existing recovery. Leave time for the second copy and never extend
+/// the group. The caller must have seen the fence complete.
+fn four_credit(
+    interval: Duration,
+    elapsed: Duration,
+    submitted: Duration,
+    anchor: Duration,
+) -> Duration {
+    if elapsed > budget(interval) || submitted >= elapsed {
+        return Duration::ZERO;
+    }
+    let (slot, lead) = timing(interval, 3);
+    let original = anchor + slot - lead;
+    let paint = (slot / 12).min(Duration::from_micros(500));
+    let margin = (slot / 7).min(Duration::from_micros(850));
+    let want = (submitted + slot - paint).max(elapsed + margin);
+    original.saturating_sub(want).min(slot / 3)
+}
+
+pub(crate) fn group_anchor(
+    interval: Duration,
+    count: u32,
+    elapsed: Duration,
+    submitted: Option<Duration>,
+) -> Duration {
+    let space = space_boundary();
+    let anchor = anchor_delay(interval, count, elapsed, space, submitted);
+    if let (true, 3, Some(at)) = (space, count, submitted)
+        && overlap()
+    {
+        return anchor.saturating_sub(four_credit(interval, elapsed, at, anchor));
+    }
+    anchor
+}
+
+fn overlap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_NGX_OVERLAP", "direct 4x NGX first-copy overlap")
+}
+
+/// When the four-picture group is recovering time, the GPU may still
+/// need some of that time for the next copy. Put at most half the excess
+/// before the first flip. Its neighbour can then use the remaining time,
+/// instead of putting all the excess between the first and second flips.
+fn balanced_slot(interval: Duration, base: Duration) -> Duration {
+    let excess = interval.saturating_sub(group_span(interval, 3));
+    (base + (excess / 2).min(base / 5)).min(Duration::from_micros(10_500))
+}
+
 /// The direct path already has a pacer. Hold only the first flip of
 /// the next group, after queueing its paint. It runs while the display
 /// queue can start working and the producer can release the presenter.
@@ -133,7 +186,12 @@ impl Boundary {
         let Self::Kept(previous) = *self else {
             return false;
         };
-        let due = previous + first_slot(interval, generated);
+        let base = first_slot(interval, generated);
+        let due = previous + if generated == 3 && overlap() {
+            balanced_slot(interval, base)
+        } else {
+            base
+        };
         if due <= now {
             *self = Self::Idle;
             return false;
@@ -148,7 +206,7 @@ impl Boundary {
 /// With one, the deferred first flip already consumed part of the
 /// slot before the GPU finished it. Account for that overlap once,
 /// up to a third of the slot. Never bypass the completion check.
-pub(crate) fn anchor_delay(
+fn anchor_delay(
     interval: Duration,
     count: u32,
     elapsed: Duration,
@@ -408,6 +466,53 @@ mod tests {
             anchor_delay(ms(32), 3, ms(16), true, None),
             Duration::from_micros(14_400)
         );
+    }
+
+    #[test]
+    fn four_slot_recovery_moves_only_part_of_the_excess_and_keeps_the_ceiling() {
+        let us = Duration::from_micros;
+        for ticks in (4_000..100_000).step_by(37) {
+            let span = us(ticks);
+            let base = first_slot(span, 3);
+            let moved = balanced_slot(span, base);
+            let excess = span - group_span(span, 3);
+            assert!((base..=us(10_500)).contains(&moved));
+            assert!(moved - base <= base / 5);
+            assert!(moved - base <= excess / 2);
+            if ticks < 34_400 { assert_eq!(moved, base); }
+            if (35_000..38_000).contains(&ticks) { assert_eq!(moved - base, (excess / 2).min(base / 5)); }
+        }
+    }
+
+    #[test]
+    fn deferred_four_picture_groups_do_not_wait_twice_for_the_first_copy() {
+        let us = Duration::from_micros;
+        let ms = Duration::from_millis;
+        let interval = ms(36);
+        let adjust = |elapsed, at| {
+            let anchor = anchor_delay(interval, 3, elapsed, true, Some(at));
+            four_credit(interval, elapsed, at, anchor)
+        };
+        assert_eq!(adjust(ms(9), us(8500)), Duration::ZERO);
+        assert!(adjust(ms(16), us(8400)) > us(2000));
+        assert_eq!(adjust(ms(120), ms(9)), Duration::ZERO);
+        assert_eq!(adjust(ms(12), ms(13)), Duration::ZERO);
+        for span in (4..=100).map(ms) {
+            for elapsed in (0..=120).map(ms) {
+                for at in [us(0), elapsed / 4, elapsed / 2, elapsed, elapsed + ms(1)] {
+                    let (slot, _) = timing(span, 3);
+                    let orig = anchor_delay(span, 3, elapsed, true, Some(at));
+                    let credit = four_credit(span, elapsed, at, orig);
+                    assert!(credit <= slot / 3 && credit <= orig);
+                    if credit > Duration::ZERO {
+                        let second = orig + deadline(span, 3, 0) - credit;
+                        assert!(second > elapsed);
+                        assert!(second + (slot / 12).min(us(500)) >= at + slot);
+                        assert!(orig + deadline(span, 3, 2) - credit > second);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

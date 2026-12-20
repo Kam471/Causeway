@@ -336,14 +336,16 @@ fn parse_haptics_setting(mode: Option<&str>) -> HapticsSetting {
 
 /// Writes `frames` (stereo, before gain) into `out`, an interleaved buffer of
 /// `channels` channels, on channels 3 and 4; every other channel is zero.
-fn interleave(frames: &[[f32; 2]], gain: f32, channels: usize, out: &mut [f32]) {
+fn interleave(frames: &[[f32; 2]], gain: f32, level: f32, channels: usize, out: &mut [f32]) {
     out.fill(0.0);
     if channels < 4 {
         return;
     }
     for (frame, o) in frames.iter().zip(out.chunks_exact_mut(channels)) {
-        o[2] = (frame[0] * gain).clamp(-1.0, 1.0);
-        o[3] = (frame[1] * gain).clamp(-1.0, 1.0);
+        // Attenuate after clipping so even a high source gain respects the
+        // chosen vibration level. Leave the speaker channels alone.
+        o[2] = (frame[0] * gain).clamp(-1.0, 1.0) * level;
+        o[3] = (frame[1] * gain).clamp(-1.0, 1.0) * level;
     }
 }
 
@@ -948,7 +950,7 @@ mod player {
                     let data = render.GetBuffer(got as u32)?;
                     let gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
                     let out = &mut mixed[..got * channels];
-                    interleave(&frames[..got], gain, channels, out);
+                    interleave(&frames[..got], gain, super::super::pad_tune::vibration(), channels, out);
                     if float {
                         std::ptr::copy_nonoverlapping(out.as_ptr(), data.cast::<f32>(), out.len());
                     } else {
@@ -1165,13 +1167,23 @@ mod tests {
     }
 
     #[test]
+    fn usb_vibration_scales_only_actuator_channels_after_clipping() {
+        let mut out = [0.0; 8];
+        let frames = [[0.25, -0.125], [-2.0, 4.0]];
+        interleave(&frames, 2.0, 0.5, 4, &mut out);
+        assert_eq!(out, [0.0, 0.0, 0.25, -0.125, 0.0, 0.0, -0.5, 0.5]);
+        interleave(&frames, 24.0, 0.0, 4, &mut out);
+        assert_eq!(out, [0.0; 8]);
+    }
+
+    #[test]
     fn interleaves_on_channels_3_and_4() {
         let mut out = [9.0f32; 8];
-        interleave(&[[0.1, -0.2], [0.5, 0.9]], 2.0, 4, &mut out);
+        interleave(&[[0.1, -0.2], [0.5, 0.9]], 2.0, 1.0, 4, &mut out);
         assert_eq!(out, [0.0, 0.0, 0.2, -0.4, 0.0, 0.0, 1.0, 1.0]);
         // Fewer than 4 channels: nothing is played.
         let mut out = [9.0f32; 4];
-        interleave(&[[0.1, 0.2], [0.3, 0.4]], 1.0, 2, &mut out);
+        interleave(&[[0.1, 0.2], [0.3, 0.4]], 1.0, 1.0, 2, &mut out);
         assert_eq!(out, [0.0; 4]);
     }
 

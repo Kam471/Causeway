@@ -24,6 +24,19 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(55, "LARP_FENCE_TARGET", r#""0""#),
+    row(55, "LARP_URGENT_READS", r#""0""#),
+    row(55, "LARP_STREAMED_RANGES", r#""0""#),
+    row(55, "LARP_UPLOAD_CURSOR", r#""0""#),
+    row(55, "LARP_SHADOW_EDGES", r#""0""#),
+    row(55, "LARP_NGX_OVERLAP", r#""0""#),
+    row(55, "LARP_PAD_TUNE", r#""8x8x4""#),
+    row(55, "LARP_PAD_VIBRATION", r#""65""#),
+    row(55, "LARP_PAD_FACE", r#""both""#),
+    row(55, "LARP_DPAD_KEYS", r#""1""#),
+    row(55, "LARP_KEY_PROMPTS", r#""1""#),
+    row(55, "LARP_WC_CHARGES", r#""0""#),
+    row(55, "LARP_HISTORY_BOM", r#""0""#),
     row(54, "LARP_SCALE_NAMES", r#""0""#),
     row(54, "LARP_PRESENT_GAPS", r#""0""#),
     row(54, "LARP_NGX_HANDOFF", r#""0""#),
@@ -121,6 +134,18 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_WARM" => matches!(value, "auto" | "all" | "used" | "0"),
         "LARP_CONTROLS" => matches!(value, "auto" | "mnk" | "pad"),
         "LARP_REFLEX_SLEEP" => matches!(value, "depth" | "0" | "1"),
+        "LARP_PAD_VIBRATION" => value.len() <= 3 && number(0, 100),
+        "LARP_PAD_FACE" => matches!(value, "ab" | "xy" | "both"),
+        "LARP_PAD_TUNE" => {
+            let mut parts = value.strip_suffix('s').unwrap_or(value).split('x');
+            (0..3).all(|_| {
+                parts.next().is_some_and(|s| {
+                    s.len() <= 2
+                        && s.bytes().all(|b| b.is_ascii_digit())
+                        && s.parse::<u8>().is_ok_and(|x| x <= 90)
+                })
+            }) && parts.next().is_none()
+        }
         "LARP_DLSS_RR_PRESET" => matches!(value, "D" | "E" | "F" | "d" | "e" | "f"),
         "LARP_GYRO_AIM" => matches!(value, "gentle" | "normal" | "quick" | "0"),
         "LARP_GAS_RISE_MS" => number(100, 2000),
@@ -166,6 +191,31 @@ mod tests {
 
     const OLD: &str = "# custom\n$env:LARP_HDR = \"1\"\n$logs = Join-Path $here 'logs'\n$p = Start-Process -FilePath $exe\n";
     const SHIPPED: &str = include_str!("../../../../package/play/bin/launch.ps1");
+
+    #[test]
+    fn controller_choices_are_validated_before_writing_a_run_copy() {
+        for good in ["0", "1", "100", "99"] {
+            assert!(allowed("LARP_PAD_VIBRATION", good));
+        }
+        for bad in ["", "-1", "+3", "101", "0000", "64.2", "75%"] {
+            assert!(!allowed("LARP_PAD_VIBRATION", bad));
+        }
+        for good in ["0x0x0", "90x90x90s", "8x8x4", "01x9x11s"] {
+            assert!(allowed("LARP_PAD_TUNE", good));
+        }
+        for bad in [
+            "", "0", "8x8", "1xx1", "1x8x8sx", "8x8x4 ", "8x008x4", "12x91x0", "1x+9x8",
+            "8x8x4S", "1x2x3x4", "1x2x3s;", "$env:PATH",
+        ] {
+            assert!(!allowed("LARP_PAD_TUNE", bad));
+        }
+        for good in ["ab", "xy", "both"] {
+            assert!(allowed("LARP_PAD_FACE", good));
+        }
+        for bad in ["", "0", "1", "AB", "full", "both ", "ab;"] {
+            assert!(!allowed("LARP_PAD_FACE", bad));
+        }
+    }
 
     #[test]
     fn adaptive_reflex_wait_survives_a_reload_and_a_layer_rollback() {
@@ -227,7 +277,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 78);
+        assert_eq!(names.len(), 91);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

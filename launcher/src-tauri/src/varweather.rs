@@ -49,6 +49,27 @@ pub fn chosen(state: &State) -> bool {
     state.extra.get(KEY).and_then(serde_json::Value::as_bool) == Some(true)
 }
 
+/// Only a reset to daily changes this choice alongside regular switches.
+/// Restore the flag as part of that same write. Never fetch an add-on.
+#[derive(serde::Deserialize)]
+pub struct Restore {
+    expected: bool,
+    on: bool,
+}
+
+impl Restore {
+    pub fn apply(self, state: &mut State, installed: bool) -> anyhow::Result<()> {
+        if chosen(state) != self.expected {
+            anyhow::bail!("Settings changed on disk. Check Variable weather and try again.");
+        }
+        if self.on && !installed {
+            anyhow::bail!("Restore the Variable weather add-on before undoing this reset.");
+        }
+        set_chosen(state, self.on);
+        Ok(())
+    }
+}
+
 pub fn set_chosen(state: &mut State, on: bool) {
     if on {
         state.extra.insert(KEY.to_owned(), serde_json::Value::Bool(true));
@@ -370,6 +391,20 @@ pub fn view(paths: &Paths) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_weather_requires_the_same_choice_and_never_installs_a_plugin() {
+        let mut state = State::default();
+        let restore = || Restore { expected: false, on: true };
+        assert!(restore().apply(&mut state, false).is_err());
+        assert!(!chosen(&state));
+        restore().apply(&mut state, true).unwrap();
+        assert!(chosen(&state));
+        assert!(restore().apply(&mut state, true).is_err());
+        assert!(chosen(&state));
+        Restore { expected: true, on: false }.apply(&mut state, false).unwrap();
+        assert!(!chosen(&state));
+    }
     use crate::model::Value;
 
     /// the parts of the daily script that matter here, as launch-200-fix.ps1 has them

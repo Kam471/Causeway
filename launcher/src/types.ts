@@ -94,6 +94,7 @@ export interface IniShadows {
 
 export interface Snapshot {
   reviewKey: string
+  weatherOn?: boolean
   paths: Paths
   error: string | null
   /** one line when launcher.json was damaged and a fallback copy (or no choices) was used */

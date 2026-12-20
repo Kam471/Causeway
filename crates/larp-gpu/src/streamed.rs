@@ -107,6 +107,19 @@ pub(crate) fn alias(at: usize) -> Option<usize> {
 #[cfg(feature = "diagnostics")]
 static TOLD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// Physical placements already free of zero entries can pass straight to
+/// both consumers. Preserve the order, including repeats, on the slow path.
+fn placed_ranges(
+    chunks: &[(usize, usize)],
+    borrow: bool,
+) -> std::borrow::Cow<'_, [(usize, usize)]> {
+    let valid = |&(address, size): &(usize, usize)| address != 0 && size != 0;
+    if borrow && chunks.iter().all(valid) {
+        return std::borrow::Cow::Borrowed(chunks);
+    }
+    std::borrow::Cow::Owned(chunks.iter().copied().filter(valid).collect())
+}
+
 /// The title placed a resource whose physical chunks are `chunks`
 /// (address in window A as its map names it, bytes): each is final from
 /// now on, with a new generation, in place of any final range it overlaps.
@@ -132,16 +145,33 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
     note_windows(windows);
     #[cfg(feature = "diagnostics")]
     TOLD[0].fetch_add(1, Relaxed);
-    let chunks: Vec<(usize, usize)> = chunks.iter().copied().filter(|&(title, size)| title != 0 && size != 0).collect();
+    static BORROW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let chunks = placed_ranges(chunks, crate::perf_flags::env_bool(
+        &BORROW, "LARP_STREAMED_RANGES", "borrow valid placement ranges",
+    ));
     // In window A, where the title's memory is.
     let given = crate::mips::placed_pages(&chunks);
     crate::mips::placed_arena_textures(&chunks);
-    for &(title, size) in &chunks {
+    for &(title, size) in chunks.iter() {
         let start = windows.bound(title);
         let Some(end) = start.checked_add(size) else { continue };
         crate::finals::make(Class::Streamed, start, end, title, "a placement");
     }
     give_up(&given);
+}
+
+#[test]
+fn borrowed_placements_keep_the_original_filter_and_order() {
+    use std::borrow::Cow;
+    let valid = [(11, 7), (usize::MAX, 13), (11, 7)];
+    let mixed = [(0, 7), (11, 7), (2, 0), (usize::MAX, 13), (11, 7), (0, 0)];
+    assert!(matches!(placed_ranges(&[], true), Cow::Borrowed(_)));
+    assert!(matches!(placed_ranges(&valid, false), Cow::Owned(_)));
+    assert!(std::ptr::eq(placed_ranges(&valid, true).as_ptr(), valid.as_ptr()));
+    for on in [true, false] {
+        assert_eq!(&*placed_ranges(&mixed, on), &valid);
+        assert!(placed_ranges(&[(0, 0)], on).is_empty());
+    }
 }
 
 /// The content of `pages` (title memory, committed; sorted, apart) goes back

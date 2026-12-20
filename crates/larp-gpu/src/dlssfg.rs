@@ -3878,9 +3878,8 @@ fn pacer() {
                     // Anchor the remaining deadlines only after the first
                     // copy finishes. Credit any bounded overlap once.
                     let count = p.waiting.len() as u32;
-                    let start = since + crate::ngx_present::anchor_delay(
-                        p.interval, count, took, crate::ngx_present::space_boundary(),
-                        p.boundary.submitted_after(since),
+                    let start = since + crate::ngx_present::group_anchor(
+                        p.interval, count, took, p.boundary.submitted_after(since),
                     );
                     for (n, (at, _)) in p.waiting.iter_mut().enumerate() {
                         *at = start + crate::ngx_present::deadline(p.interval, count, n as u32);

@@ -14,10 +14,12 @@ export const icons = {
   </defs>
   <circle cx="64" cy="64" r="62" fill="#11162f"/>
   <g clip-path="url(#cw-mark-sun)">
-    <circle cx="64" cy="64" r="57" fill="url(#cw-mark-dusk)"/>
-    <path fill="#11162f" d="M0 72Q55 29 128 60V76H0Z"/>
-    <path fill="url(#cw-mark-dusk)" d="M22 76Q42 42 107 63Q52 52 37 76Z"/>
-    <path fill="#11162f" d="M0 86H128V95H0ZM0 105H128V112H0Z"/>
+    <circle class="mark-sun" cx="64" cy="64" r="57" fill="url(#cw-mark-dusk)"/>
+    <g class="mark-arch">
+      <path fill="#11162f" d="M0 72Q55 29 128 60V76H0Z"/>
+      <path fill="url(#cw-mark-dusk)" d="M22 76Q42 42 107 63Q52 52 37 76Z"/>
+    </g>
+    <path class="mark-tide" fill="#11162f" d="M0 86H128V95H0ZM0 105H128V112H0Z"/>
   </g>
 </svg>`,
   monitor: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M1 8h3l2-6 3.5 12L12 6l1 2h2"/></svg>`,

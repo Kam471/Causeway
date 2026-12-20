@@ -25,6 +25,27 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 55,
+    addedSwitches: ['LARP_FENCE_TARGET', 'LARP_URGENT_READS', 'LARP_STREAMED_RANGES', 'LARP_UPLOAD_CURSOR', 'LARP_SHADOW_EDGES', 'LARP_NGX_OVERLAP', 'LARP_PAD_TUNE', 'LARP_PAD_FACE', 'LARP_DPAD_KEYS', 'LARP_PAD_VIBRATION', 'LARP_KEY_PROMPTS', 'LARP_WC_CHARGES', 'LARP_HISTORY_BOM'],
+    name: 'Controller tuning and shorter waits',
+    summary: 'Preview the controller response, adjust drifting sticks and remap button pairs before you play.',
+    groups: [
+      { title: 'Controls', items: [
+        'Adjust vibration from silent to full power without changing trigger resistance or game audio.',
+        'In Controls, choose Test and tune to see the raw and filtered motion. Set a threshold for each stick and one for the triggers. Smooth ramps back up to full travel.',
+        'Swap A and B or X and Y on a controller, including in F10. The built-in keyboard layout can use left Alt and WASD for the D-pad.',
+        'Use keyboard icons, Xbox buttons or PlayStation symbols all the time. Live follows each device change. At startup chooses a controller once.',
+      ] },
+      { title: 'Graphics and loading', items: [
+        'A blocking graphics wait can finish at its own published signal, even with later work still pending.',
+        'Urgent reads win equal service ties. The layer can reuse placement ranges and avoid checking settled texture uploads twice.',
+        'On AVX2 processors, GPU writeback can skip a temporary list of changed ranges.',
+        'Direct NGX 4× accounts for work done during the first flip when spacing the remaining pictures.',
+        'Pipeline history keeps the first entry in a file saved with a UTF-8 marker. Failed heap requests no longer inflate the memory counters.',
+      ] },
+    ],
+  },
+  {
     version: 54,
     addedSwitches: ['LARP_ALIAS_SWEEP', 'LARP_NGX_HANDOFF', 'LARP_PRESENT_GAPS', 'LARP_SCALE_NAMES', 'LARP_CRASH_RECORD', 'LARP_REFLEX_SLEEP'],
     name: 'Smoother direct NGX timing',

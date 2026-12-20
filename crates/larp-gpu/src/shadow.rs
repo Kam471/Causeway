@@ -865,12 +865,99 @@ impl Flights {
 /// that write. Each caller sets the reference itself. (The merge of a
 /// waited-for submission stores the merged stretch back into the copy.)
 fn merge_piece(now: &[u8], was: &[u8], title: &mut [u8], at: usize, runs: &mut Vec<(usize, usize)>) {
+    #[cfg(target_arch = "x86_64")]
+    if now.len().min(was.len()) >= 32 && std::is_x86_feature_detected!("avx2") {
+        static EDGES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if crate::perf_flags::env_bool(&EDGES, "LARP_SHADOW_EDGES", "stream changed runs during GPU writeback") {
+            // SAFETY: feature detection succeeded. Merge only the private
+            // title image. The eventual stores still go through store_runs.
+            unsafe { merge_edges_avx2(now, was, title, at, runs) };
+            return;
+        }
+    }
     for (a, n) in changed_runs(now, was) {
         let (card, title) = (&now[a..a + n], &mut title[a..a + n]);
         if title != card {
             title.copy_from_slice(card);
             runs.push((at + a, n));
         }
+    }
+}
+
+/// Inspect each pair of vector loads once. Report whole runs of changes
+/// against `was` directly to the merge, including runs crossing vector
+/// boundaries. Keep the original whole-run test against the title's copy:
+/// splitting one changed run could alter which stores actually occur.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn merge_edges_avx2(
+    now: &[u8], was: &[u8], title: &mut [u8], at: usize, runs: &mut Vec<(usize, usize)>,
+) {
+    use std::arch::x86_64::{_mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8};
+
+    let n = now.len().min(was.len());
+    let mut emit = |a: usize, b: usize| {
+        if b == a + 1 {
+            if title[a] != now[a] {
+                title[a] = now[a];
+                runs.push((at + a, 1));
+            }
+        } else if title[a..b] != now[a..b] {
+            title[a..b].copy_from_slice(&now[a..b]);
+            runs.push((at + a, b - a));
+        }
+    };
+    let mut first = None;
+    let mut i = 0;
+    while i + 32 <= n {
+        let bits = |p: usize| {
+            // SAFETY: checked at both call sites, both loads end within
+            // the shorter slice. There is no alignment requirement.
+            let eq = unsafe {
+                _mm256_cmpeq_epi8(
+                    _mm256_loadu_si256(now.as_ptr().add(p).cast()),
+                    _mm256_loadu_si256(was.as_ptr().add(p).cast()),
+                )
+            };
+            !(_mm256_movemask_epi8(eq) as u32) as u64
+        };
+        let (changed, step) = if i + 64 <= n {
+            (bits(i) | (bits(i + 32) << 32), 64)
+        } else {
+            (bits(i), 32)
+        };
+        // An edge marks a run boundary. The low bit compares against the
+        // last byte of the previous block, even across a long uniform run.
+        let mut edges = changed ^ ((changed << 1) | u64::from(first.is_some()));
+        if step == 32 { edges &= u64::from(u32::MAX); }
+        if edges != 0 {
+            if let Some(a) = first.take() {
+                emit(a, i + edges.trailing_zeros() as usize);
+                edges &= edges - 1;
+            }
+            while edges != 0 {
+                let a = i + edges.trailing_zeros() as usize;
+                edges &= edges - 1;
+                if edges == 0 {
+                    first = Some(a);
+                    break;
+                }
+                emit(a, i + edges.trailing_zeros() as usize);
+                edges &= edges - 1;
+            }
+        }
+        i += step;
+    }
+    while i < n {
+        if now[i] != was[i] {
+            first.get_or_insert(i);
+        } else if let Some(a) = first.take() {
+            emit(a, i);
+        }
+        i += 1;
+    }
+    if let Some(a) = first {
+        emit(a, n);
     }
 }
 
@@ -5824,6 +5911,66 @@ pub(crate) fn near(va: u64) -> String {
 #[cfg(test)]
 mod changed_runs_tests {
     use super::{changed_runs, changed_runs_scalar};
+
+    #[cfg(target_arch = "x86_64")]
+    fn check_merge(now: &[u8], was: &[u8], title: &[u8], at: usize) {
+        let mut want = title.to_vec();
+        let mut expect = vec![(1, 1)];
+        for (a, n) in changed_runs_scalar(now, was) {
+            if now[a..a+n] != want[a..a+n] {
+                want[a..a+n].copy_from_slice(&now[a..a+n]);
+                expect.push((at + a, n));
+            }
+        }
+        let mut got = title.to_vec();
+        let mut runs = vec![(1, 1)];
+        // SAFETY: caller checks AVX2 support.
+        unsafe { super::merge_edges_avx2(now, was, &mut got, at, &mut runs) };
+        assert_eq!(runs, expect);
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn streamed_merge_keeps_whole_runs_offsets_gaps_and_title_only_changes() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        // All changes except position 32 form one run from 0..32,
+        // then another across a boundary into the short tail. Only two
+        // bytes need correcting, but the merge still emits both whole runs.
+        let mut now = [1; 67];
+        now[32] = 0;
+        let mut title = now;
+        title[31] = 2;
+        title[32] = 3;
+        title[33] = 4;
+        check_merge(&now, &[0; 67], &title, 13);
+        let mut seed = 0x5abc_57efu32;
+        for n in (0..98).chain([127, 128, 129, 4093, 4096, 65536]) {
+            for mask in [0, 1, 3, 63, 255] {
+                let mut card = vec![0; n + 35];
+                let mut reference = vec![0; n + 41];
+                let mut game = vec![9; n + 5];
+                let off = n & 31;
+                for i in 0..n {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let val = (seed >> 17) as u8;
+                    card[i + off] = val;
+                    reference[i + 3] = val ^ u8::from((seed >> 24) & mask == 0);
+                    if seed & 2 == 0 {
+                        game[i] = val;
+                    }
+                }
+                let a = &card[off..off+n];
+                let b = &reference[3..3+n];
+                check_merge(a, b, &game, 37);
+                check_merge(b, &card[off..], &game, 37);
+                check_merge(a, &reference[3..], a, 37);
+                check_merge(a, a, &game, 37);
+            }
+        }
+    }
 
     #[test]
     fn changed_runs_matches_scalar_across_edge_cases_and_fuzz() {

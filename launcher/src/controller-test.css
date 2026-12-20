@@ -1,0 +1,168 @@
+/* The modal stays in the active color scheme, including custom palettes. */
+.controller-test {
+  --ct-track: color-mix(in srgb,var(--fg) 12%,transparent);
+  --ct-signal: var(--accent);
+  --ct-dot: var(--fg);
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: min(650px, calc(100vw - 30px));
+  margin: auto;
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  transition: none;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 25px 90px #0008;
+  font: inherit;
+  font-size: 14px;
+  overflow: hidden;
+}
+.controller-test[open] { display: flex; flex-direction: column; }
+.controller-test [hidden] { display: none; }
+.controller-test::backdrop { background: rgb(3 8 18 / 66%); }
+.controller-test header, .controller-test footer, .ct-bar, .ct-connect, .ct-legend,
+.controller-test figcaption, .ct-trigger { display: flex; align-items: center; gap: 10px; }
+.controller-test header, .controller-test footer {
+  flex-shrink: 0;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--border);
+}
+.controller-test footer { border: 0; border-top: 1px solid var(--border); }
+.controller-test h2 { color: inherit; font-size: 20px; line-height: 1.18; font-weight: 650; margin: 0 auto 0 0; }
+.controller-test header button { font-size: 21px; line-height: 1; align-self: center; }
+.ct-scroll { padding: 16px 22px 0; overflow: auto; overscroll-behavior: contain; }
+.ct-connect, .ct-bar, .controller-test figcaption { justify-content: space-between; }
+.ct-connect, .ct-legend { flex-wrap: wrap; }
+.ct-connect, .controller-test p, .ct-trigger, .controller-test figcaption span, #ct-delta {
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.45;
+  color: color-mix(in srgb,var(--fg-muted) 78%,var(--fg));
+}
+.controller-test .select-native {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  padding: 5px 10px;
+  background: color-mix(in srgb,var(--fg) 7%,var(--bg));
+  border: 1px solid var(--border);
+  color: var(--fg);
+  border-radius: 9px;
+  appearance: auto;
+  font: inherit;
+}
+.controller-test .select-native option { color: var(--fg); background: var(--bg); }
+#ct-state, .ct-legend span { display: inline-flex; align-items: center; gap: 6px; }
+#ct-state::before, .ct-legend span::before {
+  content: "";
+  display: block;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+}
+#ct-state.ct-live::before { background: #51d9a4; box-shadow: 0 0 0 3px #51d9a421; }
+.ct-legend span:first-child::before { background: transparent; border: 1px solid var(--ct-dot); }
+.ct-legend span + span::before { background: var(--ct-signal); }
+.ct-plots {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 110px minmax(0,1fr);
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  margin: 12px 0 18px;
+  padding: 13px 16px;
+  background: color-mix(in srgb,var(--ct-signal) 4%,var(--bg));
+}
+.controller-test figure { margin: 0; min-width: 0; }
+.controller-test figcaption, .ct-bar strong, .ct-layout label { font-size: 14px; font-weight: 650; line-height: 1.2; }
+.controller-test figcaption span, .ct-trigger, .ct-ranges span { font-variant-numeric: tabular-nums; }
+.controller-test figure svg {
+  display: block;
+  margin: 2px auto;
+  width: 100%;
+  height: clamp(96px,22vh,162px);
+  fill: none;
+  stroke: var(--ct-track);
+  stroke-width: 1;
+}
+.ct-edge { stroke: color-mix(in srgb, var(--fg) 34%,transparent); }
+.ct-tick { stroke-dasharray: 3 3; }
+.ct-radius { fill: color-mix(in srgb,var(--ct-signal) 13%,transparent); stroke: color-mix(in srgb,var(--ct-signal) 64%,transparent); }
+.ct-in { stroke: var(--ct-dot); stroke-width: 1.5; }
+.ct-out { fill: var(--ct-signal); stroke: none; }
+.ct-trigger { gap: 8px; }
+.ct-trigger span:last-child { min-width: 4ch; text-align: right; }
+.ct-trigger div { flex: 1; height: 10px; background: var(--ct-track); border-radius: 3px; overflow: hidden; }
+.ct-trigger :is(i, b) { display: block; height: 4px; background: var(--ct-dot); transform-origin: left; }
+.ct-trigger b { margin-top: 2px; background: var(--ct-signal); }
+.ct-face {
+  margin: auto;
+  display: grid;
+  grid-template-columns: repeat(3, 28px);
+  grid-template-areas: ". y ." "x . b" ". a .";
+}
+.ct-face span {
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 13px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--ct-track);
+  color: var(--fg);
+}
+.ct-face span:nth-child(1) { grid-area: y; }
+.ct-face span:nth-child(2) { grid-area: x; }
+.ct-face span:nth-child(3) { grid-area: b; }
+.ct-face span:nth-child(4) { grid-area: a; }
+.ct-face .ct-hit { background: var(--ct-signal); color: var(--bg); }
+.ct-face .ct-down { outline: 1.5px solid var(--ct-dot); outline-offset: 2px; }
+.ct-bar { flex-wrap: wrap; }
+.ct-bar strong { margin-right: auto; }
+.ct-ranges { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 18px; margin-top: 16px; }
+.ct-ranges label { font-size: 13px; font-weight: 550; }
+.ct-ranges span { float: right; }
+.ct-ranges input { display: block; width: 100%; height: 23px; margin: 3px 0 0; accent-color: var(--ct-signal); }
+.controller-test p { margin: 6px 0; }
+.ct-layout { border-top: 1px solid var(--border); margin: 13px 0 0; padding-top: 15px; }
+.ct-layout > div { flex: 1 1 210px; }
+.ct-layout p { margin: 4px 0 0; }
+.controller-test p.ct-message { min-height: 1.45em; color: var(--fg); margin: 12px 0 8px; }
+#ct-delta { margin-right: auto; }
+/* Keep all controls in reach on 820 × 560 and scaled-down desktops.
+ * The inner scroll area still accommodates long warnings and large fonts. */
+@media (min-width: 571px) and (max-height: 660px) {
+  .controller-test header, .controller-test footer { padding: 7px 18px; }
+  .controller-test h2 { font-size: 18px; }
+  .ct-scroll { padding: 8px 18px 0; }
+  .ct-plots { margin: 7px 0 9px; padding: 8px 14px; }
+  .controller-test figure svg { height: clamp(88px,calc(100dvh - 456px),124px); }
+  .ct-ranges { margin-top: 8px; }
+  .ct-layout { margin-top: 8px; padding-top: 8px; }
+  .controller-test p.ct-message { margin: 7px 0 5px; }
+}
+@media(max-width:570px) {
+  .ct-scroll, .controller-test header, .controller-test footer { padding-inline: 14px; }
+  .controller-test header, .controller-test footer { padding-block: 8px; }
+  .controller-test figure svg { height: clamp(90px,15vh,120px); }
+  .controller-test .ct-layout { margin-top: 9px; padding-top: 10px; }
+  .controller-test .ct-ranges { margin-top: 10px; }
+  .ct-plots { grid-template-columns: minmax(0,1fr) minmax(0,1fr); column-gap:14px; padding: 10px; }
+  .ct-face { grid-column: 1/-1; grid-row: 2; display: flex; gap: 12px; margin-top:10px; }
+  .ct-face span { width: 24px; height: 24px; }
+  .controller-test figcaption { flex-direction: column; gap: 2px; }
+  .ct-ranges { gap: 12px; }
+  .ct-ranges span { display: block; float: none; }
+  .controller-test h2 { font-size: 16px; }
+  .controller-test header { flex-wrap: wrap; }
+  #ct-source { order: 1; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .app-frame:not(.reduce-motion) .controller-test[open] { animation: ct-intro .19s ease-out; }
+}
+@keyframes ct-intro { from {transform:translateY(8px);opacity:0} to {transform:translateY(0);opacity:1} }

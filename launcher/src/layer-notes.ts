@@ -11,6 +11,71 @@ function note(simple: string, detail: string, why: string, risk: Risk = 'safe', 
 }
 
 export const layerNotes: Record<string, Impact> = {
+  LARP_FENCE_TARGET: note(
+    "Resume a blocked thread once its graphics signal arrives.",
+    "A published signal releases only its registered waiters. Later GPU work can stay in the queue. Ordinary counter writes still require the usual full wait.",
+    "On by default. Turn off to drain the entire queue before resuming.",
+  ),
+  LARP_URGENT_READS: note(
+    "Let urgent reads win a tie between queues.",
+    "The scheduler keeps its usual weights. With equal service time it can start the more urgent read before background requests use the remaining space.",
+    "On by default. Turn off to use the original tie order.",
+  ),
+  LARP_STREAMED_RANGES: note(
+    "Reuse the range list for contiguous and sparse placements without empty parts.",
+    "A placement often lists valid ranges only. In that case registration can borrow the list without allocating a second one.",
+    "On by default. Turn off to create a separate filtered copy every time.",
+  ),
+  LARP_SHADOW_EDGES: note(
+    "Save temporary memory when the GPU changes small pieces of a larger buffer.",
+    "On processors with AVX2 the merge can visit changed runs directly. It preserves the exact gaps between runs where the game may have made its own edits.",
+    "Enabled on supported processors. Turn off to collect the ranges in a list before the merge.",
+  ),
+  LARP_NGX_OVERLAP: note(
+    "Reduce uneven spacing between the first two generated frames in direct NGX 4×.",
+    "The timing adjustment accounts for work that finished while the first frame was waiting. It still checks GPU completion and leaves time to paint the next frame.",
+    "Needs Space NGX groups. Streamline and other multipliers are unaffected. Switch off to compare with the previous 4× timing.",
+  ),
+  LARP_UPLOAD_CURSOR: note(
+    "Skip texture reads that already finished.",
+    "If another upload arrives during a read, check the new part of the list. Start over whenever the queue is replaced.",
+    "On by default. Disable to rescan the entire list after every read.",
+  ),
+  LARP_WC_CHARGES: note(
+    "Keep heap counters accurate when a memory request fails.",
+    "Windows can refuse a request and grant it on a later attempt. A freed allocation should only subtract bytes that were counted.",
+    "On by default. This changes bookkeeping and leaves the memory budget alone.",
+  ),
+  LARP_HISTORY_BOM: note(
+    "Recognize pipeline lists saved by Windows text editors.",
+    "Skip a leading UTF-8 byte order mark while reading the first key. Preserve it when repairing incomplete entries.",
+    "On by default. The shader cache format stays the same.",
+  ),
+  LARP_KEY_PROMPTS: note(
+    "Show keyboard keys over the standard Xbox labels.",
+    "Choose Keyboard in Play → Controls to set both options together. Live only uses this choice before the first input. PlayStation symbols have priority.",
+    "Off by default. Review Keyboard icons in F10 if your saved value takes priority.",
+  ),
+  LARP_DPAD_KEYS: note(
+    "Hold left Alt and press W, A, S or D to use the D-pad.",
+    "Release a direction to stop. If you release Alt first, lift the direction key before using it to move again.",
+    "Off by default. Only the built-in keyboard layout supports this shortcut.",
+  ),
+  LARP_PAD_TUNE: note(
+    "Adjust the two sticks and both triggers independently of your keyboard.",
+    "Set the left stick, right stick and shared trigger thresholds from 0 to 90 percent. Smooth starts at zero just beyond the threshold and reaches full travel.",
+    "Use Controls to preview a custom filter. Choose Use Pad dead zone to go back to the previous filter.",
+  ),
+  LARP_PAD_VIBRATION: note(
+    "Reduce rumble on sensitive controllers without losing resistance on the triggers.",
+    "Applies to both motors and USB or Bluetooth DualSense audio haptics. F10 haptics gain changes the source. This slider caps its output even at high gain.",
+    "Choose 100% for full output. At zero, trigger effects and game audio still work. Pad motors in F10 can still turn rumble off.",
+  ),
+  LARP_PAD_FACE: note(
+    "Swap either pair of face buttons on a controller.",
+    "A and B are the lower and right buttons. X and Y are left and top. The choice applies to all host controllers. The icons still show the actions the game receives.",
+    "Off by default. Choose Standard if the controller software already swaps these buttons.",
+  ),
   LARP_NGX_HANDOFF: note(
     "Space the first picture in each direct NGX group.",
     "When the previous real picture was just submitted, the layer can queue the next copy immediately and schedule its flip. Direct NGX pacing must be active. Streamline uses its own timing.",

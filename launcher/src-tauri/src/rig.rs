@@ -1040,7 +1040,7 @@ fn prune_system_logs(logs: &Path) {
 
 /// Writes this launch's system log. Never fails the launch: every error is ignored,
 /// and the hardware probe is only the cached background result (never a wait here).
-fn write_system_log(paths: &Paths, daily: &Daily, state: &State) {
+fn write_system_log(paths: &Paths, daily: &Daily, state: &State, trial_cap: Option<u32>) {
     crate::pcsetup::warm_system_probe();
     let probe = crate::pcsetup::cached_system_probe();
     let gpu = probe.as_ref().and_then(|p| crate::pcsetup::primary_gpu(p).cloned());
@@ -1054,7 +1054,8 @@ fn write_system_log(paths: &Paths, daily: &Daily, state: &State) {
         Some(p) => (p.cpu_name.clone(), p.cores, p.logical),
         None => (String::new(), 0, std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0)),
     };
-    let mut options = vec![("frame cap".to_owned(), paths.frame_rate())];
+    let cap = trial_cap.map(|v| v.to_string()).unwrap_or_else(|| paths.frame_rate());
+    let mut options = vec![("frame cap".to_owned(), cap)];
     options.extend(system_log_options(daily, state));
     let now = chrono::Local::now();
     let info = SystemLogInfo {
@@ -1098,15 +1099,30 @@ pub fn launch_solo(paths: &Paths) -> Result<()> {
 }
 
 fn launch_for(paths: &Paths, solo: bool, tweak: impl FnOnce(&Daily, &mut State)) -> Result<()> {
+    launch_configured(paths, solo, || {
+        let daily = paths.read_daily()?;
+        let mut state = paths.load_state(&daily);
+        tweak(&daily, &mut state);
+        Ok((daily, state, None))
+    })
+}
+
+pub fn launch_profile(paths: &Paths, trial: &crate::profiles::Trial) -> Result<()> {
+    launch_configured(paths, false, || trial.resolve(paths))
+}
+
+fn launch_configured(
+    paths: &Paths,
+    solo: bool,
+    choices: impl FnOnce() -> Result<(Daily, State, Option<u32>)>,
+) -> Result<()> {
     if game_running() {
         bail!("The game is already running");
     }
     if crate::precompile::active() {
         bail!("The shaders are being prepared. Wait for it or stop it first");
     }
-    let daily = paths.read_daily()?;
-    let mut state = paths.load_state(&daily);
-    tweak(&daily, &mut state);
+    let (daily, state, trial_cap) = choices()?;
     paths.write_start(&daily, &state, solo)?;
     // a fresh install has no saves yet: the first start makes the folder (nothing to back up then)
     let data = saves_dir(paths);
@@ -1118,7 +1134,7 @@ fn launch_for(paths: &Paths, solo: bool, tweak: impl FnOnce(&Daily, &mut State))
     // housekeeping never blocks a start: keep only the newest automatic copies
     let _ = prune_backups(paths, state.backup_keep_auto());
     // redacted hardware/options log for this launch; failures and a pending probe never block play
-    write_system_log(paths, &daily, &state);
+    write_system_log(paths, &daily, &state, trial_cap);
     let mut args = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", paths.run.display());
     if state.intro {
         args.push_str(" -Intro");
@@ -3499,7 +3515,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("causeway-test-syslog-{}-{}", std::process::id(), nanos(Some(SystemTime::now()))));
         let paths = Paths::at(root.clone());
         let daily = Daily::parse("$env:LARP_RESOLUTION = \"1920x1080\"\r\n");
-        write_system_log(&paths, &daily, &State::default());
+        write_system_log(&paths, &daily, &State::default(), None);
         let mut names: Vec<String> = fs::read_dir(&paths.logs).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.retain(|n| n.starts_with("system-") && n.ends_with(".log"));
         assert_eq!(names.len(), 1, "{names:?}");

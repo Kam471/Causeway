@@ -1,5 +1,37 @@
 import type { Op } from './features'
 
+export const promptModes = {
+  live: ['Live', 'Follow the last input. Switch between keys, PlayStation and Xbox while you play.'],
+  auto: ['At startup', 'Pick the controller symbols once when the game opens.'],
+  keyboard: ['Keyboard', 'Show the keys from your keyboard bindings.'],
+  playstation: ['PlayStation', 'Keep PlayStation symbols, even when you use the keyboard.'],
+  xbox: ['Xbox', 'Keep Xbox buttons, even when you use the keyboard.'],
+} as const
+export type PromptMode = keyof typeof promptModes
+
+// Auto is also what the layer does when the script omits LARP_PROMPTS.
+export function promptMode(value: string, caps: boolean, padMeansXbox: boolean): PromptMode {
+  switch (value.replace(/["']/g, '').trim().toLowerCase()) {
+    case 'live': case 'follow': return 'live'
+    case 'playstation': case 'ps': case 'dualsense': return 'playstation'
+    case 'pad': return padMeansXbox ? (caps ? 'keyboard' : 'xbox') : 'auto'
+    case 'xbox': return caps ? 'keyboard' : 'xbox'
+    default: return 'auto'
+  }
+}
+
+// Keyboard uses the existing key-cap overlay with native PS selection
+// disabled, even if a DualSense is present at startup. Save as one edit.
+export function promptChanges(mode: string, hasCaps: boolean): Op[] {
+  if (!Object.hasOwn(promptModes, mode) || (mode === 'keyboard' && !hasCaps)) return []
+  const next = mode === 'keyboard' ? 'xbox' : mode
+  const ops: Op[] = [{ name: 'LARP_PROMPTS', on: true, val: `"${next}"` }]
+  if (hasCaps) ops.push(mode === 'keyboard'
+    ? { name: 'LARP_KEY_PROMPTS', on: true, val: '"1"' }
+    : { name: 'LARP_KEY_PROMPTS', on: false })
+  return ops
+}
+
 export type InputMode = 'auto' | 'kbm' | 'pad'
 
 export function inputMode(keyboard: boolean, policy: string): InputMode {
@@ -34,6 +66,7 @@ export interface KeyGuide {
   flying: boolean
   drag: boolean
   triggerKeys?: boolean
+  dpadKeys?: boolean
   shoulder?: boolean
   throttle?: string
   walk: string
@@ -55,6 +88,7 @@ export function guideRows(g: KeyGuide): [string, string][] {
     ['V', 'Change camera'], ['1 2 3 4', 'D-pad up, down, left and right'],
   )
   if (!g.builtin) return rows
+  if (g.dpadKeys) rows.push(['Left Alt + WASD', 'Use the D-pad. Release direction keys before moving again.'])
   if (g.triggerKeys) rows.push(
     ['Z / X', 'Hold LT or RT at half pressure. Each remembers its last level this run.'],
     ['− / +', 'Adjust the last trigger held in 5% steps. Use the main keyboard.'],

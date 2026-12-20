@@ -93,6 +93,14 @@ export async function verifyQuietGame(browser, url, mock) {
       assert.equal(await page.evaluate(() => window.navTimers()), focused ? 1 : 0)
     }
     await page.waitForFunction(() => window.padReads > 0)
+    const seen = await page.evaluate(() => {
+      window.testFocus = false
+      window.dispatchEvent(new Event('blur'))
+      return window.padReads
+    })
+    await page.waitForTimeout(225)
+    assert.equal(await page.evaluate(() => window.padReads), seen)
+    assert.equal(await page.evaluate(() => window.navTimers()), 0)
     assert.deepEqual(errors, [])
   } finally {
     await page.close()

@@ -58,6 +58,30 @@ static PROTECT: AtomicUsize = AtomicUsize::new(0);
 struct LiveRange {
     len: usize,
     commit_failed: bool,
+    // Page-fault recovery needs the allocation to remain live. Failed
+    // eager commits, including errors that will never retry, did not add
+    // to COUNTS[0]. Faulted pages have their own counter.
+    uncharged: bool,
+}
+
+fn refuse(range: &mut LiveRange, retry: bool, track: bool) {
+    range.commit_failed = retry;
+    range.uncharged = track;
+}
+
+fn take_for_free(
+    live: &mut BTreeMap<usize, LiveRange>,
+    at: usize,
+    charged: &AtomicU64,
+) -> Option<usize> {
+    let range = live.remove(&at)?;
+    if !range.uncharged {
+        // Each allocation was charged for every page it touches, shared
+        // ones included. Only the physical free skips live neighbours.
+        let to = (at + range.len).next_multiple_of(PAGE);
+        charged.fetch_sub((to - (at & !(PAGE - 1))) as u64, Relaxed);
+    }
+    Some(range.len)
 }
 
 /// Tries of a commit refused at the commit limit, again, after a yield
@@ -160,6 +184,7 @@ fn recommit_if_still_failed(
         return Recommit::Refused;
     }
     range.commit_failed = false;
+    range.uncharged = false;
     Recommit::Committed
 }
 
@@ -200,7 +225,7 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
     let len = len.max(1);
     let (from, to) = (at & !(PAGE - 1), (at + len).next_multiple_of(PAGE));
     let mut live_map = live();
-    live_map.insert(at, LiveRange { len, commit_failed: false });
+    live_map.insert(at, LiveRange { len, commit_failed: false, uncharged: false });
     // `LARP_WC_KEEP=1`: pages a free kept committed serve it with no host call.
     let keep = keep_on();
     if keep && kept_take(from, to) {
@@ -219,21 +244,27 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
         }
         Err(error) => error,
     };
-    // The old behaviour, exactly: said, counted, and the allocation handed
-    // out uncommitted (its pages fault-commit on touch either way).
-    if !larp_core::commit::survive_on() || !larp_core::commit::is_commitment_limit(&error) {
+    // Track refused byte charges independently from the fault handler's
+    // retry flag (VODKA #4691). Successful allocations skip this lookup.
+    let retry = larp_core::commit::survive_on() && larp_core::commit::is_commitment_limit(&error);
+    static CHARGES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let track = crate::perf_flags::env_bool(&CHARGES, "LARP_WC_CHARGES", "track refused heap commits");
+    refuse(live_map.get_mut(&at).expect("the range was just inserted"), retry, track);
+    if !retry {
         COUNTS[3].fetch_add(1, Relaxed);
         tracing::error!(at = format_args!("{at:#x}"), len, %error, "write-combined heap: an allocation's pages could not be committed");
         return;
     }
     // At the commit limit: mark it, let the lock go, yield, and try again a
     // few times: a free on another thread meanwhile gives commit back.
-    live_map.get_mut(&at).expect("the range was just inserted").commit_failed = true;
     drop(live_map);
     for _ in 0..COMMIT_RETRIES {
         std::thread::yield_now();
         let mut again = None;
-        let outcome = recommit_if_still_failed(&mut live(), at, len, |from, bytes| {
+        // Keep the range locked until the page mark and byte charge have
+        // both been published, as on the initial success path.
+        let mut map = live();
+        let outcome = recommit_if_still_failed(&mut map, at, len, |from, bytes| {
             commit_pages(from, bytes).map_err(|e| again = Some(e)).is_ok()
         });
         match outcome {
@@ -271,17 +302,13 @@ pub fn freeing(allocator: usize, at: usize) {
         return;
     }
     let mut live = live();
-    let Some(len) = live.remove(&at).map(|range| range.len) else {
+    let Some(len) = take_for_free(&mut live, at, &COUNTS[0]) else {
         return;
     };
     let below = live.range(..at).next_back().map_or(0, |(&a, r)| a + r.len);
     let above = live.range(at..).next().map_or(usize::MAX, |(&a, _)| a);
     let from = (at & !(PAGE - 1)).max(below.next_multiple_of(PAGE));
     let to = (at + len).next_multiple_of(PAGE).min(above & !(PAGE - 1));
-    // What the commit counted and this does not give back stays counted
-    // with the neighbours that share it: the figure is pages, not bytes
-    // asked for, and a page two allocations share was counted by each.
-    COUNTS[0].fetch_sub(((at + len).next_multiple_of(PAGE) - (at & !(PAGE - 1))) as u64, Relaxed);
     if from < to {
         // `LARP_WC_KEEP=1`: the pages stay committed, up to the budget.
         if keep_on() {
@@ -609,11 +636,53 @@ mod keep_tests {
 
 #[cfg(test)]
 mod commit_limit_tests {
-    use super::{LiveRange, PAGE, Recommit, recommit_if_still_failed, refused_live_at};
+    use super::{AtomicU64, LiveRange, PAGE, Recommit, Relaxed, recommit_if_still_failed, refuse, refused_live_at, take_for_free};
     use std::collections::BTreeMap;
 
     fn live(at: usize, len: usize, commit_failed: bool) -> BTreeMap<usize, LiveRange> {
-        BTreeMap::from([(at, LiveRange { len, commit_failed })])
+        BTreeMap::from([(at, LiveRange { len, commit_failed, uncharged: commit_failed })])
+    }
+
+    #[test]
+    fn refused_charges_leave_live_neighbours_and_their_counts_intact() {
+        let at = PAGE * 3 - 1;
+        for retry in [false, true] {
+            for track in [false, true] {
+                let mut map = live(at, 3, false);
+                let count = AtomicU64::new(PAGE as u64);
+                map.insert(at - 1, LiveRange { len: 1, commit_failed: false, uncharged: false });
+                refuse(map.get_mut(&at).unwrap(), retry, track);
+                assert_eq!(refused_live_at(&map, at + 1), retry);
+                if retry {
+                    assert_eq!(recommit_if_still_failed(&mut map, at, 3, |_, _| false), Recommit::Refused);
+                }
+                assert_eq!(take_for_free(&mut map, at, &count), Some(3));
+                assert_eq!(take_for_free(&mut map, at, &count), None);
+                assert_eq!(map.len(), 1);
+                // With the guard off, the old calculation wraps under zero.
+                let expected = if track { PAGE as u64 } else { (PAGE as u64).wrapping_neg() };
+                assert_eq!(count.load(Relaxed), expected);
+                assert_eq!(take_for_free(&mut map, at - 1, &count), Some(1));
+                if track {
+                    assert_eq!(count.load(Relaxed), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn successful_retry_reverses_exactly_its_charge_once() {
+        let at = PAGE * 3 - 1;
+        let mut map = live(at, 3, true);
+        let count = AtomicU64::new(0);
+        let result = recommit_if_still_failed(&mut map, at, 3, |from, bytes| {
+            assert_eq!((from, bytes), (2 * PAGE, 2 * PAGE));
+            count.fetch_add(bytes as u64, Relaxed);
+            true
+        });
+        assert_eq!(result, Recommit::Committed);
+        assert_eq!(take_for_free(&mut map, at, &count), Some(3));
+        assert_eq!(count.load(Relaxed), 0);
     }
 
     #[test]
@@ -660,7 +729,7 @@ mod commit_limit_tests {
     fn a_fault_is_told_as_a_refused_allocations_only_inside_one() {
         let (refused, fine) = (0x60000, 0x70000);
         let mut live = live(refused, 0x1800, true);
-        live.insert(fine, LiveRange { len: 0x1800, commit_failed: false });
+        live.insert(fine, LiveRange { len: 0x1800, commit_failed: false, uncharged: false });
         assert!(refused_live_at(&live, refused));
         assert!(refused_live_at(&live, refused + 0x17ff));
         // Past its end (the rest of its last page), a committed allocation,

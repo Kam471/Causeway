@@ -1,9 +1,26 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { copyName, profileRequest, profileRows, stillCurrent } from '../src/profile-review.ts'
+import { canTry, copyName, previewHtml, profileRequest, profileRows, stillCurrent } from '../src/profile-review.ts'
 
 const p = { name: 'Rain', frameRate: 40, revision: 'winter', seriesS: true, intro: true }
 const snapshot = { reviewKey: 'today', frameRate: '30', seriesS: false, intro: false, profiles: [p], switches: [] }
+
+test('a one-time launch uses exactly the visible, reviewed profile and warns about F10 priority', () => {
+  const request = profileRequest(snapshot, p)
+  const preview = { changes: [], skipped: 0 }
+  const review = { request, preview }
+  assert.ok(canTry(snapshot, review, false))
+  assert.match(previewHtml({ ...snapshot, iniShadows: { rows: [{}] } }, p, review, String), /F10 values still take priority/)
+  assert.ok(!canTry(undefined, review, false))
+  assert.ok(!canTry(snapshot, review, true))
+  assert.ok(!canTry(snapshot, { request }, false))
+  assert.ok(!canTry({ ...snapshot, profiles: [{ ...p, active: true }] }, review, false))
+  for (const delta of [{ skipped: 1 }, { trialBlock: 'Solo only' }]) {
+    assert.ok(!canTry(snapshot, { request, preview: { ...preview, ...delta } }, false))
+  }
+  assert.ok(!canTry({ ...snapshot, frameRate: '60' }, review, false))
+  assert.ok(!canTry(snapshot, { ...review, edit: { action: 'rename', draft: 'Dry' } }, false))
+})
 
 test('a profile review cannot be reused after an on-disk change', () => {
   const r = { request: profileRequest(snapshot, p) }

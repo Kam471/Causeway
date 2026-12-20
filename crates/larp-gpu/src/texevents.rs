@@ -4718,6 +4718,15 @@ pub(crate) struct Drained {
     pub(crate) remakes: Vec<u64>,
 }
 
+/// During a drain, uploads only append. A competing drain replaces the
+/// entire queue and advances its epoch, even if it refills to the same size.
+fn upload_suffix(checked: Option<(u64, usize)>, epoch: u64, len: usize) -> std::ops::Range<usize> {
+    match checked {
+        Some((seen, prefix)) if seen == epoch && prefix <= len => prefix..len,
+        _ => 0..len,
+    }
+}
+
 /// What waits for the submission about to start (`Host::texture_send`):
 /// the uploads in event order, those that waited without bytes read and
 /// detiled now. None if nothing waits.
@@ -4741,23 +4750,36 @@ pub(crate) fn take() -> Option<Drained> {
     if filled_on() {
         filled_watch();
     }
+    static CURSOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let cursor = crate::perf_flags::env_bool(&CURSOR, "LARP_UPLOAD_CURSOR", "skip settled upload prefixes");
+    let waiting = |p: &Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading);
+    let collect = |from: &[Pending]| -> Vec<Arc<Late>> {
+        from.iter().filter(|p| waiting(p)).map(|p| p.late.clone()).collect()
+    };
+    let mut checked = None;
     let (pending, mirrors, unbind, remakes) = loop {
-        let unread: Vec<Arc<Late>> = with_queue(|q| {
-            let unread = |p: &&Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading);
-            q.uploads.iter().filter(unread).map(|p| p.late.clone()).collect()
-        });
-        for late in &unread {
-            read_late(late, true);
+        if !cursor {
+            let unread = with_queue(|q| collect(&q.uploads));
+            for late in &unread {
+                read_late(late, true);
+            }
         }
         let taken = with_queue(|q| {
-            if q.uploads.iter().any(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading)) {
-                return None;
+            if cursor {
+                let len = q.uploads.len();
+                let unread = collect(&q.uploads[upload_suffix(checked, q.epoch, len)]);
+                if !unread.is_empty() {
+                    checked = Some((q.epoch, len));
+                    return Err(unread);
+                }
+            } else if q.uploads.iter().any(waiting) {
+                return Err(Vec::new());
             }
             if q.uploads.is_empty() && q.mirrors.is_empty() && q.unbind.is_empty() && q.remakes.is_empty() {
-                return Some(None);
+                return Ok(None);
             }
             q.taken();
-            Some(Some((
+            Ok(Some((
                 std::mem::take(&mut q.uploads),
                 std::mem::take(&mut q.mirrors),
                 std::mem::take(&mut q.unbind),
@@ -4765,8 +4787,14 @@ pub(crate) fn take() -> Option<Drained> {
             )))
         });
         match taken {
-            Some(taken) => break taken?,
-            None => continue,
+            Ok(taken) => break taken?,
+            Err(unread) => {
+                // A drain waits out Reading and leaves each item Read or
+                // Dropped. Both are terminal. Never read while holding QUEUE.
+                for late in &unread {
+                    read_late(late, true);
+                }
+            }
         }
     };
     add(DRAINS, 1);
@@ -6391,6 +6419,20 @@ mod due_index_tests {
 #[cfg(test)]
 mod epoch_tests {
     use super::{BOUND, Queue};
+
+    #[test]
+    fn a_drain_skips_only_its_own_completed_prefix() {
+        use super::upload_suffix;
+        let mut q = Queue::default();
+        assert_eq!(upload_suffix(None, q.epoch, 3), 0..3);
+        let seen = Some((q.epoch, 3));
+        assert_eq!(upload_suffix(seen, q.epoch, 3), 3..3);
+        assert_eq!(upload_suffix(seen, q.epoch, 5), 3..5);
+        assert_eq!(upload_suffix(seen, q.epoch, 1), 0..1);
+        q.taken();
+        assert_eq!(upload_suffix(seen, q.epoch, 3), 0..3);
+        assert_eq!(upload_suffix(seen, q.epoch, 5), 0..5);
+    }
 
     /// A read released after it reserved, across a drain and a new
     /// reservation: its undo belongs to the taken epoch and leaves the new

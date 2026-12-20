@@ -68,18 +68,20 @@ impl Aim {
         if sample.is_none() && self.previous.is_none() {
             return;
         }
+        let tune = super::pad_tune::configured();
+        let pressure = tune.map_or(state.left_trigger, |t| t.trigger(state.left_trigger));
         let playing = sample.is_some()
-            && state.left_trigger >= TRIGGER
+            && pressure >= TRIGGER
             && !super::f10_open()
             && !larp_gpu::pipeline::holding_input()
             && super::host::focused()
             && crate::vehicle::on_foot()
             && crate::mouselook::menu_or_paused().is_none()
             && !crate::mouselook::radial_wheel_active();
-        let floor = super::pad_deadzone()
-            .flatten()
-            .unwrap_or(0.0)
-            .max(super::DEFAULT_RIGHT_DEADZONE);
+        let floor = tune.map_or_else(
+            || super::pad_deadzone().flatten().unwrap_or(0.0).max(super::DEFAULT_RIGHT_DEADZONE),
+            |tune| tune.gyro_floor(super::DEFAULT_RIGHT_DEADZONE),
+        );
         self.mix(
             state,
             sample.filter(|_| playing),

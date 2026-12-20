@@ -46,7 +46,10 @@ import {
   unq,
 } from './features'
 import type { Choice, Feature, Op, ShaderOpt } from './features'
-import { inputChanges, inputMode, guideRows } from './input-guide'
+import { inputChanges, inputMode, guideRows, promptChanges, promptMode, promptModes } from './input-guide'
+import { ChoiceHistory, captureChoices, choiceRequest, validProfileCap, type Direction } from './choice-history.ts'
+import { openControllerTest } from './controller-test'
+import { faceKey, readFace, readTune, tuneKey } from './controller-filter'
 import { frameLabels, framePaths, generatorNotice, savedGenerator, warpHint, warpSource, type FramePath } from './frame-generation.ts'
 import { icons } from './icons'
 import { ONBOARD_KEY, WELCOME_KEY, HIGHLIGHTS, tourFor, tourStep } from './onboarding'
@@ -100,7 +103,7 @@ import { currentHealth, healthCsv, memoryGauge, runHealth, scrubHealth, spanText
 import { availableModes, frameBudget, framePairs, renderGrid, scaleModes, scaleNumber, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
 import { gpuAppsHtml, gpuCheck } from './gpu-apps'
-import { copyName, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
+import { canTry, copyName, isTrial, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
 import './profile-review.css'
 import { fileCurrent, freshName, graphicsHtml, MAX_FILE_BYTES, type FilePanel, type GraphicsFile, type GraphicsReview } from './graphics-file.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
@@ -178,6 +181,8 @@ import './causeway.css'
 import './coast.css'
 import './welcome.css'
 import { coastArt } from './coast'
+import './play-look.css'
+import { playLook, lookPicker, shortcutIcon, artFor } from './play-look'
 import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
 import { comparisonCsv, comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
 import { SESSION_MARKS, MARK_LENGTH, readMarks, changeMark, restoreHidden, sessionView, markId, isLiveLog, type SessionMark } from './session-tools'
@@ -290,6 +295,7 @@ const MAX_HISTORY_LINES = 80000
 const MODE_KEY = 'causeway.mode'
 const GROUPED_KEY = 'causeway.grouped'
 const HOME_MORE_KEY = 'causeway.homeMore'
+const LOOK_KEY = 'causeway.playLook'
 const THEME_KEY = 'causeway.theme'
 const UI_SCALE_KEY = 'causeway.uiScale'
 const RAIL_KEY = 'causeway.railCollapsed'
@@ -319,6 +325,10 @@ let tab: Tab = 'play'
 let theme: Theme = loadTheme()
 let busy = false
 let starting = false
+// Only the current launcher knows which trial it actually started. The
+// selected saved profile still describes what a normal start will use.
+let trialProfile: Review['request'] | undefined
+let launchAttempt = 0
 /** prepare shaders runs (status says so; its larp-200-fix.exe is not the game) */
 let preparing = false
 let notice: { text: string; error: boolean } | undefined
@@ -350,6 +360,7 @@ let fgNotified = false
 let grouped = loadFlag(GROUPED_KEY, true)
 /** the home shows the most used rows; the rest sit behind "more settings" */
 let homeMore = loadFlag(HOME_MORE_KEY, false)
+let look = playLook(store(LOOK_KEY))
 let sessionsVisible = false
 /** the last session's recap for the play-page card (null until the backend answers) */
 let recap: SessionRecap | null = null
@@ -622,6 +633,13 @@ function factsHtml(facts: Fact[]): string {
 const QUIET_GAME_KEY = 'causeway.quietGame'
 let quietInGame = false
 let syncPadTimer: (() => void) | undefined
+let testingPad = false
+let guardPad = true
+
+function gamepads(): Gamepad[] {
+  try { return [...(navigator.getGamepads?.() ?? [])].filter((p): p is Gamepad => !!p && p.connected) }
+  catch { return [] }
+}
 
 function syncGameFocus(focused = document.hasFocus()): void {
   const quiet = running() && (document.hidden || !focused) && store(QUIET_GAME_KEY) !== '0'
@@ -630,7 +648,7 @@ function syncGameFocus(focused = document.hasFocus()): void {
   document.documentElement.classList.toggle('quiet-game', quiet)
   syncPadTimer?.()
   if (quiet && padLoop) {
-    window.cancelAnimationFrame(padLoop)
+    window.clearTimeout(padLoop)
     padLoop = 0
   } else if (!quiet && tab === 'settings' && el('pad-check')) startPadCheck()
 }
@@ -639,6 +657,11 @@ function syncGameFocus(focused = document.hasFocus()): void {
  * lb/rb change page, y plays. only while this window has focus, never while the game runs. */
 function startGamepad(): void {
   const held = new Set<number>()
+  let slot = -1
+  const buttons = [0, 1, 3, 4, 5, 12, 13, 14, 15]
+  const release = () => { held.clear(); guardPad = true }
+  window.addEventListener('blur', release)
+  window.addEventListener('gamepaddisconnected', release)
   const focusables = (): HTMLElement[] =>
     [...(tourIndex >= 0 ? el('tour-drawer') ?? document : document).querySelectorAll<HTMLElement>('button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex="0"]')].filter(
       e => e.offsetParent !== null,
@@ -689,23 +712,35 @@ function startGamepad(): void {
   }
   let timer = 0
   const read = () => {
-    if (!document.hasFocus() || running()) return held.clear()
-    for (const pad of navigator.getGamepads?.() ?? []) {
-      if (!pad || pad.mapping !== 'standard') continue
-      for (const b of [0, 1, 3, 4, 5, 12, 13, 14, 15]) {
+    // A button held when entering or leaving the tester must never start
+    // the game. Re-arm only after one neutral sample from the same slot.
+    if (!document.hasFocus() || document.hidden || running() || testingPad) return release()
+    for (const pad of gamepads()) {
+      if (pad.mapping !== 'standard') continue
+      if (slot !== pad.index) {
+        release()
+        slot = pad.index
+      }
+      if (guardPad) {
+        guardPad = buttons.some(b => !!pad.buttons[b]?.pressed)
+        return
+      }
+      for (const b of buttons) {
         const down = !!pad.buttons[b]?.pressed
         if (down && !held.has(b)) press(b)
+        if (testingPad) return release()
         if (down) held.add(b)
         else held.delete(b)
       }
       return
     }
+    release()
   }
   syncPadTimer = () => {
     if (quietInGame) {
       if (timer) window.clearInterval(timer)
       timer = 0
-      held.clear()
+      release()
     } else if (!timer) timer = window.setInterval(read, 90)
   }
   syncPadTimer()
@@ -872,6 +907,7 @@ function scheduleColorSave(): void {
  * two active lines is the exception: there the choice does rewrite the script. */
 function tidySnap(): void {
   cachedCommands = null
+  choices.sync(captureChoices(snap))
   if (profileReview && !stillCurrent(snap, profileReview)) profileReview = null
   if (filesPanel && (!snap || !fileCurrent(snap, filesPanel))) filesPanel = null
   for (const s of snap?.switches ?? []) {
@@ -905,66 +941,78 @@ function noteState(): void {
 
 // writes run one after another: a click made while one is saving waits its turn, never dropped
 let applyChain: Promise<void> = Promise.resolve()
-/** the choices before the last change, for "undo last change" (this session only) */
-type UndoState = {
-  expected: string
-  sw: Record<string, { on: boolean; val: string }>
-  seriesS: boolean
-  intro: boolean
-  capBefore: string
-  restoreCap?: { expected: string; fps: number }
-  capOnly?: boolean
-}
-let undoState: UndoState | null = null
+// Keep changes in this window only. Each successful write provides the
+// revision the next undo or redo must still find on disk.
+const choices = new ChoiceHistory()
 const UNDOABLE = new Set(['set_switches', 'reset_switch', 'reset_all', 'back_to_daily', 'apply_profile', 'set_start', 'set_frame_rate'])
 
-function captureState(): typeof undoState {
-  if (!snap) return null
-  const sw: Record<string, { on: boolean; val: string }> = {}
-  for (const x of snap.switches) if (x.configured ?? x.overridden) sw[x.name] = { on: x.eff.on, val: x.eff.val }
-  return { expected: snap.reviewKey, sw, seriesS: snap.seriesS, intro: snap.intro, capBefore: snap.frameRate }
+function changeLabel(call: string, args: Record<string, unknown>): string {
+  if (call === 'apply_profile') return 'Apply profile'
+  if (call === 'set_frame_rate') return 'Frame cap'
+  if (call === 'reset_all') return 'Reset switches'
+  if (call === 'back_to_daily') return 'Back to usual'
+  if (call === 'set_start') return args.intro != null ? 'Intro' : 'Console mode'
+  if (args.frameCap != null) return 'Frame cap and switches'
+  const ops = Array.isArray(args.ops) ? args.ops : []
+  const name = ops.length === 1 ? ops[0]?.name : args.name
+  const row = typeof name === 'string' ? sw(name) : undefined
+  return row ? featureOf(row).label : ops.length ? plural(ops.length, 'switch', 'switches') : 'Launcher settings'
 }
 
-/** puts back every switch and start choice as it was before the last change */
-async function undoLast(): Promise<void> {
-  const u = undoState
-  if (!u || !snap || running() || busy) return
-  busy = true
-  try {
-    // A cap-only undo never rewrites the switches. A rejected write
-    // leaves the previous undo available.
-    const res = u.capOnly && u.restoreCap
-      ? { snapshot: await invoke<Snapshot>('set_frame_rate', { ...u.restoreCap }), skipped: 0 }
-      : await invoke<{ snapshot: Snapshot; skipped: number }>('apply_settings_code', {
-      expected: u.expected, switches: u.sw, seriesS: u.seriesS, intro: u.intro, restorePins: true,
-      ...(u.restoreCap ? { restoreCap: u.restoreCap } : {}),
-    })
-    snap = res.snapshot
-    tidySnap()
-    undoState = null
-    setNotice(res.skipped ? 'Restored available choices. Some switches are no longer available.' : 'The last change is undone.')
-  } catch (error) {
-    await handleReviewError(error)
-  } finally {
-    busy = false
+function changeButtons(lock: boolean): string {
+  return (['undo', 'redo'] as const).map(direction => {
+    const item = choices.next(direction)
+    if (!item) return ''
+    const undo = direction === 'undo'
+    const count = choices.count(direction)
+    const label = undo ? 'Undo' : 'Redo'
+    const hint = `${label} ${item.change.label} (${undo ? 'Ctrl+Z' : 'Ctrl+Y'}). ${count} available in this session.`
+    return `<button type="button" class="btn sm ghost cw-history-btn" data-action="${direction}-last"${lock ? ' disabled' : ''} aria-label="${esc(hint)}" title="${esc(hint)}">
+      ${icons.revert}<span>${label}${count > 1 ? ` (${count})` : ''}</span></button>`
+  }).join('')
+}
+
+function stepChoices(direction: Direction): Promise<void> {
+  const run = async (): Promise<void> => {
+    if (!snap || running() || starting || busy || prep || preparing || testingPad || layerBusyNow()) return
+    const step = choices.next(direction)
+    if (!step || !choices.sync(captureChoices(snap))) return
+    busy = true
+    try {
+      const { cmd, args } = choiceRequest(step)
+      const res = cmd === 'set_frame_rate'
+        ? { snapshot: await invoke<Snapshot>(cmd, args), skipped: 0 }
+        : await invoke<{ snapshot: Snapshot; skipped: number }>(cmd, args)
+      snap = res.snapshot
+      const exact = choices.confirm(step, captureChoices(snap), res.skipped)
+      tidySnap()
+      if (step.from.weather !== step.to.weather) void refreshVarWeather()
+      if (res.skipped) setNotice('Restored available choices. Some switches are no longer available.')
+      else if (!exact) setNotice('Settings restored. The choices on disk differ, so edit history was cleared.')
+      else setNotice(`${direction === 'undo' ? 'Undid' : 'Redid'} ${step.change.label}.`)
+      if (tab === 'profiles' && mode === 'advanced') void loadDiff()
+    } catch (error) {
+      // A failed write can be retried. Conflicting revisions must reload.
+      await handleReviewError(error)
+    } finally {
+      busy = false
+    }
+    redrawPreservingFocus()
   }
-  redrawPreservingFocus()
+  applyChain = applyChain.then(run, run)
+  return applyChain
 }
 
 function apply(call: string, args: Record<string, unknown>, saved?: () => void): Promise<void> {
   const run = async (): Promise<void> => {
     busy = true
-    const previous = UNDOABLE.has(call) ? captureState() : null
+    const previous = UNDOABLE.has(call) ? captureChoices(snap) : null
     try {
       if (call === 'set_frame_rate' && args.expected == null && snap) args = { ...args, expected: snap.frameRate }
+      if (previous && call !== 'set_frame_rate' && args.expected == null) args = { ...args, expected: previous.key }
+      if (previous && call === 'back_to_daily') args = { ...args, expectedWeather: previous.weather }
       snap = await invoke<Snapshot>(call, args)
-      if (previous) {
-        const capOnly = call === 'set_frame_rate'
-        const capChanged = (capOnly || call === 'apply_profile' || args.frameCap != null) && previous.capBefore !== snap.frameRate
-        const restoreCap = capChanged && validProfileCap(previous.capBefore)
-          ? { expected: snap.frameRate, fps: Number(previous.capBefore) } : undefined
-        if (!capOnly || capChanged) undoState = capChanged && !restoreCap ? null : { ...previous, expected: snap.reviewKey, restoreCap, capOnly }
-      }
+      if (previous) choices.record(previous, captureChoices(snap), call, changeLabel(call, args), args.frameCap != null)
       tidySnap()
       saved?.()
     } catch (error) {
@@ -1077,35 +1125,41 @@ function trayOn(): boolean {
 const TRAY_TOLD_KEY = 'causeway.trayTold'
 const TRAY_TOLD = 'This window went to the tray: click the Causeway icon by the clock and pick show to bring it back. It also comes back when the game ends.'
 
-async function launch(mode: 'normal' | 'safe' | 'rejoin' | 'solo' = 'normal'): Promise<void> {
+async function launch(mode: 'normal' | 'safe' | 'rejoin' | 'solo' = 'normal', trial?: Review['request']): Promise<void> {
   const safe = mode === 'safe', rejoin = mode === 'rejoin', solo = mode === 'solo'
   // never closes the game: that is close game in the play menu
-  if (running() || prep || starting || layerBusyNow()) return
+  if (running() || prep || starting || layerBusyNow() || testingPad) return
   // Leaving the invite field can queue a write in the same click as Play.
   // A rejected edit must never fall back to the previous server.
   const saving = applyChain
   await saving
-  if (running() || prep || starting || layerBusyNow() || saving !== applyChain) return
+  if (running() || prep || starting || layerBusyNow() || testingPad || saving !== applyChain) return
   if (!rejoin && !solo && (coopBad || coopUncommitted || (coopJoinPicked && !hasSavedInvite()))) {
     setNotice(coopBadText || 'Finish saving the invite, choose No invite or switch off multiplayer before playing.', true)
     el('coop-code')?.focus()
     return
   }
+  const attempt = ++launchAttempt
   starting = true
   updateChrome()
   // prepare shaders first (auto: only what is stale, answered in seconds when nothing is);
   // cancelled or failed, the game starts anyway and makes what is missing itself
   // the game's causeway tab can ask for a safe or a tested start: prepare with the same switches
-  const start = solo ? 'solo' : safe ? 'safe' : await invoke<string | null>('next_start').catch(() => null)
-  const prepared = await runPrepare('play', start)
+  const start = trial ? null : solo ? 'solo' : safe ? 'safe' : await invoke<string | null>('next_start').catch(() => null)
+  const prepared = await runPrepare('play', start, trial)
   if (prepared === 'failed') setNotice(prepNote, true)
   try {
-    await invoke(solo ? 'launch_solo' : safe ? 'launch_safe' : rejoin ? 'launch_rejoin' : 'launch')
+    if (trial) await invoke('launch_profile', { trial })
+    else await invoke(solo ? 'launch_solo' : safe ? 'launch_safe' : rejoin ? 'launch_rejoin' : 'launch')
+    trialProfile = trial
+    if (trial && (tab === 'profiles' || tab === 'play')) redrawPreservingFocus()
     if (!solo) coopCrash = null
     const tell = trayOn() && store(TRAY_TOLD_KEY) !== '1'
     if (tell) storeSet(TRAY_TOLD_KEY, '1')
     const said =
-      solo
+      trial
+        ? 'Playing this profile once. The next normal start uses your saved choices.'
+        : solo
         ? 'Playing solo this time. VISE, native mods, Variable Weather and co-op are off. Your graphics settings still apply.'
         : start === 'safe'
         ? 'Safe start: Series S, no frame generation, fast ray tracing, copy slabs off, this time only. Saves backed up.'
@@ -1129,8 +1183,12 @@ async function launch(mode: 'normal' | 'safe' | 'rejoin' | 'solo' = 'normal'): P
     return
   }
   window.setTimeout(() => {
+    if (attempt !== launchAttempt || !starting) return
     starting = false
-    updateChrome()
+    if (!running() && trialProfile) {
+      trialProfile = undefined
+      redrawPreservingFocus()
+    } else updateChrome()
   }, 6000)
 }
 
@@ -1164,6 +1222,7 @@ async function pollStatus(): Promise<void> {
     snap.running = st.running
     snap.build = st.build
     if (st.running) starting = false
+    if (!st.running && !starting) trialProfile = undefined
     // the intro and the what's new sheet never sit over a running game; the intro comes back after it
     if (st.running && tourIndex >= 0) closeTour(false)
     if (st.running && news) closeNews(false)
@@ -1363,6 +1422,14 @@ function updateChrome(): void {
   if (meta) meta.textContent = pageMeta()
 
   const frame = el('app-frame')
+  if (frame && frame.dataset.look !== look) {
+    frame.dataset.look = look
+    const img = frame.querySelector<HTMLImageElement>('.coast-art')
+    if (img) {
+      if (look === 'compact') img.removeAttribute('src')
+      else img.src = artFor(look, coastArt)
+    }
+  }
   frame?.classList.toggle('mode-easy', mode === 'easy')
   frame?.classList.toggle('mode-advanced', mode === 'advanced')
   frame?.classList.toggle('is-home', tab === 'play')
@@ -1798,6 +1865,7 @@ function keyGuide() {
     meterPad: controlOn('LARP_PERF_PAD'), padMenu: controlOn('LARP_MENU_PAD'), reset: controlOn('LARP_MENU_KEYS'),
     driving: controlOn('LARP_KEYBOARD_DRIVING'), flying: controlOn('LARP_FLIGHT_KEYS'), drag: controlOn('LARP_STICK_DRAG'),
     triggerKeys: builtin && controlOn('LARP_TRIGGER_KEYS'),
+    dpadKeys: builtin && controlOn('LARP_DPAD_KEYS'),
     throttle: Number.isInteger(rise) && rise >= 100 && rise <= 2000 ? String(rise) : '',
     shoulder: /^(1|on|true|yes|all)$/i.test(read('LARP_NATIVE_ACTIONS')) || read('LARP_NATIVE_ACTIONS').split(',').some(v => /^(camera|shoulder)$/i.test(v.trim())),
   }
@@ -1846,6 +1914,63 @@ function triggerKeysRow(): string {
     { mod: !!keys.overridden, info: keys.name })
 }
 
+function dpadRow(): string {
+  const g = keyGuide()
+  const keys = sw('LARP_DPAD_KEYS')
+  if (!keys || !g.builtin) return ''
+  return quickRow('Left Alt + WASD', 'Hold left Alt to use the movement keys as the D-pad.',
+    toggle('aria-label="Left Alt + WASD" data-feat="LARP_DPAD_KEYS"', !!g.dpadKeys, running() || starting),
+    { mod: !!keys.overridden, info: keys.name })
+}
+
+function testButton(): string {
+  return '<button type="button" class="btn sm" data-action="pad-test">Test and tune</button>'
+}
+
+function testController(button: HTMLElement): void {
+  if (!snap || testingPad || starting || busy) return
+  const expected = snap.reviewKey
+  const raw = (key: string) => {
+    const v = sw(key)?.eff
+    return v?.on ? unq(v.val).trim() : ''
+  }
+  testingPad = guardPad = true
+  const done = (saved: boolean) => {
+    testingPad = false
+    guardPad = true
+    const focus = button.isConnected ? button : document.querySelector<HTMLButtonElement>('[data-action="pad-test"]')
+    focus?.focus({ preventScroll: true })
+    if (saved) setNotice('Controller settings saved for the next launch.')
+  }
+  try {
+    openControllerTest({
+      host: el('app-frame') ?? app,
+      initial: { tune: readTune(raw(tuneKey)), face: readFace(raw(faceKey)) },
+      legacy: effVal('LARP_PAD_DEADZONE'),
+      canTune: !!sw(tuneKey), canSwap: !!sw(faceKey),
+      running: () => running() || starting,
+      save: async ops => {
+        if (running() || starting || busy || snap?.reviewKey !== expected) return false
+        let saved = false
+        await apply('set_switches', { ops: ops.map(o => ({ ...o, val: o.val ?? null })), expected }, () => { saved = true })
+        return saved
+      },
+      closed: done,
+    })
+  } catch {
+    done(false)
+    setNotice('Could not open the controller test.', true)
+  }
+}
+
+function vibrationRow(): string {
+  const pad = sw('LARP_PAD_VIBRATION')
+  if (!pad) return ''
+  return quickRow('Vibration strength', 'Both motors and DualSense audio haptics. Trigger effects stay separate.',
+    featureControl(pad, featureOf(pad), 'vibration-select', running() || starting),
+    { mod: !!pad.overridden, info: pad.name })
+}
+
 function gyroRow(): string {
   const motion = sw('LARP_GYRO_AIM')
   if (!motion) return ''
@@ -1866,12 +1991,18 @@ function throttleRow(): string {
 function promptsRow(): string {
   const pr = sw('LARP_PROMPTS')
   if (!pr) return ''
-  const val = pr.eff.on ? pr.eff.val.replace(/"/g, '').toLowerCase() : 'xbox'
+  const caps = sw('LARP_KEY_PROMPTS')
+  const pad = sw('LARP_PROMPTS_PAD')
+  const mode = promptMode(pr.eff.on ? pr.eff.val : '', controlOn('LARP_KEY_PROMPTS'), !pad || controlOn(pad.name))
+  const options = Object.entries(promptModes)
+    .filter(([key]) => key !== 'keyboard' || caps)
+    .map(([key, [label]]) => `<option value="${key}"${key === mode ? ' selected' : ''}>${esc(label)}</option>`).join('')
+  const picker = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Button prompts" data-prompt-mode="1"${running() || starting ? ' disabled' : ''}>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
   return quickRow(
     'Button prompts',
-    'Which buttons the game shows',
-    segmented('prompts', val === 'auto' ? 'live' : val, [['live', 'Follow pad'], ['playstation', 'PlayStation'], ['xbox', 'Xbox']], running()),
-    { mod: !!pr.overridden },
+    promptModes[mode][1],
+    picker,
+    { mod: !!pr.overridden || !!caps?.overridden, info: pr.name, review: 'LARP_KEY_PROMPTS' },
   )
 }
 
@@ -1887,15 +2018,17 @@ function profileRow(plain: boolean): string {
   }
   const active = list.find(p => p.active)
   const lock = running() || starting
+  const label = trialProfile ? 'Next start' : 'Profile'
+  const desc = trialProfile ? `Playing ${trialProfile.name} once` : active ? profileDesc(active) : ''
   if (list.length > 3 || list.reduce((n, p) => n + p.name.length, 0) > 38) {
     const options = list.map(p => `<option value="${esc(p.name)}"${p === active ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
-    return quickRow('Profile', active ? profileDesc(active) : 'Choose a saved set of choices',
+    return quickRow(label, desc || 'Choose a saved set of choices',
       `<div class="select-wrap cw-val cw-wide"><select class="select-native" data-profile-picker aria-label="Profile"${lock ? ' disabled' : ''}>
         ${active ? '' : '<option value="" disabled selected>Custom settings</option>'}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`)
   }
   return quickRow(
-    'Profile',
-    active ? profileDesc(active) : 'A saved set of choices, back with one click',
+    label,
+    desc || 'A saved set of choices, back with one click',
     `<div class="segmented cw-pills" role="radiogroup" aria-label="Profiles">${list
       .map(
         p =>
@@ -2357,7 +2490,7 @@ function dailyBarHtml(plain: boolean): string {
         <div class="cw-daily-copy">${summary}</div>
       <div class="cw-daily-actions">
         ${plain || !n ? '' : `<button type="button" class="link-btn" data-tab="profiles" title="The exact lines your launch changes">See the diff</button>`}
-        ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${live ? ' disabled' : ''} title="Puts back the choices from before the last change">${icons.revert}<span>Undo last change</span></button>` : ''}
+        ${changeButtons(live)}
         <button type="button" class="btn sm cw-daily-btn" data-action="back-to-daily"${n && !live ? '' : ' disabled'} title="${live ? 'Close the game first' : 'Puts every choice back'}">${icons.revert}<span>Back to usual</span></button>
       </div>
     </section>`
@@ -2383,11 +2516,11 @@ function factsBarHtml(): string {
 
 /** the cards of the home: the last session, a friend to join and what's new */
 function tilesHtml(): string {
-  const card = (attrs: string, icon: string, title: string, sub: string, tone = '') =>
+  const card = (attrs: string, icon: string, title: string, sub: string, tone = '', time = '') =>
     `<button type="button" class="cw-tile${tone ? ' is-' + tone : ''}" ${attrs}>
       <span class="cw-tile-icon" aria-hidden="true">${icon}</span>
       <span class="cw-tile-title">${esc(title)}</span>
-      <span class="cw-tile-sub">${esc(sub)}</span>
+      <span class="cw-tile-sub">${time ? `<span class="cw-last-time">${esc(time)}</span>` : ''}${esc(sub)}</span>
     </button>`
   // the last session
   let last: string
@@ -2397,13 +2530,14 @@ function tilesHtml(): string {
   else if (!r) last = card('data-action="see-run"', icons.console, 'Last session', 'None yet. Press play.')
   else {
     const sm = r.summary
-    const parts = sm.started ? [duration(sm.seconds)] : ['Stopped before the game got going']
+    const parts: string[] = sm.started ? [] : ['Stopped before the game started']
     if (sm.fps !== null) parts.push(fpsText(fromFps(sm.fps)))
     const got = sm.started ? unlocksBetween(sm.started, sm.ended) : 0
     if (got) parts.push(plural(got, 'unlock'))
     const crash = sm.started && !sm.cleanEnd
     if (crash) parts.push(sm.cause ? 'crashed' : 'Did not close cleanly')
-    last = card('data-action="see-run"', icons.console, `Last session · ${runWhen(r)}`, parts.join(', '), crash ? 'warn' : '')
+    const time = sm.started ? `${runWhen(r)} · ${duration(sm.seconds)}` : runWhen(r)
+    last = card('data-action="see-run"', icons.console, 'Last session', parts.join(' · '), crash ? 'warn' : '', time)
   }
   // a friend to join
   const host = hostingFriends()[0]
@@ -2505,7 +2639,7 @@ const PAD_NAMES = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', '
 let padLoop = 0
 
 function padCheckText(): string {
-  const pads = [...(navigator.getGamepads?.() ?? [])].filter((p): p is Gamepad => !!p)
+  const pads = gamepads()
   if (!pads.length) return 'No controller seen yet. Press any button on it.'
   return pads
     .map(p => {
@@ -2526,11 +2660,14 @@ function startPadCheck(): void {
       padLoop = 0
       return
     }
-    const t = padCheckText()
+    // Keep the read-only "Pressed now" row working when a player focuses
+    // Settings during a run. Gamepad navigation remains off while playing.
+    const visible = !testingPad && !document.hidden && document.hasFocus()
+    const t = visible ? padCheckText() : 'Preview paused.'
     if (host.textContent !== t) host.textContent = t
-    padLoop = window.requestAnimationFrame(step)
+    padLoop = window.setTimeout(step, visible ? 66 : 350)
   }
-  padLoop = window.requestAnimationFrame(step)
+  padLoop = window.setTimeout(step, 0)
 }
 
 /* ---- safe start, offered after two crashes in a row ---- */
@@ -3162,10 +3299,13 @@ function renderAdjustments(plain: boolean): string {
       }
       case 'input':
         return [
-          inputRow(), triggerKeysRow(), throttleRow(), gameKeys(), promptsRow(),
+          inputRow(),
+          quickRow('Controller test', 'Check both sticks, triggers and face buttons before playing.', testButton()),
+          dpadRow(), triggerKeysRow(), throttleRow(), gameKeys(), promptsRow(),
           pillRow('Gameplay', 'Right-click an option for details', QUICK.qol, plain),
           plain ? '' : pillRow('Controller', padLabel(sw('LARP_DS_BT_HAPTICS') ? latestPad : 'none'), QUICK.pad, false),
           plain ? '' : gyroRow(),
+          vibrationRow(),
           plain ? '' : quickRow('Intro video', 'Off skips to the title screen', toggle('data-start="intro"', current.intro, running()), { mod: current.intro }),
         ].join('')
       case 'world':
@@ -3199,11 +3339,17 @@ function renderPlay(): string {
   const plain = mode === 'easy'
   const everyday = [profileRow(plain), capRow()].join('')
   const adjustments = homeMore ? renderAdjustments(plain) : ''
+  const shortcuts = !homeMore && look !== 'classic'
+    ? `<nav class="play-shortcuts" aria-label="Open game settings">
+        ${Object.entries(gameSections).map(([key, label]) =>
+          `<button type="button" data-action="game-section" data-section="${key}">${shortcutIcon(key as GameSection)}<span>${esc(label)}</span></button>`).join('')}
+      </nav>`
+    : ''
   const adjust = `
     <button type="button" class="cw-more" data-action="home-more" aria-expanded="${homeMore}" aria-controls="cw-adjust-body">
       <span class="cw-more-chevron">${icons.chevron}</span>
       <span class="cw-more-label">Game settings</span>
-      <span class="cw-more-hint">${homeMore ? '' : 'Graphics, controls, weather and co-op'}</span>
+      ${homeMore || shortcuts ? '' : '<span class="cw-more-hint">Graphics, controls, weather and co-op</span>'}
     </button>`
   return `
     <div class="play-stack cw-home">
@@ -3218,10 +3364,10 @@ function renderPlay(): string {
       ${fgWarnHtml()}
       ${coopWarnHtml()}
       ${iniShadowHtml()}
-      <div class="quick-grid">${everyday}</div>
+      <div class="quick-grid play-basics">${everyday}</div>
       <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Game settings">
-        ${adjust}
-        ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body">${adjustments}</div>` : ''}
+        ${shortcuts ? `<div class="play-jump">${adjust}${shortcuts}</div>` : adjust}
+        ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body">${adjustments}</div>` : '<div id="cw-adjust-body" hidden></div>'}
       </section>
       <section class="cw-adjust coast-sessions${sessionsVisible ? ' is-open' : ''}">
         <button type="button" class="cw-more" data-action="sessions" aria-expanded="${sessionsVisible}">
@@ -3231,7 +3377,7 @@ function renderPlay(): string {
         </button>
         ${sessionsVisible ? `<div data-recap>${recapCardHtml()}</div><div data-history>${historyCardHtml()}</div>` : ''}
       </section>
-      ${changeCount() || undoState ? dailyBarHtml(plain) : ''}
+      ${changeCount() || choices.next('undo') || choices.next('redo') ? dailyBarHtml(plain) : ''}
       <nav class="cw-tiles" id="play-tiles" aria-label="More places">${tilesHtml()}</nav>
       <footer class="facts-bar" id="play-facts">${factsBarHtml()}</footer>
     </div>`
@@ -3348,7 +3494,7 @@ function featureControl(s: SwitchView, f: Feature, id: string, lock: boolean): s
       if (c.slider && c.min !== undefined && c.max !== undefined) {
         return `
           <div class="cw-slider">
-            <input type="range" id="${esc(id)}" data-feat-num="${name}" min="${c.min}" max="${c.max}" step="${c.step ?? 1}" value="${esc(shown)}"${dis}>
+            <input type="range" id="${esc(id)}" aria-label="${esc(f.label)}" data-feat-num="${name}" min="${c.min}" max="${c.max}" step="${c.step ?? 1}" value="${esc(shown)}"${dis}>
             <output class="cw-num-out cw-mono" data-out="${name}" data-unit="${esc(c.unit)}">${esc(shown)} ${esc(c.unit)}</output>
           </div>`
       }
@@ -3389,6 +3535,10 @@ const openRows = new Set<string>()
 
 function switchRowHtml(s: SwitchView, f = featureOf(s)): string {
   const c = f.control
+  const padLegacy = s.name === 'LARP_PAD_DEADZONE'
+  const tuneLink = padLegacy || s.name === tuneKey || s.name === faceKey
+  const tune = padLegacy && sw(tuneKey)?.eff
+  const overridden = tune && tune.on && readTune(unq(tune.val)) !== null
   const id = 'sw-' + s.name
   const lock = running()
   const off = c.kind === 'bool' ? !boolOn(c, s.eff) : c.kind === 'raw' ? !s.eff.on : false
@@ -3416,7 +3566,7 @@ function switchRowHtml(s: SwitchView, f = featureOf(s)): string {
           <button type="button" class="cw-info-link" data-info="${esc(s.name)}">Details</button>
           <button type="button" class="cw-info-link" data-action="sw-open" data-name="${esc(s.name)}" aria-expanded="${openRows.has(s.name)}">${openRows.has(s.name) ? 'Less' : 'More'}</button>
         </div>
-        <p class="setting-desc">${esc(f.hint)}</p>
+        <p class="setting-desc">${overridden ? 'Controller dead zones take priority. Choose Use Pad dead zone there to use this value.' : esc(f.hint)}${tuneLink ? ' <button type="button" class="cw-info-link" data-action="pad-test">Test and tune</button>' : ''}</p>
         <div class="cw-sw-more">
           ${impactHtml(im)}
           <p class="cw-line cw-mono">${esc(lineText(s.name, s.eff))}</p>
@@ -3749,7 +3899,7 @@ async function showProfile(name: string): Promise<void> {
   }
   const host = el('profile-diff')
   if (host && profileReview === r && snap && stillCurrent(snap, r)) {
-    host.innerHTML = previewHtml(snap, p, r, esc)
+    host.innerHTML = previewHtml(snap, p, r, esc, running() || starting, trialProfile)
   }
 }
 
@@ -3811,10 +3961,6 @@ async function useProfile(name: string): Promise<void> {
   }
 }
 
-function validProfileCap(fps: string): boolean {
-  return ['30', '40', '60'].includes(fps)
-}
-
 function profileDesc(p: { count: number; missing: number; seriesS: boolean; intro: boolean; frameRate?: number | null }): string {
   const parts = [p.count ? `${plural(p.count, 'switch', 'switches')} changed` : 'Default switches']
   if (p.frameRate) parts.push(`${p.frameRate} FPS cap`)
@@ -3831,7 +3977,7 @@ function diffHtml(): string {
   if (snap.seriesS) flags.push(['-SeriesS', 'The game sees an Xbox Series S'])
   if (snap.intro) flags.push(['-Intro', 'Keeps the intro video'])
   if (!diffLines.length && !flags.length) {
-    return `<div class="empty-state cw-same">${icons.check}<span>Your launch is the usual script, line for line.</span></div>`
+    return `<div class="empty-state cw-same">${icons.check}<span>${trialProfile ? 'Your next start uses' : 'Your launch is'} the usual script, line for line.</span></div>`
   }
   const rows = diffLines
     .map(
@@ -3922,11 +4068,12 @@ function renderProfiles(): string {
     ? list
         .map(
           p => `
-        <div class="setting-row cw-profile${p.active ? ' is-active' : ''}">
+        <div class="setting-row cw-profile${p.active ? ' is-active' : ''}${isTrial(p, trialProfile) ? ' is-trial' : ''}">
           <div class="setting-info">
             <div class="setting-label-row">
               <span class="setting-label">${esc(p.name)}</span>
-              ${p.active ? '<span class="cw-tag">In use</span>' : ''}
+              ${isTrial(p, trialProfile) ? '<span class="cw-tag">This run</span>' : ''}
+              ${p.active ? `<span class="cw-tag">${trialProfile ? 'Next start' : 'In use'}</span>` : ''}
             </div>
             <p class="setting-desc" title="${esc(p.names.map(short).join(', '))}">${esc(profileDesc(p))}</p>
           </div>
@@ -3934,7 +4081,7 @@ function renderProfiles(): string {
             <button type="button" class="btn sm${p.active ? '' : ' primary'}" data-profile-apply="${esc(p.name)}"${lock || p.active ? ' disabled' : ''} title="${lock ? 'Close the game first' : 'Make these the choices for the next start'}">Use</button>
             <button type="button" class="btn sm ghost" data-profile-details="${esc(p.name)}" aria-expanded="${profileReview?.request.name === p.name}"${profileReview?.request.name === p.name ? ' aria-controls="profile-review"' : ''}>Details</button>
           </div>
-        </div>${profileReview?.request.name === p.name ? reviewHtml(snap!, p, profileReview, saveCap, validCap, esc, icons.trash) : ''}`,
+        </div>${profileReview?.request.name === p.name ? reviewHtml(snap!, p, profileReview, saveCap, validCap, esc, icons.trash, lock, trialProfile) : ''}`,
         )
         .join('')
     : `<div class="empty-state cw-empty-left">No profile yet. Set the switches the way you like, give that a name here, and get it back with one click later.</div>`
@@ -3945,7 +4092,7 @@ function renderProfiles(): string {
         <div class="cw-profile-heading">
           <h3 class="adv-section-title">${filesPanel ? 'Graphics files' : 'Save current settings'}</h3>
           <button type="button" class="btn sm ghost" data-action="graphics-toggle" aria-expanded="${!!filesPanel}"${filesPanel ? ' aria-controls="profile-files"' : ''}>${filesPanel ? 'Done' : 'Share graphics'}</button>
-          ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${lock ? ' disabled' : ''}>${icons.revert}Undo last change</button>` : ''}
+          ${changeButtons(lock)}
         </div>
         ${filesPanel ? graphicsHtml(snap, filesPanel, esc) : `<div class="cw-profile-new">
           <input type="text" class="input" id="profile-name" value="${esc(profileDraft)}" maxlength="32"
@@ -3961,7 +4108,7 @@ function renderProfiles(): string {
       </div>
       <div class="adv-section">
         <div class="cw-section-row">
-          <h3 class="adv-section-title">Your launch vs the usual script</h3>
+          <h3 class="adv-section-title">${trialProfile ? 'Next start' : 'Your launch'} vs the usual script</h3>
           <span class="cw-ro" id="diff-count">${diffCountText()}</span>
           <button type="button" class="btn sm ghost" data-action="copy-diff"${any ? '' : ' disabled'}>${icons.copy}<span>Copy</span></button>
           <button type="button" class="btn sm ghost" data-action="back-to-daily"${any && !lock ? '' : ' disabled'}>${icons.revert}<span>Back to usual</span></button>
@@ -4153,7 +4300,7 @@ function renderSupport(): string {
           <div class="cw-code-actions">
             <button type="button" class="btn sm primary" data-action="apply-settings-code">${icons.check}<span id="settings-code-action">Review changes</span></button>
             <button type="button" class="btn sm ghost" data-action="clear-settings-code">Clear</button>
-            ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${running() ? ' disabled' : ''}>Undo last change</button>` : ''}
+            ${changeButtons(running())}
             <span class="cw-ro">Saves and settings.ini stay untouched.</span>
           </div>
         </div>
@@ -4197,7 +4344,7 @@ function resetSettingsReview(): void {
 
 async function handleReviewError(error: unknown): Promise<void> {
   if (/Settings changed on disk|settings\.ini changed since|frame cap changed/i.test(String(error))) {
-    undoState = null
+    choices.clear()
     resetSettingsReview()
     try { await reload() } catch (readError) {
       setNotice(readError, true)
@@ -4236,7 +4383,7 @@ async function applySettingsCode(): Promise<void> {
     setNotice()
     return
   }
-  const previous = captureState()
+  const previous = captureChoices(snap)
   busy = true
   try {
     const res = await invoke<{ snapshot: Snapshot; kept: number; skipped: number }>('apply_settings_code', {
@@ -4245,7 +4392,7 @@ async function applySettingsCode(): Promise<void> {
       seriesS: plan.seriesS,
       intro: plan.intro,
     })
-    undoState = previous && { ...previous, expected: res.snapshot.reviewKey }
+    if (previous) choices.record(previous, captureChoices(res.snapshot), 'apply_settings_code', 'Settings code')
     snap = res.snapshot
     tidySnap()
     const skipped = plan.skipped + res.skipped
@@ -4455,7 +4602,7 @@ function renderMonitor(): string {
       const row = sw(key)
       return row?.eff.on ? row.eff.val.replace(/"/g, '') : ''
     }), selectedValue('LARP_PERF_OVERLAY'), !!quick, controlOn('LARP_LATENCY_REPORT'),
-    !enabled || controlOn('LARP_FPS_MONITOR'), panelLocked(), !!undoState,
+    !enabled || controlOn('LARP_FPS_MONITOR'), panelLocked(), !!choices.next('undo'),
   ) : ''
   return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing, layout)
 }
@@ -5421,7 +5568,7 @@ let prep: { kind: 'play' | 'button'; progress: PrepProgress | null; shown: boole
 let prepNote = ''
 let prepTicker = 0
 
-async function runPrepare(kind: 'play' | 'button', start: string | null): Promise<'ok' | 'cancelled' | 'failed' | 'skipped'> {
+async function runPrepare(kind: 'play' | 'button', start: string | null, trial?: Review['request']): Promise<'ok' | 'cancelled' | 'failed' | 'skipped'> {
   if (!snap || prep) return 'skipped'
   const flags = kind === 'button' ? { ifNeeded: false, usedOnly: false, translateOnly: false } : prepFlags(readPrepMode(store(PREP_MODE_KEY)), snap.build, store(PREP_READY_KEY))
   if (!flags) return 'skipped'
@@ -5435,7 +5582,7 @@ async function runPrepare(kind: 'play' | 'button', start: string | null): Promis
   }, 4000)
   prepTicker = window.setInterval(drawPrep, 1000)
   try {
-    const done = await invoke<PrepDone>('precompile_run', { ifNeeded: flags.ifNeeded, usedOnly: flags.usedOnly, translateOnly: flags.translateOnly, start })
+    const done = await invoke<PrepDone>('precompile_run', { ifNeeded: flags.ifNeeded, usedOnly: flags.usedOnly, translateOnly: flags.translateOnly, start, ...(trial ? { trial } : {}) })
     if (done.cancelled || prep?.cancelled) {
       prepNote = kind === 'play' ? 'Shaders: cancelled. The game makes what is missing while you play.' : 'Shaders: cancelled. The next play goes on where this stopped.'
       return 'cancelled'
@@ -5444,7 +5591,7 @@ async function runPrepare(kind: 'play' | 'button', start: string | null): Promis
       // a whole run for this build: the next auto prepare is not --used-only. translate-only makes no
       // pipelines and leaves the pipeline stamp alone, so it does not count as a whole prepare.
       if (!flags.translateOnly) {
-        if (!start) storeSet(PREP_READY_KEY, snap?.build ?? '')
+        if (!start && !trial) storeSet(PREP_READY_KEY, snap?.build ?? '')
         const drv = driverNow()
         if (drv) storeSet(PREP_DRIVER_KEY, drv)
       }
@@ -5954,6 +6101,7 @@ function renderSettings(): string {
               <button type="button" class="seg-btn" data-mode="advanced" aria-pressed="${mode === 'advanced'}">Advanced</button>
             </div>`,
           )}
+          ${settingRow('Play screen', 'Lagoon adds a painted skyline. Classic keeps the original view. Compact leaves more room for settings.', lookPicker(look, coastArt), 'cw-row-wrap')}
           ${settingRow('Theme', 'Choose a palette or customize individual colors.', `<div class="theme-presets-inline">${chips}</div>`, 'cw-row-wrap')}
           ${settingRow(
             'Palette studio',
@@ -6043,7 +6191,7 @@ function renderSettings(): string {
       <div class="adv-section">
         <h3 class="adv-section-title">Controller check</h3>
         <div class="flat-rows">
-          ${settingRow('Pressed now', '<span id="pad-check">Press any button on the controller.</span>', '')}
+          ${settingRow('Pressed now', '<span id="pad-check">Press any button on the controller.</span>', testButton())}
           ${sw('LARP_DS_BT_HAPTICS') ? settingRow('DualSense · Game log', `<span id="pad-output">${esc(padDetails(latestPad))}</span>`, '') : ''}
           ${sw('LARP_GYRO_AIM') ? settingRow('Gyro aim · Game log', `<span id="motion-output">${esc(motionDetails(latestMotion))}</span>`, '') : ''}
         </div>
@@ -6943,6 +7091,11 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'game-section':
       showGameSection(btn.dataset.section as GameSection)
       break
+    case 'play-look':
+      look = playLook(btn.dataset.lookChoice ?? null)
+      storeSet(LOOK_KEY, look)
+      redrawPreservingFocus()
+      break
     case 'home-more':
       homeMore = !homeMore
       saveFlag(HOME_MORE_KEY, homeMore)
@@ -7107,6 +7260,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')
+      break
+    case 'pad-test':
+      testController(btn)
       break
     case 'ini-focus': {
       const s = snap?.iniShadows
@@ -7731,8 +7887,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       btn.textContent = open ? 'Less' : 'More'
       break
     }
+    case 'redo-last':
     case 'undo-last':
-      await undoLast()
+      await stepChoices(btn.dataset.action === 'redo-last' ? 'redo' : 'undo')
       break
     case 'menu-safe':
       setPlayMenu(false)
@@ -7867,8 +8024,6 @@ async function onSegment(key: string, val: string): Promise<void> {
     await apply('set_frame_rate', { fps: Number(val) })
   } else if (key === 'series') {
     await apply('set_start', { seriesS: val === 's' })
-  } else if (key === 'prompts') {
-    if (sw('LARP_PROMPTS')) await setSwitches([{ name: 'LARP_PROMPTS', on: true, val: `"${val}"` }])
   } else if (key === 'shaders') {
     // only a set the picker offers: a line of the script or a folder the backend found
     if (shaderOpts().some(o => o.val === val)) {
@@ -7942,6 +8097,7 @@ function wireEvents(): void {
   })
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
+    if (target.closest('.controller-test')) return
     const jump = target.closest<HTMLElement>('[data-health-jump]')
     if (jump) {
       const range = jump.closest('[data-summary]')?.querySelector<HTMLInputElement>('[data-health-range]')
@@ -7990,6 +8146,13 @@ function wireEvents(): void {
         else await setSwitches([{ name: d.pill, on: want }])
       } else if (d.profileApply) {
         await useProfile(d.profileApply)
+      } else if (d.profileOnce) {
+        const r = profileReview
+        if (!r || r.request.name !== d.profileOnce || !canTry(snap, r, running() || starting || busy)) {
+          setNotice('Review the current profile again before playing.', true)
+        } else {
+          await launch('normal', r.request)
+        }
       } else if (d.profileDetails) {
         await showProfile(d.profileDetails)
       } else if (d.profileRename) {
@@ -8217,6 +8380,9 @@ function wireEvents(): void {
       void setFeature(d.featSelect, { pick: Number(t.value) })
     } else if (d.featNum || d.featText) {
       void setFeature((d.featNum ?? d.featText)!, { text: t.value })
+    } else if (d.promptMode) {
+      const ops = promptChanges(t.value, !!sw('LARP_KEY_PROMPTS'))
+      if (ops.length && sw('LARP_PROMPTS') && !running() && !starting) void setSwitches(ops)
     } else if (d.shaderPick) {
       void onSegment('shaders', t.value)
     } else if (d.quick || d.sw) {
@@ -8246,6 +8412,7 @@ function wireEvents(): void {
   })
 
   app.addEventListener('keydown', event => {
+    if (testingPad) return
     const t = event.target as HTMLInputElement
     if (event.key === 'Enter' && !event.isComposing && t.hasAttribute('data-session-label')) {
       event.preventDefault()
@@ -8355,6 +8522,7 @@ function wireEvents(): void {
   document.addEventListener(
     'keydown',
     event => {
+      if (testingPad) return
       if (tourIndex >= 0 && tourKey(event)) return
       if (commandOpen) {
         if (event.isComposing) return
@@ -8450,6 +8618,18 @@ function wireEvents(): void {
       }
       const ctrl = event.ctrlKey || event.metaKey
       const key = event.key.toLowerCase()
+      if (ctrl && !event.altKey && !event.isComposing && !event.defaultPrevented && (key === 'z' || key === 'y')
+        && !paletteOpen && !sheetAnswer && !news && !commandOpen && !menuOpen && !infoName
+        && !binding && tourIndex < 0 && !testingPad && !document.querySelector('dialog[open]')
+        && !isTypingTarget(event.target as HTMLInputElement)
+        && !running() && !starting && !prep && !preparing && !busy) {
+        const direction = key === 'y' || event.shiftKey ? 'redo' : 'undo'
+        if (choices.next(direction)) {
+          event.preventDefault()
+          if (!event.repeat) void stepChoices(direction)
+          return
+        }
+      }
       if (event.key === 'Escape') {
         const t = event.target as HTMLInputElement
         if (t.id === 'switch-search' && switchSearch) {
@@ -8639,7 +8819,7 @@ function mountShell(): void {
           <main class="canvas" id="canvas">
             <div class="canvas-inner">
               <header class="page-head">
-                <img class="coast-art" alt="" draggable="false" src="${coastArt}">
+                <img class="coast-art" alt="" draggable="false" decoding="async">
                 <div class="page-head-copy">
                   <span class="coast-game">GTA VI</span>
                   <h1 class="page-title" id="topbar-title">Play</h1>
@@ -8739,6 +8919,13 @@ async function main(): Promise<void> {
   }
   mountShell()
   applyMotion()
+  // Animate the mark in its final place. Nothing waits for this animation.
+  const mark = document.querySelector('.wordmark .coast-mark')
+  if (mark && !el('app-frame')?.classList.contains('reduce-motion')
+    && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+    mark.classList.add('mark-arrive')
+    window.setTimeout(() => mark.classList.remove('mark-arrive'), 550)
+  }
   watchHeroPlay()
   void drawBg()
   wireEvents()
@@ -8764,6 +8951,9 @@ async function main(): Promise<void> {
   maybeStartTour()
   maybeShowNews()
   initAddons()
+  window.addEventListener('cw-weather-chosen', e => {
+    if (snap) snap.weatherOn = (e as CustomEvent<boolean>).detail
+  })
   initVarWeather()
   onLayerInstalled(rebuild => {
     void (async () => {

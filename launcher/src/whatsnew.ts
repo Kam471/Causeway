@@ -48,6 +48,17 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '2.3.0',
+    lines: [
+      'Open Graphics, Controls, Weather, Co-op or Favorites directly from Play. Choose Lagoon, Classic or Compact in Settings → Appearance.',
+      'Undo and redo recent switch and frame cap edits with Ctrl+Z and Ctrl+Y.',
+      'Choose Play once in profile details to try a solo setup without changing your usual settings or frame cap.',
+      'Open Test and tune in Controls. See both sticks and triggers, measure drift and preview a response curve before saving.',
+      'Swap A and B, X and Y or both pairs on a controller. Adjust vibration independently of trigger resistance.',
+      'With built-in keyboard controls, turn on Left Alt + WASD to keep the D-pad within reach.',
+    ],
+  },
+  {
     version: '2.2.2',
     lines: [
       'Use Profiles to review, rename, duplicate or update a setup. Share graphics files without sending personal details or overwriting the current setup.',
