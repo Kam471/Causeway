@@ -382,7 +382,11 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         (1, "game", "Choose Game Folder…", "Cmd+O", 0),
         (1, "refresh", "Check Paths Again", "Cmd+R", 1),
         (1, "console", "Show Console", "Cmd+L", 2),
+        (1, "search", "Search Causeway…", "Cmd+K", 3),
     ] {
+        if id == "search" && !larp_core::switch_on("LARP_APPLE_HOME") {
+            continue;
+        }
         if let Some(submenu) = items.get(index).and_then(|item| item.as_submenu()) {
             let item = MenuItem::with_id(app, id, label, true, Some(key))?;
             submenu.insert(&item, position)?;

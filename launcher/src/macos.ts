@@ -1,6 +1,7 @@
 import { setupPreparation, type Preparation, type Progress } from './macos-prepare'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { setupSearch, type Page } from './macos-search'
 import { setupAppearance } from './macos-appearance'
 import { icons } from './icons'
 import { setupChecks } from './macos-checks'
@@ -16,7 +17,6 @@ import './archivo.css'
 import './play-choices.css'
 import './macos-home.css'
 
-type Page = 'play' | 'mac' | 'checks' | 'saves' | 'settings' | 'console'
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Controls = Tuning & {
@@ -109,6 +109,7 @@ let poll: number | undefined
 let request = 0
 
 const appearance = setupAppearance()
+const search = setupSearch(showPage)
 for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
   // The Mac title bar handles dragging. The shared mark lives in the sidebar here.
   node.innerHTML = icons[node.dataset.icon as keyof typeof icons].replace(' data-tauri-drag-region', '')
@@ -191,6 +192,7 @@ function pathRow({ selection, path, problem }: Location): HTMLElement {
 function render(snapshot: Overview) {
   overview = snapshot
   appearance.enable(snapshot.shared_home)
+  search.enable(snapshot.shared_home)
   $('version').textContent = snapshot.version + ' · ' + snapshot.architecture
   $('hardware').textContent = snapshot.hardware.report
   $('rosetta').hidden = !snapshot.rosetta
@@ -735,7 +737,8 @@ $('follow').addEventListener('change', () => {
 // Command key combinations in the webview would open two pickers.
 window.addEventListener('focus', () => { if (page === 'mac') display.moved() })
 void listen<string>('mac-action', ({ payload }) => {
-  if (f10.open || checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
+  if (search.open || f10.open || checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
+  if (payload === 'search') search.show()
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'screen' && page === 'mac') display.moved()
   if (payload === 'refresh') {

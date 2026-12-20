@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { buildCommandIndex, paletteCurrentValue, searchCommands, shortSwitchName } from '../src/command.ts'
+import { macControls, macKeys, macResults } from '../src/macos-index.ts'
 import { featureOf, GROUPS, stateText } from '../src/features.ts'
 import { parse } from './switch-fixture.ts'
 import { framePaths, generatorNotice, savedGenerator, warpHint, warpSource } from '../src/frame-generation.ts'
@@ -139,4 +140,29 @@ test('explicit keys only match the script, even when a hint or command is simila
   assert.equal(hdr[0], 'LARP_HDR')
   assert.ok(hdr.length > 1 && hdr.every(name => name?.startsWith('LARP_HDR')))
   assert.ok(names('larp_').every(Boolean))
+})
+
+test('Mac search covers profile choices, deduplicates grouped controls and resolves Windows names', () => {
+  const html = readFileSync(new URL('../macos.html', import.meta.url), 'utf8')
+  const fields = Object.keys(macKeys)
+  const index = fields.flatMap(id => macControls(id, id, 'Settings', ''))
+  assert.deepEqual(macControls('save-slot', 'Private', 'Saves', 'slot'), [])
+  assert.deepEqual(macControls('__proto__', 'Private', '', ''), [])
+  for (const id of fields) {
+    assert.ok(html.includes(`id="${id}"`), id)
+    if (id !== 'pads-settings') assert.ok(html.includes(`<label for="${id}"`), id)
+  }
+  for (const item of index) {
+    if (!item.switchName) continue
+    const [first] = macResults(index, item.switchName)
+    assert.equal(first.id, item.id, item.switchName)
+    assert.equal(first.switchName, item.switchName)
+  }
+  const result = macResults(index, '', index.length)
+  assert.equal(result.length, fields.length)
+  assert.equal(new Set(result.map(item => item.id)).size, result.length)
+  assert.deepEqual(macResults(index, 'LARP_MISSING_SETTING'), [])
+  assert.equal(macResults(index, 'fps cap')[0].id, 'rate')
+  assert.equal(macResults(index, 'larp-soft-rt')[0].id, 'ray-walks')
+  assert.equal(macResults(index, 'LARP_PAD_FACE')[0].id, 'pads-settings')
 })

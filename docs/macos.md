@@ -136,6 +136,12 @@ on this Mac. They never edit the Windows launch script, game settings or Wine
 prefix. Set `LARP_APPLE_HOME=0` before starting the app executable to go back to
 the original Mac layout without clearing your preferences.
 
+Click **Search** on **Play** or press **⌘K** from any page. Type a setting,
+a page, or a switch name such as `LARP_METAL_GRADIENTS`. Move with the arrow
+keys and press Return to reveal the control. A greyed-out result takes you
+to its row so you can read the prerequisites. Search never starts a test,
+edits a setting or opens a file. Press Escape to return to the previous page.
+
 **Mac setup** reports the OS, CPU, memory, the highest Apple GPU family recognized by
 this build, and Metal capabilities. No serial number or hostname is collected. The same
 report is available from `larp metal-info` or the app's `--metal-info` flag. A missing

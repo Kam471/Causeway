@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { preview } from 'vite'
+import { checkSearch } from './macos-search.mjs'
 import { checkAppearance } from './macos-appearance.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
@@ -215,11 +216,12 @@ try {
   assert.equal(await active('#test-kind'), false)
   assert.equal((await calls('mac_start')).length, 0)
   assert.equal(await page.locator('[data-tauri-drag-region]').count(), 0)
-  assert.ok(await page.locator('#coast').evaluate(el => el.complete && el.naturalWidth > 0))
+  await page.waitForFunction(() => document.querySelector('#coast').naturalWidth > 0)
   await fits()
   await page.setViewportSize({ width: 820, height: 560 })
   await page.emulateMedia({ colorScheme: 'dark' })
   await checkAppearance({ page, click, text, menu, mock, calls, fits })
+  await checkSearch({ page, click, text, menu, mock, calls, fits })
   await fits()
 
   await click('[data-page=checks]')

@@ -85,3 +85,49 @@
 #palettes span { width: 100%; height: 32px; border-radius: 8px; background: linear-gradient(100deg, #ebeae9 50%, #272525 50%); }
 #play-looks button { justify-content: stretch; grid-template-columns: minmax(0, 1fr); }
 #play-looks img { min-width: 0; }
+
+#home-search {
+  position: absolute;
+  top: 15px;
+  right: 15px;
+  padding-inline: 12px;
+  background: #101728c9;
+  color: white;
+  border-color: #ffffff36;
+  border-radius: 10px;
+  min-height: 32px;
+  font-weight: 600;
+}
+#home-search kbd { color: inherit; background: #ffffff1c; border-radius: 5px; padding: 1px 5px; }
+#home-search:hover { background: #101728; }
+:root[data-look=compact] #home-search {
+  position: static;
+  order: 1;
+  margin-left: auto;
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line);
+}
+:root[data-look=compact] #launch { order: 2; }
+@media (max-height: 660px) {
+  #home-search { position: static; order: 1; margin-left: auto; }
+  :root[data-home] #launch { order: 2; }
+  :root[data-home] .hero { gap: 10px; padding-inline: 18px; }
+  :root[data-home] .hero h1 { font-size: 29px; }
+}
+#search-panel { width: min(570px, 88vw); padding: 12px; }
+#search-panel::backdrop { background: #070a1399; }
+#search-panel .heading { gap: 8px; padding-left: 10px; }
+#search-query { width: 100%; font: inherit; font-size: 16px; color: var(--ink); background: none; border: 0; padding: 8px; }
+#search-query::placeholder { color: var(--muted); }
+#search-query:focus-visible { outline: none; }
+#search-panel .heading:focus-within { box-shadow: 0 2px var(--accent); }
+#search-results { max-height: min(55vh, 410px); overflow-y: auto; margin-top: 10px; }
+#search-results [role=option] { padding: 9px 12px; border-radius: 8px; cursor: pointer; }
+#search-results [role=option]:hover { background: var(--hover); }
+#search-results [aria-selected=true] { background: var(--tint); color: var(--accent); }
+#search-results p { margin: 3px 0 0; }
+#search-panel .below { margin: 8px 5px 0; }
+#search-panel .below p:last-child { text-align: end; }
+.search-hit:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.search-hit:not(:focus) { background: var(--tint); }
