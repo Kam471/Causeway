@@ -267,6 +267,7 @@ cd "$HOME/Causeway guest/play"
 "$WINE" bin/larp.exe guest-check --memory
 "$WINE" bin/larp.exe guest-check --devices
 "$WINE" bin/larp.exe guest-check --audio
+"$WINE" bin/larp.exe guest-check --spatial
 "$WINE" bin/larp.exe guest-check --graphics
 "$WINE" bin/larp.exe guest-check --present
 ```
@@ -285,6 +286,7 @@ one failure from hiding another.
 | `--devices` | Default WASAPI playback format, Raw Input device counts, XInput slots and [simulated controls](#switching-apps-and-reconnecting-a-controller). No recording, playback, physical button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--gamepads` | Receive synthetic packets over the private [Apple gamepad](#apple-gamepads) pipe. Start this from the Mac launcher. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
+| `--spatial` | Activates the default output’s `ISpatialAudioClient` and two static audio objects at 48 kHz. Sends silence in 48 event-driven updates over two starts. No microphone or test tones. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
 | `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. On D3DMetal it also checks recovery from simulated queue loss when enabled. An accepted Present does not prove the compositor displayed it. |
 
@@ -400,7 +402,7 @@ or patch either one. A file header check cannot establish authenticity or game c
    (⌘R) validates them again.
 4. Choose **Startup & paths**, then **Test layer**. This runs `config`. Run **CPU & threads**,
    **Image loader**, **File access**, **Memory**, **Audio & input**, **Apple controllers** and **D3D12 frame** using the [test guest](#build-a-test-guest).
-   Optionally select **Silent playback** to exercise the default output.
+   Optionally select **Silent playback** for shared audio and **Spatial audio** for object streams.
    These checks need no game. They create the Mac data, cache and log directories and Wine
    can update the prefix. **Stop test** in Console stops only the test child launched by
    Causeway. For a read-only path check use `--dry-run` on the Mac launcher. Startup also

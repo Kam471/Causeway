@@ -152,6 +152,7 @@ impl Session {
             Action::Devices => "devices",
             Action::Gamepads => "gamepads",
             Action::Audio => "audio",
+            Action::Spatial => "spatial",
             Action::Graphics => "graphics",
             Action::Play => "play",
         };
@@ -197,6 +198,7 @@ impl Session {
                         | Action::Devices
                         | Action::Gamepads
                         | Action::Audio
+                        | Action::Spatial
                         | Action::Graphics
                 )
             ),

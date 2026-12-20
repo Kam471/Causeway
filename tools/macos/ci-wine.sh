@@ -59,8 +59,8 @@ fi
 grep -qF 'already selected' repeat.log
 echo 'The app initialized a new x64 prefix and refused to replace it.'
 endpoint=no
-for test in paths runtime loader files memory devices gamepads audio; do
-  if [[ $test == audio && $endpoint != yes ]]; then
+for test in paths runtime loader files memory devices gamepads audio spatial; do
+  if [[ ( $test == audio || $test == spatial ) && $endpoint != yes ]]; then
     echo 'No default playback endpoint reported. Silent playback still needs testing on a Mac.'
     continue
   fi
@@ -74,7 +74,7 @@ for test in paths runtime loader files memory devices gamepads audio; do
         'isolated vector check passed' 'arithmetic matched' 'Threads:' 'Exceptions:' \
         'Loader: mapped image' 'Worker TLS' 'Files: two Unicode paths' 'case-insensitive Unicode lookup' \
         'mapped write and flush' 'overlapped tail read' 'Memory: dirty pages' 'Memory: 64 KiB aliases' 'Memory: partial commit' \
-        '34 write-watch cases' '12 write-watch cases' 'write-back loops matched all 20 cases' 'WASAPI:' 'Raw Input:' 'XInput:'; do
+        '34 write-watch cases' '12 write-watch cases' 'write-back loops matched all 20 cases' 'WASAPI:' 'Spatial audio:' 'Raw Input:' 'XInput:'; do
         if grep -qF "$item" "$logs"/*.log; then echo "Observed $item"; fi
       done
     fi
@@ -87,6 +87,10 @@ for test in paths runtime loader files memory devices gamepads audio; do
   fi
   if [[ $test == memory && $summary != *'"writeBacks":20'* ]]; then
     echo 'Missing translated write-back results.' >&2
+    exit 1
+  fi
+  if [[ $test == spatial && ( $summary != *'"updates":48'* || $summary != *'"objects":2'* ) ]]; then
+    echo 'Missing silent spatial object updates.' >&2
     exit 1
   fi
   if [[ $test == gamepads && ( $summary != *'"packets":32'* || $summary != *'"slots":4'* ||

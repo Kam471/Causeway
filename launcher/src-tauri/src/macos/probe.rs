@@ -22,10 +22,11 @@ pub(super) fn parse(args: &[OsString]) -> Result<Action> {
         [name] if name == "devices" => Ok(Action::Devices),
         [name] if name == "gamepads" => Ok(Action::Gamepads),
         [name] if name == "audio" => Ok(Action::Audio),
+        [name] if name == "spatial" => Ok(Action::Spatial),
         [name] if name == "graphics" => Ok(Action::Graphics),
         _ => {
             bail!(
-                "Expected --test-layer paths|runtime|loader|files|memory|devices|gamepads|audio|graphics"
+                "Expected --test-layer paths|runtime|loader|files|memory|devices|gamepads|audio|spatial|graphics"
             )
         }
     }
@@ -69,6 +70,7 @@ pub(super) enum Expectation {
     },
     Files(super::files::Exchange),
     Devices,
+    Spatial,
     Check(&'static [&'static str]),
 }
 
@@ -112,6 +114,7 @@ impl Expectation {
                 "Memory: translated write-back loops matched all 20 cases.",
             ]),
             Action::Devices => Self::Devices,
+            Action::Spatial => Self::Spatial,
             Action::Gamepads => {
                 Self::Check(&["Apple controllers: 32 synthetic packets matched across 4 slots."])
             }
@@ -201,6 +204,20 @@ impl Expectation {
                     "Incomplete graphics test. Check the guest build, four frames, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
                 );
             }
+            Self::Spatial => {
+                let facts = super::facts::extract(Action::Spatial, log);
+                let max = facts["maxFrames"].as_u64().unwrap_or(0);
+                let frames = facts["frames"].as_u64().unwrap_or(0);
+                ensure!(
+                    log.lines().any(|s| s == "Guest checks passed.")
+                        && facts["objects"] == 2
+                        && facts["sampleHz"] == 48_000
+                        && facts["updates"] == 48
+                        && (1..=4_800).contains(&max)
+                        && (48..=48 * max).contains(&frames),
+                    "Missing static audio objects or silent stream updates. Check the Wine output device."
+                );
+            }
             Self::Devices => {
                 let facts = super::facts::extract(Action::Devices, log);
                 ensure!(
@@ -243,7 +260,7 @@ mod tests {
     fn no_test_maps_to_play_or_allows_extra_arguments() {
         for name in [
             "paths", "runtime", "loader", "files", "memory", "devices", "gamepads", "audio",
-            "graphics",
+            "spatial", "graphics",
         ] {
             assert_ne!(parse(&[name.into()]).unwrap(), Action::Play);
             assert!(parse(&[name.into(), "--execute".into()]).is_err());
@@ -417,6 +434,22 @@ mod tests {
             .unwrap();
         let report = "WASAPI: default output, 2 channels at 48000 Hz.\nGuest checks passed.\n";
         assert!(audio.verify(report).is_err());
+        let spatial = Expectation::new(&Command::new("unused"), Action::Spatial)
+            .unwrap()
+            .unwrap();
+        let complete = "Spatial audio: 2 static objects at 48000 Hz, 480 frames maximum, 23040 frames submitted.\nSpatial audio: 48 silent object updates completed across two starts.\nGuest checks passed.\n";
+        spatial.verify(complete).unwrap();
+        for (old, new) in [
+            ("48000", "44100"),
+            ("2 static", "1 static"),
+            ("23040", "23041"),
+            ("480 frames", "8192 frames"),
+            ("48 silent", "47 silent"),
+            ("Guest checks passed.", ""),
+        ] {
+            assert!(spatial.verify(&complete.replace(old, new)).is_err());
+        }
+        assert!(spatial.verify(&complete.repeat(2)).is_err());
         let opened = "WASAPI: silent shared output at 48000 Hz, 4800 frames per buffer.\n";
         assert!(
             audio

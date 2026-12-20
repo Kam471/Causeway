@@ -2,7 +2,7 @@
 //! A separate opt-in test queues silence to the default output. Neither
 //! captures audio, reads controls or reports hardware identifiers.
 use windows::Win32::Media::Audio::{
-    IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
+    IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -13,11 +13,24 @@ use windows_sys::Win32::UI::Input::{
 };
 
 mod playback;
+mod spatial;
+
+pub use spatial::check as check_spatial;
 
 pub use playback::check as check_audio;
 
 fn with_output<T, E: From<windows::core::Error>>(
     run: impl FnOnce(&IAudioClient) -> Result<T, E>,
+) -> Result<T, E> {
+    with_endpoint(|endpoint| {
+        // SAFETY: activate the default output interface inside its COM apartment.
+        let client: IAudioClient = unsafe { endpoint.Activate(CLSCTX_ALL, None)? };
+        run(&client)
+    })
+}
+
+fn with_endpoint<T, E: From<windows::core::Error>>(
+    run: impl FnOnce(&IMMDevice) -> Result<T, E>,
 ) -> Result<T, E> {
     struct Apartment;
     impl Drop for Apartment {
@@ -33,8 +46,7 @@ fn with_output<T, E: From<windows::core::Error>>(
         let _apartment = Apartment;
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let endpoint = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
-        let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
-        run(&client)
+        run(&endpoint)
     }
 }
 

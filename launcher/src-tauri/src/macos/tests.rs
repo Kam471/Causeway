@@ -120,6 +120,9 @@ fn wine_guest_receives_the_mapped_mac_profile() {
     if std::env::var("CAUSEWAY_TEST_AUDIO").as_deref() == Ok("1") {
         actions.push(Action::Audio);
     }
+    if std::env::var("CAUSEWAY_TEST_SPATIAL").as_deref() == Ok("1") {
+        actions.push(Action::Spatial);
+    }
     for action in actions {
         let command = profile.command(&dirs, action).unwrap();
         session.start(&dirs, &profile, action).unwrap();
@@ -190,6 +193,11 @@ fn wine_guest_receives_the_mapped_mac_profile() {
                 assert!(status.output.contains("partial commit preserved"));
                 assert!(status.output.contains("34 write-watch cases"));
                 assert!(status.output.contains("12 write-watch cases"));
+            }
+            if action == Action::Spatial {
+                assert_eq!(facts["objects"], 2);
+                assert_eq!(facts["updates"], 48);
+                assert_eq!(facts["sampleHz"], 48000);
             }
             if action == Action::Audio {
                 assert_eq!(facts["restart"], true);
@@ -657,6 +665,7 @@ printf 'CPU: x86-64-v3 arithmetic matched.\nThreads: ok\nExceptions: ok\nGuest c
     run(Action::Runtime).unwrap();
     assert!(run(Action::Devices).is_err());
     assert!(run(Action::Audio).is_err());
+    assert!(run(Action::Spatial).is_err());
     // A wrapper that echoes a perfect guest transcript cannot attest
     // to writes that never reached the two native folders.
     fs::write(
@@ -684,6 +693,7 @@ fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test()
         (Action::Devices, vec!["guest-check", "--devices"]),
         (Action::Gamepads, vec!["guest-check", "--gamepads"]),
         (Action::Audio, vec!["guest-check", "--audio"]),
+        (Action::Spatial, vec!["guest-check", "--spatial"]),
         (Action::Graphics, vec!["guest-check", "--present"]),
     ] {
         let command = profile.command(&dirs, action).unwrap();

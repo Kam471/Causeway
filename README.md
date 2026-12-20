@@ -82,13 +82,14 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Audio & input** | Playback format, Raw Input counts and XInput slots. Simulated controls check focus, disconnects and rumble. Test physical devices separately. |
 | **Apple controllers** | macOS extended gamepad count, a native test snapshot and 32 synthetic packets sent to four guest slots. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
+| **Spatial audio** | Optional silent stream with separate left and right audio objects. Checks 48 updates across two starts. |
 | **D3D12 frame** | Four frame readbacks, resizing, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
 Use **Mac setup → Test controllers…** to check the buttons, sticks and triggers before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Rumble stays on the Wine path.
 
 On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → Meshes and rays → [Ray traversal](docs/macos.md#ray-traversal)** on **Auto** for the first test. It selects software traversal if the driver lacks DXR 1.1. This can be slow. The in-game ray tracing setting controls quality separately.
 
-After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alongside the native tests. Add `--loader --files --gamepads` with the test guest and `--audio` for silent playback. [Compare two summaries](docs/macos-testing.md#3-compare-the-results) with `node tools/macos/compare.mjs A/summary.json B/summary.json`. Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the game closed. Keep a separate copy before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
+After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alongside the native tests. Add `--loader --files --gamepads` with the test guest and `--audio --spatial` for the two silent playback checks. [Compare two summaries](docs/macos-testing.md#3-compare-the-results) with `node tools/macos/compare.mjs A/summary.json B/summary.json`. Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the game closed. Keep a separate copy before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
 
 [Mac file locations](docs/macos.md#use-the-launcher) · [Lower settings for a first test](docs/macos.md#start-with-a-smaller-workload) · [Port status](docs/macos.md#what-still-needs-porting) · [Reference projects](docs/macos.md#reference-projects)
 

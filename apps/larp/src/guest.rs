@@ -33,6 +33,9 @@ pub(super) struct Checks {
     /// Stream silence to the default output and check clock progress after restart.
     #[arg(long)]
     audio: bool,
+    /// Exercise two static spatial audio objects with silence across two starts.
+    #[arg(long)]
+    spatial: bool,
     /// Draw and read back a synthetic D3D12 frame and check device support.
     #[arg(long)]
     graphics: bool,
@@ -154,6 +157,11 @@ pub(super) fn run(checks: Checks) -> Result<()> {
                 "Silent playback check failed. Confirm the guest has a default audio output",
             )?;
     }
+    if checks.spatial {
+        larp_hle::guest::check_spatial()
+            .map_err(anyhow::Error::from_boxed)
+            .context("Silent spatial audio check failed")?;
+    }
     if checks.memory {
         larp_hle::modules::xmem::check_memory()
             .map_err(anyhow::Error::msg)
@@ -192,6 +200,7 @@ mod tests {
                 devices: true,
                 gamepads: false,
                 audio: false,
+                spatial: false,
                 graphics: false,
                 present: false
             })
@@ -206,6 +215,7 @@ mod tests {
                 ..
             })
         ));
+        assert!(Cli::try_parse_from(["larp", "guest-check", "--spatial"]).is_ok());
         assert!(Cli::try_parse_from(["larp", "guest-check", "--present"]).is_ok());
         assert!(Cli::try_parse_from(["larp", "guest-check", "--loader"]).is_ok());
         assert!(matches!(

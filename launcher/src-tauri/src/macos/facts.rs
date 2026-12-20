@@ -153,6 +153,16 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 facts.insert("restart".into(), true.into());
             }
         }
+        Action::Spatial => {
+            observe(
+                r"Spatial audio: (2) static objects at (48000) Hz, ([1-9][0-9]{0,3}) frames maximum, ([1-9][0-9]{0,5}) frames submitted\.",
+                &["objects", "sampleHz", "maxFrames", "frames"],
+            );
+            observe(
+                r"Spatial audio: (48) silent object updates completed across two starts\.",
+                &["updates"],
+            );
+        }
         Action::Graphics => {
             observe(
                 r"D3D12: feature level (11\.0|12\.0) device created \(Wine: (true|false)\)\.",

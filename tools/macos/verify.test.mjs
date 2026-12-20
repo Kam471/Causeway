@@ -27,7 +27,7 @@ function trace(warmup = 32) {
   return rows.join('\n') + '\n'
 }
 
-function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = false, loader = false, files = false) {
+function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = false, loader = false, files = false, spatial = false) {
   const calls = []
   const call = (file, args, env) => {
     const tool = basename(file)
@@ -54,6 +54,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
         result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true}\n' : ''
+        if (args[1] === 'spatial') result.stdout = 'Guest facts: {"objects":2,"sampleHz":48000,"maxFrames":480,"updates":48,"frames":23040}\n'
         if (args[1] === 'gamepads') result.stdout = 'Guest facts: {"nativePads":0,"snapshot":true,"slots":4,"packets":32}\n'
         if (args[1] === 'files') result.stdout = 'Guest facts: {"bytesPerFile":131109,"hostVerified":true}\n'
         result.stdout += 'Guest test passed.\n'
@@ -63,7 +64,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
     change(result, tool, args)
     return result
   }
-  const report = verify({ home, wine, rosetta, audio, loader, files, kit, call, print() {} })
+  const report = verify({ home, wine, rosetta, audio, loader, files, spatial, kit, call, print() {} })
   return { report, calls }
 }
 
@@ -120,6 +121,22 @@ test('isolates failed stages, rejects missing results and never invokes Play', t
     ['paths', 'runtime', 'memory', 'devices', 'graphics'])
   assert.ok(!calls.flat().includes('play'))
   assert.throws(() => summarize(trace(1)), /warmup/)
+})
+
+test('spatial audio needs an explicit request and two complete static objects', t => {
+  assert.throws(() => verify({ home: sandbox(t), spatial: true }), /--wine/)
+  const run = change => fixture(sandbox(t), true, change, undefined, false, false, false, false, true)
+  const { report } = run()
+  assert.equal(report.steps['Wine spatial'], 'pass')
+  assert.equal(report.steps['Wine audio'], undefined)
+  assert.equal(report.guest.spatial.frames, 23040)
+  for (const bad of ['23041', '0', 'true']) {
+    const { report } = run((result, tool, args) => {
+      if (args[1] === 'spatial') result.stdout = result.stdout.replace('23040', bad)
+    })
+    assert.equal(report.steps['Wine spatial'], 'fail')
+    assert.equal(report.steps['Wine graphics'], 'pass')
+  }
 })
 
 test('silent playback needs explicit selection and its failure does not suppress graphics', t => {

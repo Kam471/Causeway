@@ -87,7 +87,7 @@ The Mac guest build includes a tiny program for the loader check. Omit `--loader
 checking another build that lacks this program. A kit includes `--loader`, `--files`
 and `--gamepads` with `--wine`. File access writes and removes two private scratch folders.
 Look for `hostVerified` in the summary to confirm both native readbacks.
-Add `--audio` for silent playback if a default output is available.
+Add `--audio --spatial` to exercise both playback interfaces with silence if a default output is available.
 Wine can initialize services and update its own prefix. One temporary graphics window is
 expected. Each test times out after 150 seconds. The command exits nonzero if any required
 check fails. Review the first failure and repeat that test from **Play → Test layer** for
@@ -106,6 +106,7 @@ live output.
 | Devices | Check the endpoint and controller count. Zero controllers is a valid result. Confirm `inputMasks` is 16384 and `rosettaFocus` matches the [app switch setting](macos.md#switching-apps-and-reconnecting-a-controller) under Rosetta. No physical controls or playback are needed. |
 | Apple controllers | Check the native snapshot and 32 packets. Compare `nativePads` with `controllers` from the devices test. The bridge works without a paired controller for this check. For physical input, open [**Mac setup → Test controllers…**](macos.md#apple-gamepads) and check both sticks, triggers, buttons and reconnection. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
+| Spatial audio | Expect two static objects and 48 silent updates at 48 kHz. A working shared audio clock alone cannot establish spatial audio support. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), screen pipeline creation, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
 
 ## 3. Compare the results

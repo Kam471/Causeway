@@ -50,6 +50,7 @@ pub enum Action {
     Devices,
     Gamepads,
     Audio,
+    Spatial,
     Graphics,
     Play,
 }
@@ -437,6 +438,7 @@ impl Profile {
                 Action::Devices => command.args(["guest-check", "--devices"]),
                 Action::Gamepads => command.args(["guest-check", "--gamepads"]),
                 Action::Audio => command.args(["guest-check", "--audio"]),
+                Action::Spatial => command.args(["guest-check", "--spatial"]),
                 Action::Graphics => command.args(["guest-check", "--present"]),
                 Action::Play => unreachable!(),
             };

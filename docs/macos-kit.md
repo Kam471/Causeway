@@ -77,6 +77,7 @@ the guest. A count of zero is valid. It never reads a physical button or plays r
 For a paired device, open **Mac setup → Test controllers…** to see live buttons,
 trigger levels and stick positions in the app. The readings stay in memory.
 Add `--audio` for a silent playback clock and buffer test on the default output.
+Use `--spatial` to send silence through two static audio objects. You can combine both options.
 The Wine checks can update the test prefix and open a temporary window. They never start
 a game. Failure on a driver requirement can follow a successful drawing test. Record the
 first failing stage and repeat it once. Do not use a personal save folder for testing.

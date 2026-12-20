@@ -10,7 +10,7 @@ const oneOf = (...valid) => v => valid.includes(v)
 const matches = pattern => v => typeof v === 'string' && pattern.test(v)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 const frequency = integer(1000, 999999)
-const reported = ['paths', 'runtime', 'loader', 'files', 'memory', 'devices', 'gamepads', 'audio', 'graphics']
+const reported = ['paths', 'runtime', 'loader', 'files', 'memory', 'devices', 'gamepads', 'audio', 'spatial', 'graphics']
 
 const fields = {
   runtime: {
@@ -59,6 +59,13 @@ const fields = {
     sampleHz: ['Playback rate (Hz)', frequency],
     bufferFrames: ['Frames per buffer', integer(1, 999999)],
     restart: ['Silent playback restarted', bool],
+  },
+  spatial: {
+    objects: ['Static audio objects', oneOf(2)],
+    sampleHz: ['Object rate (Hz)', oneOf(48000)],
+    maxFrames: ['Max frames per object', integer(1, 4800)],
+    updates: ['Silent spatial updates', oneOf(48)],
+    frames: ['Spatial frames submitted', integer(48, 230400)],
   },
   graphics: {
     wine: ['Wine detected', bool],
@@ -157,7 +164,7 @@ export function compare(a, b) {
   if (a.kitGuest !== b.kitGuest || reports.some(r => r.guestRequested && !guest(r.kitGuest))) {
     lines.push('Check the guest builds before comparing Wine results.', '')
   }
-  if (['guestRequested', 'rosettaRequested', 'loaderRequested', 'filesRequested', 'gamepadsRequested', 'audioRequested'].some(k => a[k] !== b[k])) {
+  if (['guestRequested', 'rosettaRequested', 'loaderRequested', 'filesRequested', 'gamepadsRequested', 'audioRequested', 'spatialRequested'].some(k => a[k] !== b[k])) {
     lines.push('Different checks were requested on these Macs.', '')
   }
   const [left, right] = reports.map(r => Object.fromEntries(reported.map(name =>

@@ -25,10 +25,10 @@ type Overview = {
   locations: Location[]
   options: Options
 }
-type Action = 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'graphics' | 'play'
+type Action = 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'play'
 type Status = { id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
-  check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', gamepads: 'Apple controllers', audio: 'Silent playback',
+  check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', gamepads: 'Apple controllers', audio: 'Silent playback', spatial: 'Spatial audio',
   graphics: 'D3D12 frame', play: 'Game',
 }
 const testNotes = new Map([
@@ -39,6 +39,7 @@ const testNotes = new Map([
   ['devices', 'Checks simulated controls and reports input counts and audio format.'],
   ['gamepads', 'Checks the Apple gamepad connection with synthetic controls. No button reads.'],
   ['audio', 'Streams silence and checks that the playback clock advances after restart.'],
+  ['spatial', 'Checks two static audio objects with silence across two starts.'],
   ['graphics', 'Presents four D3D12 frames at two sizes in a temporary window.'],
 ])
 
