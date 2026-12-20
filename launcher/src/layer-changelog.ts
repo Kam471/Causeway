@@ -25,6 +25,16 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 58,
+    addedSwitches: ['LARP_ALIAS_SYNC', 'LARP_FG_RESET_KEPT', 'LARP_PAGER_SMALL_BUDGETS', 'LARP_MVFG_GRID_SCALE', 'LARP_DEFER_UPSCALER_RESET'],
+    name: 'Steadier resets, shared memory and small cards',
+    summary: 'Wait for earlier work when a shared alias texture is taken into use, show the game picture at frame-generation resets and keep small stream budgets on lowered pools.',
+    groups: [
+      { title: 'Rendering and memory', items: ['Shared alias copies wait for earlier work before a texture is taken into use.', 'At a camera cut or reset, direct NGX, FSR and MVFG show the game\'s own picture instead of an older generated one.', 'Streamed texture levels finish with per-slice bitmasks, cutting bookkeeping while driving.'] },
+      { title: 'Settings and small cards', items: ['When the streamed memory pool is lowered, small map and interface budgets are kept and larger categories take the difference.', 'MVFG history motion is matched to the render grid after a render-scale change.', 'An opt-in switch keeps upscaler and render-scale changes for the next start instead of resetting live.'] },
+    ],
+  },
+  {
     version: 57,
     addedSwitches: ['LARP_F10_SETTLE', 'LARP_MAP_KEYS', 'LARP_PANEL_SECONDS'],
     name: 'Steadier F10 and map controls',

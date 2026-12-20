@@ -263,6 +263,34 @@ fn written_layout(layout: u32) -> bool {
     matches!(layout, 2 | 3 | 4 | 8 | 10 | 20 | 23)
 }
 
+/// `LARP_ALIAS_SYNC` (on unless `0`/`off`/`false`/`no`; only while the alias
+/// pool's host copies are shared, `cardmem::share_pool()`): a texture the
+/// title takes into use out of the undefined layout with no wait gets
+/// `SYNC_ALL` before it, so it cannot be drawn into while a pass still reads
+/// the member whose memory it takes. Activation side only: a wait the title
+/// states and the release side are unchanged. Adapted from Shiraz
+/// (2archiver/Shiraz b253bd51, GPL-3.0-or-later; the gap reported by
+/// dagorhir 03af73832). Read once.
+fn alias_sync() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_ALIAS_SYNC") && crate::cardmem::share_pool();
+        crate::said_switch(
+            "LARP_ALIAS_SYNC",
+            on,
+            "alias pool: a texture the title takes into use waits for the work before it",
+        );
+        on
+    })
+}
+
+/// The sync of a texture entry out of the undefined layout: with `on`, an
+/// entry the title gives no wait (`SYNC_NONE`) waits for all the work before
+/// it. A wait the title states and any other layout are left as they are.
+fn activation_sync(layout_before: u32, sync_before: u32, on: bool) -> u32 {
+    if on && layout_before == LAYOUT_UNDEFINED && sync_before == SYNC_NONE { SYNC_ALL } else { sync_before }
+}
+
 /// One side of a title texture entry on the host: the layout, access and
 /// sync of the title's `(layout, access, sync)` (the module's notes say why
 /// each). `depth_unordered`: the texture is a depth texture the title also
@@ -864,7 +892,8 @@ impl Read {
             return;
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
-        let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
+        let [mut before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
+        before.2 = activation_sync(r.layout[0], before.2, alias_sync());
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
             Some(at) => at,
             None => {
@@ -1533,7 +1562,9 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
         let t: Vec<Texture> = textures
             .iter()
             .map(|b| {
-                let sb = compute_sync(b.sync[0]);
+                // A compute list's sanitisation leaves an undefined side
+                // with no wait; an alias-pool activation gets its wait back.
+                let sb = activation_sync(b.layout[0], compute_sync(b.sync[0]), alias_sync());
                 let sa = compute_sync(b.sync[1]);
                 Texture {
                     sync: [sb, sa],
@@ -2381,6 +2412,16 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alias_activation_waits_for_the_work_before_it() {
+        assert_eq!(activation_sync(LAYOUT_UNDEFINED, SYNC_NONE, true), SYNC_ALL);
+        assert_eq!(activation_sync(LAYOUT_UNDEFINED, SYNC_NONE, false), SYNC_NONE);
+        assert_eq!(activation_sync(LAYOUT_UNDEFINED, SYNC_COPY, true), SYNC_COPY);
+        assert_eq!(activation_sync(LAYOUT_GENERIC_READ, SYNC_NONE, true), SYNC_NONE);
+        assert_eq!(activation_sync(LAYOUT_RENDER_TARGET, SYNC_DRAW, true), SYNC_DRAW);
+        assert_eq!(compute_sync(activation_sync(LAYOUT_UNDEFINED, SYNC_NONE, true)), SYNC_ALL);
+    }
 
     #[test]
     fn distinct_buffers_skips_repeats_and_stops_at_four() {

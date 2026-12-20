@@ -446,6 +446,25 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RAIN_FIX",
     "LARP_WEATHER_FIX",
     "LARP_RAIN_ATMOSPHERE_SYNC",
+    // Alias-pool activation waits (LARP_ALIAS_SYNC, Shiraz b253bd51):
+    // enhanced-barrier sync scopes only; no pipeline description follows.
+    "LARP_ALIAS_SYNC",
+    // Reset frames show the title's own picture (LARP_FG_RESET_KEPT,
+    // clancy-larp 553853386 via Shiraz c1f0512): present-time choice only;
+    // no pipeline description follows.
+    "LARP_FG_RESET_KEPT",
+    // Small stream category budgets are kept when the pool budget is
+    // lowered (LARP_PAGER_SMALL_BUDGETS, larpcity 6d2d5b59): pager budget
+    // arithmetic only; no pipeline description follows.
+    "LARP_PAGER_SMALL_BUDGETS",
+    // MVFG history motion is scaled to the current render grid
+    // (LARP_MVFG_GRID_SCALE, larpcity 7a1e0643): shader constants only;
+    // no pipeline description follows.
+    "LARP_MVFG_GRID_SCALE",
+    // Upscaler and render-scale changes are kept for the next start
+    // (LARP_DEFER_UPSCALER_RESET, VODKA PR #4582): when a setting takes
+    // effect only; no pipeline description follows.
+    "LARP_DEFER_UPSCALER_RESET",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1244,6 +1263,7 @@ mod tests {
             "LARP_RR_FEATURE_RESET", "LARP_RT_INSTANCE_SANITIZE", "LARP_NGX_RELEASE_ASYNC",
             "LARP_ULTRAWIDE_HUD", "LARP_MENU_SIDES", "LARP_SL_PICTURE_EXTENT", "LARP_FW_UI_PLANE", "LARP_LEGACY_UI",
             "LARP_RAIN_FIX", "LARP_WEATHER_FIX", "LARP_RAIN_ATMOSPHERE_SYNC",
+            "LARP_ALIAS_SYNC", "LARP_FG_RESET_KEPT", "LARP_PAGER_SMALL_BUDGETS", "LARP_MVFG_GRID_SCALE", "LARP_DEFER_UPSCALER_RESET",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();

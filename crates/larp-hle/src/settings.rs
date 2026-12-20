@@ -64,6 +64,39 @@ struct Opt {
     env: Option<(String, f64)>,
 }
 
+/// When an upscaler or render-scale change takes effect: through the
+/// title's frame reset when the upscaler is taken while the title runs,
+/// unless `LARP_DEFER_UPSCALER_RESET` keeps it for the next start (the menu
+/// saves the value either way). Making the upscaler's targets again while
+/// frames are in flight lost the device on some setups.
+fn upscaler_when(live: bool, defer: bool) -> When {
+    if !live {
+        When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
+    } else if defer {
+        When::Start("upscaler changes are kept for the next start by LARP_DEFER_UPSCALER_RESET")
+    } else {
+        When::Reset
+    }
+}
+
+/// `LARP_DEFER_UPSCALER_RESET` (opt-in: `1`/`on`/`true`/`yes`; unset or
+/// anything else is off), read once. From VODKA PR #4582 (VGLALALA,
+/// GPL-3.0-or-later; original by lalatarkas).
+fn defer_upscaler_reset() -> bool {
+    static DEFER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEFER.get_or_init(|| {
+        let on = std::env::var("LARP_DEFER_UPSCALER_RESET").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        });
+        if on {
+            tracing::info!(
+                "settings: upscaler and render-scale changes are kept for the next start (LARP_DEFER_UPSCALER_RESET=1)"
+            );
+        }
+        on
+    })
+}
+
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
@@ -80,8 +113,8 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
-                When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
+            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) => {
+                upscaler_when(larp_gpu::dlss::live(), defer_upscaler_reset())
             }
             w => w,
         }
@@ -1504,6 +1537,25 @@ mod ui_plane_tests {
         assert_eq!((w, h), (15360, 2160));
         assert!(w <= 16384 && h <= 16384);
         assert_eq!(ui_plane_for((0, 1440), true), (3840, 2160));
+    }
+}
+
+#[cfg(test)]
+mod upscaler_when_tests {
+    use super::*;
+
+    #[test]
+    fn upscaler_changes_can_wait_for_the_next_start_without_holding_frame_generation() {
+        assert_eq!(upscaler_when(true, false), When::Reset);
+        assert!(matches!(upscaler_when(true, true), When::Start(_)));
+        assert!(matches!(upscaler_when(false, false), When::Start(_)));
+        assert!(matches!(upscaler_when(false, true), When::Start(_)));
+        let def = SETTINGS.iter().find(|s| s.target == Target::FrameGeneration).unwrap();
+        let opt = Opt { def, wanted: None, running: None, queued: None, title: None, env: None };
+        assert_eq!(opt.when(true), When::Now);
+        let upscaler = SETTINGS.iter().find(|s| s.target == Target::Upscaler).unwrap();
+        let opt = Opt { def: upscaler, wanted: None, running: None, queued: None, title: None, env: None };
+        assert_eq!(opt.when(true), upscaler_when(larp_gpu::dlss::live(), defer_upscaler_reset()));
     }
 }
 
