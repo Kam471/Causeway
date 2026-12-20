@@ -74,6 +74,101 @@ pub(crate) fn deadline(interval: Duration, count: u32, i: u32) -> Duration {
     slot * (i + 1) - lead
 }
 
+/// The direct path already has a pacer. Hold only the first flip of
+/// the next group, after queueing its paint. It runs while the display
+/// queue can start working and the producer can release the presenter.
+pub(crate) fn space_boundary() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_NGX_HANDOFF", "direct NGX group spacing")
+        // Final submission mode brackets the DXGI call with a frame
+        // token. Keep that call, and the token, on the original thread.
+        && !crate::reflex::submit_final()
+}
+
+fn first_slot(interval: Duration, generated: u32) -> Duration {
+    if !(1..=3).contains(&generated) {
+        return Duration::ZERO;
+    }
+    // A two-picture group at 30 Hz needs a full 60 Hz slot. The
+    // shorter bound for larger groups clips that interval to 10.5 ms
+    // and leaves a second, longer interval behind.
+    let limit = if generated == 1 {
+        Duration::from_secs(1) / 60
+    } else {
+        Duration::from_micros(10_500)
+    };
+    (group_span(interval, generated) / (generated + 1)).min(limit)
+}
+
+#[derive(Default)]
+pub(crate) enum Boundary {
+    #[default]
+    Idle,
+    Kept(Instant),
+    Due(Instant),
+    Submitted(Instant),
+}
+
+impl Boundary {
+    /// A pending copy is tied to the current back buffer. Catch-up
+    /// cancels the flip and charges one drop, even when the timer wakes
+    /// later. An ordinary group change keeps its previous real stamp.
+    pub(crate) fn cancel_pending(&mut self) -> bool {
+        if matches!(self, Self::Due(_)) {
+            *self = Self::Idle;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn submitted_after(&self, since: Instant) -> Option<Duration> {
+        match self {
+            Self::Submitted(at) => Some(at.saturating_duration_since(since)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn defer(&mut self, now: Instant, interval: Duration, generated: u32) -> bool {
+        let Self::Kept(previous) = *self else {
+            return false;
+        };
+        let due = previous + first_slot(interval, generated);
+        if due <= now {
+            *self = Self::Idle;
+            return false;
+        }
+        *self = Self::Due(due);
+        true
+    }
+}
+
+/// A long first copy can leave too little room before the next group.
+/// Recover at most a fifth of a slot with three generated pictures.
+/// With one, the deferred first flip already consumed part of the
+/// slot before the GPU finished it. Account for that overlap once,
+/// up to a third of the slot. Never bypass the completion check.
+pub(crate) fn anchor_delay(
+    interval: Duration,
+    count: u32,
+    elapsed: Duration,
+    space: bool,
+    submitted: Option<Duration>,
+) -> Duration {
+    let wait = elapsed.min(budget(interval));
+    if !space {
+        return wait;
+    }
+    match (count, submitted) {
+        (1, Some(at)) => wait.saturating_sub(wait.saturating_sub(at).min(interval / 6)),
+        (3, _) => {
+            let (slot, lead) = timing(interval, count);
+            wait.saturating_sub(elapsed.saturating_sub(slot + lead).min(slot / 5))
+        }
+        _ => wait,
+    }
+}
+
 /// The pacer owns one auto-reset event. A late signal from a previous
 /// group can only wake the thread, never mark a picture ready. The
 /// pacer checks the current fence under the lock on every wake.
@@ -228,6 +323,91 @@ mod tests {
         ] {
             assert!(!eligible(None, direct, nvidia, sl, compute));
         }
+    }
+
+    #[test]
+    fn first_flip_keeps_only_one_back_buffer_and_never_catches_up_twice() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut b = Boundary::default();
+        assert!(!b.defer(now, ms(32), 3));
+        b = Boundary::Kept(now);
+        assert!(!b.cancel_pending());
+        assert!(b.defer(now + ms(1), ms(32), 3));
+        assert!(matches!(b, Boundary::Due(at) if at == now + ms(8)));
+        assert!(b.cancel_pending());
+        assert!(!b.cancel_pending());
+        assert!(!b.defer(now + ms(2), ms(32), 3));
+        b = Boundary::Kept(now);
+        assert!(!b.defer(now + ms(8), ms(32), 3));
+        assert!(matches!(b, Boundary::Idle));
+        b = Boundary::Kept(now);
+        assert!(!b.defer(now + ms(11), ms(86), 3));
+        assert_eq!(first_slot(ms(86), 3), Duration::from_micros(10_500));
+        assert_eq!(first_slot(ms(86), 1), Duration::from_secs(1) / 60);
+        assert_eq!(first_slot(ms(25), 1), Duration::from_micros(12_500));
+        assert_eq!(first_slot(ms(16), 1), ms(8));
+        for n in [0, 4, u32::MAX] {
+            assert_eq!(first_slot(ms(30), n), Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn two_picture_groups_count_overlap_only_after_a_deferred_flip() {
+        let ms = Duration::from_millis;
+        let since = Instant::now();
+        let mut b = Boundary::Submitted(since + ms(7));
+        assert_eq!(b.submitted_after(since), Some(ms(7)));
+        assert!(!b.cancel_pending());
+        for (n, on, at, expected) in [
+            (1, true, b.submitted_after(since), 7),
+            (1, true, None, 10),
+            (1, false, Some(ms(7)), 10),
+            (1, true, Some(ms(11)), 10),
+            (1, true, Some(ms(1)), 5),
+            (2, true, Some(ms(7)), 10),
+        ] {
+            assert_eq!(anchor_delay(ms(30), n, ms(10), on, at), ms(expected));
+        }
+        b = Boundary::Kept(since);
+        assert_eq!(b.submitted_after(since), None);
+    }
+
+    #[test]
+    fn bounded_anchor_correction_preserves_order_and_legacy_timing() {
+        let ms = Duration::from_millis;
+        for step in [4, 10, 16, 25, 33, 35, 45, 100] {
+            let span = ms(step);
+            for count in 1..=3 {
+                let (slot, lead) = timing(span, count);
+                for elapsed in [
+                    Duration::ZERO,
+                    slot,
+                    slot + lead,
+                    ms(16),
+                    ms(40),
+                    Duration::MAX,
+                ] {
+                    let old = elapsed.min(budget(span));
+                    let corrected = anchor_delay(span, count, elapsed, true, None);
+                    assert_eq!(anchor_delay(span, count, elapsed, false, None), old);
+                    assert!(corrected <= old && old - corrected <= slot / 5);
+                    if count < 3 || elapsed <= slot + lead {
+                        assert_eq!(corrected, old);
+                    }
+                    let mut last = corrected;
+                    for i in 0..count {
+                        let when = corrected + deadline(span, count, i);
+                        assert!(when > last);
+                        last = when;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            anchor_delay(ms(32), 3, ms(16), true, None),
+            Duration::from_micros(14_400)
+        );
     }
 
     #[test]

@@ -19,7 +19,11 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(in crate::overlay) fn provider() -> &'static str {
-    match crate::dlssfg::running() {
+    provider_name(crate::dlssfg::running())
+}
+
+fn provider_name(source: Option<Generator>) -> &'static str {
+    match source {
         Some(Generator::Streamline) => "Streamline",
         Some(Generator::Dlss) => "NGX",
         Some(Generator::Fsr) => "FSR",
@@ -65,12 +69,16 @@ impl Counter {
         }
         let fps = f64::from(frames) / span.as_secs_f64().max(0.001);
         let output = self.rate(PRESENTS.load(Ordering::Relaxed), span);
-        let path = provider();
+        let source = crate::dlssfg::running();
+        let path = provider_name(source);
         let target = crate::dlssfg::generated_each() + 1;
         let focus = crate::dlssfg::report::foreground().map_or(-1, i32::from);
         let busy = gpu().map_or(-1, |v| v.round() as i32);
         let (used, budget) = local_memory().unwrap_or_default();
         let times = encode(frames, intervals);
+        if let Some(values) = crate::dlssfg::gaps::sample(source, target, focus == 1) {
+            tracing::info!(target: "larp_gpu::pacing", "v1 path={path} target={target} us={values}");
+        }
         tracing::info!(
             target: "larp_gpu::monitor",
             "v1 render={fps:.2} output={output:.2} path={path} target={target} focus={focus} gpu={busy} vram={used}/{budget} us={times}",
