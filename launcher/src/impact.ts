@@ -471,6 +471,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Preserve all three values in each RGB32 element.',
     detail: 'Use aligned raw views and translate typed reads, writes and sizes on D3DMetal. Switching this rebuilds the Metal shader cache.',
   },
+  LARP_METAL_QUEUE_RECOVERY: {
+    fps: 'not measured', risk: 'watch', why: 'Some D3DMetal versions still complete fences when the GPU stops accepting work.',
+    speed: 'meh', picture: 'meh', pictureText: 'may restore a frozen picture',
+    simple: 'Try to recover a frozen picture if the driver stops executing work.',
+    detail: 'On D3DMetal, check a small copy between frames and retry a miss. Replace the affected queue only after another failed copy and a successful check on the new queue. Lost work cannot be replayed.',
+  },
   LARP_METAL_VOLUME_READS: {
     fps: 'not measured', risk: 'watch', why: 'Some D3DMetal drivers can return stale texels if a read shares a submission with its writer.',
     speed: 'meh', picture: 'meh', pictureText: 'may fix texture reads',

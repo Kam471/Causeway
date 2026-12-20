@@ -29,6 +29,8 @@ use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
 
 mod copy_plan;
+mod queue_watch;
+mod submit;
 mod small_fast;
 mod removal;
 mod removal_diag;
@@ -78,7 +80,7 @@ thread_local! {
 pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
-    queues: [ID3D12CommandQueue; 2],
+    queues: [crate::d3dmetal::queue::Queue; 2],
     /// LARP_FG_ASYNC: a true COMPUTE queue for frame generation's
     /// evaluation (the second DIRECT queue time-slices with the first).
     fg_queue: ID3D12CommandQueue,
@@ -2174,7 +2176,7 @@ fn create() -> windows::core::Result<Host> {
         Ok(Host {
             display: OnceLock::new(),
             device,
-            queues: [queue, compute],
+            queues: [queue, compute].map(crate::d3dmetal::queue::Queue::new),
             fg_queue,
             fences: [fence, compute_fence],
             submitted: Mutex::new([0; 2]),
@@ -7359,7 +7361,7 @@ impl Host {
                     if let Some(batch) = coalesce.as_deref_mut() {
                         batch.push(list.cast()?);
                     } else {
-                        crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                        crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(list.cast()?)]);
                     }
                     Ok(())
                 })?;
@@ -7512,7 +7514,7 @@ impl Host {
                         if let Some(batch) = coalesce.as_deref_mut() {
                             batch.push(list.cast()?);
                         } else {
-                            crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                            crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(list.cast()?)]);
                         }
                         Ok(())
                     })?;
@@ -7623,7 +7625,7 @@ impl Host {
                     if let Some(batch) = coalesce.as_deref_mut() {
                         batch.push(list.cast()?);
                     } else {
-                        crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                        crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(list.cast()?)]);
                     }
                     Ok(())
                 })?;
@@ -7885,7 +7887,7 @@ impl Host {
         }
         // SAFETY: our queue and the copy queue's fence, at a value whose
         // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
+        if let Err(e) = unsafe { self.queues[queue].current().Wait(&self.copy_fence, value) } {
             fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
         }
         COPY_WAITS[1].fetch_add(1, Ordering::Relaxed);
@@ -8061,7 +8063,7 @@ impl Host {
                         if let Some(batch) = coalesce.as_deref_mut() {
                             batch.push(list.cast()?);
                         } else {
-                            crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                            crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(list.cast()?)]);
                         }
                         Ok(())
                     })?;
@@ -8419,7 +8421,7 @@ impl Host {
                     if let Some(batch) = coalesce.as_deref_mut() {
                         batch.push(list.cast()?);
                     } else {
-                        crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                        crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(list.cast()?)]);
                     }
                     Ok(())
                 })?;
@@ -8570,7 +8572,7 @@ impl Host {
                     if let Some(batch) = coalesce.as_deref_mut() {
                         batch.push(list.cast()?);
                     } else {
-                        crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                        crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(list.cast()?)]);
                     }
                     Ok(())
                 })?;
@@ -8605,7 +8607,7 @@ impl Host {
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         state.sent[queue] += 1;
         // SAFETY: our queue and the clock's fence.
-        let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
+        let _ = unsafe { self.queues[queue].current().Signal(&clock.fences[queue], state.sent[queue]) };
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
                 CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -8806,7 +8808,7 @@ impl Host {
         crate::cardzones::layers_flush_prepended(self, crate::queues::GRAPHICS);
         crate::submitzones::host(|| {
             // SAFETY: closed lists and our live `GRAPHICS` queue.
-            unsafe { crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &prelude.lists) };
+            unsafe { crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &prelude.lists) };
         });
         prelude.lists.clear();
         self.card_sent(crate::queues::GRAPHICS);
@@ -9047,7 +9049,7 @@ impl Host {
                 Ok(cmd) => {
                     crate::submitzones::host(|| {
                         // SAFETY: a closed list on our live `GRAPHICS` queue.
-                        unsafe { crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(cmd)]) };
+                        unsafe { crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(cmd)]) };
                     });
                 }
                 Err(e) => {
@@ -9093,7 +9095,7 @@ impl Host {
                 Ok(cmd) => {
                     crate::submitzones::host(|| {
                         // SAFETY: a closed list on our live `GRAPHICS` queue.
-                        unsafe { crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(cmd)]) };
+                        unsafe { crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(cmd)]) };
                     });
                 }
                 Err(e) => {
@@ -9117,7 +9119,7 @@ impl Host {
                 crate::submitzones::host(|| {
                     // SAFETY: closed lists in order (the send-up, then the copies) on our live
                     // `GRAPHICS` queue.
-                    unsafe { crate::residency::execute(&self.queues[crate::queues::GRAPHICS], lists) };
+                    unsafe { crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), lists) };
                 });
                 self.card_sent(crate::queues::GRAPHICS);
                 from = to;
@@ -9383,7 +9385,7 @@ impl Host {
                     list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                 }
                 list.Close()?;
-                let graphics = &self.queues[crate::queues::GRAPHICS];
+                let graphics = self.queues[crate::queues::GRAPHICS].current();
                 crate::residency::execute(graphics, &[Some(list.cast::<ID3D12CommandList>()?)]);
                 graphics.Signal(fence, sent)?;
                 self.card_sent(crate::queues::GRAPHICS);
@@ -9527,7 +9529,7 @@ impl Host {
                 // go behind it ([`Host::behind_fetch`]), so it never reads
                 // a piece a later flight is writing.
                 let order = QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner());
-                let graphics = &self.queues[crate::queues::GRAPHICS];
+                let graphics = self.queues[crate::queues::GRAPHICS].current();
                 self.order(
                     crate::queues::GRAPHICS,
                     self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire),
@@ -9977,7 +9979,7 @@ impl Host {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
-                    crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                    crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(list.cast()?)]);
                     self.card_sent(crate::queues::GRAPHICS);
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;
@@ -10042,7 +10044,7 @@ impl Host {
         }
         // SAFETY: our queue and the other queue's fence, at a value whose
         // signal is on that queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.fences[crate::queues::other(queue)], value) } {
+        if let Err(e) = unsafe { self.queues[queue].current().Wait(&self.fences[crate::queues::other(queue)], value) } {
             fail(format_args!("a host queue could not be told to wait for the other ({e})"));
         }
         waited[queue] = value;
@@ -10066,92 +10068,9 @@ impl Host {
         let (mut card, mut ours) = (0, 0);
         // SAFETY: plain queries of our queue.
         unsafe {
-            self.queues[queue].GetClockCalibration(&mut card, &mut ours).ok()?;
-            Some((card, self.queues[queue].GetTimestampFrequency().ok()?))
+            self.queues[queue].current().GetClockCalibration(&mut card, &mut ours).ok()?;
+            Some((card, self.queues[queue].current().GetTimestampFrequency().ok()?))
         }
-    }
-
-    /// Signals host queue `queue`'s fence behind what was sent to it: the
-    /// value (`submitted` is the submission lock's).
-    fn signal(&self, submitted: &mut [u64; 2], queue: usize) -> windows::core::Result<u64> {
-        submitted[queue] += 1;
-        let value = submitted[queue];
-        // SAFETY: our queue and its fence.
-        unsafe { self.queues[queue].Signal(&self.fences[queue], value) }?;
-        self.signalled[queue].store(value, Ordering::Release);
-        Ok(value)
-    }
-
-    /// Sends a submission's `lists` to host queue `queue` and signals its
-    /// fence behind them: the value. Counted as sent beside the other
-    /// queue's work where that queue has work the card may still run that
-    /// this one was not told to wait for (diagnostics).
-    fn send_lists(
-        &self,
-        submitted: &mut [u64; 2],
-        queue: usize,
-        lists: &[Option<ID3D12CommandList>],
-        present: bool,
-        cuts: &crate::d3dmetal::volume::Cuts,
-        first: usize,
-    ) -> windows::core::Result<u64> {
-        // (None where every list of the submission was left out: then only
-        // the signal is sent.)
-        if !lists.is_empty() {
-            crate::cardzones::sending(self, queue);
-            if present && let Some(d) = self.display() {
-                debug_assert_eq!(queue, crate::queues::GRAPHICS);
-                d.plain(&self.queues[queue], lists)?;
-            } else {
-                // SAFETY: closed lists and our queue. One signal still
-                // covers the entire group, including any earlier cuts.
-                unsafe { cuts.execute(&self.queues[queue], first, lists) };
-            }
-        }
-        #[cfg(feature = "diagnostics")]
-        {
-            let other = crate::queues::other(queue);
-            let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[queue];
-            // SAFETY: a plain query.
-            let done = unsafe { self.fences[other].GetCompletedValue() };
-            crate::queues::sent(queue, self.signalled[other].load(Ordering::Acquire) > waited.max(done));
-        }
-        #[cfg(not(feature = "diagnostics"))]
-        crate::queues::sent(queue, false);
-        self.signal(submitted, queue)
-    }
-
-    /// [`Host::send_lists`] in groups: `lists` up to each of `ends` (places
-    /// in `lists`, rising, each below its length) go to the queue with the
-    /// fence signalled behind them, then the rest as `send_lists` sends
-    /// them. The fence values behind the groups that `ends` closes, in
-    /// order, and the value behind the last. A group's signal is reached
-    /// once the card has run everything sent to the queue up to it: the
-    /// mark from which a bottom-of-pipe write at the end of its last list
-    /// counts ([`late_met`]).
-    fn send_groups(
-        &self,
-        submitted: &mut [u64; 2],
-        queue: usize,
-        lists: &[Option<ID3D12CommandList>],
-        ends: &[usize],
-        present: bool,
-        cuts: &crate::d3dmetal::volume::Cuts,
-    ) -> windows::core::Result<(Vec<u64>, u64)> {
-        let mut marks = Vec::with_capacity(ends.len());
-        let mut start = 0;
-        for &end in ends {
-            crate::cardzones::sending(self, queue);
-            // SAFETY: closed lists and our queue.
-            unsafe { cuts.execute(&self.queues[queue], start, &lists[start..end]) };
-            marks.push(self.signal(submitted, queue)?);
-            crate::queues::marked(queue);
-            start = end;
-        }
-        // The single presentation list is always last (after helper
-        // lists), with no trailing copyback.
-        let last = self.send_lists(submitted, queue, &lists[start..], present, cuts, start)?;
-        Ok((marks, last))
     }
 
     /// The flights of host queue `of` the card may still be running whose
@@ -10236,7 +10155,7 @@ impl Host {
         } else {
             self.sends_made.store(true, Ordering::Relaxed);
         }
-        crate::submitzones::host(|| send(&self.queues[crate::queues::GRAPHICS]));
+        crate::submitzones::host(|| send(self.queues[crate::queues::GRAPHICS].current()));
     }
 
     /// A send mapped chunks of the pieces' buffers on the graphics queue
@@ -10247,7 +10166,7 @@ impl Host {
     pub(crate) fn geometry_tiles_sent(&self) {
         let value = self.tiles_sent.load(Ordering::Relaxed) + 1;
         // SAFETY: our queue and a fence of ours.
-        if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].Signal(&self.tiles_fence, value) } {
+        if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].current().Signal(&self.tiles_fence, value) } {
             fail(format_args!("the tile mappings' fence could not be signalled on the graphics queue ({e})"));
         }
         self.tiles_sent.store(value, Ordering::Relaxed);
@@ -10402,7 +10321,7 @@ impl Host {
         }
         // SAFETY: our queue and the relay's fence, at a value whose signal
         // is on the graphics queue.
-        if let Err(e) = unsafe { self.queues[crate::queues::COMPUTE].Wait(&fence, value) } {
+        if let Err(e) = unsafe { self.queues[crate::queues::COMPUTE].current().Wait(&fence, value) } {
             fail(format_args!("the compute queue could not be told to wait for the relay's fetch ({e})"));
         }
         crate::queues::waited(crate::queues::COMPUTE, crate::queues::WHY_FETCH);
@@ -10518,7 +10437,7 @@ impl Host {
     }
 
     fn swap_queue(&self) -> &ID3D12CommandQueue {
-        self.display().map_or(&self.queues[crate::queues::GRAPHICS], |display| &display.queue)
+        self.display().map_or(self.queues[crate::queues::GRAPHICS].current(), |display| &display.queue)
     }
 
     /// Runs a closed list of frame generation's (`crate::dlssfg`).
@@ -10536,7 +10455,7 @@ impl Host {
         reflex: Option<&mut crate::reflex::Presentation>,
     ) -> windows::core::Result<()> {
         let _active = ActiveGuard::enter(&RUN_OWN_ACTIVE);
-        let queue = if painting { self.swap_queue() } else { &self.queues[crate::queues::GRAPHICS] };
+        let queue = if painting { self.swap_queue() } else { self.queues[crate::queues::GRAPHICS].current() };
         // SAFETY: a closed list, our queue and the caller's fence. The
         // presentation lock serializes submissions on this fence. Every
         // wait targets a value already signalled. This orders evaluation
@@ -11319,7 +11238,7 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             if timing() {
                 // SAFETY: a plain query.
-                let frequency = unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency() }.unwrap_or(1);
+                let frequency = unsafe { self.queues[crate::queues::GRAPHICS].current().GetTimestampFrequency() }.unwrap_or(1);
                 let mut timed = 0.0;
                 for (ms, op) in runs[i].slowest(frequency, usize::MAX) {
                     timed += ms;
@@ -11339,7 +11258,7 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             if timing() && started.elapsed() > std::time::Duration::from_millis(50) {
                 // SAFETY: a plain query.
-                let frequency = unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency() }.unwrap_or(1);
+                let frequency = unsafe { self.queues[crate::queues::GRAPHICS].current().GetTimestampFrequency() }.unwrap_or(1);
                 let commands = runs[i].notes.lock().unwrap_or_else(|e| e.into_inner()).len();
                 tracing::debug!(ms = started.elapsed().as_millis(), commands, "host lists: a slow one (timing run)");
                 for (ms, op) in runs[i].slowest(frequency, 6) {
@@ -14892,6 +14811,19 @@ impl Host {
         // DelusionFix 1.5.0 by way of CNF's larp; GIMZZY 3.0.0 carries the same
         // fix (larpcity/larp #1325). A plain bug fix: a live window is untouched.
         // SAFETY: `IsWindow` takes any handle and only asks whether it names a window.
+        if crate::d3dmetal::queue::enabled() {
+            match self.check_queues() {
+                Ok(true) => {
+                    SHOWN_IN.store(0, Ordering::Release);
+                    *presenter = None;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    drop(presenter);
+                    fail(format_args!("D3DMetal queue check failed ({e:#})"));
+                }
+            }
+        }
         if presenter.as_ref().is_some_and(|p| unsafe { !IsWindow(Some(p.hwnd)).as_bool() }) {
             tracing::warn!(frame, "swap chain: its window was destroyed; made again for the title's current window");
             // As before a resize: nothing of ours still holds a back buffer.
@@ -15184,7 +15116,7 @@ impl Host {
     /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
     pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
         // SAFETY: live graphics command queue.
-        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
+        unsafe { self.queues[crate::queues::GRAPHICS].current().GetTimestampFrequency().ok() }.filter(|&f| f > 0)
     }
 
     fn presenter(

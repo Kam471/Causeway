@@ -237,7 +237,7 @@ one failure from hiding another.
 | `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
-| `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. An accepted Present does not prove the compositor displayed it. |
+| `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. On D3DMetal it also checks recovery from simulated queue loss when enabled. An accepted Present does not prove the compositor displayed it. |
 
 The loader check uses the regular preparation, mapping, import binding, static TLS
 redirection and thread notifications with a [small C++ program](../crates/larp-loader/probe/threads.cpp).
@@ -275,6 +275,14 @@ On a driver reporting no native mesh tier, passing both fallback draws can
 satisfy the mesh part of the test. If a driver reports a native tier, its
 native dispatch must still pass. Check the two results separately on each
 Mac. Shader Model 6.6 and binding tier 3 are required for the fallback.
+
+With **Recover stopped queues** enabled, the guest omits a test copy while still
+signalling the fence. It checks that one missing copy leaves a healthy queue in
+place, a failed candidate is rejected and two missing copies allow a verified
+replacement. It repeats this on a compute and a direct queue. Between the second
+and third frames it builds a fresh swap chain for the same window. This simulates
+a lost submission without provoking a GPU timeout. The check does not establish
+how a particular Mac driver will respond after a real GPU fault.
 
 On Shader Model 6.6 with binding tier 3, a compute shader queries four writable
 views into one 515 × 259 texture. The GPU must report 515 × 259, 257 × 129,
@@ -501,7 +509,7 @@ The opt-in path implements workarounds based on
 - Filter XR bias and two packed YUV formats from cast lists, keeping other aliases. Skip
   host textures and views in XR bias format to avoid Metal validation failure. This
   can leave content missing if that format is needed.
-- **Three-channel buffers** in **Settings → D3DMetal → Buffers** preserves packed
+- **Three-channel buffers** in **Settings → D3DMetal → Buffers and queues** preserves packed
   12-byte FLOAT, UINT and SINT triples. Some versions of D3DMetal read these with
   an eight-byte step or abort when creating a writable view. Causeway binds the
   same memory as a raw buffer. Translated typed instructions use the original
@@ -539,7 +547,18 @@ The opt-in path implements workarounds based on
   more than 4,096 command pairs are refused. Disable the fallback with
   `LARP_METAL_MESH_REPLAY=0` to drop those mesh draws and skip the fallback checks.
   This path has no gameplay or frame-time measurements on physical Macs yet.
-- **Protect view heap fills** in **Buffers** keeps command submissions apart from shader-visible
+- **Recover stopped queues** in **Buffers and queues** checks graphics and compute
+  work between frames. On some versions of D3DMetal the fence can pass while
+  subsequent work is silently ignored. Causeway sends a 16-byte copy on each
+  active queue and checks it at a later presentation. It leaves pending copies
+  alone. If a completed copy is missing, the presenter drains earlier work and
+  retries with fresh buffers. A second miss triggers a test on a new queue. Only
+  a successful test permits the switch. A swap chain tied to the old graphics
+  queue is recreated. Missing work is lost, so restart if the picture stays wrong.
+  A second failure of the replacement, device removal or a failed confirmation
+  fence is a host GPU error. This check cannot recover a blocked CPU or a frame
+  that never reaches presentation. Set `LARP_METAL_QUEUE_RECOVERY=0` to disable it.
+- **Protect view heap fills** in **Buffers and queues** keeps command submissions apart from shader-visible
   view heap creation and the bulk descriptor copies that initialize a new view heap.
   WinMac reported lost texture reads and writes when these operations overlapped.
   Causeway protects the D3D12 calls without waiting for GPU completion or holding the

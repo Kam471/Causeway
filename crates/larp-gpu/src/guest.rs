@@ -417,13 +417,20 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
     let root = host::root_signature_from_params(device, &[]).context("empty root signature")?;
     let pipeline = pipeline(device, &root).context("graphics pipeline")?;
     // SAFETY: The direct queue and window both outlive the entire flip chain.
-    let queue: ID3D12CommandQueue = unsafe {
+    let mut queue: ID3D12CommandQueue = unsafe {
         device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             ..Default::default()
         })?
     };
+    let monitor = crate::d3dmetal::queue::enabled();
+    if monitor {
+        check_compute_queue(device)?;
+    }
     let Some(window) = window else {
+        if monitor {
+            queue = crate::d3dmetal::queue::exercise(device, &queue)?;
+        }
         return draw_frame(
             device,
             &queue,
@@ -445,15 +452,32 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
         ..Default::default()
     };
     // SAFETY: a live window on this thread, a direct queue and two flip buffers.
-    let swap: IDXGISwapChain3 = unsafe {
-        let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
-        factory
-            .CreateSwapChainForHwnd(&queue, window.0, &desc, None, None)
-            .context("create swap chain")?
-            .cast()?
+    let swap_chain = |queue: &ID3D12CommandQueue, frame: Frame| -> Result<IDXGISwapChain3> {
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: frame.width,
+            Height: frame.height,
+            ..desc
+        };
+        // SAFETY: the window lives through the last Present. The old
+        // chain and all its buffers are released before a replacement.
+        unsafe {
+            let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
+            Ok(factory
+                .CreateSwapChainForHwnd(queue, window.0, &desc, None, None)
+                .context("create swap chain")?
+                .cast()?)
+        }
     };
+    let mut swap = swap_chain(&queue, FIRST)?;
     let mut size = FIRST.size();
     for (i, frame) in SEQUENCE.into_iter().enumerate() {
+        if monitor && i == 2 {
+            queue = crate::d3dmetal::queue::exercise(device, &queue)?;
+            drop(swap);
+            swap =
+                swap_chain(&queue, frame).context("recreate swap chain after queue replacement")?;
+            size = frame.size();
+        }
         if size != frame.size() {
             // SAFETY: The previous call returned after waiting on its direct
             // queue, dropping the list, RTV, readback and all buffer references.
@@ -480,7 +504,24 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
         )
         .with_context(|| format!("present frame {} ({}×{})", i + 1, frame.width, frame.height))?;
     }
+    if monitor {
+        println!(
+            "D3D12: simulated queue loss recovered on direct and compute queues, swap chain recreated."
+        );
+    }
     println!("DXGI: Present accepted four frames across two buffer resizes.");
+    Ok(())
+}
+
+fn check_compute_queue(device: &ID3D12Device) -> Result<()> {
+    // SAFETY: dedicated to this diagnostic and contains no application work.
+    let queue = unsafe {
+        device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
+            ..Default::default()
+        })?
+    };
+    crate::d3dmetal::queue::exercise(device, &queue).context("compute queue recovery")?;
     Ok(())
 }
 
@@ -847,6 +888,11 @@ fn warp_checks_translated_mesh() -> Result<()> {
         D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device)?;
     }
     let device = device.context("no WARP device")?;
+    check_compute_queue(&device)?;
+    // SAFETY: private WARP queue, with no application work.
+    let queue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())? };
+    crate::d3dmetal::queue::exercise(&device, &queue)?;
+    println!("D3D12: simulated queue loss recovered on WARP direct and compute queues.");
     let caps = crate::hostcaps::of(&device);
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
         if host::enhanced_barriers(&device).is_ok() {

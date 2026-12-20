@@ -49,13 +49,24 @@ pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<(
 }
 
 pub(super) enum Expectation {
-    Paths { cache: String, data: String },
-    Graphics { legacy_rgb32: bool },
+    Paths {
+        cache: String,
+        data: String,
+    },
+    Graphics {
+        legacy_rgb32: bool,
+        legacy_queue: bool,
+    },
     Check(&'static [&'static str]),
 }
 
 impl Expectation {
     pub(super) fn new(command: &Command, action: Action) -> Result<Option<Self>> {
+        let disabled = |key: &str| {
+            command
+                .get_envs()
+                .any(|(k, v)| k == key && v.is_some_and(|s| s == "0"))
+        };
         let folder = |key: &str| {
             command
                 .get_envs()
@@ -93,9 +104,8 @@ impl Expectation {
                 "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
             ]),
             Action::Graphics => Self::Graphics {
-                legacy_rgb32: command
-                    .get_envs()
-                    .any(|(k, v)| k == "LARP_METAL_RGB32" && v.is_some_and(|s| s == "0")),
+                legacy_rgb32: disabled("LARP_METAL_RGB32"),
+                legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
             },
         }))
     }
@@ -118,7 +128,10 @@ impl Expectation {
                     );
                 }
             }
-            Self::Graphics { legacy_rgb32 } => {
+            Self::Graphics {
+                legacy_rgb32,
+                legacy_queue,
+            } => {
                 let facts = super::facts::extract(Action::Graphics, log);
                 // Keep a claimed native mesh tier accountable for its own
                 // readback. Only a driver reporting no tier may substitute
@@ -129,6 +142,10 @@ impl Expectation {
                         || *legacy_rgb32
                         || (facts["rgbWords"] == 4992 && facts["rgbCases"] == 13),
                     "Incomplete three-channel buffer test. Check the guest version and RGB32 results."
+                );
+                ensure!(
+                    !metal || *legacy_queue || facts["queueRecovery"] == true,
+                    "Incomplete queue recovery test. Check the guest version and swap chain log."
                 );
                 let fallback = metal
                     && facts["meshFallback"] == true
@@ -270,13 +287,19 @@ mod tests {
         );
         assert!(graphics.verify(&metal).is_err());
         let mut legacy = Command::new("unused");
-        legacy.env("LARP_METAL_RGB32", "0");
+        legacy
+            .env("LARP_METAL_RGB32", "0")
+            .env("LARP_METAL_QUEUE_RECOVERY", "0");
         Expectation::new(&legacy, Action::Graphics)
             .unwrap()
             .unwrap()
             .verify(&metal)
             .unwrap();
         let metal = format!("D3D12: RGB32 buffers matched 4992 words across 13 cases.\n{metal}");
+        assert!(graphics.verify(&metal).is_err());
+        let metal = format!(
+            "D3D12: simulated queue loss recovered on direct and compute queues, swap chain recreated.\n{metal}"
+        );
         graphics.verify(&metal).unwrap();
         let software = metal
             .replace("mode hardware", "mode software")

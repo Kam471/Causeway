@@ -78,7 +78,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Memory** | Write tracking, physical page aliases, remapping, partial commits, translated vector writes and cache-line loops. |
 | **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
-| **D3D12 frame** | Four frame readbacks, resizing, indirect draws, mesh rendering, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
+| **D3D12 frame** | Four frame readbacks, resizing, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
 On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → Meshes and rays → [Ray traversal](docs/macos.md#ray-traversal)** on **Auto** for the first test. It selects software traversal if the driver lacks DXR 1.1. This can be slow. The in-game ray tracing setting controls quality separately.
 

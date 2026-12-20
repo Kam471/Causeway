@@ -82,6 +82,7 @@ const fields = {
     atomicReturns: ['Atomic return values matched', oneOf(512)],
     softwareRays: ['Software rays matched', oneOf(64)],
     rayResults: ['Software ray results matched', oneOf(768)],
+    queueRecovery: ['Simulated queue recovery and swap chain', bool],
     rgbWords: ['RGB32 words matched', oneOf(4992)],
     rgbCases: ['RGB32 cases checked', oneOf(13)],
     volumeTexels: ['Volume texels matched', oneOf(16384)],

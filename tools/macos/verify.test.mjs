@@ -278,6 +278,8 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   const verified = { emulatedAtomics64: true, typedAtomics64: false, heapAtomics64: true, atomicTexels: 24, atomicReturns: 512,
     mipViews: 4, explicitMip: true, rayWords: 4781, rayPasses: 7, rayMode: 'hardware' }
   assert.deepEqual(filterFacts('graphics', verified), verified)
+  assert.deepEqual(filterFacts('graphics', { queueRecovery: true }), { queueRecovery: true })
+  assert.deepEqual(filterFacts('graphics', { queueRecovery: 'true' }), {})
   const rgb = { rgbWords: 4992, rgbCases: 13 }
   assert.deepEqual(filterFacts('graphics', rgb), rgb)
   assert.deepEqual(filterFacts('graphics', { rgbWords: 4991, rgbCases: '13' }), {})
