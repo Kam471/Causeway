@@ -79,6 +79,7 @@ pub struct Options {
     pub legacy_replay: bool,
     pub ray_walks: RayWalks,
     pub legacy_views: bool,
+    pub legacy_rgb32: bool,
     pub legacy_volume: bool,
     pub legacy_size: bool,
     pub legacy_atomics: bool,
@@ -379,6 +380,9 @@ impl Profile {
             }
             if self.options.legacy_views {
                 command.env("LARP_METAL_VIEW_FILLS", "0");
+            }
+            if self.options.legacy_rgb32 {
+                command.env("LARP_METAL_RGB32", "0");
             }
             if self.options.legacy_volume {
                 command.env("LARP_METAL_VOLUME_READS", "0");

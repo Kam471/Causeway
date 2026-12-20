@@ -2,7 +2,7 @@
 //! transition in the consumer list, just as the layer does. Both modes use
 //! exactly one fence and keep every result until it completes.
 use super::*;
-use crate::d3dmetal::{Backend, volume::Cuts};
+use crate::d3dmetal::volume::Cuts;
 
 const WIDTH: u32 = 32;
 const HEIGHT: u32 = 16;
@@ -26,32 +26,12 @@ fn verify(values: &[u32]) -> Result<()> {
     Ok(())
 }
 
-fn pipeline(
-    device: &ID3D12Device,
-    root: &ID3D12RootSignature,
-    write: bool,
-) -> Result<ID3D12PipelineState> {
-    let mut program = larp_shader::emit::volume_program(write);
-    Backend::D3DMetal
-        .identify_shader(&mut program)
-        .map_err(anyhow::Error::msg)?;
-    // SAFETY: both borrowed inputs remain live through creation.
-    Ok(unsafe {
-        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: std::mem::transmute_copy(root),
-            CS: D3D12_SHADER_BYTECODE {
-                pShaderBytecode: program.as_ptr().cast(),
-                BytecodeLength: program.len(),
-            },
-            ..Default::default()
-        })?
-    })
-}
-
 pub(super) fn check(device: &ID3D12Device, split: bool) -> Result<()> {
     let root = images::root(device, true)?;
-    let writer = pipeline(device, &root, true).context("create volume writer")?;
-    let reader = pipeline(device, &root, false).context("create volume reader")?;
+    let writer = compute_pipeline(device, &root, larp_shader::emit::volume_program(true))
+        .context("create volume writer")?;
+    let reader = compute_pipeline(device, &root, larp_shader::emit::volume_program(false))
+        .context("create volume reader")?;
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
     let desc = D3D12_RESOURCE_DESC {

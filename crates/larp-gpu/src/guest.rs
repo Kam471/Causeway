@@ -22,6 +22,7 @@ use crate::host;
 
 mod atomic;
 mod images;
+mod rgb;
 mod volume;
 
 // Odd dimensions on both sides of a 256-byte pitch boundary. Change the
@@ -189,6 +190,72 @@ pub(crate) fn buffer(
         ..Default::default()
     };
     resource(device, heap, &desc, state)
+}
+
+pub(crate) fn upload(device: &ID3D12Device, words: &[u32]) -> Result<ID3D12Resource> {
+    let result = buffer(
+        device,
+        D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_RESOURCE_STATE_GENERIC_READ,
+        std::mem::size_of_val(words) as u64,
+    )?;
+    let mut ptr = std::ptr::null_mut();
+    // SAFETY: a newly allocated, write-only upload buffer of exactly this size.
+    unsafe {
+        result.Map(0, Some(&D3D12_RANGE::default()), Some(&mut ptr))?;
+        ensure!(!ptr.is_null(), "missing diagnostic upload");
+        std::ptr::copy_nonoverlapping(words.as_ptr(), ptr.cast(), words.len());
+        result.Unmap(0, None);
+    }
+    Ok(result)
+}
+
+fn heap_signature(
+    device: &ID3D12Device,
+    params: &[D3D12_ROOT_PARAMETER1],
+) -> Result<ID3D12RootSignature> {
+    let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+        Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+        Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+            Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                NumParameters: params.len() as u32,
+                pParameters: params.as_ptr(),
+                Flags: D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: the parameter outlives serialization and the blob remains
+    // alive until the device has consumed its complete contents.
+    unsafe {
+        let mut blob = None;
+        D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
+        let blob = blob.context("missing diagnostic root signature")?;
+        let bytes =
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        Ok(device.CreateRootSignature(0, bytes)?)
+    }
+}
+
+fn compute_pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    mut program: Vec<u8>,
+) -> Result<ID3D12PipelineState> {
+    crate::d3dmetal::Backend::D3DMetal
+        .identify_shader(&mut program)
+        .map_err(anyhow::Error::msg)?;
+    // SAFETY: both borrowed inputs remain live through creation.
+    Ok(unsafe {
+        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::transmute_copy(root),
+            CS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: program.as_ptr().cast(),
+                BytecodeLength: program.len(),
+            },
+            ..Default::default()
+        })?
+    })
 }
 
 /// Submit one self-contained diagnostic. The caller must move all objects
@@ -692,6 +759,9 @@ pub fn check(present: bool) -> Result<()> {
     mesh_probe(&device, caps, replay).context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 {
+        if caps.binding_tier3 && larp_shader::emit::metal_rgb32() {
+            rgb::check(&device).context("three-channel buffer reads and writes")?;
+        }
         if barriers.is_ok() && caps.binding_tier3 {
             volume::check(&device, crate::d3dmetal::volume::enabled())
                 .context("volume read after compute writes")?;
@@ -783,6 +853,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
             volume::check(&device, false)?;
             volume::check(&device, true)?;
         }
+        rgb::check(&device)?;
         crate::rt::probe::warp(&device)?;
         images::dimensions(&device, false)?;
         images::dimensions(&device, true)?;

@@ -21,6 +21,10 @@ const NOT_IN_KEY: &[(&str, &str)] = &[
         "keyed by metal_cache_tag on D3DMetal when the emulation changes the translated program",
     ),
     (
+        "LARP_METAL_RGB32",
+        "keyed separately in shader_cache::build on D3DMetal when raw RGB32 translation is enabled",
+    ),
+    (
         "LARP_METAL_UAV_SIZE",
         "keyed by metal_cache_tag on D3DMetal only, preserving native and ordinary Wine translations",
     ),

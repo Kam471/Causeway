@@ -3,7 +3,6 @@
 //! D3DMetal can report support yet produce zeros. See WinMac 9f4adbb9.
 
 use super::*;
-use crate::d3dmetal::Backend;
 use larp_shader::emit;
 
 const LEVELS: u32 = 4;
@@ -101,27 +100,7 @@ pub(super) fn root(device: &ID3D12Device, constants: bool) -> Result<ID3D12RootS
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         },
     ];
-    let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
-        Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
-        Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
-            Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
-                NumParameters: 1 + u32::from(constants),
-                pParameters: params.as_ptr(),
-                Flags: D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED,
-                ..Default::default()
-            },
-        },
-    };
-    // SAFETY: the parameter outlives serialization and the blob remains
-    // alive until the device has consumed its complete contents.
-    unsafe {
-        let mut blob = None;
-        D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
-        let blob = blob.context("missing image test root signature")?;
-        let bytes =
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
-        Ok(device.CreateRootSignature(0, bytes)?)
-    }
+    heap_signature(device, &params[..1 + usize::from(constants)])
 }
 
 pub(super) fn dimensions(device: &ID3D12Device, level_zero: bool) -> Result<()> {
@@ -158,7 +137,7 @@ pub(super) fn atomics(device: &ID3D12Device, locked: bool) -> Result<()> {
 /// footprint, followed by a pair of u64 return values for each thread.
 /// Size queries use just a buffer of width/height pairs.
 fn run(device: &ID3D12Device, test: Test) -> Result<()> {
-    let (mut program, format, width, height, levels, groups, bytes, offset) = match test {
+    let (program, format, width, height, levels, groups, bytes, offset) = match test {
         Test::Size(level_zero) => (
             emit::image_dimensions_probe(level_zero),
             DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -180,10 +159,6 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
             PLANE_BYTES,
         ),
     };
-    // Exercise both shader identifiers on WARP too. No cached data changes.
-    Backend::D3DMetal
-        .identify_shader(&mut program)
-        .map_err(anyhow::Error::msg)?;
     let root = root(device, false)?;
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -253,15 +228,7 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
     // exactly `bytes` into its output. Keep every GPU resource alive until
     // fence completion. Map the readback only after it completes.
     unsafe {
-        let pipeline: ID3D12PipelineState =
-            device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                pRootSignature: std::mem::transmute_copy(&root),
-                CS: D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: program.as_ptr().cast(),
-                    BytecodeLength: program.len(),
-                },
-                ..Default::default()
-            })?;
+        let pipeline = compute_pipeline(device, &root, program)?;
         let heap: ID3D12DescriptorHeap =
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,

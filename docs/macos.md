@@ -287,6 +287,12 @@ volume four times, comparing 16,384 texels after one fence. Success requires
 all four different patterns to survive. Check the reported split setting when
 comparing **Separate 3D texture reads** on and off.
 
+With **Three-channel buffers** enabled, the D3DMetal check translates a synthetic
+GFX10 program and compares 4,992 words in 13 cases. These cover 32-bit float,
+unsigned and signed triples, read-only and writable inputs, 16-bit register
+packing, four alignments, sizes, out-of-range indices and a regular four-channel
+view. Changed guard words on either side of the output also fail this check.
+
 A separate 64-bit image test checks both the advertised capabilities and the actual
 texels. In each of eight columns, 32 threads add with a carry, take an unsigned
 maximum across the sign bit and compete to replace zero. A copy back to the CPU must
@@ -495,11 +501,15 @@ The opt-in path implements workarounds based on
 - Filter XR bias and two packed YUV formats from cast lists, keeping other aliases. Skip
   host textures and views in XR bias format to avoid Metal validation failure. This
   can leave content missing if that format is needed.
-- Skip writable typed buffer views with three 32-bit channels (FLOAT, UINT and SINT).
-  Some D3DMetal versions report support and then abort while making the view. The
-  replacement null view keeps the shader's channel class. Writes to it are lost.
-  Raw and structured writes are unaffected. Read-only RGB32 buffer views can still
-  return wrong values on affected drivers.
+- **Three-channel buffers** in **Settings → D3DMetal → Buffers** preserves packed
+  12-byte FLOAT, UINT and SINT triples. Some versions of D3DMetal read these with
+  an eight-byte step or abort when creating a writable view. Causeway binds the
+  same memory as a raw buffer. Translated typed instructions use the original
+  stride, descriptor length and alignment. The fourth channel reads as one inside
+  the view and zero outside. This covers the layer's supported table and heap
+  instructions. Custom shader replacements must understand the raw view too.
+  Changing this setting rebuilds D3DMetal shaders. Turning it off
+  (`LARP_METAL_RGB32=0`) restores driver reads and drops unsupported writes.
 - Give translated DXIL programs distinct identifiers using the same bitcode convention
   as DXC. This addresses reports of D3DMetal reusing another program with the same
   length. Causeway applies the identifier in memory after loading or translating,
@@ -529,7 +539,7 @@ The opt-in path implements workarounds based on
   more than 4,096 command pairs are refused. Disable the fallback with
   `LARP_METAL_MESH_REPLAY=0` to drop those mesh draws and skip the fallback checks.
   This path has no gameplay or frame-time measurements on physical Macs yet.
-- **Protect view heap fills** keeps native command submissions apart from shader-visible
+- **Protect view heap fills** in **Buffers** keeps command submissions apart from shader-visible
   view heap creation and the bulk descriptor copies that initialize a new view heap.
   WinMac reported lost texture reads and writes when these operations overlapped.
   Causeway protects the D3D12 calls without waiting for GPU completion or holding the

@@ -50,7 +50,7 @@ pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<(
 
 pub(super) enum Expectation {
     Paths { cache: String, data: String },
-    Graphics,
+    Graphics { legacy_rgb32: bool },
     Check(&'static [&'static str]),
 }
 
@@ -92,7 +92,11 @@ impl Expectation {
                 "WASAPI: silent shared output at ",
                 "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
             ]),
-            Action::Graphics => Self::Graphics,
+            Action::Graphics => Self::Graphics {
+                legacy_rgb32: command
+                    .get_envs()
+                    .any(|(k, v)| k == "LARP_METAL_RGB32" && v.is_some_and(|s| s == "0")),
+            },
         }))
     }
 
@@ -114,12 +118,18 @@ impl Expectation {
                     );
                 }
             }
-            Self::Graphics => {
+            Self::Graphics { legacy_rgb32 } => {
                 let facts = super::facts::extract(Action::Graphics, log);
                 // Keep a claimed native mesh tier accountable for its own
                 // readback. Only a driver reporting no tier may substitute
                 // the explicitly selected and fully tested alternative.
                 let metal = facts["profile"] == "D3DMetal";
+                ensure!(
+                    !metal
+                        || *legacy_rgb32
+                        || (facts["rgbWords"] == 4992 && facts["rgbCases"] == 13),
+                    "Incomplete three-channel buffer test. Check the guest version and RGB32 results."
+                );
                 let fallback = metal
                     && facts["meshFallback"] == true
                     && facts["meshReplayPixels"] == 33153
@@ -258,6 +268,15 @@ mod tests {
              D3D12: indirect mesh replay, fence and readback matched all 33153 pixels.\n\
              D3D12: indirect mesh batches matched all 288 words.\n{metal}"
         );
+        assert!(graphics.verify(&metal).is_err());
+        let mut legacy = Command::new("unused");
+        legacy.env("LARP_METAL_RGB32", "0");
+        Expectation::new(&legacy, Action::Graphics)
+            .unwrap()
+            .unwrap()
+            .verify(&metal)
+            .unwrap();
+        let metal = format!("D3D12: RGB32 buffers matched 4992 words across 13 cases.\n{metal}");
         graphics.verify(&metal).unwrap();
         let software = metal
             .replace("mode hardware", "mode software")

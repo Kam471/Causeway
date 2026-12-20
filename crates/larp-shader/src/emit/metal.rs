@@ -4,6 +4,42 @@ use super::shader::Shader;
 
 mod atomic;
 mod volume;
+/// The low two bits of the per-slot raw offset are free because all
+/// offsets are multiples of four. A table's inline byte offset is also
+/// aligned. Neither word can be confused with SHIFT_STRUCTURE (0x80).
+pub const RGB32_KIND: u32 = 3;
+pub const RGB32_BIAS: u32 = 12;
+pub const RGB32_FLOAT: u32 = 1;
+pub const RGB32_UINT: u32 = 2;
+pub const RGB32_SINT: u32 = 3;
+/// Preserve bit 7 for SHIFT_STRUCTURE. The other 27 bits carry
+/// count - 1, so padding in the driver never becomes a valid record.
+pub fn rgb32_meta(count: u32, bias: u32) -> Option<u32> {
+    if !(1..=1 << 27).contains(&count) || bias & !RGB32_BIAS != 0 {
+        return None;
+    }
+    let value = count - 1;
+    Some(((value & !7) << 5) | ((value & 7) << 4) | bias)
+}
+
+mod rgb_probe;
+pub use rgb_probe::rgb32_program;
+pub(super) fn rgb32_lowering() -> bool {
+    rgb_probe::OVERRIDE.get().unwrap_or_else(metal_rgb32)
+}
+
+/// One decision for both descriptor creation and shader translation.
+pub fn metal_rgb32() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        selected(
+            super::on_wine(),
+            std::env::var("LARP_D3DMETAL").ok().as_deref(),
+            std::env::var("LARP_METAL_RGB32").ok().as_deref(),
+        )
+    })
+}
+
 pub use volume::volume_program;
 pub(super) mod ray;
 pub use ray::{ray_copy_program, ray_instances_program};

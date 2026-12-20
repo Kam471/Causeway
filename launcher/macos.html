@@ -221,6 +221,7 @@
         </div>
         <div class="segments" role="group" aria-label="D3DMetal settings">
           <button id="metal-geometry" aria-pressed="true" aria-controls="geometry-options">Meshes and rays</button>
+          <button id="metal-buffers" aria-pressed="false" aria-controls="buffer-options">Buffers</button>
           <button id="metal-textures" aria-pressed="false" aria-controls="texture-options">Textures</button>
         </div>
         <div class="group" id="geometry-options">
@@ -245,11 +246,17 @@
             </select>
           </div>
         </div>
-        <div class="group" id="texture-options" hidden>
+        <div class="group" id="buffer-options" hidden>
           <div class="row">
             <div class="detail"><label for="metal-views">Protect view heap fills</label><p id="metal-views-note">Keep queue submissions apart from bulk descriptor copies.</p></div>
             <input type="checkbox" role="switch" id="metal-views" aria-describedby="metal-views-note">
           </div>
+          <div class="row">
+            <div class="detail"><label for="metal-rgb32">Three-channel buffers</label><p id="metal-rgb32-note">Keep RGB32 reads and writes aligned. Changing this rebuilds shaders.</p></div>
+            <input type="checkbox" role="switch" id="metal-rgb32" aria-describedby="metal-rgb32-note">
+          </div>
+        </div>
+        <div class="group" id="texture-options" hidden>
           <div class="row">
             <div class="detail"><label for="metal-volume">Separate 3D texture reads</label><p id="metal-volume-note">Start a separate submission after writes to avoid stale texels.</p></div>
             <input type="checkbox" role="switch" id="metal-volume" aria-describedby="metal-volume-note">

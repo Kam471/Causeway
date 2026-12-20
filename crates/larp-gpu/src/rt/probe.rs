@@ -2,7 +2,7 @@
 //! tracing geometry. No acceleration structures or game inputs are needed.
 //! Keys below are synthetic sort keys. They are never dereferenced.
 use super::helpers::{Kernel, Mode};
-use crate::guest::{buffer, submit};
+use crate::guest::{buffer, submit, upload};
 use crate::host::transition;
 use anyhow::{Context, Result, ensure};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -262,24 +262,6 @@ fn cases() -> [Case; 7] {
         instances(false),
         instances(true),
     ]
-}
-
-fn upload(device: &ID3D12Device, words: &[u32]) -> Result<ID3D12Resource> {
-    let result = buffer(
-        device,
-        D3D12_HEAP_TYPE_UPLOAD,
-        D3D12_RESOURCE_STATE_GENERIC_READ,
-        std::mem::size_of_val(words) as u64,
-    )?;
-    let mut ptr = std::ptr::null_mut();
-    // SAFETY: a newly allocated, write-only upload buffer of exactly this size.
-    unsafe {
-        result.Map(0, Some(&D3D12_RANGE::default()), Some(&mut ptr))?;
-        ensure!(!ptr.is_null(), "missing ray tracing helper upload");
-        std::ptr::copy_nonoverlapping(words.as_ptr(), ptr.cast(), words.len());
-        result.Unmap(0, None);
-    }
-    Ok(result)
 }
 
 fn run(device: &ID3D12Device, case: &Case, mode: Option<Mode>) -> Result<usize> {

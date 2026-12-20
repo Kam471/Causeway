@@ -30,6 +30,10 @@ mod rayquery;
 /// Typed buffer accesses that move 16-bit halves, a child module likewise.
 #[path = "halves.rs"]
 mod halves;
+// larp-fast-key-begin
+#[path = "metal/rgb32.rs"]
+mod rgb32;
+// larp-fast-key-end
 /// Translation levers behind `LARP_*` switches, a child module likewise.
 #[path = "levers.rs"]
 mod levers;
@@ -8899,6 +8903,13 @@ impl<'a> Lower<'a> {
         }
         // Measured: the entry is a view of the host's with a size.
         self.note_slot(&src);
+        // larp-fast-key-begin
+        let measured_rgb = if props.0 & 0xff == 10 {
+            self.rgb_measure(&src)?
+        } else {
+            None
+        };
+        // larp-fast-key-end
         let h = self.size_view_handle(site, first, &src, props, image.is_none())?;
         let c = self.cur;
         let i32t = self.s.t.i32;
@@ -8968,6 +8979,14 @@ impl<'a> Lower<'a> {
                 } else {
                     n
                 };
+                // larp-fast-key-begin
+                let n = if let Some(mut join) = measured_rgb {
+                    join.ordinary.push(n);
+                    self.rgb_join(join)[0]
+                } else {
+                    n
+                };
+                // larp-fast-key-end
                 let mut words = vec![(2, n)];
                 // Its address too, where the code computes with it and the
                 // host can tell it.
@@ -10100,6 +10119,25 @@ impl<'a> Lower<'a> {
     /// for root views (their bias is [`Self::root_bias`]) and constant
     /// descriptors.
     fn view_shift(&mut self, src: &Source) -> Result<Option<V>, Why> {
+        // larp-fast-key-begin
+        let word = self.view_word(src)?;
+        if super::metal::rgb32_lowering() {
+            // Keep inline heap offsets, including their high bits.
+            return Ok(word.map(|w| {
+                let mask = self.s.m.i32(super::metal::RGB32_KIND);
+                let tag = self.s.m.bin(self.cur, Bin::And, w, mask);
+                let zero = self.s.m.i32(0);
+                let rgb = self.s.m.cmp(self.cur, pred::NE, tag, zero);
+                let mask = self.s.m.i32(super::metal::RGB32_BIAS);
+                let bias = self.s.m.bin(self.cur, Bin::And, w, mask);
+                self.s.m.select(self.cur, rgb, bias, w)
+            }));
+        }
+        Ok(word)
+    }
+
+    fn view_word(&mut self, src: &Source) -> Result<Option<V>, Why> {
+        // larp-fast-key-end
         let index = match src {
             Source::Built { .. } | Source::Constant(_) => return Ok(None),
             Source::Loaded { load, first } => {
@@ -14545,6 +14583,15 @@ impl<'a> Lower<'a> {
             let regs = if d16 { count.div_ceil(2) } else { count };
             let mut vals =
                 self.vgprs(inst, data.as_ref().ok_or("buffer store data")?, regs as u8)?;
+            // larp-fast-key-begin
+            let rgb = if typed && count == 4 && !*offen && *offset == 0 && format.is_none() {
+                let element = index.unwrap_or_else(|| self.s.m.i32(0));
+                self.rgb_store(site, src, element, &vals, d16, guard)?
+            } else {
+                None
+            };
+            let c = self.cur;
+            // larp-fast-key-end
             if d16 {
                 // Moving halves (`halves`), each 16 bits as they are.
                 // Otherwise d16 data is taken as f16, widened for the 32-bit
@@ -14631,6 +14678,11 @@ impl<'a> Lower<'a> {
             let void = self.s.t.void;
             self.s.op(self.cur, name, Attr::NoUnwind, void, op, &args);
             self.end_guarded(at, &[]);
+            // larp-fast-key-begin
+            if let Some(join) = rgb {
+                self.rgb_join(join);
+            }
+            // larp-fast-key-end
             return Ok(());
         }
         if let Some(f) = *format {
@@ -14646,6 +14698,15 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
+        // larp-fast-key-begin
+        let mut rgb = if typed && !*offen && !matches!(off, V::Inst(_)) && *offset == 0 {
+            let element = index.unwrap_or_else(|| self.s.m.i32(0));
+            self.rgb_load(site, src, u, element, count, d16)?
+        } else {
+            None
+        };
+        let c = self.cur;
+        // larp-fast-key-end
         let r = if typed {
             if *offen || matches!(off, V::Inst(_)) || *offset != 0 {
                 return Err("a typed buffer load at an offset");
@@ -14729,16 +14790,38 @@ impl<'a> Lower<'a> {
                         None => h,
                     });
                 }
+                // larp-fast-key-begin
+                if let Some(join) = &mut rgb {
+                    join.ordinary.push(x.expect("a channel"));
+                    continue;
+                }
+                // larp-fast-key-end
                 self.write(inst, Reg::V(reg + k as u8), x.expect("a channel"), guard);
             }
+            // larp-fast-key-begin
+            if let Some(join) = rgb {
+                self.rgb_result(join, inst, reg, guard);
+            }
+            // larp-fast-key-end
             return Ok(());
         }
         for k in 0..count {
             let x = self.s.m.extract(c, r, k);
             // (Integers already where the load moved halves.)
             let x = if halves { x } else { self.as_int(x) };
+            // larp-fast-key-begin
+            if let Some(join) = &mut rgb {
+                join.ordinary.push(x);
+                continue;
+            }
+            // larp-fast-key-end
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
+        // larp-fast-key-begin
+        if let Some(join) = rgb {
+            self.rgb_result(join, inst, reg, guard);
+        }
+        // larp-fast-key-end
         Ok(())
     }
 

@@ -403,7 +403,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'not measured', risk: 'watch', why: 'Some Wine drivers accept unsupported views and then abort inside Metal.',
     speed: 'meh', picture: 'meh', pictureText: 'may lose detail',
     simple: 'Avoids some graphics crashes on a Mac using Wine with D3DMetal.',
-    detail: 'Enable only with D3DMetal. Skips unsupported texture aliases, XR bias textures and writable RGB32 buffers. Some detail can disappear. Identifies translated shaders separately for the driver cache, uses mapped counters and leaves depth bounds disabled. Has no effect on native Windows.',
+    detail: 'Enable only with D3DMetal. Skips unsupported texture aliases and XR bias textures. Avoids unsafe native RGB32 writes. Some detail can disappear. Identifies translated shaders separately for the driver cache, uses mapped counters and leaves depth bounds disabled. Has no effect on native Windows.',
   },
   LARP_ROSETTA_ZERO: {
     fps: 'not measured', risk: 'watch', why: 'An unsupported AMD instruction usually triggers an exception.',
@@ -464,6 +464,12 @@ export const IMPACT: Record<string, Impact> = {
     speed: 'meh', picture: 'meh', pictureText: 'may avoid missing textures',
     simple: 'Avoid missing texture data while D3DMetal fills a descriptor heap.',
     detail: 'Keep native command submission separate from shader-visible view heap creation and bulk null copies. Other queues can still submit together.',
+  },
+  LARP_METAL_RGB32: {
+    fps: 'not measured', risk: 'watch', why: 'The driver can step through triples as pairs or fail when creating a writable view.',
+    speed: 'meh', picture: 'meh', pictureText: 'may recover geometry',
+    simple: 'Preserve all three values in each RGB32 element.',
+    detail: 'Use aligned raw views and translate typed reads, writes and sizes on D3DMetal. Switching this rebuilds the Metal shader cache.',
   },
   LARP_METAL_VOLUME_READS: {
     fps: 'not measured', risk: 'watch', why: 'Some D3DMetal drivers can return stale texels if a read shares a submission with its writer.',
