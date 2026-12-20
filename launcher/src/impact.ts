@@ -378,6 +378,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep more geometry visible while guarding against oversized meshes.',
     detail: 'With the D3DMetal mesh limit on, retry a rejected mesh using the actual pixel inputs. Keep system values, packed outputs and the original resource bindings. A retry can take extra time when a pipeline is created.',
   },
+  LARP_METAL_VIEW_FILLS: {
+    fps: 'not measured', risk: 'watch', why: 'Waiting for large view heaps can briefly delay submissions.',
+    speed: 'meh', picture: 'meh', pictureText: 'may avoid missing textures',
+    simple: 'Avoid missing texture data while D3DMetal fills a descriptor heap.',
+    detail: 'Keep native command submission separate from shader-visible view heap creation and bulk null copies. Other queues can still submit together.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

@@ -430,6 +430,14 @@ The opt-in path implements workarounds based on
   the pipeline. The single-program cache and local replacements stay untouched.
   Causeway skips draws that still exceed the limit, so some geometry can disappear.
   Turn off linking (`LARP_METAL_MESH_LINK=0`) to skip oversized draws without retrying.
+- **Protect view heap fills** keeps native command submissions apart from shader-visible
+  view heap creation and the bulk descriptor copies that initialize a new view heap.
+  WinMac reported lost texture reads and writes when these operations overlapped.
+  Causeway protects the D3D12 calls without waiting for GPU completion or holding the
+  gate while resolving individual descriptors. Multiple queues can still submit
+  concurrently. This can briefly delay submission during initialization. Compare
+  `LARP_METAL_VIEW_FILLS=0` only on the same hardware and driver. This race has not
+  been reproduced on a physical Mac here.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for
   this test. Ordinary depth and stencil testing still apply.
 - Keep indirect counters in the existing mapped buffer so CPU zeroing works even when

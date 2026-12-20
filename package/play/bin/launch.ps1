@@ -144,6 +144,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_WINE_TLS_UNLOAD = "0"  # Do not restore the original static TLS index on Wine before unloading
 # $env:LARP_METAL_MESH_GUARD = "0"  # on with D3DMetal. Skip oversized meshes to avoid a GPU stall (WinMac 9f4adbb9).
 # $env:LARP_METAL_MESH_LINK = "0"  # on with the D3DMetal mesh limit. Keep only needed outputs on oversized meshes (WinMac 9f4adbb9).
+# $env:LARP_METAL_VIEW_FILLS = "0"  # Allow queue submissions during D3DMetal view heap initialization
 # $env:LARP_WINE_HLSL = "0"  # on by default under Wine. Compile screen, overlay and compute helpers with Wine-compatible features.
 # $env:LARP_DRIVER_CACHE_TRIM = "60"  # seconds between NVIDIA cache checks. Automatic uses 60 on Windows and 0 under Wine.
 # $env:LARP_MAP_DRAG_RELEASE = "0"  # on by default (larpcity PR #6921, tasoby with s-shipkov): a world-map drag let go outside the window stops panning at the next move instead of sticking until the next click; uncomment for the old drag-until-next-button-up

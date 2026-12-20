@@ -173,7 +173,7 @@ pub(crate) unsafe fn submit<T>(
     // resources required by the submission through fence completion.
     unsafe {
         list.Close()?;
-        queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+        crate::residency::execute(&queue, &[Some(list.cast()?)]);
         // This is a one-shot CLI. On timeout or a failed signal the GPU
         // might still reference our resources. Leave cleanup to process
         // teardown in that case instead of releasing in-flight objects.
@@ -545,6 +545,10 @@ pub fn check(present: bool) -> Result<()> {
     println!(
         "D3D12: compatibility profile {:?}.",
         crate::d3dmetal::backend()
+    );
+    println!(
+        "D3D12: view heap protection {}.",
+        crate::d3dmetal::view_batches().active()
     );
     // Ask exactly what the layer asks when it builds real pipelines. A
     // triangle using the legacy compiler alone needs none of these features.

@@ -739,8 +739,10 @@ impl HostHeap {
             if !sampler {
                 host.log_video_memory(&format!("right before a view heap of {count} is made"));
             }
-            // SAFETY: plain heap creation.
+            // SAFETY: plain heap creation. Keep logging and descriptor
+            // tracking outside the D3DMetal submission gate.
             let heap = unsafe {
+                let _allocation = crate::d3dmetal::view_batches().fill(sampler);
                 host.device
                     .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                         Type: kind,
@@ -982,6 +984,10 @@ impl HostHeap {
             } else {
                 null_view(start);
             }
+            // The single CPU descriptor above also updates diagnostics.
+            // Keep the gate around the two bulk copy loops only. Closing
+            // it on each individual block would leave gaps mid-fill.
+            let _fill = crate::d3dmetal::view_batches().fill(self.sampler);
             let mut filled = 1;
             while filled < BLOCK {
                 let n = filled.min(BLOCK - filled);

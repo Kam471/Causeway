@@ -136,6 +136,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["profile"],
             );
             observe(
+                r"D3D12: view heap protection (true|false)\.",
+                &["viewFills"],
+            );
+            observe(
                 r"D3D12: shader model ([56]\.[0-9]|unknown), enhanced barriers (true|false), binding tier 3 (true|false), typed UAV loads (true|false)\.",
                 &[
                     "shaderModel",
@@ -210,6 +214,7 @@ mod tests {
     fn incomplete_graphics_report_preserves_work_and_negative_capabilities() {
         let mut log = "D3D12: feature level 11.0 device created (Wine: true).\r\n\
             D3D12: compatibility profile D3DMetal.\r\n\
+            D3D12: view heap protection true.\r\n\
             D3D12: shader model 5.1, enhanced barriers false, binding tier 3 true, typed UAV loads true.\r\n\
             D3D12: wave operations true (8 to 32 lanes), 64-bit integers true, mesh shaders false.\r\n\
             D3D12: DXR tier 1.1 false, barycentrics false, stencil reference output true, GPU upload heaps false.\r\n\
@@ -226,6 +231,7 @@ mod tests {
         let result = extract(Action::Graphics, &log);
         assert_eq!(result["shaderModel"], "5.1");
         assert_eq!(result["profile"], "D3DMetal");
+        assert_eq!(result["viewFills"], true);
         assert_eq!(result["mesh"], false);
         assert_eq!(result["meshLinked"], true);
         assert_eq!(result["enhancedBarriers"], false);

@@ -50,6 +50,7 @@ const fields = {
   graphics: {
     wine: ['Wine detected', bool],
     profile: ['Graphics profile', oneOf('Default', 'D3DMetal')],
+    viewFills: ['View heap protection', bool],
     featureLevel: ['D3D feature level', oneOf('11.0', '12.0')],
     shaderModel: ['Shader model', matches(/^(?:[56]\.[0-9]|unknown)$/)],
     enhancedBarriers: ['Enhanced barriers', bool],

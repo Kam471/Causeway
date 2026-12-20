@@ -4,6 +4,9 @@
 
 mod mesh;
 mod shaders;
+mod views;
+#[cfg(windows)]
+pub(crate) use views::view_batches;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Backend {

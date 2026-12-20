@@ -343,6 +343,7 @@ export const META: Record<string, Meta> = {
   LARP_WINE_TLS_UNLOAD: ['Restore Wine thread storage', 'performance', 'Keep new threads working after the loader releases an executable', INV],
   LARP_METAL_MESH_GUARD: ['D3DMetal mesh limit', 'display', 'Prevent a GPU stall when mesh outputs exceed the Metal limit', INV],
   LARP_METAL_MESH_LINK: ['Link mesh outputs', 'display', 'Fit more mesh draws within the D3DMetal limit', INV],
+  LARP_METAL_VIEW_FILLS: ['Protect view heap fills', 'display', 'Keep D3DMetal submissions separate from large descriptor copies', INV],
   LARP_WINE_HLSL: ['Wine shader helpers', 'display', 'Use compatible screen and compute shaders with Wine compilers', INV],
   LARP_DRIVER_CACHE_TRIM: ['NVIDIA cache trim interval', 'performance', 'Seconds between checks. Automatic uses 60 on Windows and 0 under Wine', num('s', { min: 0, step: 1, unset: 'Auto' })],
   LARP_DSTORAGE_READ_RANGE: ['Bad read guard', 'performance', 'A bad streaming read fails fast', INV],
