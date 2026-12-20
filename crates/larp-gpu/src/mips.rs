@@ -359,8 +359,8 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// One mask per slice, with a bit set for each detiled mip level.
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -826,7 +826,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -1287,16 +1287,57 @@ fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: usize, r
     .unwrap_or(c.new)
 }
 
+// Layouts have at most 16 mip levels. Keep a mask of completed title levels
+// per slice. A volume uses slice 0. Adapted from VODKA PR #2764
+// (fantastic-candy, GPL-3.0-or-later) via Shiraz a78547e0.
+type PieceMasks = Vec<u16>;
+
+fn mark_pieces(done: &mut PieceMasks, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else {
+            continue;
+        };
+        let slice = slice as usize;
+        if slice >= done.len() {
+            done.resize(slice + 1, 0);
+        }
+        done[slice] |= bit;
+    }
+}
+
+// The title can request a range extending past the layout. In particular,
+// an exclusive end of 16 must include the top bit without wrapping to 0.
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
+    if levels.1 <= levels.0 || slices == 0 {
+        return 0;
+    }
+    let mask = level_mask(levels);
+    let expected = levels.1.saturating_sub(levels.0) as usize * slices as usize;
+    let present: usize = done
+        .iter()
+        .take(slices as usize)
+        .map(|bits| (bits & mask).count_ones() as usize)
+        .sum();
+    expected.saturating_sub(present)
+}
+
 /// Whether extending `current` to `new` has every (level, slice) piece in
 /// `done`; only then is the change's new range advanced.
-fn repair_pieces_complete(current: (u32, u32), new: (u32, u32), slices: u32, done: &BTreeSet<(u32, u32)>) -> bool {
-    new.1 > current.1 && (new.0..new.1).all(|level| (0..slices).all(|slice| done.contains(&(level, slice))))
+fn repair_pieces_complete(current: (u32, u32), new: (u32, u32), slices: u32, done: &[u16]) -> bool {
+    new.1 > current.1 && missing_in_range(done, new, slices) == 0
 }
 
 /// Records the pieces a landed buffer detiled; with `repair` on, advances the
 /// change's new range only when every piece of the extended range has landed.
 fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: Vec<(u32, u32)>, repair: bool) {
-    c.done.extend(pieces);
+    // Only a slice belonging to this layout can grow the masks or satisfy
+    // the requested-level test at publication.
+    mark_pieces(&mut c.done, pieces.into_iter().filter(|&(_, slice)| slice < slices));
     if repair && repair_pieces_complete(c.new, new, slices, &c.done) {
         c.new = new;
     }
@@ -1889,10 +1930,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_in_range(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -3828,8 +3866,10 @@ mod make_ahead_tests {
 
 #[cfg(test)]
 mod complete_repair_tests {
-    use super::{Kind, repair_pieces_complete, repair_read_extends};
-    use std::collections::BTreeSet;
+    use super::{
+        Kind, PieceMasks, level_mask, mark_pieces, missing_in_range, repair_pieces_complete,
+        repair_read_extends,
+    };
 
     #[test]
     fn complete_2d_read_extends_only_the_missing_tail_at_the_expected_base() {
@@ -3860,17 +3900,50 @@ mod complete_repair_tests {
 
     #[test]
     fn extended_range_advances_only_once_every_piece_has_landed() {
-        let mut done = BTreeSet::new();
+        let mut done = PieceMasks::new();
         assert!(!repair_pieces_complete((1, 3), (1, 6), 2, &done));
         for level in 1..6 {
             for slice in 0..2 {
-                done.insert((level, slice));
+                mark_pieces(&mut done, [(level, slice)]);
             }
         }
-        done.remove(&(5, 1));
+        done[1] &= !(1 << 5);
         assert!(!repair_pieces_complete((1, 3), (1, 6), 2, &done));
-        done.insert((5, 1));
+        // Duplicate completions and an invalid slice neither advance nor grow
+        // (record_pieces filters slices outside the layout before marking).
+        mark_pieces(
+            &mut done,
+            [(1, 0), (5, 2), (1, 0)].into_iter().filter(|&(_, slice)| slice < 2),
+        );
+        assert_eq!(done.len(), 2, "slice 2 is not part of this layout");
+        assert!(!repair_pieces_complete((1, 3), (1, 6), 2, &done));
+        mark_pieces(&mut done, [(5, 1), (5, 1)]);
         assert!(repair_pieces_complete((1, 3), (1, 6), 2, &done));
         assert!(!repair_pieces_complete((1, 6), (1, 6), 2, &done), "no extension");
+        // Level 15 is the top bit; an exclusive end of 16 includes it.
+        let mut top = PieceMasks::new();
+        mark_pieces(&mut top, [(15, 0)]);
+        assert_eq!(level_mask((15, 16)), 0x8000);
+        assert_eq!(missing_in_range(&top, (15, 16), 1), 0);
+        assert_eq!(missing_in_range(&top, (14, 16), 1), 1);
+        // Levels past the 16-bit mask can never count as present.
+        assert_eq!(missing_in_range(&top, (16, 20), 1), 4);
+        // Invalid slice indexes are ignored before the mask is resized.
+        let mut one = PieceMasks::new();
+        mark_pieces(
+            &mut one,
+            [(0, 1_000_000), (0, 3), (0, 0)].into_iter().filter(|&(_, slice)| slice < 4),
+        );
+        assert_eq!(one.len(), 4);
+        // Masks hold any slice count, not only the four inline ones.
+        let mut many = PieceMasks::new();
+        mark_pieces(&mut many, (0..2048).map(|s| (0, s)));
+        assert_eq!(missing_in_range(&many, (0, 1), 2048), 0);
+        many[2047] &= !1;
+        assert_eq!(missing_in_range(&many, (0, 1), 2048), 1);
+        assert_eq!(missing_in_range(&many, (0, 1), 2047), 0);
+        // An empty range or reversed range never reports missing pieces.
+        assert_eq!(missing_in_range(&many, (4, 4), 2048), 0);
+        assert_eq!(missing_in_range(&many, (5, 4), 2048), 0);
     }
 }

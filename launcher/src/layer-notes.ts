@@ -456,4 +456,29 @@ export const layerNotes: Record<string, Impact> = {
     "This reduces the chance that a transparent tool window or an add-on receives the picture. Try Off if the wrong window stays active with a custom setup.",
     "Useful with overlays and multiple windows.",
   ),
+  LARP_ALIAS_SYNC: note(
+    "Let shared alias textures wait for earlier work.",
+    "Only active while shared alias copies are on. A texture taken into use out of the undefined layout with no wait now waits for all earlier work, so a pass cannot draw into memory another pass still reads. Turn off to compare shadow flicker.",
+    "Only affects shared alias copies.", 'safe', 'steadier shadows',
+  ),
+  LARP_FG_RESET_KEPT: note(
+    "Show the game's own picture at a camera cut.",
+    "On direct NGX, FSR and MVFG, a reset frame shows the game's picture instead of a generated one that may hold the old shot. Streamline presents its own way and is unchanged. Turn off for the old behaviour.",
+    "One generated picture fewer at each reset.", 'safe', 'no stale reset frame',
+  ),
+  LARP_PAGER_SMALL_BUDGETS: note(
+    "Keep small stream budgets when the pool is lowered.",
+    "When the streamed memory pool is lowered for a smaller card, categories of 64 MiB or less keep the game's own budgets and larger ones take the difference. Turn off to scale every category in the pool's ratio.",
+    "Keeps the map and interface loading screens moving.", 'safe', 'same',
+  ),
+  LARP_MVFG_GRID_SCALE: note(
+    "Match MVFG history motion after a scale change.",
+    "When the render scale changes, the first generated frame compares motion vectors from the old grid. The history multiplier is converted to the new render grid. Turn off for the old constants.",
+    "Affects MVFG only, on the first frame after a scale change.", 'safe', 'steadier motion',
+  ),
+  LARP_DEFER_UPSCALER_RESET: note(
+    "Keep upscaler changes for the next start.",
+    "Turn on to save Upscaler and Upscaler mode changes in F10 without resetting the picture live. Frame generation and other live options still switch at once. Useful if a live upscaler change loses the GPU device or hits the memory spike.",
+    "An opt-in workaround, not a default.", 'watch', 'same',
+  ),
 }

@@ -607,6 +607,8 @@ impl Context {
         }
         let a_render = if history.valid { history.render } else { f.render };
         let a_scale = if history.valid { history.vectors_scale } else { f.vectors_scale };
+        // The shader compares A and B motion in B's render-pixel units.
+        let a_scale = if mvfg_grid_scale() { motion_scale_to_render_grid(a_scale, a_render, f.render) } else { a_scale };
         let base = Constants {
             rsz: [f.render[0].max(1), f.render[1].max(1)],
             rsz_a: [a_render[0].max(1), a_render[1].max(1)],
@@ -853,4 +855,45 @@ pub(crate) fn interface(
         list.ResourceBarrier(std::slice::from_ref(&all_uav));
     }
     Ok(())
+}
+
+/// `LARP_MVFG_GRID_SCALE` (default on; `0`/`off`/`false`/`no` restores the
+/// old behaviour): scale the history frame's motion-vector multiplier from
+/// its render grid to the current frame's render grid before MVFG compares
+/// them, so the first generated frame after a render-scale change does not
+/// use mis-scaled history motion. From larpcity 7a1e0643 (vanya890,
+/// GPL-3.0-or-later). Read once.
+fn mvfg_grid_scale() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_MVFG_GRID_SCALE");
+        crate::said_switch(
+            "LARP_MVFG_GRID_SCALE",
+            on,
+            "MVFG: history motion is scaled to the current render grid",
+        )
+    })
+}
+
+/// Converts a motion-vector multiplier from the source frame's render grid
+/// to the current frame's grid. MVFG compares A's and B's motion in B's
+/// render-pixel units.
+fn motion_scale_to_render_grid(scale: [f32; 2], source: [u32; 2], target: [u32; 2]) -> [f32; 2] {
+    if source == target {
+        return scale;
+    }
+    [
+        scale[0] * target[0] as f32 / source[0].max(1) as f32,
+        scale[1] * target[1] as f32 / source[1].max(1) as f32,
+    ]
+}
+
+#[cfg(test)]
+#[test]
+fn previous_motion_scale_is_converted_to_current_render_grid() {
+    assert_eq!(motion_scale_to_render_grid([1.0, 1.0], [1280, 720], [1920, 1080]), [1.5, 1.5]);
+    assert_eq!(motion_scale_to_render_grid([0.5, 2.0], [1280, 720], [2560, 720]), [1.0, 2.0]);
+    assert_eq!(motion_scale_to_render_grid([1.5, 1.5], [1920, 1080], [1280, 720]), [1.0, 1.0]);
+    assert_eq!(motion_scale_to_render_grid([1.25, 0.5], [1920, 1080], [1920, 1080]), [1.25, 0.5]);
+    assert_eq!(motion_scale_to_render_grid([2.0, 2.0], [0, 0], [640, 360]), [1280.0, 720.0]);
 }
