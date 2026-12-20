@@ -70,11 +70,12 @@ const fields = {
   },
   spatial: {
     fullBufferEvents: ['Deferred full-buffer events', integer(0, 8)],
-    stopStage: ['Spatial audio stopped at', oneOf('endpoint', 'client', 'format', 'stream', 'objects', 'start', 'event', 'reopen', 'begin', 'buffer', 'end', 'stop', 'delivery')],
+    stopStage: ['Spatial audio stopped at', oneOf('endpoint', 'client', 'format', 'stream', 'objects', 'start', 'event', 'reopen', 'drain', 'refill', 'begin', 'buffer', 'end', 'stop', 'delivery')],
     completedBeforeStop: ['Updates before failure', integer(0, 48)],
     objects: ['Static audio objects', oneOf(2)],
     stereoMix: ['Wine stereo mix', bool],
     outputRecovery: ['Simulated output recovery', bool],
+    bufferRestart: ['Stereo restart after gap', bool],
     written: ['Stereo frames written', oneOf(12288)],
     sampleHz: ['Object rate (Hz)', oneOf(48000)],
     maxFrames: ['Max frames per object', integer(1, 4800)],

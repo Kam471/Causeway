@@ -483,6 +483,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep stereo playback going after switching headphones.',
     detail: 'Check the Wine default for the requested role and reopen a stalled or invalidated stereo stream. A specific device selection stays pinned.',
   },
+  LARP_WINE_PCM_BUFFER: {
+    fps: 'not measured', risk: 'watch', why: 'Four extra packets can add about 21 ms of latency.',
+    speed: 'meh', ...SAME,
+    simple: 'Try with stereo mixing if audio crackles after a pause.',
+    detail: 'With Wine stereo enabled, buffer up to four extra 256-frame packets and prime again if the queue empties. A partial refill can start after 45 ms. Turn off if sound lags.',
+  },
   LARP_ROSETTA_AVX: {
     fps: 'not measured', risk: 'watch', why: 'Rosetta can run vector code without reporting ordinary x86 state support.',
     speed: 'meh', ...SAME,

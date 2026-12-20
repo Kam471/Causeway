@@ -414,6 +414,7 @@ export const META: Record<string, Meta> = {
   LARP_CROSSOVER_BOTTLE: ['CrossOver bottles', 'performance', 'Choose the named bottle when using the CrossOver app on macOS', INV],
   LARP_APPLE_BACKUP: ['Back up before Play on Mac', 'performance', 'Verify a local backup of changed saves before starting Wine', B],
   LARP_WINE_PCM_FOLLOW: ['Follow default output', 'audio', 'Reopen the Wine stereo stream when the default output changes', INV],
+  LARP_WINE_PCM_BUFFER: ['Extra audio buffer', 'audio', 'Hold up to four more packets and refill after gaps in Wine stereo', B],
   LARP_ROSETTA_AVX: ['Verify Rosetta AVX', 'performance', 'Check advertised vector instructions on Apple Silicon without OSXSAVE', INV],
   LARP_ROSETTA_STORES: ['Rosetta memory writes', 'performance', 'Use simpler writes on tracked pages to avoid Rosetta stalls', INV],
   LARP_WINE_TLS_UNLOAD: ['Restore Wine thread storage', 'performance', 'Keep new threads working after the loader releases an executable', INV],

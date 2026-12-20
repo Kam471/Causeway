@@ -2,7 +2,7 @@
 //! No dynamic objects or HRTF. An untouched plane contributes silence.
 use std::f32::consts::FRAC_1_SQRT_2 as HALF_POWER;
 
-pub(super) const FRAMES: usize = 256;
+pub(super) use crate::pcm_buffer::FRAMES;
 pub(super) type Block = [[f32; 2]; FRAMES];
 
 struct Speaker {

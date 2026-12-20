@@ -649,6 +649,19 @@ in the device queue. Extra buffering can add latency. The mix can clip
 when multiple loud channels coincide. There is no positional tracking,
 headphone spatialization or support for dynamic objects.
 
+**Extra audio buffer** (`LARP_WINE_PCM_BUFFER=1`) is an optional
+second step if stereo still crackles. It holds up to four additional packets
+(about 21 ms) and pauses playback if the running device queue empties.
+It starts again with up to eight packets, then keeps up to fourteen queued.
+On a smaller device the available space limits both counts. A partial
+refill can start after 45 ms from the first packet. The extra latency
+can make controls and sound feel out of sync. Turn the switch off to compare.
+
+With this option on, the silent test holds one update during the second
+start until the worker observes an empty queue. It checks the actual
+WASAPI restart before reporting `bufferRestart` as true. A pass verifies
+recovery from that pause. It cannot detect audible gaps at the speakers.
+
 **Follow default output** applies only to the stereo worker. It checks the
 default output for the requested Wine role every 750 ms and opens a
 replacement before closing the previous device. A device invalidation or

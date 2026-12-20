@@ -24,7 +24,11 @@ pub(crate) fn follow() -> bool {
     larp_core::switch_on("LARP_WINE_PCM_FOLLOW")
 }
 
-pub(crate) use stream::probe_reopen;
+pub(crate) fn buffered() -> bool {
+    std::env::var("LARP_WINE_PCM_BUFFER").as_deref() == Ok("1")
+}
+
+pub(crate) use stream::{probe_drain, probe_refill, probe_reopen};
 
 fn matches_import(dll: &str, symbol: &ImportSymbol) -> bool {
     if !matches!(symbol, ImportSymbol::Name { name, .. } if name == "CoCreateInstance") {

@@ -183,7 +183,7 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["fullBufferEvents"],
             );
             observe(
-                r"Spatial audio: stopped at (endpoint|client|format|stream|objects|start|event|reopen|begin|buffer|end|stop|delivery) after ([0-9]|[1-3][0-9]|4[0-8]) complete updates\.",
+                r"Spatial audio: stopped at (endpoint|client|format|stream|objects|start|event|reopen|drain|refill|begin|buffer|end|stop|delivery) after ([0-9]|[1-3][0-9]|4[0-8]) complete updates\.",
                 &["stopStage", "completedBeforeStop"],
             );
             observe(
@@ -193,6 +193,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
             observe(
                 r"Spatial audio: simulated output recovery (true|false)\.",
                 &["outputRecovery"],
+            );
+            observe(
+                r"Spatial audio: buffered restart after a gap (true|false)\.",
+                &["bufferRestart"],
             );
             observe(
                 r"Spatial audio: ([1-9][0-9]{0,5}) stereo frames written to WASAPI\.",

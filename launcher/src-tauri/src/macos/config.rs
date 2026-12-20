@@ -118,6 +118,7 @@ pub struct Options {
     pub legacy_pressure: bool,
     pub legacy_budget: bool,
     pub legacy_output: bool,
+    pub cushion: bool,
     pub apple_pads: bool,
     pub apple_rumble: bool,
     pub backup_before_play: bool,
@@ -493,6 +494,9 @@ impl Profile {
             && matches!(action, Action::Play | Action::Preflight | Action::Spatial)
         {
             command.env("LARP_WINE_PCM", "1");
+            if self.options.cushion && matches!(action, Action::Play | Action::Spatial) {
+                command.env("LARP_WINE_PCM_BUFFER", "1");
+            }
         }
         if self.options.legacy_memory {
             command.env("LARP_WINE_XMEM", "0");

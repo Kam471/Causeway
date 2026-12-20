@@ -116,6 +116,7 @@ fn cycle(
     objects: &[ISpatialAudioObject; 2],
     max: u32,
     recover: bool,
+    gap: bool,
     progress: &mut Progress,
 ) -> Result<u32> {
     let mut frames = 0;
@@ -137,6 +138,10 @@ fn cycle(
                     progress.stage = "reopen";
                     crate::modules::spatial::probe_reopen(stream)?;
                 }
+                if gap && packet == PACKETS / 2 {
+                    progress.stage = "drain";
+                    crate::modules::spatial::probe_drain(stream)?;
+                }
                 let mut available = 0;
                 let mut count = 0;
                 progress.stage = "begin";
@@ -155,6 +160,10 @@ fn cycle(
                 frames += count;
                 packet += 1;
                 progress.packets += 1;
+            }
+            if gap {
+                progress.stage = "refill";
+                crate::modules::spatial::probe_refill(stream)?;
             }
             Ok(())
         })();
@@ -221,8 +230,26 @@ pub fn check() -> Result<()> {
                 stream.ActivateSpatialAudioObject(AudioObjectType_FrontRight)?,
             ];
             let recovery = pcm && crate::modules::spatial::follow();
-            let mut total = cycle(&stream, &event, &objects, max, recovery, &mut progress)?;
-            total += cycle(&stream, &event, &objects, max, false, &mut progress)?;
+            let buffered = pcm && crate::modules::spatial::buffered();
+            let mut total = cycle(
+                &stream,
+                &event,
+                &objects,
+                max,
+                recovery,
+                false,
+                &mut progress,
+            )?;
+            total += cycle(
+                &stream,
+                &event,
+                &objects,
+                max,
+                false,
+                buffered,
+                &mut progress,
+            )?;
+            println!("Spatial audio: buffered restart after a gap {buffered}.");
             progress.stage = "delivery";
             println!("Spatial audio: simulated output recovery {recovery}.");
             if pcm {

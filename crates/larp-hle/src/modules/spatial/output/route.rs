@@ -135,6 +135,31 @@ impl Route {
         self.recover(AUDCLNT_E_DEVICE_INVALIDATED.into())
     }
 
+    /// Only a synthetic stream waits here. It holds one requested event,
+    /// so the real pump can empty and pause without receiving more blocks.
+    pub fn probe_drain(
+        &mut self,
+        queue: &Queue,
+        event: &Event,
+        requested: &mut bool,
+    ) -> Result<()> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1200) {
+            self.pump(queue, event, requested)?;
+            if queue.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+                && self.player.buffer.observe_gap()
+            {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Err(super::UNAVAILABLE.into())
+    }
+
+    pub fn refilled(&self) -> bool {
+        self.player.buffer.restarted()
+    }
+
     pub fn stop(&mut self) -> Result<()> {
         if let Some(watch) = &mut self.watch {
             watch.reset(Instant::now());

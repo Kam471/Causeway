@@ -54,6 +54,24 @@ pub(crate) fn probe_reopen(stream: &ISpatialAudioObjectRenderStream) -> Result<(
         .control(Control::Probe)
 }
 
+/// Hold a silent test event until the queue has actually run empty.
+/// Neither operation can address another client's stream.
+pub(crate) fn probe_drain(stream: &ISpatialAudioObjectRenderStream) -> Result<()> {
+    stream
+        .cast_object_ref::<Render>()?
+        .shared
+        .output
+        .control(Control::Drain)
+}
+
+pub(crate) fn probe_refill(stream: &ISpatialAudioObjectRenderStream) -> Result<()> {
+    stream
+        .cast_object_ref::<Render>()?
+        .shared
+        .output
+        .control(Control::Refill)
+}
+
 impl ISpatialAudioObjectRenderStreamBase_Impl for Render_Impl {
     fn GetAvailableDynamicObjectCount(&self) -> Result<u32> {
         Ok(0)

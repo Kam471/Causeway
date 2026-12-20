@@ -139,21 +139,24 @@ for test in paths runtime loader files memory devices gamepads audio spatial; do
   if [[ $test == spatial ]]; then
     [[ $summary == *'"stereoMix":false'* && $summary == *'"outputRecovery":false'* ]]
     # A fresh process on each pass uses the exact Play import resolver.
-    for settings in true:false false:false true:true false:true; do
-      mix=${settings%:*}
-      pinned=${settings#*:}
-      node - "$profile" "$mix" "$pinned" <<'NODE'
+    for settings in true:false:false false:false:false true:false:true true:true:false true:true:true false:true:true; do
+      IFS=: read -r mix pinned cushion <<<"$settings"
+      node - "$profile" "$mix" "$pinned" "$cushion" <<'NODE'
 const { readFileSync, writeFileSync } = require('node:fs')
-const [file, value, pinned] = process.argv.slice(2)
+const [file, value, pinned, cushion] = process.argv.slice(2)
 const profile = JSON.parse(readFileSync(file, 'utf8'))
 profile.options.stereoMix = value === 'true'
 profile.options.legacyOutput = pinned === 'true'
+profile.options.cushion = cushion === 'true'
 writeFileSync(file, JSON.stringify(profile))
 NODE
       spatial=$(check_variant spatial)
       printf '%s\n' "$spatial"
       recovered=false
+      restarted=false
       if [[ $mix == true && $pinned == false ]]; then recovered=true; fi
+      if [[ $mix == true && $cushion == true ]]; then restarted=true; fi
+      [[ $spatial == *'"bufferRestart":'"$restarted"* ]]
       [[ $spatial == *'"stereoMix":'"$mix"* && $spatial == *'"outputRecovery":'"$recovered"* ]]
       if [[ $mix == true ]]; then
         [[ $spatial == *'"written":12288'* && $spatial == *'"maxFrames":256'* ]]

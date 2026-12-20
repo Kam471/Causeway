@@ -2,6 +2,7 @@
 //! thread. The producer only copies one 256-frame block and wakes the worker.
 mod route;
 use super::mix::{Block, FRAMES};
+use crate::pcm_buffer::Buffering;
 use std::{
     collections::VecDeque,
     ptr,
@@ -105,6 +106,8 @@ pub(super) enum Control {
     Stop,
     Reset,
     Probe,
+    Drain,
+    Refill,
 }
 type Reply = mpsc::Sender<HRESULT>;
 enum Message {
@@ -198,6 +201,7 @@ struct Player {
     render: IAudioRenderClient,
     capacity: usize,
     started: bool,
+    buffer: Buffering,
 }
 
 impl Player {
@@ -232,11 +236,13 @@ impl Player {
                 render,
                 capacity,
                 started: false,
+                buffer: Buffering::new(super::buffered()),
             })
         }
     }
 
     fn stop(&mut self) -> Result<()> {
+        self.buffer.reset();
         if self.started {
             // SAFETY: the worker owns this started client.
             unsafe {
@@ -258,7 +264,17 @@ impl Player {
         unsafe {
             let mut padding = self.client.GetCurrentPadding()? as usize;
             let before = padding;
-            let goals = levels(self.capacity, padding).ok_or(UNAVAILABLE)?;
+            let goals = self
+                .buffer
+                .levels(self.capacity, padding)
+                .ok_or(UNAVAILABLE)?;
+            if self.buffer.pause(self.started, padding) {
+                // Only stop an empty client. No Reset, no packet removal
+                // and no change to an event the producer already received.
+                self.client.Stop()?;
+                self.started = false;
+                self.buffer.paused();
+            }
             while padding + FRAMES <= goals.target {
                 // Leave the packet in the queue until ReleaseBuffer succeeds.
                 // Only this worker can remove it. Producers may append.
@@ -281,9 +297,14 @@ impl Player {
                 WRITTEN.fetch_add(FRAMES as u64, Ordering::Relaxed);
                 padding += FRAMES;
             }
-            if !self.started && goals.ready(padding) {
+            if !self.started
+                && self
+                    .buffer
+                    .ready(&goals, padding, std::time::Instant::now())
+            {
                 self.client.Start()?;
                 self.started = true;
+                self.buffer.started();
             }
             if !*requested && padding + FRAMES <= goals.target {
                 event.signal()?;
@@ -298,33 +319,6 @@ impl Drop for Player {
     fn drop(&mut self) {
         let _ = self.stop();
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Levels {
-    prime: usize,
-    target: usize,
-}
-
-impl Levels {
-    fn ready(&self, padding: usize) -> bool {
-        // On restart a partially consumed packet can leave a small
-        // endpoint short of the prime but without room for another block.
-        padding >= self.prime || (padding > 0 && padding + FRAMES > self.target)
-    }
-}
-
-fn levels(capacity: usize, padding: usize) -> Option<Levels> {
-    if capacity < FRAMES || padding > capacity {
-        return None;
-    }
-    // Prime up to 21 ms before starting. The driver can consume audio
-    // asynchronously. Never ask for more than a complete packet of room.
-    let packets = (capacity / FRAMES).min(10);
-    Some(Levels {
-        prime: packets.min(4) * FRAMES,
-        target: packets * FRAMES,
-    })
 }
 
 fn work(
@@ -364,7 +358,11 @@ fn work(
                 match control {
                     Control::Start => running = true,
                     Control::Probe if running => player.probe()?,
-                    Control::Probe => {
+                    Control::Drain if running && requested => {
+                        player.probe_drain(&queue, event, &mut requested)?;
+                    }
+                    Control::Refill if running && player.refilled() => {}
+                    Control::Probe | Control::Drain | Control::Refill => {
                         let _ = reply.send(E_INVALIDARG);
                         continue;
                     }
@@ -408,23 +406,6 @@ mod tests {
             let target = Target::Default(role);
             assert!(target.follows_default(true));
             assert!(!target.follows_default(false));
-        }
-    }
-
-    #[test]
-    fn queue_never_submits_a_partial_packet_or_exceeds_capacity() {
-        assert!(levels(255, 0).is_none());
-        assert!(levels(4800, 4801).is_none());
-        for capacity in [256, 480, 512, 1024, 1536, 2400, 4800, 9600] {
-            let l = levels(capacity, capacity).unwrap();
-            assert!((FRAMES..=capacity).contains(&l.prime));
-            assert!(l.prime <= l.target && l.target <= capacity);
-            assert!(l.target <= 10 * FRAMES);
-            for padding in 0..=capacity {
-                assert!(l.ready(padding) || padding + FRAMES <= l.target);
-            }
-            assert_eq!(l.prime % FRAMES, 0);
-            assert_eq!(l.target % FRAMES, 0);
         }
     }
 }

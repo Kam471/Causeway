@@ -151,6 +151,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_CROSSOVER_BOTTLE = "0"  # Mac launcher only. Use WINEPREFIX alone for a custom CrossOver wrapper.
 # $env:LARP_APPLE_BACKUP = "1"  # Mac launcher only. Protect save folders before Play. Off to keep backups manual.
 # $env:LARP_WINE_PCM_FOLLOW = "0"  # keep Wine stereo on its original output
+# $env:LARP_WINE_PCM_BUFFER = "1"  # Wine stereo: add four packets and refill after a gap
 # $env:LARP_ROSETTA_AVX = "0"  # on for Rosetta. Verify advertised AVX2, FMA and F16C in an isolated process if OSXSAVE is absent.
 # $env:LARP_ROSETTA_STORES = "0"  # on for Apple Wine. Use resumable writes on tracked pages. Set 0 for original stores.
 # $env:LARP_WINE_TLS_UNLOAD = "0"  # Do not restore the original static TLS index on Wine before unloading

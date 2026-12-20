@@ -124,6 +124,7 @@ pub(super) enum Expectation {
     Spatial {
         stereo: bool,
         follow: bool,
+        cushion: bool,
     },
     Check(&'static [&'static str]),
 }
@@ -176,6 +177,9 @@ impl Expectation {
             ]),
             Action::Devices => Self::Devices,
             Action::Spatial => Self::Spatial {
+                cushion: command
+                    .get_envs()
+                    .any(|(k, v)| k == "LARP_WINE_PCM_BUFFER" && v.is_some_and(|s| s == "1")),
                 follow: !command
                     .get_envs()
                     .any(|(k, v)| k == "LARP_WINE_PCM_FOLLOW" && v.is_some_and(|s| s == "0")),
@@ -389,8 +393,16 @@ impl Expectation {
                     "Incomplete graphics test. Check the guest build, four frames, UI composition, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
                 );
             }
-            Self::Spatial { stereo, follow } => {
+            Self::Spatial {
+                stereo,
+                follow,
+                cushion,
+            } => {
                 let facts = super::facts::extract(Action::Spatial, log);
+                ensure!(
+                    (facts["bufferRestart"] == true) == (*stereo && *cushion),
+                    "Missing or unexpected stereo restart after an empty buffer. Check the guest version or turn off Extra audio buffer."
+                );
                 let max = facts["maxFrames"].as_u64().unwrap_or(0);
                 let frames = facts["frames"].as_u64().unwrap_or(0);
                 ensure!(
@@ -843,6 +855,30 @@ mod tests {
             .replace("480 frames", "256 frames")
             .replace("23040", "12288");
         stereo.verify(&mixed).unwrap();
+        let buffered = Expectation::new(
+            Command::new("unused")
+                .env("LARP_WINE_PCM", "1")
+                .env("LARP_WINE_PCM_BUFFER", "1"),
+            Action::Spatial,
+        )
+        .unwrap()
+        .unwrap();
+        let restarted = format!("Spatial audio: buffered restart after a gap true.\n{mixed}");
+        assert!(buffered.verify(&mixed).is_err());
+        assert!(stereo.verify(&restarted).is_err());
+        assert!(
+            buffered
+                .verify(&restarted.replace("gap true", "gap false"))
+                .is_err()
+        );
+        assert!(
+            buffered
+                .verify(&format!(
+                    "Spatial audio: stopped at refill after 48 complete updates.\n{restarted}"
+                ))
+                .is_err()
+        );
+        buffered.verify(&restarted).unwrap();
         let pinned = Expectation::new(
             Command::new("unused")
                 .env("LARP_WINE_PCM", "1")

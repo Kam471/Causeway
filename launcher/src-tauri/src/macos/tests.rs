@@ -128,6 +128,7 @@ fn wine_guest_receives_the_mapped_mac_profile() {
     if std::env::var("CAUSEWAY_TEST_SPATIAL").as_deref() == Ok("1") {
         actions.push(Action::Spatial);
         profile.options.stereo_mix = std::env::var("CAUSEWAY_TEST_STEREO").as_deref() == Ok("1");
+        profile.options.cushion = std::env::var("CAUSEWAY_TEST_CUSHION").as_deref() == Ok("1");
     }
     for action in actions {
         let command = profile.command(&dirs, action).unwrap();
@@ -207,6 +208,10 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             if action == Action::Spatial {
                 assert_eq!(facts["objects"], 2);
                 assert_eq!(facts["stereoMix"], profile.options.stereo_mix);
+                assert_eq!(
+                    facts["bufferRestart"] == true,
+                    profile.options.stereo_mix && profile.options.cushion
+                );
                 assert_eq!(
                     facts["outputRecovery"],
                     profile.options.stereo_mix && !profile.options.legacy_output
@@ -470,6 +475,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_pressure
             && !old.legacy_budget
             && !old.legacy_output
+            && !old.cushion
             && !old.apple_pads
             && !old.apple_rumble
             && !old.stereo_mix
@@ -488,6 +494,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_APPLE_PRESSURE"
         || k == "LARP_APPLE_BUDGET"
         || k == "LARP_WINE_PCM_FOLLOW"
+        || k == "LARP_WINE_PCM_BUFFER"
         || k == "LARP_ROSETTA_AVX"
         || k == "LARP_ROSETTA_STORES"
         || k == "LARP_WINE_TLS_UNLOAD"
@@ -568,6 +575,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_pressure: true,
         legacy_budget: true,
         legacy_output: true,
+        cushion: true,
         apple_pads: true,
         apple_rumble: true,
         stereo_mix: true,
@@ -652,6 +660,10 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             (action == Action::Play).then_some("0")
         );
         assert_eq!(env["LARP_WINE_PCM_FOLLOW"], "0");
+        assert_eq!(
+            env.get("LARP_WINE_PCM_BUFFER").copied(),
+            matches!(action, Action::Play | Action::Spatial).then_some("1")
+        );
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
         assert!(!env.contains_key("WINEDLLOVERRIDES"));

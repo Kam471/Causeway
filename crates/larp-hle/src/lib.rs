@@ -26,6 +26,8 @@ mod registry;
 pub use larp_gpu::console;
 #[cfg(any(test, windows))]
 mod apple_keys;
+#[cfg(any(test, windows))]
+mod pcm_buffer;
 pub(crate) mod rawmotion;
 #[cfg(not(windows))]
 pub use rawmotion::RawMotion;

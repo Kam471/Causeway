@@ -24,7 +24,7 @@ type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; borderless: boolean | null; rayTracing: string | null
   presentMax: 720 | 1080 | 1440 | null
   upscaler: 'layer' | 'game' | 'fsrUltraPerformance' | 'fsrPerformance' | 'fsrBalanced' | 'fsrQuality' | 'fsrUltraQuality' | 'fsrNative'
@@ -259,6 +259,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('apple-pressure').checked = !snapshot.options.legacyPressure
   $<HTMLInputElement>('apple-budget').checked = !snapshot.options.legacyBudget
   $<HTMLInputElement>('follow-output').checked = !snapshot.options.legacyOutput
+  $<HTMLInputElement>('pcm-cushion').checked = snapshot.options.cushion
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   display.render(snapshot.resolutions, snapshot.options.resolution)
   select('window-mode').value = snapshot.options.borderless == null ? '' : snapshot.options.borderless ? 'borderless' : 'window'
@@ -320,7 +321,9 @@ function controls() {
     for (const id of ['trigger-keys', 'flight-mouse', 'throttle']) $<HTMLInputElement | HTMLSelectElement>(id).disabled = true
   }
   if (!overview?.options.applePads) $<HTMLInputElement>('apple-rumble').disabled = true
-  if (!overview?.options.stereoMix) $<HTMLInputElement>('follow-output').disabled = true
+  if (!overview?.options.stereoMix) {
+    for (const id of ['follow-output', 'pcm-cushion']) $<HTMLInputElement>(id).disabled = true
+  }
   if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
   const kind = select('test-kind').value
   const protecting = pending === 'play' && (overview?.backup_override ?? overview?.options.backupBeforePlay)
@@ -593,6 +596,7 @@ function saveOptions(baseline = false) {
     legacyPressure: !$<HTMLInputElement>('apple-pressure').checked,
     legacyBudget: !$<HTMLInputElement>('apple-budget').checked,
     legacyOutput: !$<HTMLInputElement>('follow-output').checked,
+    cushion: $<HTMLInputElement>('pcm-cushion').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,
     borderless: select('window-mode').value ? select('window-mode').value === 'borderless' : null,

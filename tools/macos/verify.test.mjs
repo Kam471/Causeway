@@ -229,12 +229,18 @@ test('spatial audio needs an explicit request and two complete static objects', 
     })
     assert.equal(report.steps['Wine spatial'], result)
   }
-  for (const bad of ['', '"outputRecovery":true,']) {
+  for (const bad of ['', '"outputRecovery":true,', '"outputRecovery":false,"bufferRestart":true,']) {
     const { report } = run((r, tool, args) => {
       if (args[1] === 'spatial') r.stdout = r.stdout.replace('"outputRecovery":false,', bad)
     })
     assert.equal(report.steps['Wine spatial'], 'fail')
   }
+  const buffered = run((r, tool, args) => {
+    if (args[1] === 'spatial') r.stdout = r.stdout.replace('false', 'true')
+      .replace('23040', '12288').replace('"maxFrames":480', '"maxFrames":256,"written":12288,"bufferRestart":true')
+  }).report
+  assert.equal(buffered.steps['Wine spatial'], 'pass')
+  assert.equal(buffered.guest.spatial.bufferRestart, true)
   for (const bad of ['23041', '0', 'true']) {
     const { report } = run((result, tool, args) => {
       if (args[1] === 'spatial') result.stdout = result.stdout.replace('23040', bad)

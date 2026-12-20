@@ -104,6 +104,9 @@ Add `--audio` for a silent playback clock and buffer test on the default output.
 Use `--spatial` to send silence through two static audio objects. You can combine both options.
 If only the second check fails, turn on **Settings → Wine → Input and audio → Stereo for spatial audio** and repeat it.
 This fallback mixes fixed speakers to stereo. Leave it off when the normal stream works.
+If stereo still crackles, try **Extra audio buffer** and repeat **Spatial audio**.
+Expect `bufferRestart` to be true. The silent test pauses the producer and checks
+that playback resumes. Turn off the option if you notice extra latency.
 With it on, **Follow default output** tests a simulated disconnect during the silent run.
 Look for `outputRecovery` in the spatial result. Check actual device switching separately.
 The Wine checks can update the test prefix and open a temporary window. They never start
