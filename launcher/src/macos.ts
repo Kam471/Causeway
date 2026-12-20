@@ -16,6 +16,7 @@ type Options = {
 type Overview = {
   version: string
   architecture: string
+  rosetta: boolean
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   languages: [string, string][]
   locations: Location[]
@@ -40,6 +41,7 @@ const button = (id: string) => $<HTMLButtonElement>(id)
 const select = (id: string) => $<HTMLSelectElement>(id)
 const pages: Page[] = ['play', 'mac', 'saves', 'settings', 'console']
 const saves = setupSaves(task)
+const rosettaDialog = $<HTMLDialogElement>('rosetta-dialog')
 const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
   game: ['Game folder', 'Contains MicrosoftGame.Config and the game executable.', 'folder'],
   package: ['Causeway folder', 'The Windows package containing play/bin/larp.exe.', 'stack'],
@@ -63,6 +65,7 @@ for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
 
 function showPage(next: Page) {
   saves.close()
+  rosettaDialog.close()
   page = next
   for (const id of pages) $(id).hidden = page !== id
   for (const nav of document.querySelectorAll<HTMLElement>('[data-page]')) {
@@ -116,6 +119,7 @@ function render(snapshot: Overview) {
   overview = snapshot
   $('version').textContent = snapshot.version + ' · ' + snapshot.architecture
   $('hardware').textContent = snapshot.hardware.report
+  $('rosetta').hidden = !snapshot.rosetta
   const { limits } = snapshot.hardware
   $('limits-note').textContent = limits
     ? `GPU ${limits.cardMib} MiB · Streaming ${limits.streamMib} MiB · ${limits.workers} workers`
@@ -156,6 +160,7 @@ function controls() {
   button('launch').disabled = busy || !canCheck || problems.length > 0
   button('launch').querySelector('span')!.textContent = session.running && session.action === 'play' ? 'Running' : 'Play'
   button('metal').disabled = busy
+  button('rosetta').disabled = button('rosetta-run').disabled = !overview?.rosetta || busy
   button('metal').textContent = pending === 'metal' ? 'Checking…' : 'Check Metal'
   button('refresh').disabled = !!pending
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
@@ -252,6 +257,24 @@ function start(action: Action) {
   })
 }
 
+function runRosetta() {
+  if (!rosettaDialog.open || !overview?.rosetta || session.running) return
+  void task('rosetta', async () => {
+    const result = $('rosetta-result')
+    result.dataset.state = 'running'
+    result.textContent = 'Verifying the app and checking x64 arithmetic…'
+    try {
+      const check = await invoke<{ passed: boolean; summary: string }>('mac_rosetta')
+      result.textContent = check.summary
+      result.dataset.state = check.passed ? 'passed' : 'failed'
+    } catch (error) {
+      result.textContent = String(error)
+      result.dataset.state = 'failed'
+    }
+    button('rosetta-run').textContent = 'Check again'
+  })
+}
+
 function runMetal() {
   void task('metal', async () => {
     $('metal-status').textContent = 'Checking transfers, drawing and texture sampling…'
@@ -326,6 +349,9 @@ document.addEventListener('click', event => {
     case 'stop-test':
       void task('stop', async () => applyStatus(await invoke<Status>('mac_stop_test', { id: session.id })))
       break
+    case 'rosetta': rosettaDialog.showModal(); break
+    case 'rosetta-close': rosettaDialog.close(); break
+    case 'rosetta-run': runRosetta(); break
     case 'metal': runMetal(); break
     case 'results': source = 'metal'; showPage('console'); break
     case 'metal-output': source = 'metal'; renderConsole(); break
@@ -343,7 +369,7 @@ $('follow').addEventListener('change', () => {
 // These events also cover the native menu accelerators. Handling the same
 // Command key combinations in the webview would open two pickers.
 void listen<string>('mac-action', ({ payload }) => {
-  if (saves.confirming()) return
+  if (saves.confirming() || rosettaDialog.open) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'refresh') {
     if (page === 'saves' && !session.running) saves.refresh()

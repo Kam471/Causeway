@@ -69,7 +69,19 @@
     </section>
 
     <section id="mac" aria-labelledby="mac-title" hidden>
-      <h1 id="mac-title" tabindex="-1">Mac setup</h1>
+      <div class="heading">
+        <h1 id="mac-title" tabindex="-1">Mac setup</h1>
+        <button id="rosetta" aria-haspopup="dialog" hidden>Check Rosetta…</button>
+      </div>
+      <dialog id="rosetta-dialog" aria-labelledby="rosetta-title" aria-describedby="rosetta-note">
+        <h2 id="rosetta-title">Check Rosetta</h2>
+        <p id="rosetta-note">Run an Intel helper to check the x64 instructions needed by the Windows layer. If Rosetta is missing, macOS may offer to install it. This check uses no Wine or game files.</p>
+        <p id="rosetta-result" role="status"></p>
+        <div class="below">
+          <button id="rosetta-close" autofocus>Close</button>
+          <button id="rosetta-run" class="suggested">Run check</button>
+        </div>
+      </dialog>
       <h2>Hardware</h2>
       <div class="group"><div class="row"><p id="hardware" role="status">Reading this Mac…</p></div></div>
       <p class="hint">Metal features describe this Mac. Use the D3D12 frame test to check what Wine exposes.</p>

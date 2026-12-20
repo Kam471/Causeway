@@ -33,7 +33,10 @@ profile. It does not measure game performance. A debug guest is for diagnostics 
 
 ## Optional Rosetta check
 
-With Rosetta installed, test x64 translation before setting up Wine.
+Choose **Mac setup → Check Rosetta → Run check** to test x64 translation before
+setting up Wine. The app checks its signature and runs its own embedded helper.
+The Intel test is optional. macOS may offer to install Rosetta if it is missing.
+To include the result in a report using the same build, run
 
 ```sh
 node Tools/verify.mjs --kit --rosetta

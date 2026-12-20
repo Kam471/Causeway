@@ -22,7 +22,7 @@ try {
   })
   await page.addInitScript(() => {
     const overview = {
-      version: 'test', architecture: 'aarch64',
+      version: 'test', architecture: 'aarch64', rosetta: true,
       hardware: {
         report: 'macOS test · Synthetic CPU · 10 logical CPUs · 16384 MiB RAM\nTest GPU · Apple GPU family 8\nUnified memory yes · Recommended working set 10000 MiB · Max buffer 8000 MiB\nBC textures available · Metal ray tracing API available · Samples 1×, 2×, 4×',
         limits: { cardMib: 6400, streamMib: 3072, workers: 5 },
@@ -50,6 +50,7 @@ try {
           case 'mac_overview': break
           case 'mac_status': return structuredClone(session)
           case 'mac_metal': return { device: 'Test device', summary: 'Synthetic transfers\np95 test result' }
+          case 'mac_rosetta': return { passed: true, summary: 'Synthetic arithmetic passed.' }
           case 'mac_finder': return
           case 'mac_saves': {
             if (session.running) throw new Error('Access during a session')
@@ -200,6 +201,22 @@ try {
   assert.equal((await calls('mac_finder')).at(-1).args.folder, 'backups')
 
   await click('[data-page=mac]')
+  assert.equal((await calls('mac_rosetta')).length, 0)
+  await click('#rosetta')
+  await page.waitForSelector('#rosetta-dialog[open]')
+  assert.equal((await calls('mac_rosetta')).length, 0)
+  await click('#rosetta-close')
+  await click('#rosetta')
+  await mock({ fail: 'mac_rosetta' })
+  await click('#rosetta-run')
+  await page.waitForSelector('#rosetta-result[data-state=failed]')
+  assert.equal(await page.locator('#rosetta-result img').count(), 0)
+  await mock({ fail: null })
+  await click('#rosetta-run')
+  await page.waitForSelector('#rosetta-result[data-state=passed]')
+  assert.match(await text('#rosetta-result'), /arithmetic passed/)
+  await page.keyboard.press('Escape')
+  assert.equal((await calls('mac_rosetta')).length, 2)
   assert.match(await text('#hardware'), /16384 MiB/)
   assert.match(await text('#limits-note'), /6400 MiB/)
   await fits()

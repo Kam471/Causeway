@@ -92,6 +92,7 @@ The Mac build uses a native title bar, the system appearance and application men
 | Action | What runs |
 | --- | --- |
 | **Mac setup** | Reads the chip, OS, memory and Metal feature support. The smaller test preset and shared memory limits are opt-in. |
+| **Check Rosetta** | Available in the test kit or with the `build.sh --rosetta` flag. Runs a signed Intel helper on request, checking the translation and arithmetic separately. |
 | **Saves** | [Back up, verify or restore](../docs/macos.md#back-up-and-restore-saves) a local save folder after closing the game. Restore keeps the old files in a separate backup. |
 | **Check Metal** | Runs the linked native Metal library with synthetic inputs. Neither Wine nor game files are required. |
 | **Test layer** | Runs `config` or one of the [guest checks](../docs/macos.md#build-a-test-guest) through a dedicated prefix. No game path is passed. **Stop test** applies only to the current test process. |

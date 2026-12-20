@@ -101,11 +101,15 @@ p { color: var(--muted); line-height: 1.45; font-size: 12px; overflow-wrap: anyw
 #mac-saved:empty { display: none; }
 #save-warning { color: var(--problem); }
 #save-status { min-height: 1.45em; }
-#restore-dialog { padding: 22px; width: min(410px, 80%); border: 1px solid var(--rim); border-radius: 14px; color: var(--ink); background: var(--group); box-shadow: 0 14px 54px #0003; }
-#restore-dialog::backdrop { background: #0004; }
-#restore-title { margin: 0; font-size: 17px; }
+dialog { padding: 22px; width: min(410px, 80%); border: 1px solid var(--rim); border-radius: 14px; color: var(--ink); background: var(--group); box-shadow: 0 14px 54px #0003; }
+dialog::backdrop { background: #0004; }
+dialog h2 { margin: 0; font-size: 17px; }
 #restore-detail { color: var(--ink); font-weight: 550; margin: 12px 0 6px; }
-#restore-dialog .below { justify-content: flex-end; margin: 20px 0 0; }
+dialog .below { justify-content: flex-end; margin: 20px 0 0; }
+#rosetta-note, #rosetta-result:not(:empty) { margin-top: 12px; }
+#rosetta-result { color: var(--ink); font-weight: 550; }
+#rosetta-result[data-state=passed] { color: var(--ok); }
+#rosetta-result[data-state=failed] { color: var(--problem); }
 #notice { gap: 6px; padding: 6px 8px 6px 14px; border: 1px solid currentColor; border-radius: 10px; margin-bottom: 14px; overflow-wrap: anywhere; }
 #message { flex: 1; }
 #notice button { color: inherit; }

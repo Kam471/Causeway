@@ -38,14 +38,13 @@ unset CARGO_TARGET_DIR CARGO_BUILD_TARGET LARP_TITLE_DATA LARP_SHADERS_DIR LARP_
 export MACOSX_DEPLOYMENT_TARGET=13.0
 revision=$(git rev-parse --verify HEAD)
 if [[ $tests == yes ]]; then
-  bash tools/macos/build.sh --test
+  bash tools/macos/build.sh --test --rosetta
 else
-  bash tools/macos/build.sh
+  bash tools/macos/build.sh --rosetta
 fi
 compiler=$(rustup which rustc)
 export PATH="$(dirname "$compiler"):$PATH"
 cargo build --locked --release -p xtask
-bash tools/macos/build-rosetta.sh
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 root="$stage/Causeway Mac"
@@ -79,6 +78,7 @@ file "$copy/Guest/play/bin/larp.exe" | grep -E 'PE32\+.*x86-64'
 [[ -x "$copy/Tools/rosetta" ]] || fail "The extracted Rosetta tool is not executable."
 lipo "$copy/Tools/rosetta" -verify_arch x86_64
 codesign --verify --strict "$copy/Tools/rosetta"
+cmp "$copy/Tools/rosetta" "$copy/Causeway.app/Contents/Helpers/causeway-rosetta"
 mkdir "$stage/Profile"
 (
   cd "$copy"

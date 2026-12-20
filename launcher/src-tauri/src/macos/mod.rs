@@ -3,6 +3,7 @@ mod config;
 mod drives;
 mod hardware;
 mod probe;
+mod rosetta;
 mod saves;
 mod session;
 #[cfg(test)]
@@ -32,6 +33,7 @@ struct Overview {
     version: &'static str,
     architecture: &'static str,
     hardware: &'static hardware::Hardware,
+    rosetta: bool,
     languages: Vec<(&'static str, &'static str)>,
     locations: Vec<Location>,
     options: Options,
@@ -64,6 +66,7 @@ impl Desktop {
             version: env!("CARGO_PKG_VERSION"),
             architecture: std::env::consts::ARCH,
             hardware: hardware::hardware(),
+            rosetta: rosetta::available(),
             languages: i18n::languages().collect(),
             locations: profile.locations(&self.dirs),
             options: profile.options,

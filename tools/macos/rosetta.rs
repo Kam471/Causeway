@@ -40,6 +40,8 @@ fn main() -> std::process::ExitCode {
         eprintln!("Expected an x86_64 process running under Rosetta on Apple Silicon.");
         return std::process::ExitCode::FAILURE;
     }
+    #[cfg(target_os = "macos")]
+    println!("Rosetta: translated x86_64 process confirmed.");
     // Distinguish an older runtime missing a required feature from an
     // incorrect calculation on a CPU that reports support.
     let missing = cpu_guard::missing_features(
@@ -47,13 +49,27 @@ fn main() -> std::process::ExitCode {
         cpu_guard::detect_host_features(),
     );
     if !missing.is_empty() {
+        // Separate the translator's advertised capabilities from the
+        // extended register state the operating system makes available.
+        let features = core::arch::x86_64::__cpuid(1).ecx;
+        let osxsave = features & (1 << 27) != 0;
+        let avx = features & (1 << 28) != 0;
+        // SAFETY: only use XGETBV when CPUID reports OSXSAVE.
+        let state = if osxsave {
+            unsafe { core::arch::x86_64::_xgetbv(0) }
+        } else {
+            0
+        };
+        println!(
+            "AVX state: advertised {avx}, OSXSAVE {osxsave}, XMM {}, YMM {}.",
+            state & 2 != 0,
+            state & 4 != 0
+        );
         eprintln!("CPU: x86-64-v3 features missing: {}", missing.join(", "));
         return std::process::ExitCode::from(2);
     }
     match isa::check() {
         Ok(()) => {
-            #[cfg(target_os = "macos")]
-            println!("Rosetta: translated x86_64 process confirmed.");
             println!("CPU: x86-64-v3 arithmetic matched.");
             std::process::ExitCode::SUCCESS
         }

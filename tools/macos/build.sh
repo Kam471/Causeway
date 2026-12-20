@@ -5,16 +5,19 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 usage() {
-  echo "Usage: bash tools/macos/build.sh [--test] [--hardware]"
+  echo "Usage: bash tools/macos/build.sh [--test] [--hardware] [--rosetta]"
   echo "  --test      Also run the portable suites and Chromium UI tests."
   echo "  --hardware  Also exercise Metal on this Mac after the build finishes."
+  echo "  --rosetta   Include the Intel CPU test. Does not run or install Rosetta."
 }
 tests=no
 hardware=no
+rosetta=no
 for arg in "$@"; do
   case "$arg" in
     --test) tests=yes ;;
     --hardware) hardware=yes ;;
+    --rosetta) rosetta=yes ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -78,6 +81,14 @@ app=launcher/src-tauri/target/release/bundle/macos/Causeway.app
 exe="$app/Contents/MacOS/causeway"
 [[ -x $exe ]] || fail "Missing launcher in $app."
 lipo "$exe" -verify_arch arm64
+if [[ $rosetta == yes ]]; then
+  bash tools/macos/build-rosetta.sh
+  mkdir -p "$app/Contents/Helpers"
+  cp target/macos/rosetta "$app/Contents/Helpers/causeway-rosetta"
+  # The nested helper is already signed. Seal this ad hoc development
+  # app again after adding the helper, then verify the entire bundle.
+  codesign --force --sign - "$app"
+fi
 codesign --verify --deep --strict "$app"
 # Don't parse a user's existing settings in a build check.
 temp_home=$(mktemp -d)

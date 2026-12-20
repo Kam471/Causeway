@@ -152,7 +152,8 @@ test('rejects linked log directories and source checkouts', t => {
 function stagedKit(t) {
   const kit = sandbox(t)
   for (const name of [
-    'Causeway.app/Contents/MacOS/causeway', 'Guest/play/bin/larp.exe',
+    'Causeway.app/Contents/MacOS/causeway', 'Causeway.app/Contents/Helpers/causeway-rosetta',
+    'Guest/play/bin/larp.exe',
     'Tools/larp', 'Tools/xtask', 'Tools/rosetta', 'Tools/kit.mjs', 'Tools/verify.mjs',
   ]) {
     const file = join(kit, name)
@@ -179,6 +180,13 @@ test('a moved kit reports its build, uses no git and checks the guest before run
   let launched = false
   assert.throws(() => verify({ home, kit, call() { launched = true } }), /Kit file differs/)
   assert.equal(launched, false)
+})
+
+test('a mismatched embedded Intel helper blocks a kit before execution', t => {
+  const kit = stagedKit(t)
+  writeKit(kit, '5'.repeat(40), false, 'release')
+  writeFileSync(join(kit, 'Causeway.app/Contents/Helpers/causeway-rosetta'), 'other build')
+  assert.throws(() => verify({ home: sandbox(t), kit, call() { assert.fail() } }), /Kit file differs/)
 })
 
 test('Rosetta runs only when requested and requires a signed x64 tool and both confirmations', t => {

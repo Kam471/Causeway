@@ -50,6 +50,10 @@ comparing runs.
 
 ### Check Rosetta independently
 
+In the kit, choose **Mac setup → Check Rosetta → Run check**. A local app build can
+include this button with `bash tools/macos/build.sh --rosetta`. A missing feature here
+is a reason to check the runtime inside Wine before Play. Keep the native Metal result.
+
 With Rosetta already installed, run `node Tools/verify.mjs --kit --rosetta` from a kit.
 From a checkout, run `bash tools/macos/build-rosetta.sh` and then
 `node tools/macos/verify.mjs --rosetta`. This adds the signed x64 tool's architecture

@@ -163,6 +163,12 @@ and retries runtime compilation if the driver refuses it. **D3D12 frame** report
 
 ### Test Rosetta before Wine
 
+The test kit includes **Mac setup → Check Rosetta**. For the same button in an app built
+from source, add `--rosetta` to `bash tools/macos/build.sh`. This adds Rust’s Intel Mac
+target, signs the helper and seals it inside the app. Only **Run check** or passing
+`--test-rosetta` to the packaged launcher starts the helper. macOS may offer to install
+Rosetta. No Wine prefix or game is required.
+
 The optional x86_64 helper uses the baseline instruction set to check the processor
 before running any advanced instructions. Building it adds the x86_64 Apple Rust
 standard library to the pinned toolchain. It does not install or start Rosetta.

@@ -2,7 +2,7 @@
 use super::{
     Desktop, Overview,
     config::{Action, Options, Profile, Selection},
-    saves,
+    rosetta, saves,
     session::Status,
 };
 use std::process::Command;
@@ -181,6 +181,14 @@ fn check_metal() -> Result<MetalResult> {
 }
 
 #[tauri::command]
+async fn mac_rosetta() -> Rpc<rosetta::Outcome> {
+    tauri::async_runtime::spawn_blocking(rosetta::run)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(message)
+}
+
+#[tauri::command]
 async fn mac_metal() -> Rpc<MetalResult> {
     tauri::async_runtime::spawn_blocking(check_metal)
         .await
@@ -222,6 +230,14 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 pub fn run() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.len() == 1 && args[0] == "--test-rosetta" {
+        let outcome = rosetta::run()?;
+        println!("{}", outcome.summary);
+        if !outcome.passed {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--metal-info") {
         println!("{}", super::hardware::hardware().report);
         return Ok(());
@@ -282,6 +298,7 @@ pub fn run() -> Result<()> {
             mac_options,
             mac_finder,
             mac_saves,
+            mac_rosetta,
             mac_start,
             mac_status,
             mac_stop_test,
