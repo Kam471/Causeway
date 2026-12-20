@@ -23,6 +23,7 @@
       <button data-page="checks"><i data-icon="check"></i>Checks</button>
       <button data-page="saves"><i data-icon="clock"></i>Saves</button>
       <button data-page="settings"><i data-icon="settings"></i>Settings<kbd>⌘,</kbd></button>
+      <button data-page="profiles" hidden><i data-icon="stack"></i>Profiles</button>
       <button data-page="console"><i data-icon="console"></i>Console<kbd>⌘L</kbd></button>
     </nav>
     <footer><span>macOS preview</span><span id="version"></span></footer>
@@ -62,7 +63,7 @@
         </div>
         <div class="home-quick">
           <div>
-            <div class="heading"><h2>Profile</h2><button id="profile-open" data-jump="console-model" class="plain">Edit</button></div>
+            <div class="heading"><h2>Profile</h2><button id="profile-open" class="plain">Edit</button></div>
             <p id="profile-summary"></p>
           </div>
           <div>
@@ -774,6 +775,58 @@
           <button data-folder="settings"><i data-icon="folder"></i>Launcher settings<i data-icon="chevron"></i></button>
         </div>
       </div>
+    </section>
+
+    <section id="profiles" aria-labelledby="profiles-title" hidden>
+      <div class="heading">
+        <h1 id="profiles-title" tabindex="-1">Profiles</h1>
+        <button class="plain" id="profiles-reload"><i data-icon="refresh"></i>Reload</button>
+        <button class="suggested" id="profiles-new" aria-haspopup="dialog"><i data-icon="plus"></i>Save current…</button>
+      </div>
+      <p class="hint" id="profiles-help">Compare launch settings on this Mac. Folders, the upscaler and automatic backups always keep their current values.</p>
+      <div class="group row" id="profiles-empty" hidden>
+        <i data-icon="stack"></i>
+        <div class="detail">
+          <strong>No saved profiles yet</strong>
+          <p>Choose your settings, then save a copy here. You can switch back to it before another run.</p>
+        </div>
+      </div>
+      <div id="profile-review" hidden>
+        <div class="heading">
+          <select id="profile-picker" aria-label="Saved profile"></select>
+          <button id="profile-rename" aria-haspopup="dialog">Rename…</button>
+          <button id="profile-duplicate" aria-haspopup="dialog">Duplicate…</button>
+          <button id="profile-delete" aria-haspopup="dialog">Delete…</button>
+        </div>
+        <div class="group" id="profile-differences" tabindex="0">
+          <p id="profile-equal" hidden>These settings match your current configuration.</p>
+          <table aria-label="Launch setting changes">
+            <thead><tr><th scope="col">Setting</th><th scope="col">Current</th><th scope="col">Saved</th></tr></thead>
+            <tbody id="profile-rows"></tbody>
+          </table>
+        </div>
+        <div class="below">
+          <p id="profile-count"></p>
+          <button id="profile-replace" aria-haspopup="dialog">Replace with current…</button>
+          <button class="suggested" id="profile-apply">Apply profile</button>
+        </div>
+      </div>
+      <div class="below">
+        <p id="profile-status" role="status"></p>
+        <button id="profile-undo" hidden><i data-icon="revert"></i>Undo profile change</button>
+      </div>
+      <dialog id="profile-dialog" aria-labelledby="profile-dialog-title" aria-describedby="profile-question">
+        <form method="dialog">
+          <h2 id="profile-dialog-title"></h2>
+          <p id="profile-question"></p>
+          <input id="profile-name" type="text" autocomplete="off" spellcheck="false" maxlength="32" aria-label="Profile name">
+          <p id="profile-warning" role="status"></p>
+          <div class="below">
+            <button value="cancel" type="button" id="profile-cancel">Cancel</button>
+            <button value="confirm" type="submit" id="profile-confirm" class="suggested"></button>
+          </div>
+        </form>
+      </dialog>
     </section>
 
     <section id="console" aria-labelledby="console-title" hidden>

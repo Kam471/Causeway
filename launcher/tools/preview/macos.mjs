@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { preview } from 'vite'
+import { checkProfiles, mockProfiles } from './macos-profiles.mjs'
 import { checkHome } from './macos-home.mjs'
 import { checkSearch } from './macos-search.mjs'
 import { checkAppearance } from './macos-appearance.mjs'
@@ -23,6 +24,7 @@ try {
     errors.push('external request')
     return route.abort()
   })
+  await page.addInitScript(mockProfiles)
   await page.addInitScript(() => {
     const overview = {
       version: 'test', architecture: 'aarch64', rosetta: true,
@@ -61,6 +63,7 @@ try {
             overview.fsr_available = !!window.mock.fsrAvailable
             overview.f10_enabled = !window.mock.f10Disabled
             overview.shared_home = !window.mock.homeDisabled
+            overview.profiles_enabled = overview.shared_home && !window.mock.profilesDisabled
             break
           case 'mac_status': return structuredClone(session)
           case 'mac_check_status': return structuredClone(checks)
@@ -170,7 +173,11 @@ try {
             if (args.id !== session.id || session.action === 'play') throw new Error('Wrong session')
             session = { ...session, running: false, exit: 'Test stopped.' }
             return structuredClone(session)
-          case 'mac_options': overview.options = args.options; break
+          case 'mac_profiles': return window.mockProfiles(overview, args.request)
+          case 'mac_options':
+            overview.options = args.options
+            overview.active_profile = window.profileName(overview.options)
+            break
           case 'mac_new_prefix': {
             const prefix = overview.locations.find(row => row.selection === 'prefix')
             if (prefix.path || overview.locations.find(row => row.selection === 'wine').path !== args.wine) throw new Error('Wrong profile')
@@ -224,6 +231,7 @@ try {
   await checkAppearance({ page, click, text, menu, mock, calls, fits })
   await checkSearch({ page, click, text, menu, mock, calls, fits })
   await checkHome({ page, click, text, menu, mock, calls, fits })
+  await checkProfiles({ page, click, text, menu, mock, calls, fits })
   await fits()
 
   await click('[data-page=checks]')

@@ -489,6 +489,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Use the same artwork, colors and Play controls on both systems.',
     detail: 'Set LARP_APPLE_HOME=0 before starting the Mac app to restore the original system layout. The game and Windows launcher keep their current settings.',
   },
+  LARP_APPLE_PROFILES: {
+    fps: 'not measured', risk: 'watch', why: 'Changing profiles can affect the next run.',
+    speed: 'meh', ...SAME,
+    simple: 'Keep several configurations and review the differences before applying one.',
+    detail: 'Named profiles omit paths, the external upscaler choice and automatic backups. Set LARP_APPLE_PROFILES=0 before opening Causeway on Mac to hide this editor.',
+  },
   LARP_WINE_PCM_FOLLOW: {
     fps: 'not measured', risk: 'watch', why: 'Requires Stereo for spatial audio. Switching endpoints can interrupt playback briefly.',
     speed: 'meh', ...SAME,

@@ -152,6 +152,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_CROSSOVER_BOTTLE = "0"  # Mac launcher only. Use WINEPREFIX alone for a custom CrossOver wrapper.
 # $env:LARP_APPLE_BACKUP = "1"  # Mac launcher only. Protect save folders before Play. Off to keep backups manual.
 # $env:LARP_APPLE_HOME = "0"  # 0 before opening the Mac launcher restores the original system layout
+# $env:LARP_APPLE_PROFILES = "0"  # 0 hides named profiles in the Mac launcher only
 # $env:LARP_WINE_PCM_FOLLOW = "0"  # keep Wine stereo on its original output
 # $env:LARP_WINE_SPATIAL_WAIT = "0"  # Restore the eight-event limit for the Wine spatial audio check
 # $env:LARP_WINE_PCM_BUFFER = "1"  # Wine stereo: add four packets and refill after a gap

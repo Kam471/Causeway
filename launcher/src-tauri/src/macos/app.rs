@@ -2,7 +2,7 @@
 use super::{
     Desktop, Overview, checks,
     config::{Action, Options, Profile, Selection},
-    gamepads, prefix, rosetta, saves,
+    gamepads, prefix, profiles, rosetta, saves,
     session::Status,
 };
 use std::process::Command;
@@ -175,6 +175,14 @@ async fn mac_finder(desktop: State<'_, Desktop>, folder: Folder) -> Rpc<()> {
 #[tauri::command]
 async fn mac_saves(app: tauri::AppHandle, request: saves::Request) -> Rpc<saves::Catalog> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Desktop>().saves(request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_profiles(app: tauri::AppHandle, request: profiles::Request) -> Rpc<profiles::Catalog> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Desktop>().profiles(request))
         .await
         .map_err(|e| e.to_string())?
         .map_err(message)
@@ -495,6 +503,7 @@ pub fn run() -> Result<()> {
             mac_finder,
             mac_saves,
             mac_f10,
+            mac_profiles,
             mac_rosetta,
             mac_start,
             mac_status,

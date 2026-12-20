@@ -53,6 +53,9 @@ export function setupHome(jump: (id: string) => void, saveCap: (fps: number | nu
       }
       if (!ready) return
       const { options } = snapshot
+      const caption = snapshot.profiles_enabled ? snapshot.active_profile ?? 'Manage' : 'Edit'
+      button('profile-open').textContent = caption
+      button('profile-open').title = caption
       const version = snapshot.crossover ? 'CrossOver' : 'Wine'
       el('wine-profile').textContent = version + (options.d3dMetal ? ' · D3DMetal' : '')
       el('profile-summary').textContent = [

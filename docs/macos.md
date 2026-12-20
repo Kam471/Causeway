@@ -151,6 +151,27 @@ keys and press Return to reveal the control. A greyed-out result takes you
 to its row so you can read the prerequisites. Search never starts a test,
 edits a setting or opens a file. Press Escape to return to the previous page.
 
+### Save different launch settings
+
+Choose **Profiles → Save current** to keep a named configuration on this Mac.
+Profiles work before you choose game files. Save a baseline, adjust a single
+setting and save a second profile. The page shows the current and saved values
+side by side. **Apply profile** writes the reviewed settings for subsequent
+launches. **Undo profile change** is available until you change the active
+setup again or close the launcher. Changing the profile name or deleting a
+saved copy leaves your active settings alone.
+
+Up to 24 names fit in `macos-profiles.json` beside the active `macos.json`.
+The list covers the console model, frame cap, resolution, graphics, input,
+audio and compatibility controls. Paths, automatic backups and the upscaler
+stay with the current installation. A preset cannot approve loading an
+external FSR library. Select that in Settings after checking your package.
+Profiles do not contain saves or the in-game F10 file. If another window
+changes the setup before you apply a profile, reload and review it again.
+Set `LARP_APPLE_PROFILES=0` to hide Profiles without removing any copies.
+
+### Set up the Mac
+
 **Mac setup** reports the OS, CPU, memory, the highest Apple GPU family recognized by
 this build, and Metal capabilities. No serial number or hostname is collected. The same
 report is available from `larp metal-info` or the app's `--metal-info` flag. A missing

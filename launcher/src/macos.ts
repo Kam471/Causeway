@@ -2,6 +2,7 @@ import { setupPreparation, type Preparation, type Progress } from './macos-prepa
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { setupSearch, type Page } from './macos-search'
+import { setupProfiles } from './macos-profiles'
 import { setupHome } from './macos-home'
 import { setupAppearance } from './macos-appearance'
 import { icons } from './icons'
@@ -26,7 +27,7 @@ type Controls = Tuning & {
   throttle: number | null; triggerKeys: boolean; flightMouse: boolean
   menuF6: boolean; legacyWheel: boolean; padPoll: number | null; padWake: boolean; deadzone: boolean; hidePointer: boolean; padMenu: boolean
 }
-type Options = {
+export type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
@@ -45,6 +46,8 @@ export type Overview = {
   fsr_available: boolean
   f10_enabled: boolean
   shared_home: boolean
+  profiles_enabled: boolean
+  active_profile: string | null
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   resolutions: string[]
   languages: [string, string][]
@@ -73,7 +76,7 @@ const testNotes = new Map([
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const button = (id: string) => $<HTMLButtonElement>(id)
 const select = (id: string) => $<HTMLSelectElement>(id)
-const pages: Page[] = ['play', 'mac', 'checks', 'saves', 'settings', 'console']
+const pages: Page[] = ['play', 'mac', 'checks', 'saves', 'settings', 'profiles', 'console']
 const checks = setupChecks(task, controls, notice, updateSession)
 const saves = setupSaves(task)
 const f10 = setupF10(task)
@@ -112,6 +115,7 @@ let request = 0
 const appearance = setupAppearance()
 const search = setupSearch(showPage)
 const home = setupHome(search.jump, frameCap)
+const profiles = setupProfiles(task, render, saveProfile)
 for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
   // The Mac title bar handles dragging. The shared mark lives in the sidebar here.
   node.innerHTML = icons[node.dataset.icon as keyof typeof icons].replace(' data-tauri-drag-region', '')
@@ -128,6 +132,7 @@ function showPage(next: Page) {
   }
   document.querySelector('main')!.scrollTop = 0
   $(page + '-title').focus({ preventScroll: true })
+  if (page === 'profiles') profiles.refresh()
   if (page === 'saves') saves.refresh()
   if (page === 'mac') void display.refresh()
   renderConsole()
@@ -196,6 +201,8 @@ function render(snapshot: Overview) {
   appearance.enable(snapshot.shared_home)
   search.enable(snapshot.shared_home)
   home.profile(snapshot)
+  document.querySelector<HTMLButtonElement>('[data-page=profiles]')!.hidden = !snapshot.profiles_enabled
+  if (!snapshot.profiles_enabled && page === 'profiles') showPage('play')
   $('version').textContent = snapshot.version + ' · ' + snapshot.architecture
   $('hardware').textContent = snapshot.hardware.report
   $('rosetta').hidden = !snapshot.rosetta
@@ -319,6 +326,7 @@ function render(snapshot: Overview) {
 function controls() {
   const busy = !!pending || session.running || checks.running
   saves.controls(busy, session.running)
+  profiles.controls(busy, overview)
   $<HTMLInputElement>('backup-before-play').disabled = busy || !overview || overview.backup_override != null
   const problems = overview?.locations.filter(row => row.problem) ?? []
   const canCheck = !!overview && !problems.some(row => row.selection !== 'game')
@@ -686,6 +694,10 @@ document.addEventListener('click', event => {
   if (pick || forget) changePath((pick || forget)!, !!forget)
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
+    case 'profile-open':
+      if (overview?.profiles_enabled) showPage('profiles')
+      else search.jump('console-model')
+      break
     case 'open-mac-setup': showPage('mac'); break
     case 'wine-devices': case 'wine-keyboard': case 'wine-mouse': case 'wine-controller': case 'wine-runtime':
     case 'metal-geometry': case 'metal-buffers': case 'metal-textures': case 'metal-images': case 'metal-cache':
@@ -702,7 +714,8 @@ document.addEventListener('click', event => {
       break
     }
     case 'refresh': case 'retry':
-      if (page === 'saves' && !session.running) saves.refresh()
+      if (page === 'profiles') profiles.refresh()
+      else if (page === 'saves' && !session.running) saves.refresh()
       else void refresh()
       break
     case 'dismiss': $('notice').hidden = true; break
@@ -750,12 +763,13 @@ $('follow').addEventListener('change', () => {
 // Command key combinations in the webview would open two pickers.
 window.addEventListener('focus', () => { if (page === 'mac') display.moved() })
 void listen<string>('mac-action', ({ payload }) => {
-  if (search.open || f10.open || checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
+  if (profiles.open || search.open || f10.open || checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'search') search.show()
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'screen' && page === 'mac') display.moved()
   if (payload === 'refresh') {
-    if (page === 'saves' && !session.running) saves.refresh()
+    if (page === 'profiles') profiles.refresh()
+    else if (page === 'saves' && !session.running) saves.refresh()
     else void refresh()
   }
   if (payload === 'game') { showPage('play'); changePath('game') }

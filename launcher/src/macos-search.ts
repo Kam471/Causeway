@@ -1,10 +1,10 @@
 import { moveSelection, type CommandItem } from './command.ts'
 import { macControls, macKeys, macResults } from './macos-index.ts'
 
-export type Page = 'play' | 'mac' | 'checks' | 'saves' | 'settings' | 'console'
+export type Page = 'play' | 'profiles' | 'mac' | 'checks' | 'saves' | 'settings' | 'console'
 
 const titles: Record<Page, string> = {
-  play: 'Play', mac: 'Mac setup', checks: 'Checks', saves: 'Saves', settings: 'Settings', console: 'Console',
+  play: 'Play', profiles: 'Profiles', mac: 'Mac setup', checks: 'Checks', saves: 'Saves', settings: 'Settings', console: 'Console',
 }
 const shortcuts: [string, string, string][] = [
   ['f10-open', 'In-game settings', 'F10 editor graphics controls menu'],
@@ -41,6 +41,7 @@ function catalog(): CommandItem[] {
     index.push({ id, title, keywords, kind: 'action', subtitle: route(target).section })
   }
   for (const [id, title] of Object.entries(titles)) {
+    if (id === 'profiles' && document.querySelector('[data-page=profiles][hidden]')) continue
     index.push({ id, title, keywords: 'go to page ' + (id === 'console' ? 'log output' : ''), kind: 'page', subtitle: 'Page' })
   }
   for (const id of Object.keys(macKeys)) {
