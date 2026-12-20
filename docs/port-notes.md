@@ -728,6 +728,8 @@ No rendering-path timing change shipped in v57. An adaptive wait experiment for 
 
 ## Layer v58 and launcher 2.6.0
 
+Launcher 2.6.1 adds the five v58 switches to the versioned layer-control catalog (`layer_controls.rs`, 111 controls) so launcher overrides for them are written into the run copy; the layer is unchanged since 2.6.0.
+
 ### Rendering and memory
 
 - **Alias-pool activation waits, `LARP_ALIAS_SYNC` (default on; only acts while shared alias-pool copies are on, `LARP_ALIAS_SHARE=1`).** From Shiraz (2archiver/Shiraz `b253bd51`, GPL-3.0-or-later; the gap was reported by dagorhir `03af73832`, no AGPL code taken). In `barriers.rs`, a texture entry the title takes into use out of the undefined layout with no wait (`SYNC_NONE`, paired with `NO_ACCESS`) now gets `SYNC_ALL` before it, so it cannot be drawn into while an earlier pass still reads the member whose memory it shares. Only the activation side changes; a wait the title states, the release side and any other layout are left as they are. The compute-list sanitisation in `record()` applies the same activation rule after `compute_sync` so a true compute list keeps its wait. `0`/`off`/`false`/`no` restores the old no-wait activation exactly. Runtime-only in the warm manifest. Tests: `alias_activation_waits_for_the_work_before_it` (undefined + none widens, a stated wait and other layouts stay, compute sanitisation keeps `SYNC_ALL`). Not measured in game on this rig; the race is structural and only reachable with shared alias copies.

@@ -1,4 +1,6 @@
-## Causeway 2.6.0 · Layer v58
+## Causeway 2.6.1 · Layer v58
+
+**Launcher fix for the new layer switches.** Causeway 2.6.0 let you change the five layer v58 switches in the launcher but did not write those choices into the generated start script. Causeway 2.6.1 adds them to the launcher's saved controls, so each choice reaches the layer. The layer, play folder, profiles and saves are unchanged.
 
 **Steadier resets, shared memory and small cards.** Five new layer switches: four on by default, one opt-in. Your play folder, profiles and saves stay as they are.
 
@@ -18,6 +20,6 @@
 
 Changing the render scale live (for example between the 0.4 and 0.5 presets) can still spike video memory about 1.7-1.9 GB over the Windows budget for a moment and log buffer warnings. The opt-in defer switch above avoids the live reset; a full fix is still under investigation.
 
-Keep your current play folder. The update preserves your profiles, settings and saves. Four new layer switches restore earlier behavior with `0`; the defer switch is off until you set it. See [all switches](https://github.com/Kam471/Causeway/blob/v2.6.0/docs/switches.md#layer-v58).
+Keep your current play folder. The update preserves your profiles, settings and saves. Four new layer switches restore earlier behavior with `0`; the defer switch is off until you set it. See [all switches](https://github.com/Kam471/Causeway/blob/v2.6.1/docs/switches.md#layer-v58).
 
-[Port notes](https://github.com/Kam471/Causeway/blob/v2.6.0/docs/port-notes.md) · [Switches](https://github.com/Kam471/Causeway/blob/v2.6.0/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.6.0/CREDITS.md)
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.6.1/docs/port-notes.md) · [Switches](https://github.com/Kam471/Causeway/blob/v2.6.1/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.6.1/CREDITS.md)
