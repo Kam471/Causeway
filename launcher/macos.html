@@ -221,30 +221,46 @@
           <input type="checkbox" role="switch" id="apple-pressure" aria-describedby="apple-pressure-note">
         </div>
       </div>
-      <div class="group" id="wine-options" hidden>
-        <div class="row">
-          <div class="detail"><label for="apple-pads">Apple gamepads</label><p id="apple-pads-note">Use macOS controllers in place of Wine pads during Play. Includes background input. No rumble.</p></div>
-          <input type="checkbox" role="switch" id="apple-pads" aria-describedby="apple-pads-note">
+      <div id="wine-options" hidden>
+        <div class="segments" role="group" aria-label="Wine settings">
+          <button id="wine-devices" aria-pressed="true" aria-controls="device-options">Input and audio</button>
+          <button id="wine-runtime" aria-pressed="false" aria-controls="runtime-options">Runtime</button>
         </div>
-        <div class="row">
-          <div class="detail"><label for="stereo-mix">Stereo for spatial audio</label><p id="stereo-note">Try if sound cuts out in Wine. Static objects only. Restart to apply.</p></div>
-          <input type="checkbox" role="switch" id="stereo-mix" aria-describedby="stereo-note">
+        <div class="group" id="device-options">
+          <div class="row">
+            <div class="detail"><label for="apple-pads">Apple gamepads</label><p id="apple-pads-note">Use macOS controllers in place of Wine pads during Play. Includes background input.</p></div>
+            <input type="checkbox" role="switch" id="apple-pads" aria-describedby="apple-pads-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="apple-rumble">Controller vibration</label><p id="apple-rumble-note">Send short pulses to supported Apple gamepads during Play.</p></div>
+            <input type="checkbox" role="switch" id="apple-rumble" aria-describedby="apple-rumble-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="stereo-mix">Stereo for spatial audio</label><p id="stereo-note">Try if sound cuts out in Wine. Static objects only. Restart to apply.</p></div>
+            <input type="checkbox" role="switch" id="stereo-mix" aria-describedby="stereo-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="follow-output">Follow default output</label><p id="follow-output-note">With stereo mixing, follow the default device in Wine.</p></div>
+            <input type="checkbox" role="switch" id="follow-output" aria-describedby="follow-output-note">
+          </div>
         </div>
-        <div class="row">
-          <div class="detail"><label for="follow-output">Follow default output</label><p id="follow-output-note">With stereo mixing, follow the default device in Wine.</p></div>
-          <input type="checkbox" role="switch" id="follow-output" aria-describedby="follow-output-note">
-        </div>
-        <div class="row">
-          <div class="detail"><label for="wine-memory">Wine memory checks</label><p id="memory-note">Keep on unless comparing the original Windows allocation checks.</p></div>
-          <input type="checkbox" role="switch" id="wine-memory" aria-describedby="memory-note">
-        </div>
-        <div class="row">
-          <div class="detail"><label for="wine-tls">Restore Wine thread storage</label><p id="wine-tls-note">Protect new workers after unloading a test program.</p></div>
-          <input type="checkbox" role="switch" id="wine-tls" aria-describedby="wine-tls-note">
-        </div>
-        <div class="row">
-          <div class="detail"><label for="wine-shaders">Wine shader helpers</label><p id="shaders-note">Use compatible screen, compute and ray preparation shaders. Turn off to compare the Windows path.</p></div>
-          <input type="checkbox" role="switch" id="wine-shaders" aria-describedby="shaders-note">
+        <div class="group" id="runtime-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="wine-memory">Wine memory checks</label><p id="memory-note">Keep on unless comparing the original Windows allocation checks.</p></div>
+            <input type="checkbox" role="switch" id="wine-memory" aria-describedby="memory-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wine-tls">Restore Wine thread storage</label><p id="wine-tls-note">Protect new workers after unloading a test program.</p></div>
+            <input type="checkbox" role="switch" id="wine-tls" aria-describedby="wine-tls-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wine-shaders">Wine shader helpers</label><p id="shaders-note">Use compatible screen, compute and ray preparation shaders. Turn off to compare the Windows path.</p></div>
+            <input type="checkbox" role="switch" id="wine-shaders" aria-describedby="shaders-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wine-reports">Keep crash reports together</label><p id="wine-reports-note">Keep each header with its report when several threads fail.</p></div>
+            <input type="checkbox" role="switch" id="wine-reports" aria-describedby="wine-reports-note">
+          </div>
         </div>
       </div>
       <div class="group" id="rosetta-options" hidden>

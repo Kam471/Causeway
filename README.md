@@ -76,18 +76,18 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | --- | --- |
 | **Startup & paths** | The guest sees the Mac data and cache folders through the prefix's drive mappings. |
 | **CPU & threads** | x86-64-v3 arithmetic, thread-local storage, a cross-thread clock and Windows exception handling. |
-| **Image loader** | The test guest maps its built-in program, resolves an import and checks static thread-local storage on four workers. |
+| **Image loader** | The test guest maps its built-in program, resolves an import and checks static thread-local storage on four workers. Eight writers append 256 paired report records. |
 | **File access** | Both the Mac and Wine verify temporary files in the data and cache folders, including Unicode names, mapped writes and file replacement. |
 | **Memory** | Write tracking, physical page aliases, remapping, partial commits, translated vector writes and cache-line loops. |
 | **Audio & input** | Playback format, Raw Input counts and XInput slots. Simulated controls check focus, disconnects and rumble. Test physical devices separately. |
-| **Apple controllers** | macOS extended gamepad count, a native test snapshot and 32 synthetic packets sent to four guest slots. |
+| **Apple controllers** | macOS extended gamepad count, a test snapshot, 32 synthetic packets to four guest slots and 32 replies. No physical vibration. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **Spatial audio** | Optional silent stream with separate left and right audio objects. Checks 48 updates across two starts. |
 | **D3D12 frame** | Four frame readbacks, resizing, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
-If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
+If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 
-Use **Mac setup → Test controllers…** to check the buttons, sticks and triggers before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Rumble stays on the Wine path.
+Use **Mac setup → Test controllers…** to check the buttons, sticks and triggers before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Input and audio → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Enable **Controller vibration** alongside it for short pulses on supported gamepads. Both options start off.
 
 On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → Meshes and rays → [Ray traversal](docs/macos.md#ray-traversal)** on **Auto** for the first test. It selects software traversal if the driver lacks DXR 1.1. This can be slow. The in-game ray tracing setting controls quality separately.
 

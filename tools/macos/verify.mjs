@@ -228,7 +228,8 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
           }
           if (name === 'gamepads') {
             const p = report.guest.gamepads
-            if (!p?.snapshot || p.slots !== 4 || p.packets !== 32 || p.nativePads == null) return false
+            if (!p?.snapshot || p.slots !== 4 || p.packets !== 32 || p.nativePads == null ||
+                p.motorReplies !== 32 || !p.hostVerified || p.hapticPads == null || p.hapticPads > p.nativePads) return false
           }
           if (name === 'files' && (report.guest.files?.bytesPerFile !== 131109 || !report.guest.files.hostVerified)) return false
           if (name === 'loader' && (report.guest.loader?.workers !== 4 || !report.guest.loader.afterUnload || report.guest.loader.reportPairs !== 256)) return false
@@ -247,7 +248,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === here) {
   const args = process.argv.slice(2)
   if (new Set(args).size !== args.length || args.some(arg => !['--kit', '--wine', '--rosetta', '--audio', '--spatial', '--loader', '--files', '--gamepads'].includes(arg))) {
     console.log('Usage: node tools/macos/verify.mjs [--rosetta] [--wine [--loader] [--files] [--gamepads] [--audio] [--spatial]] or node Tools/verify.mjs --kit [--rosetta] [--wine [--audio] [--spatial]]')
-    console.log('Tests an Apple Silicon build. --rosetta checks x64 translation. --wine uses the saved guest profile. --loader tests image loading. --files tests data and cache access. --gamepads checks Apple controller input. All three run with --kit --wine. --audio checks silent playback. --spatial checks static audio objects with silence.')
+    console.log('Tests an Apple Silicon build. --rosetta checks x64 translation. --wine uses the saved guest profile. --loader tests image loading. --files tests data and cache access. --gamepads checks Apple input and silent motor replies. All three run with --kit --wine. --audio checks silent playback. --spatial checks static audio objects with silence.')
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 2
   } else if (process.platform !== 'darwin' || process.arch !== 'arm64') {
     console.error('Use native arm64 Node on an Apple Silicon Mac.')

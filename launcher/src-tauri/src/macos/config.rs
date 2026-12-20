@@ -91,6 +91,7 @@ pub struct Options {
     pub umax: bool,
     pub legacy_stores: bool,
     pub legacy_tls: bool,
+    pub legacy_reports: bool,
     pub legacy_zero: bool,
     pub legacy_clwb: bool,
     pub split_wide: bool,
@@ -98,6 +99,7 @@ pub struct Options {
     pub legacy_pressure: bool,
     pub legacy_output: bool,
     pub apple_pads: bool,
+    pub apple_rumble: bool,
     pub stereo_mix: bool,
     pub legacy_avx: bool,
     pub shared_limits: bool,
@@ -444,6 +446,9 @@ impl Profile {
         }
         if self.options.legacy_stores {
             command.env("LARP_ROSETTA_STORES", "0");
+        }
+        if self.options.legacy_reports {
+            command.env("LARP_CRASH_RECORD", "0");
         }
         if self.options.legacy_tls {
             command.env("LARP_WINE_TLS_UNLOAD", "0");

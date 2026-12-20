@@ -2,6 +2,7 @@
 mod config;
 mod drives;
 mod facts;
+mod feedback;
 mod files;
 mod gamepads;
 mod hardware;

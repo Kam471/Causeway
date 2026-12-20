@@ -41,6 +41,9 @@ const fields = {
   gamepads: {
     nativePads: ['Apple extended gamepads', integer(0, 999)],
     snapshot: ['Apple gamepad snapshot', bool],
+    hapticPads: ['Apple gamepads with haptics', integer(0, 999)],
+    motorReplies: ['Synthetic motor replies sent', oneOf(32)],
+    hostVerified: ['Motor replies verified on host', bool],
     packets: ['Mac controller packets matched', oneOf(32)],
     slots: ['Mac controller slots tested', oneOf(4)],
   },

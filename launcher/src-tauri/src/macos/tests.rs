@@ -217,6 +217,7 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             }
             if action == Action::Gamepads {
                 assert_eq!(facts["packets"], 32);
+                assert_eq!(facts["motorReplies"], 32);
                 assert_eq!(facts["slots"], 4);
             }
             if action == Action::Devices {
@@ -352,6 +353,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.umax
             && !old.legacy_stores
             && !old.legacy_tls
+            && !old.legacy_reports
             && !old.legacy_zero
             && !old.legacy_clwb
             && !old.split_wide
@@ -359,6 +361,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_pressure
             && !old.legacy_output
             && !old.apple_pads
+            && !old.apple_rumble
             && !old.stereo_mix
             && !old.legacy_avx
     );
@@ -376,6 +379,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_ROSETTA_AVX"
         || k == "LARP_ROSETTA_STORES"
         || k == "LARP_WINE_TLS_UNLOAD"
+        || k == "LARP_CRASH_RECORD"
         || k == "LARP_WINE_PCM"
         || k == "LARP_METAL_MESH_GUARD"
         || k == "LARP_METAL_MESH_LINK"
@@ -424,6 +428,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         umax: true,
         legacy_stores: true,
         legacy_tls: true,
+        legacy_reports: true,
         legacy_zero: true,
         legacy_clwb: true,
         split_wide: true,
@@ -431,6 +436,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_pressure: true,
         legacy_output: true,
         apple_pads: true,
+        apple_rumble: true,
         stereo_mix: true,
         legacy_avx: true,
         shared_limits: true,
@@ -486,6 +492,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_ATOMIC_UMAX"], "1");
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
         assert_eq!(env["LARP_WINE_TLS_UNLOAD"], "0");
+        assert_eq!(env["LARP_CRASH_RECORD"], "0");
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
         assert_eq!(env["LARP_ROSETTA_CLWB"], "0");
         assert_eq!(env["LARP_ROSETTA_WIDE"], "1");

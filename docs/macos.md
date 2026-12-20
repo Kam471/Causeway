@@ -311,13 +311,14 @@ The check verifies every header against its own text and removes the file.
 It never reads the real crash log or triggers a crash. Wine 10 and 11 can
 read the same end-of-file position on two threads. For grouped crash reports,
 Causeway tries to lock a shared byte outside the normal log for up to 100 ms
-before falling back to a single unlocked write. With a direct guest command,
+before falling back to a single unlocked write. Turn off **Settings → Wine → Runtime →
+Keep crash reports together** to compare. With a direct guest command,
 `LARP_CRASH_RECORD=0` restores separate writes during play. The loader
 check always exercises the grouped path.
 On Windows CI, `CAUSEWAY_LOADER_PROBE=1` asks Clang and LLD to build the fixture.
 The Mac guest script sets this variable and uses Zig. Normal Windows builds omit it.
 
-**Settings → Wine → Restore Wine thread storage** restores each executable's original
+**Settings → Wine → Runtime → Restore Wine thread storage** restores each executable's original
 static TLS index after the last callback. Wine 10 and 11 use that index when releasing
 the slot. Leaving it at zero can discard the guest executable's own TLS template.
 On Wine 10 on Linux, four alternating pairs of `guest-check --loader --memory --devices`
@@ -389,7 +390,7 @@ and additional typed UAV loads. It also requires a working mesh path. A diagnost
 fallback can still draw on an 11.0 device, then exits with an error. DXR support is reported
 separately. The launcher requires a working ray path. None of these checks measures FPS.
 
-**Settings → Wine → Wine memory checks** is on by default. Wine 10 can report just one part
+**Settings → Wine → Runtime → Wine memory checks** is on by default. Wine 10 can report just one part
 of an allocation when pages have different protections. The layer checks the allocation's
 boundaries and write tracking before committing a range that crosses those pages. This also
 preserves neighbouring placeholders after a replacement. Turn it off (`LARP_WINE_XMEM=0`)
@@ -489,7 +490,7 @@ accepted 48 updates and 23,040 frames across two starts. This says nothing
 about speaker volume, distortion or latency.
 
 If the first check works and the second fails, or you hear dropouts during
-Play, try **Settings → Wine → Stereo for spatial audio** and repeat the
+Play, try **Settings → Wine → Input and audio → Stereo for spatial audio** and repeat the
 second check. Leave it off if Wine's spatial stream works.
 To undo, turn the option off and start a new
 session. The guest reads `LARP_WINE_PCM=1` only on Wine. The launcher passes
@@ -537,24 +538,34 @@ uses the native macOS input path. It pauses when you switch apps, stops on
 Run **Audio & input** for the XInput count, then
 **Apple controllers** for the number of macOS extended profiles. The second test
 uses an Apple Game Controller snapshot with known values, then sends 32 generated
-packets to the Windows guest. No game, physical button presses or rumble are needed.
-A pass verifies the mapping and the connection to the guest. Check physical devices
+packets to the Windows guest. Check for 32 motor replies and host verification. The
+launcher constructs a Core Haptics pattern without playing it. `hapticPads` counts
+controllers reporting haptics support. Zero is valid. Check physical devices
 separately. Some Wine wrappers consume or replace standard input, breaking the pipe.
 
-If the Mac sees a gamepad and Wine misses it, try **Settings → Wine → Apple gamepads**.
+If the Mac sees a gamepad and Wine misses it, try **Settings → Wine → Input and audio → Apple gamepads**.
 This option is off by default because it replaces Wine controller input for the
 session. During **Play**, the launcher asks Game Controller for background events
 so it can read up to four extended profiles while Wine is in front. It maps the
 face buttons by position, Menu, Options, stick clicks, shoulders, D-pad, triggers
 and both sticks. The system button stays with macOS. Keyboard and mouse use the
-usual guest path. Rumble, gyro, adaptive trigger effects and touchpad gestures
-are unavailable through this input pipe.
+usual guest path. Gyro, adaptive trigger effects and touchpad gestures are
+unavailable through this input pipe.
 
 The launcher samples every 8 ms and sends only button bits, axis values, slot
 presence, sequence and time through the child's private pipe. It keeps no input
 file. An individual disconnect removes its slot. A closed or stalled pipe releases
 the readings, with a 350 ms freshness limit. The next Play starts a new pipe.
 Keep [release on app switch](#switching-apps-and-reconnecting-a-controller) enabled.
+With **Apple gamepads** on, **Controller vibration** is an optional second switch.
+During Play, the guest returns the two motor strengths through a private named
+pipe under Cache. The Mac matches each reply to the connected controllers in
+the input sample. It discards stale replies after 160 ms. GameInput sends the
+same request to all active pads. Core Haptics plays short pulses of up to 75 ms
+using the two handles separately where possible, otherwise a single effect.
+A sustained effect needs repeated updates. Input still works without haptics
+support. Leave vibration off if the prefix cannot open a named pipe.
+
 To return to the Wine path, turn off Apple gamepads before restarting.
 
 ### Switching apps and reconnecting a controller
@@ -655,7 +666,7 @@ The launcher never sets `LARP_ALLOW_NO_RT`, which allows missing ray programs.
 
 ### Wine shader helpers
 
-Keep **Settings → Wine → Wine shader helpers** on for the built-in Wine compiler. The guest
+Keep **Settings → Wine → Runtime → Wine shader helpers** on for the built-in Wine compiler. The guest
 supplies finite-value checks for screen composition and sharpening and creates the
 overlay and guide resource layouts separately. If the compiler rejects shared-memory
 sharpening, the guest retries with individual texture samples. That path may cost more.

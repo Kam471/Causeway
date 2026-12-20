@@ -12,7 +12,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -37,7 +37,7 @@ const testNotes = new Map([
   ['loader', 'Loads a built-in test program and checks imports and worker threads.'],
   ['memory', 'Tests dirty pages, remapping, partial commits and translated writes and clears.'],
   ['devices', 'Checks simulated controls and reports input counts and audio format.'],
-  ['gamepads', 'Checks the Apple gamepad connection with synthetic controls. No button reads.'],
+  ['gamepads', 'Checks synthetic controls and motor replies. No button reads or vibration.'],
   ['audio', 'Streams silence and checks that the playback clock advances after restart.'],
   ['spatial', 'Checks two static audio objects with silence across two starts.'],
   ['graphics', 'Presents four D3D12 frames at two sizes in a temporary window.'],
@@ -162,6 +162,8 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-umax').checked = snapshot.options.umax
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('apple-pads').checked = snapshot.options.applePads
+  $<HTMLInputElement>('apple-rumble').checked = snapshot.options.appleRumble
+  $<HTMLInputElement>('wine-reports').checked = !snapshot.options.legacyReports
   $<HTMLInputElement>('stereo-mix').checked = snapshot.options.stereoMix
   $<HTMLInputElement>('wine-tls').checked = !snapshot.options.legacyTls
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
@@ -210,6 +212,7 @@ function controls() {
   for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#rosetta-options,#metal-options,#mac-options) :is(select,input)')) {
     item.disabled = !overview || busy
   }
+  if (!overview?.options.applePads) $<HTMLInputElement>('apple-rumble').disabled = true
   if (!overview?.options.stereoMix) $<HTMLInputElement>('follow-output').disabled = true
   if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
   const kind = select('test-kind').value
@@ -399,6 +402,8 @@ function saveOptions(baseline = false) {
     umax: $<HTMLInputElement>('metal-umax').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     applePads: $<HTMLInputElement>('apple-pads').checked,
+    appleRumble: $<HTMLInputElement>('apple-rumble').checked,
+    legacyReports: !$<HTMLInputElement>('wine-reports').checked,
     stereoMix: $<HTMLInputElement>('stereo-mix').checked,
     legacyTls: !$<HTMLInputElement>('wine-tls').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
@@ -430,6 +435,7 @@ document.addEventListener('click', event => {
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
     case 'open-mac-setup': showPage('mac'); break
+    case 'wine-devices': case 'wine-runtime':
     case 'metal-geometry': case 'metal-buffers': case 'metal-textures':
     case 'settings-game': case 'settings-wine': case 'settings-rosetta': case 'settings-metal':
     case 'settings-folders': {

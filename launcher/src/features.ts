@@ -399,6 +399,7 @@ export const META: Record<string, Meta> = {
   LARP_ROSETTA_CLWB: ['Rosetta cache write-back', 'performance', 'Translate complete cache write-back loops before running under Rosetta', INV],
   LARP_ROSETTA_WIDE: ['Split wide Rosetta writes', 'performance', 'Try two smaller writes if loading stops on a tracked memory page', B],
   LARP_WINE_PCM: ['Stereo for spatial audio', 'audio', 'Mix static spatial objects to stereo if Wine playback cuts out', B],
+  LARP_APPLE_RUMBLE: ['Controller vibration', 'input', 'Use supported Apple controller motors during Play through the Mac launcher', B],
   LARP_APPLE_PADS: ['Apple gamepads', 'input', 'Use the Mac launcher for controller input when Wine cannot see a pad', B],
   LARP_ROSETTA_FOCUS: ['Release input on app switch', 'input', 'Clear held controls and rumble while another Mac app is in front', INV],
   LARP_APPLE_PRESSURE: ['Respond to memory pressure', 'performance', 'Release idle graphics memory when macOS warns about shared RAM', INV],

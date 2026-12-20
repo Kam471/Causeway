@@ -8,6 +8,7 @@
 //! * [`out`]: console lines that do not panic when they cannot be written.
 
 pub mod allocator;
+pub mod apple_feedback;
 pub mod apple_pad;
 pub mod apple_pressure;
 pub mod commit;

@@ -110,6 +110,14 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
         }
         Action::Gamepads => {
             observe(
+                r"Apple controllers: haptic pattern validated, ([0-9]{1,3}) capable profiles\.",
+                &["hapticPads"],
+            );
+            observe(
+                r"Apple controllers: (32) synthetic motor replies sent\.",
+                &["motorReplies"],
+            );
+            observe(
                 r"Apple controllers: (32) synthetic packets matched across (4) slots\.",
                 &["packets", "slots"],
             );
@@ -433,6 +441,20 @@ mod tests {
         assert_eq!(completed["meshPixels"], 33153);
         assert_eq!(completed["present"], true);
         assert!(!completed.to_string().contains("private"));
+    }
+
+    #[test]
+    fn counts_and_return_messages_never_include_pad_labels() {
+        let lines = "Apple controllers: 32 synthetic motor replies sent.\nApple controllers: haptic pattern validated, 2 capable profiles.\n";
+        assert_eq!(
+            extract(Action::Gamepads, lines),
+            json!({"hapticPads":2,"motorReplies":32})
+        );
+        assert_eq!(extract(Action::Devices, lines), json!({}));
+        let bad = lines
+            .replace("32", "33")
+            .replace("2 capable", "my pad capable");
+        assert_eq!(extract(Action::Gamepads, &bad), json!({}));
     }
 
     #[test]

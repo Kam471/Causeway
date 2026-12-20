@@ -70,15 +70,17 @@ node Tools/verify.mjs --kit --wine
 
 The kit also checks the image loader. The guest maps a small built-in test program
 in a fresh temporary folder, checks one import and four worker threads, then removes it.
+Eight writers also check 256 paired synthetic reports (`reportPairs`).
 The file check exchanges two 131,109-byte files with the Mac. The launcher verifies
 the original inputs and the changed bytes, then removes the test folders.
 The Apple controller check counts extended gamepads and passes synthetic controls to
-the guest. A count of zero is valid. It never reads a physical button or plays rumble.
+the guest. Look for 32 verified `motorReplies`. A count of zero connected or
+haptics-capable pads is valid. This test never reads a physical button or plays rumble.
 For a paired device, open **Mac setup → Test controllers…** to see live buttons,
 trigger levels and stick positions in the app. The readings stay in memory.
 Add `--audio` for a silent playback clock and buffer test on the default output.
 Use `--spatial` to send silence through two static audio objects. You can combine both options.
-If only the second check fails, turn on **Settings → Wine → Stereo for spatial audio** and repeat it.
+If only the second check fails, turn on **Settings → Wine → Input and audio → Stereo for spatial audio** and repeat it.
 This fallback mixes fixed speakers to stereo. Leave it off when the normal stream works.
 With it on, **Follow default output** tests a simulated disconnect during the silent run.
 Look for `outputRecovery` in the spatial result. Check actual device switching separately.

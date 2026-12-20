@@ -1,6 +1,7 @@
 //! Optional Apple Game Controller input. Use the private pipe from the
 //! launcher instead of enumerating the same controllers through Wine.
 //! A dedicated reader owns stdin. The poll thread never waits for bytes.
+mod feedback;
 use super::{KeyState, LastInput, PADS, PadState, Rumbler, Source, host, lock, note_input};
 use larp_core::apple_pad::{AGE_MS, CHECKS, Frame, Pad, SIZE, SLOTS, Stream, millis};
 use larp_core::apple_pressure::{self as pressure, Level, Update};
@@ -92,9 +93,8 @@ impl Source for Apple {
     }
 
     fn rumbler(&self) -> Rumbler {
-        // Native mode is input only. Never send vibrations to a potentially
-        // unrelated XInput device which happens to share a slot number.
-        Box::new(|_, _, _| {})
+        // Never send vibrations to a potentially unrelated XInput device.
+        feedback::rumbler(self.latest.clone())
     }
 }
 
@@ -184,7 +184,7 @@ pub(super) fn start() -> Option<Box<dyn Source>> {
         return None;
     }
     let latest = reader()?;
-    tracing::info!("Using Apple Game Controller input. Rumble is unavailable on this path.");
+    tracing::info!("Using Apple Game Controller input.");
     Some(Box::new(Apple {
         latest,
         pads: [None; PADS],
@@ -227,7 +227,10 @@ fn run_check(test: fn(&mut dyn Read) -> io::Result<()>) -> io::Result<()> {
 
 /// Only the test protocol is accepted here. Never request real controls.
 pub(crate) fn check_gamepads() -> io::Result<()> {
-    run_check(|mut input| check(&mut input))?;
+    run_check(|mut input| {
+        check(&mut input)?;
+        feedback::check()
+    })?;
     println!("Apple controllers: {CHECKS} synthetic packets matched across {SLOTS} slots.");
     Ok(())
 }

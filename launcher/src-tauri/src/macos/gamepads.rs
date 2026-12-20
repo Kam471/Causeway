@@ -121,7 +121,7 @@ fn stream(
     stopped: &AtomicBool,
     pads: bool,
     pressure: bool,
-    mut sample: impl FnMut() -> Pads,
+    mut sample: impl FnMut(u64) -> Pads,
 ) {
     let interval = Duration::from_millis(if pads { 8 } else { 200 });
     for sequence in 0.. {
@@ -129,7 +129,14 @@ fn stream(
             break;
         }
         let start = Instant::now();
-        let frame = Frame::live(sequence, if pads { sample() } else { [None; SLOTS] });
+        let frame = Frame::live(
+            sequence,
+            if pads {
+                sample(sequence)
+            } else {
+                [None; SLOTS]
+            },
+        );
         let packet = if pressure {
             Update {
                 frame,
@@ -152,6 +159,7 @@ impl Feed {
         action: Action,
         pads: bool,
         pressure: bool,
+        feedback: Option<super::feedback::Pipe>,
         log: &mut impl Write,
     ) -> Result<Option<Self>> {
         command
@@ -191,10 +199,14 @@ impl Feed {
             {
                 native::check()?;
                 writeln!(log, "Apple controllers: framework snapshot matched.")?;
+                let (count, capable) = native::counts();
                 writeln!(
                     log,
-                    "Apple controllers: {} extended profiles available.",
-                    native::count()
+                    "Apple controllers: {count} extended profiles available."
+                )?;
+                writeln!(
+                    log,
+                    "Apple controllers: haptic pattern validated, {capable} capable profiles."
                 )?;
             }
             #[cfg(not(target_os = "macos"))]
@@ -217,20 +229,22 @@ impl Feed {
         }
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
+        #[cfg(not(target_os = "macos"))]
+        let _ = feedback;
         let worker = std::thread::Builder::new()
             .name("Mac session input".into())
             .spawn(move || {
                 #[cfg(target_os = "macos")]
                 {
-                    let mut monitor = pads.then(native::Monitor::new);
-                    stream(pipe, &stop, pads, pressure, || {
+                    let mut monitor = pads.then(|| native::Monitor::new(feedback));
+                    stream(pipe, &stop, pads, pressure, |sequence| {
                         monitor
                             .as_mut()
-                            .map_or([None; SLOTS], native::Monitor::sample)
+                            .map_or([None; SLOTS], |m| m.sample(sequence))
                     });
                 }
                 #[cfg(not(target_os = "macos"))]
-                stream(pipe, &stop, pads, pressure, || [None; SLOTS]);
+                stream(pipe, &stop, pads, pressure, |_| [None; SLOTS]);
             })
             .context("Cannot start the Mac session sampler")?;
         Ok(Some(Self {
@@ -290,8 +304,9 @@ mod tests {
         let (mut input, output) = io::pipe().unwrap();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
-        let worker =
-            std::thread::spawn(move || stream(output, &stop, true, false, || Frame::check(7).pads));
+        let worker = std::thread::spawn(move || {
+            stream(output, &stop, true, false, |_| Frame::check(7).pads)
+        });
         let feed = Feed {
             stopped,
             worker: Some(worker),
@@ -317,7 +332,7 @@ mod tests {
             let stopped = Arc::new(AtomicBool::new(false));
             let stop = stopped.clone();
             let worker = std::thread::spawn(move || {
-                stream(output, &stop, pads, true, || {
+                stream(output, &stop, pads, true, |_| {
                     assert!(pads, "a pressure-only sender must not read a controller");
                     Frame::check(2).pads
                 })
@@ -349,7 +364,7 @@ mod tests {
         let mut command = Command::new("cat");
         let mut log = Vec::new();
         assert!(
-            Feed::prepare(&mut command, Action::Memory, false, false, &mut log)
+            Feed::prepare(&mut command, Action::Memory, false, false, None, &mut log)
                 .unwrap()
                 .is_none()
         );
@@ -368,7 +383,7 @@ mod tests {
         let mut command = Command::new("cat");
         let mut log = Vec::new();
         assert!(
-            Feed::prepare(&mut command, Action::Gamepads, true, true, &mut log)
+            Feed::prepare(&mut command, Action::Gamepads, true, true, None, &mut log)
                 .unwrap()
                 .is_none()
         );
@@ -394,6 +409,7 @@ mod tests {
                     action,
                     action != Action::Play,
                     false,
+                    None,
                     &mut log
                 )
                 .unwrap()

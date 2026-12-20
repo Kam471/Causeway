@@ -129,8 +129,10 @@ NODE
     done
   fi
   if [[ $test == gamepads && ( $summary != *'"packets":32'* || $summary != *'"slots":4'* ||
-            $summary != *'"snapshot":true'* || $summary != *'"nativePads":'* ) ]]; then
-    echo 'Missing native gamepad snapshot or controller packets.' >&2
+            $summary != *'"snapshot":true'* || $summary != *'"nativePads":'* ||
+            $summary != *'"motorReplies":32'* || $summary != *'"hostVerified":true'* ||
+            $summary != *'"hapticPads":'* ) ]]; then
+    echo 'Missing native snapshot, controller packets or verified motor replies.' >&2
     exit 1
   fi
   if [[ $test == devices ]]; then

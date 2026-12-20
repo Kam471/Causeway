@@ -1,20 +1,29 @@
 //! GameController is linked only by the Mac launcher. Keep all ObjC
 //! objects on the sampling thread and bound temporary object lifetimes
 //! to one iteration of the poll loop.
+mod motors;
+use super::super::feedback::Pipe;
 use super::Slots;
 use larp_core::apple_pad::{Pad, Pads};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_game_controller::{GCController, GCExtendedGamepad};
 
-pub(super) fn count() -> usize {
+pub(super) fn counts() -> (usize, usize) {
     autoreleasepool(|_| {
         // SAFETY: selectors are available on our minimum macOS version.
         // The immutable array retains its contents for this iteration.
         unsafe {
             let all = GCController::controllers();
-            (0..all.count())
-                .filter(|&i| all.objectAtIndex(i).extendedGamepad().is_some())
-                .count()
+            let mut pads = 0;
+            let mut capable = 0;
+            for index in 0..all.count() {
+                let live = all.objectAtIndex(index);
+                if live.extendedGamepad().is_some() {
+                    pads += 1;
+                    capable += usize::from(live.haptics().is_some());
+                }
+            }
+            (pads, capable)
         }
     })
 }
@@ -22,10 +31,11 @@ pub(super) fn count() -> usize {
 pub(super) struct Monitor {
     previous: bool,
     slots: Slots,
+    motors: Option<motors::Output>,
 }
 
 impl Monitor {
-    pub fn new() -> Self {
+    pub fn new(feedback: Option<Pipe>) -> Self {
         // SAFETY: the launcher owns this process-wide setting for one
         // explicit Play session. The frontmost app is normally Wine.
         let previous = unsafe {
@@ -36,11 +46,18 @@ impl Monitor {
         Self {
             previous,
             slots: Slots::default(),
+            motors: feedback.and_then(motors::Output::new),
         }
     }
 
-    pub fn sample(&mut self) -> Pads {
-        sample(&mut self.slots)
+    pub fn sample(&mut self, sequence: u64) -> Pads {
+        let pads = sample(&mut self.slots);
+        if let Some(motors) = &mut self.motors
+            && motors.update(sequence, self.slots.0).is_err()
+        {
+            self.motors = None;
+        }
+        pads
     }
 }
 
@@ -110,6 +127,7 @@ fn read(pad: &GCExtendedGamepad) -> Pad {
 /// A writable framework snapshot does not inject system input. Exercise
 /// the Apple selectors and position map even when no controller is paired.
 pub(super) fn check() -> anyhow::Result<()> {
+    motors::check_pattern()?;
     autoreleasepool(|_| {
         // SAFETY: this controller is a new, private extended snapshot.
         // Mutable element properties are available on snapshots only.

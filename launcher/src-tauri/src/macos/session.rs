@@ -134,7 +134,13 @@ impl Session {
         for dir in [&dirs.logs, &dirs.data, &profile.cache_dir(dirs)] {
             fs::create_dir_all(dir)?;
         }
-        let expected = if action == Action::Files {
+        command.env_remove(larp_core::apple_feedback::SCOPE);
+        let expected = if action == Action::Gamepads {
+            Some(Expectation::Gamepads(super::feedback::Pipe::open(
+                &mut command,
+                &profile.cache_dir(dirs),
+            )?))
+        } else if action == Action::Files {
             Some(Expectation::Files(super::files::Exchange::prepare(
                 &mut command,
                 &dirs.data,
@@ -165,11 +171,28 @@ impl Session {
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
+        let feedback = match super::feedback::Pipe::for_play(
+            &mut command,
+            &profile.cache_dir(dirs),
+            action,
+            &profile.options,
+        ) {
+            Ok(pipe) => pipe,
+            Err(_) => {
+                use std::io::Write;
+                writeln!(
+                    log,
+                    "Could not create the Apple feedback pipe. Controller input stays active."
+                )?;
+                None
+            }
+        };
         let gamepads = Feed::prepare(
             &mut command,
             action,
             profile.options.apple_pads,
             !profile.options.legacy_pressure,
+            feedback,
             &mut log,
         )?;
         let child = command

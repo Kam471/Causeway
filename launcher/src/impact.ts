@@ -429,11 +429,17 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Try stereo when Wine can play ordinary audio but its spatial stream fails.',
     detail: 'Only under Wine. Static speaker channels mix to shared stereo at 48 kHz. This can add latency and changes the speaker mix. Turn off to use the normal spatial stream.',
   },
+  LARP_APPLE_RUMBLE: {
+    fps: 'not measured', risk: 'watch', why: 'Vibration is optional. Some controllers have a single haptic channel or none.',
+    speed: 'meh', ...SAME,
+    simple: 'Allow short pulses on the Mac controller handles during Play.',
+    detail: 'Requires Apple gamepads in the Mac launcher. Uses Core Haptics for supported pads. No adaptive triggers. Disabled by default and independent of Wine and Windows gamepads.',
+  },
   LARP_APPLE_PADS: {
     fps: 'not measured', risk: 'watch', why: 'Native gamepads replace the Wine input source for this session.',
     speed: 'meh', ...SAME,
     simple: 'Use a controller recognized by macOS when Wine misses it.',
-    detail: 'Enable this in the Mac launcher under Wine. Supports up to four extended gamepads. The launcher sends input over a private pipe during Play. Keyboard input stays active. No rumble or gyro. Off by default.',
+    detail: 'Enable this in the Mac launcher under Wine. Supports up to four extended gamepads. The launcher sends input over a private pipe during Play. Keyboard input stays active. Vibration is a separate option. No gyro. Off by default.',
   },
   LARP_ROSETTA_FOCUS: {
     fps: 'not measured', risk: 'watch', why: 'The Wine controller can keep sending input after switching apps.',

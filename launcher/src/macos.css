@@ -133,8 +133,8 @@ select { min-width: 142px; }
 .segments { display: flex; gap: 2px; background: var(--hover); padding: 2px; border-radius: 8px; }
 .segments button { min-width: 84px; background: transparent; border-color: transparent; }
 #settings .segments button { min-width: 74px; }
-#metal-options .segments { width: max-content; margin-block: 14px 8px; }
-#metal-options .segments button { min-width: 116px; }
+:is(#metal-options, #wine-options) .segments { width: max-content; margin-block: 14px 8px; }
+:is(#metal-options, #wine-options) .segments button { min-width: 116px; }
 .segments [aria-pressed=true] { background: var(--group); border-color: var(--line); box-shadow: 0 1px 2px #0002; }
 pre { background: var(--group); border: 1px solid var(--line); padding: 16px; flex: 1; min-height: 104px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 10px; margin: 12px 0 0; font: 12px/1.55 ui-monospace, Menlo, monospace; }
 @media (max-height: 660px) {

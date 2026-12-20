@@ -48,7 +48,7 @@ pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<(
     }
     let output = session.status()?.output;
     let mut facts = super::facts::extract(action, &output);
-    if action == Action::Files && session.passed {
+    if matches!(action, Action::Files | Action::Gamepads) && session.passed {
         facts["hostVerified"] = true.into();
     }
     println!("Guest facts: {facts}");
@@ -72,6 +72,7 @@ pub(super) enum Expectation {
         umax: bool,
     },
     Files(super::files::Exchange),
+    Gamepads(super::feedback::Pipe),
     Devices,
     Spatial {
         stereo: bool,
@@ -131,9 +132,7 @@ impl Expectation {
                     .get_envs()
                     .any(|(k, v)| k == "LARP_WINE_PCM" && v.is_some_and(|s| s == "1")),
             },
-            Action::Gamepads => {
-                Self::Check(&["Apple controllers: 32 synthetic packets matched across 4 slots."])
-            }
+            Action::Gamepads => bail!("Controller tests need the launcher feedback pipe."),
             Action::Audio => Self::Check(&[
                 "WASAPI: silent shared output at ",
                 "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
@@ -255,6 +254,17 @@ impl Expectation {
                         && (48..=48 * max).contains(&frames),
                     "Missing static audio objects or silent stream updates. Check the Wine output device."
                 );
+            }
+            Self::Gamepads(pipe) => {
+                let facts = super::facts::extract(Action::Gamepads, log);
+                ensure!(
+                    log.lines().any(|s| s == "Guest checks passed.")
+                        && facts["packets"] == 32
+                        && facts["slots"] == 4
+                        && facts["motorReplies"] == 32,
+                    "Missing Apple controller test or motor replies. Check the guest version."
+                );
+                pipe.verify()?;
             }
             Self::Devices => {
                 let facts = super::facts::extract(Action::Devices, log);
