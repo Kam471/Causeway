@@ -2356,12 +2356,19 @@ struct WarmPlan {
 // as a useful world history. A player can still request "used" explicitly.
 const HISTORY_FLOOR: usize = 1024;
 
+fn history_key(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn choose_warm(value: &str, all_resident: bool, history: impl FnOnce() -> HashSet<String>) -> WarmPlan {
     let (mode, selected) = match value.trim().to_ascii_lowercase().as_str() {
         "0" | "off" => (Warm::Off, None),
         "used" => (Warm::Used, Some(history())),
         "" | "auto" if !all_resident => {
-            let keys = history();
+            let mut keys = history();
+            // A truncated or unrelated list must not qualify as a warm
+            // history. The on-disk cache writes 128-bit lowercase hex keys.
+            keys.retain(|k| history_key(k));
             if keys.len() < HISTORY_FLOOR {
                 (Warm::All, None)
             } else {
@@ -2383,7 +2390,7 @@ fn warm_plan() -> &'static WarmPlan {
         let mut plan = choose_warm(&value, full, || super::created::keys(super::created::USED));
         if plan.mode == Warm::Recent && let Some(keys) = plan.selected.as_mut() {
             // Last requested and actually drawn lists are not interchangeable.
-            keys.extend(super::created::drawn());
+            keys.extend(super::created::drawn().into_iter().filter(|k| history_key(k)));
         }
         plan
     })
@@ -2403,7 +2410,7 @@ fn used_keys() -> Option<&'static HashSet<String>> {
 
 #[test]
 fn repeat_warmup_needs_history_respects_memory_and_leaves_overrides_alone() {
-    let keys = |n: usize| (0..n).map(|k| k.to_string()).collect();
+    let keys = |n: usize| (0..n).map(|k| format!("{k:032x}")).collect::<HashSet<_>>();
     for (value, expected) in [("0", Warm::Off), ("off", Warm::Off), ("all", Warm::All), ("other", Warm::All)] {
         let plan = choose_warm(value, false, || panic!("unnecessary history read"));
         assert_eq!(plan.mode, expected);
@@ -2411,6 +2418,9 @@ fn repeat_warmup_needs_history_respects_memory_and_leaves_overrides_alone() {
     }
     assert_eq!(choose_warm("", true, || panic!()).mode, Warm::All);
     assert_eq!(choose_warm("", false, || keys(HISTORY_FLOOR - 1)).mode, Warm::All);
+    let mut partial = keys(HISTORY_FLOOR - 1);
+    partial.extend(["a".repeat(31), "g".repeat(32), "0".repeat(33), "A".repeat(32)]);
+    assert_eq!(choose_warm("auto", false, || partial).mode, Warm::All);
     assert_eq!(choose_warm("used", false, HashSet::new).mode, Warm::Used);
     let plan = choose_warm("auto", false, || keys(HISTORY_FLOOR));
     assert_eq!(plan.mode, Warm::Recent);

@@ -392,6 +392,8 @@ export const META: Record<string, Meta> = {
   LARP_XG_TILING_NULL: ['Tiling query guard', 'performance', 'Crash hardening for a tiling query', INV],
   // kit 7b: on in the build, a "0" line turns them off
   LARP_MENU: ['F10 settings', 'game', 'Open the quick settings overlay with F10, even without VISE.', INV],
+  LARP_MENU_COAST: ['High-contrast F10', 'game', 'Larger labels and a marker on the active value. Off restores the plum menu.', INV],
+  LARP_OVERLAY_DIRECT: ['Lighter overlay updates', 'performance', 'Skip redundant pixel copies and scaling work when redrawing F9 or F10.', INV],
   LARP_SETTINGS_REREAD: ['Keep game screen changes', 'game', 'Settings changed in the game screen are not overwritten', INV],
   LARP_VISE: ['Plugin host (VISE)', 'game', 'Loads VISE from bin\\vise when its files are there', INV],
   LARP_VISE_WAIT_ATTACH: ['Wait for VISE to attach', 'game', 'Holds the title start until VISE has finished attaching (15 s max)', INV],
