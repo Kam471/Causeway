@@ -966,6 +966,10 @@ pub fn check(present: bool) -> Result<()> {
         if caps.binding_tier3 && larp_shader::emit::metal_sample_offsets() {
             sampling::check(&device).context("translated texture offsets")?;
         }
+        if caps.binding_tier3 && larp_shader::emit::metal_gradients() {
+            sampling::gradients(&device, larp_shader::emit::metal_sample_offsets())
+                .context("translated explicit gradients")?;
+        }
         if caps.binding_tier3 && larp_shader::emit::metal_rgb32() {
             rgb::check(&device).context("three-channel buffer reads and writes")?;
         }
@@ -1098,6 +1102,9 @@ fn warp_checks_translated_mesh() -> Result<()> {
     let caps = crate::hostcaps::of(&device);
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
         sampling::check(&device).context("WARP translated texture offsets")?;
+        for offsets in [false, true] {
+            sampling::gradients(&device, offsets).context("WARP explicit gradients")?;
+        }
         ensure!(depth::check(&device)?, "WARP depth readback differs");
         ensure!(lighting::check(&device)?, "WARP packed light readback differs");
         if host::enhanced_barriers(&device).is_ok() {

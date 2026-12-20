@@ -2,9 +2,14 @@
 //! independent Metal kernel, sharing only data and the CPU oracle with
 //! the D3D12 probe. Both paths use the same mip offsets and row pitches.
 use super::*;
-use larp_formats::sampling::{self, CASES, LANES, MIPS, PITCH, RESULTS, SIDE, STRIDE};
+use larp_formats::sampling::{
+    self, CASES, GRADIENT_CASES, GRADIENT_RESULTS, LANES, MIPS, PITCH, RESULTS, SIDE, STRIDE,
+};
 
-const _: () = assert!(CASES == 13 && LANES == 32 && SIDE == 16 && MIPS == 4);
+const TOTAL: usize = RESULTS + GRADIENT_RESULTS;
+
+const _: () =
+    assert!(CASES == 13 && GRADIENT_CASES == 12 && LANES == 32 && SIDE == 16 && MIPS == 4);
 
 fn texture(
     device: &ProtocolObject<dyn MTLDevice>,
@@ -46,13 +51,14 @@ pub fn check_sampling() -> Result<String> {
         );
         let image = texture(&device, MTLPixelFormat::R32Float, MIPS.into())?;
         let depth = texture(&device, MTLPixelFormat::Depth32Float, 1)?;
-        let words = sampling::input();
+        let mut words = sampling::input();
+        words.resize(words.len() + GRADIENT_RESULTS, f32::NAN.to_bits());
         let bytes = size_of_val(words.as_slice());
         let shared = device
             .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
             .context("Metal sampling buffer")?;
         let output = STRIDE * usize::from(MIPS) * 4;
-        ensure!(output + RESULTS * 4 == bytes, "unexpected sample footprint");
+        ensure!(output + TOTAL * 4 == bytes, "unexpected sample footprint");
         // SAFETY: Metal aligns shared storage for u32. Copy the padded
         // mips and the disjoint poisoned result slots before submitting.
         unsafe {
@@ -89,7 +95,7 @@ pub fn check_sampling() -> Result<String> {
             .context("Metal sampling encoder")?;
         compute.setComputePipelineState(&pipeline);
         // SAFETY: both textures are tracked by this queue, and every
-        // thread writes one slot in each of the thirteen result rows.
+        // thread writes one slot in each of the 25 result rows.
         unsafe {
             compute.setTexture_atIndex(Some(&image), 0);
             compute.setTexture_atIndex(Some(&depth), 1);
@@ -104,23 +110,29 @@ pub fn check_sampling() -> Result<String> {
         compute.endEncoding();
         complete(&command)?;
         // SAFETY: all words were initialized, and the GPU finished writing
-        // the last RESULTS floats of the shared buffer at a 256-byte boundary.
+        // the last TOTAL floats of the shared buffer at a 256-byte boundary.
         let observed = unsafe {
             shared
                 .contents()
                 .cast::<u8>()
                 .as_ptr()
                 .add(output)
-                .cast::<[f32; RESULTS]>()
+                .cast::<[f32; TOTAL]>()
                 .read()
         };
-        if let Some((case, lane, got, want)) = sampling::mismatch(&observed) {
+        let (offsets, gradients) = observed.split_at(RESULTS);
+        if let Some((case, lane, got, want)) = sampling::mismatch(offsets.try_into().unwrap()) {
             anyhow::bail!(
                 "Metal sample offset case {case} lane {lane} gave {got}, expected {want}"
             );
         }
+        if let Some((case, lane, got, want)) =
+            sampling::gradient_mismatch(gradients.try_into().unwrap(), true)
+        {
+            anyhow::bail!("Metal gradient case {case} lane {lane} gave {got}, expected {want}");
+        }
         Ok(format!(
-            "{RESULTS} sample offset values matched across {CASES} cases."
+            "{RESULTS} sample offset values matched across {CASES} cases. {GRADIENT_RESULTS} gradient values matched across {GRADIENT_CASES} cases."
         ))
     })
 }

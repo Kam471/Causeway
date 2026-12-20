@@ -59,8 +59,8 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
         assert.notEqual(env.HOME, home)
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
-      case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\n20992 composited pixels matched across 7 passes.\n416 sample offset values matched across 13 cases.\nTexture uploads and sampling'; break
-      case 'shader-check': result.stdout = 'Offline shaders: 51 synthetic programs checked.\n'; break
+      case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\n20992 composited pixels matched across 7 passes.\n416 sample offset values matched across 13 cases. 384 gradient values matched across 12 cases.\nTexture uploads and sampling'; break
+      case 'shader-check': result.stdout = 'Offline shaders: 63 synthetic programs checked.\n'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
       case 'metal-render':
@@ -70,7 +70,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-textures':
         result.stdout = args[1] === '--lighting'
           ? '24192 packed light texels matched across 3 mips and 3 writes.'
-          : args[1] === '--sampling' ? '416 sample offset values matched across 13 cases.' : '176 subresources matched'
+          : args[1] === '--sampling' ? '416 sample offset values matched across 13 cases. 384 gradient values matched across 12 cases.' : '176 subresources matched'
         break
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
@@ -111,6 +111,7 @@ test('checks four traces with xtask and shares no paths, names or raw logs', t =
   assert.equal(report.steps['UI composition'], 'pass')
   assert.equal(report.compositedPixels, 20992)
   assert.equal(report.sampleValues, 416)
+  assert.equal(report.gradientValues, 384)
   assert.equal(report.steps['Sample offsets'], 'pass')
   assert.equal(report.steps['GPU-generated draws'], 'pass')
   assert.equal(calls.filter(([tool]) => tool === 'xtask').length, 4)
@@ -155,6 +156,18 @@ test('native sampling needs all lanes and the packaged kernel', t => {
     assert.equal(report.steps[field], 'fail')
     assert.equal(report.sampleValues, mode === '--sampling' ? null : 416)
     assert.equal(report.steps.Textures, 'pass')
+  }
+})
+
+test('an old sampling line or an incomplete gradient batch cannot pass', t => {
+  for (const missing of [' 384 gradient values matched across 12 cases.', '12 cases.']) {
+    const { report } = fixture(sandbox(t), false, (result, tool, args) => {
+      if (args.includes('--sampling')) result.stdout = result.stdout.replace(missing, '')
+    })
+    assert.equal(report.ok, false)
+    assert.equal(report.steps['Sample offsets'], 'fail')
+    assert.equal(report.sampleValues, null)
+    assert.equal(report.gradientValues, null)
   }
 })
 
@@ -499,6 +512,10 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   const groups = { indirectGroups: 259200, groupParts: 4 }
   assert.deepEqual(filterFacts('graphics', groups), groups)
   assert.deepEqual(filterFacts('graphics', { indirectGroups: 259201, groupParts: '4' }), {})
+  const gradients = { gradientValues: 384, gradientPrograms: 12 }
+  assert.deepEqual(filterFacts('graphics', gradients), gradients)
+  assert.deepEqual(filterFacts('graphics', { gradientValues: 256, gradientPrograms: 8 }), { gradientValues: 256, gradientPrograms: 8 })
+  assert.deepEqual(filterFacts('graphics', { gradientValues: 383, gradientPrograms: '12' }), {})
   const samples = { sampleValues: 416, samplePrograms: 13 }
   assert.deepEqual(filterFacts('graphics', samples), samples)
   assert.deepEqual(filterFacts('graphics', { sampleValues: 415, samplePrograms: '13' }), {})

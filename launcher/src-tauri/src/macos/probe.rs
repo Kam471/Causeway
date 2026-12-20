@@ -110,6 +110,7 @@ pub(super) enum Expectation {
         triangle: bool,
         legacy_rgb32: bool,
         legacy_offsets: bool,
+        legacy_gradients: bool,
         legacy_split_unknown: bool,
         tiles: bool,
         library: bool,
@@ -201,6 +202,7 @@ impl Expectation {
                 triangle: !disabled("LARP_METAL_TRIANGLE_WEIGHTS"),
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_offsets: disabled("LARP_METAL_SAMPLE_OFFSETS"),
+                legacy_gradients: disabled("LARP_METAL_GRADIENTS"),
                 legacy_split_unknown: disabled("LARP_METAL_SPLIT_UNKNOWN"),
                 library: command.get_envs().any(|(k, v)| {
                     k == "LARP_METAL_PIPELINE_LIBRARY" && v.is_some_and(|s| s == "1")
@@ -243,6 +245,7 @@ impl Expectation {
                 triangle,
                 legacy_rgb32,
                 legacy_offsets,
+                legacy_gradients,
                 legacy_split_unknown,
                 tiles,
                 library,
@@ -326,6 +329,14 @@ impl Expectation {
                         || *legacy_offsets
                         || (facts["sampleValues"] == 416 && facts["samplePrograms"] == 13),
                     "Incomplete texture sample test. Check the guest version and texture offsets."
+                );
+                let gradients = if *legacy_offsets { 8 } else { 12 };
+                ensure!(
+                    !metal
+                        || *legacy_gradients
+                        || (facts["gradientPrograms"] == gradients
+                            && facts["gradientValues"] == gradients * 32),
+                    "Incomplete gradient test. Check the guest version and Texture gradient precision."
                 );
                 ensure!(
                     !metal
@@ -628,6 +639,7 @@ mod tests {
         let mut legacy = Command::new("unused");
         legacy
             .env("LARP_METAL_SAMPLE_OFFSETS", "0")
+            .env("LARP_METAL_GRADIENTS", "0")
             .env("LARP_METAL_SPLIT_UNKNOWN", "0")
             .env("LARP_METAL_RGB32", "0")
             .env("LARP_METAL_QUEUE_RECOVERY", "0");
@@ -647,7 +659,38 @@ mod tests {
         let metal = format!(
             "D3D12: verified 259200 indirect groups in 4 parts and restored group zero.\n{metal}"
         );
+        assert!(graphics.verify(&metal).is_err());
+        let no_gradients = Expectation::new(
+            Command::new("unused").env("LARP_METAL_GRADIENTS", "0"),
+            Action::Graphics,
+        )
+        .unwrap()
+        .unwrap();
+        no_gradients.verify(&metal).unwrap();
+        let no_offsets = Expectation::new(
+            Command::new("unused").env("LARP_METAL_SAMPLE_OFFSETS", "0"),
+            Action::Graphics,
+        )
+        .unwrap()
+        .unwrap();
+        let plain = format!("D3D12: explicit gradients matched 256 values in 8 programs.\n{metal}");
+        no_offsets.verify(&plain).unwrap();
+        assert!(
+            no_offsets
+                .verify(&plain.replace("256 values", "384 values"))
+                .is_err()
+        );
+        assert!(graphics.verify(&plain).is_err());
+        let metal =
+            format!("D3D12: explicit gradients matched 384 values in 12 programs.\n{metal}");
         graphics.verify(&metal).unwrap();
+        assert!(no_offsets.verify(&metal).is_err());
+        assert!(
+            graphics
+                .verify(&metal.replace("384 values", "383 values"))
+                .is_err()
+        );
+        assert!(graphics.verify(&format!("{plain}\n{metal}")).is_err());
         let mut command = Command::new("unused");
         command.env("LARP_METAL_PIPELINE_LIBRARY", "1");
         let library = Expectation::new(&command, Action::Graphics)

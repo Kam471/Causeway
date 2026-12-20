@@ -41,6 +41,7 @@ impl Report {
             "generatedCases": null,
             "compositedPixels": null,
             "sampleValues": null,
+            "gradientValues": null,
         }))
     }
 
@@ -61,10 +62,11 @@ impl Report {
     pub fn native_count(&mut self, stage: Stage, line: &str) -> Result<()> {
         if stage == Stage::Sampling {
             ensure!(
-                line == "416 sample offset values matched across 13 cases.",
-                "Incomplete Metal sample offset check"
+                line == "416 sample offset values matched across 13 cases. 384 gradient values matched across 12 cases.",
+                "Incomplete Metal sample offset or gradient check"
             );
             self.0["sampleValues"] = 416.into();
+            self.0["gradientValues"] = 384.into();
         }
         if stage == Stage::Planes {
             ensure!(

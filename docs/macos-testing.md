@@ -77,7 +77,8 @@ comparing runs.
   may report an older GPU family if the bindings only know that family.
 - Run **Check Metal** and open **Results**. Look for matching transfers, render passes,
   indexed render cases and texture subresources. BC checks depend on device support.
-  **Sample offsets** should match 416 values in 13 cases. Run
+  **Sample offsets** should match 416 offset values in 13 cases and
+  384 gradient values in 12 cases. Run
   `metal-textures --sampling` separately to check the case and lane on a mismatch.
   Packed lighting should match all 24,192 texels. The number of GPU-generated
   cases must match the CPU-prepared run on that Mac. **UI composition** must
@@ -141,7 +142,7 @@ live output.
 | Stage | What to check if it fails |
 | --- | --- |
 | Signature or architecture | Rebuild from a native terminal. The local app must be signed and contain an arm64 slice. |
-| Offline shaders | Expect 51 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
+| Offline shaders | Expect 63 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
@@ -158,6 +159,7 @@ live output.
 | Indexed triangles | With **Vertex triangle weights** enabled, expect 33,024 pixels. Check the [geometry stage](macos.md#d3dmetal-compatibility) independently of mesh replay. |
 | Graphics memory | Expect four shared budget checks. Compare **DXGI local budget** and **Tracked all three graphics heaps**. Wine can report a zero budget or no immediate usage increase. The driver can delay releases. See [memory limits](macos.md#start-with-a-smaller-workload). |
 | Interface | Expect 2,304 scaled, 4,608 fractional (32∶9), 2,560 centred and 2,304 HDR10 pixels. These [offscreen comparisons](macos.md#wine-shader-helpers) work on an SDR display. Check actual text, window scaling and brightness separately. |
+| [Texture gradients](macos.md#texture-gradient-precision) | With both settings on, compare 384 results in 12 programs. Turn **Texture sample offsets** off for 256 results in eight programs. Turning off **Texture gradient precision** skips the gradient test and restores the previous D3DMetal translation cache. |
 | [Sample offsets](macos.md#texture-sample-offsets) | With the D3DMetal switch on, compare the guest's 416 results from 13 translated programs with the native Metal check. Both check the same texture against a common reference. |
 | Packed lighting | Expect 24,192 `lightCopyTexels` and, when `lightPath` is `cast`, 24,192 `lightCastTexels`. A [forced copy](macos.md#packed-lighting) can isolate a broken direct view. |
 | [Pipeline libraries](macos.md#pipeline-libraries) | Optional after a successful baseline. Turn on **D3DMetal → Cache → Pipeline libraries**, rerun **D3D12 frame** and look for `libraryWords` 64 and `libraryPixels` 33153. Turn off after any refusal. |
@@ -229,6 +231,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Mesh linkage and 33,153-pixel native mesh dispatch | | |
 | Direct compute mesh replay, 33,153 pixels (D3DMetal) | | |
 | Indirect compute mesh replay, 288 words and 33,153 pixels (D3DMetal) | | |
+| [Texture gradients](macos.md#texture-gradient-precision), 384 values with offsets enabled and 256 with offsets disabled | | |
 | [Texture sample offsets](macos.md#texture-sample-offsets) on D3DMetal, 416 values across 13 compute programs | | |
 | Writable texture sizes (4 mip views) and explicit level setting | | |
 | [Pipeline libraries](macos.md#pipeline-libraries), 64 words and 33,153 pixels after reload (optional) | | |

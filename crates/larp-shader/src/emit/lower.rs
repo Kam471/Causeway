@@ -13570,6 +13570,7 @@ impl<'a> Lower<'a> {
         // larp-fast-key-begin
         // Offset is the first full VGPR. Reuse the non-offset operation
         // for everything else (clamp, derivatives, bias and comparison).
+        let (name, gradient_half) = super::metal::gradients(name, *a16);
         let extended_offset = super::metal::offset_sample(name);
         if extended_offset.is_some() && kind == 5 {
             return Err("a cube sample with a texel offset");
@@ -13677,6 +13678,10 @@ impl<'a> Lower<'a> {
             // A cube's gradients are the two of its face coordinates.
             let grads = if kind == 5 { 2 } else { spatial };
             let deriv_regs = if op == 63 {
+                // larp-fast-key-begin
+                // Only the size of each derivative vector follows G16.
+                let a16 = &gradient_half;
+                // larp-fast-key-end
                 if *a16 {
                     grads.div_ceil(2)
                 } else {
@@ -13901,6 +13906,33 @@ impl<'a> Lower<'a> {
                     l.as_float(bias)
                 })
             };
+            // larp-fast-key-begin
+            // Coordinates and clamp have been read using A16. Only the
+            // two gradient operands of SampleGrad can differ. All other
+            // operations, including explicit LOD, keep their old readers.
+            let addr_packed = |l: &mut Self, base: usize, k: usize| -> Result<V, Why> {
+                if gradient_half == *a16 {
+                    return addr_packed(l, base, k);
+                }
+                if !gradient_half {
+                    return addr_u32(l, base + k);
+                }
+                let pair = addr_u32(l, base + k / 2)?;
+                let shift = l.s.m.i32(16 * (k as u32 % 2));
+                let bits = l.s.m.bin(l.cur, Bin::LShr, pair, shift);
+                let mask = l.s.m.i32(0xFFFF);
+                Ok(l.s.m.bin(l.cur, Bin::And, bits, mask))
+            };
+            let to_float = |l: &mut Self, x: V| {
+                if gradient_half == *a16 {
+                    to_float(l, x)
+                } else if gradient_half {
+                    l.s.op(l.cur, "legacyF16ToF32", Attr::ReadNone, l.s.t.f32, 131, &[x])
+                } else {
+                    l.as_float(x)
+                }
+            };
+            // larp-fast-key-end
             // The operation and its opcode, or none where the reads are made here (a gather at a
             // level).
             let call: Option<(&'static str, u32)> = match op {

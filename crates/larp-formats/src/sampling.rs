@@ -5,6 +5,9 @@
 pub const CASES: usize = 13;
 pub const LANES: usize = 32;
 pub const RESULTS: usize = CASES * LANES;
+pub const GRADIENT_CASES: usize = 12;
+pub const GRADIENT_RESULTS: usize = GRADIENT_CASES * LANES;
+pub const PLAIN_GRADIENT_CASES: usize = 8;
 pub const MIPS: u16 = 4;
 pub const SIDE: usize = 16;
 pub const PITCH: usize = 64; // words per row
@@ -34,6 +37,52 @@ fn expected(case: usize, lane: usize) -> f32 {
     } else {
         value
     }
+}
+
+// Every pair uses f32 then A16 coordinates. The G16 case with
+// dy = (0, 1/2) spans eight texels and must choose mip 3 even
+// with a minimum of 2. Only the last two pairs carry offsets.
+fn gradient_expected(case: usize, lane: usize) -> f32 {
+    let level = [1, 2, 1, 3, 1, 2][case / 2];
+    let side = SIDE >> level;
+    let offset = usize::from(case >= PLAIN_GRADIENT_CASES);
+    let x = (4 + (lane & 1)) * side / 8 - offset;
+    let y = (2 + ((lane >> 1) & 1)) * side / 8 + 2 * offset;
+    texel(level, x, y)
+}
+
+/// Compare the independent coordinate and gradient formats. The smaller
+/// run must also leave all disabled offset outputs untouched.
+pub fn gradient_mismatch(
+    observed: &[f32; GRADIENT_RESULTS],
+    offsets: bool,
+) -> Option<(usize, usize, f32, f32)> {
+    observed.iter().enumerate().find_map(|(i, &got)| {
+        let (case, lane) = (i / LANES, i % LANES);
+        if !offsets && case >= PLAIN_GRADIENT_CASES {
+            return (!got.is_nan()).then_some((case, lane, got, f32::NAN));
+        }
+        let want = gradient_expected(case, lane);
+        (got != want).then_some((case, lane, got, want))
+    })
+}
+
+#[test]
+fn explicit_gradients_change_mips_and_preserve_each_coordinate() {
+    let mut results = std::array::from_fn(|i| gradient_expected(i / LANES, i % LANES));
+    assert_eq!(gradient_mismatch(&results, true), None);
+    assert!(gradient_mismatch(&results, false).is_some());
+    for i in 0..GRADIENT_RESULTS {
+        assert_eq!(results[i], results[i ^ LANES]);
+        let saved = std::mem::replace(&mut results[i], f32::NAN);
+        let (case, lane, _, _) = gradient_mismatch(&results, true).unwrap();
+        assert_eq!(i, case * LANES + lane);
+        results[i] = saved;
+    }
+    assert_eq!(results[6 * LANES], texel(3, 1, 0));
+    assert_eq!(results[8 * LANES], texel(1, 3, 4));
+    results[PLAIN_GRADIENT_CASES * LANES..].fill(f32::NAN);
+    assert_eq!(gradient_mismatch(&results, false), None);
 }
 
 /// Four mip levels, each padded to a 256-byte row and space for the

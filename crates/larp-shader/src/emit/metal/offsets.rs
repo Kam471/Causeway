@@ -15,7 +15,49 @@ pub fn metal_sample_offsets() -> bool {
     })
 }
 
+/// G16 selects the precision of explicit derivatives. A16 independently
+/// packs coordinates, level and clamp. Use the same layout as the decoder.
+pub fn metal_gradients() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        crate::emit::port_on!("LARP_IMAGE_G16_ADDR")
+            && super::selected(
+                crate::emit::on_wine(),
+                std::env::var("LARP_D3DMETAL").ok().as_deref(),
+                std::env::var("LARP_METAL_GRADIENTS").ok().as_deref(),
+            )
+    })
+}
+
+pub(crate) fn diagnostic_gradients() -> bool {
+    GRADIENT_PROBE.get() == Some(true)
+}
+
+pub(in crate::emit) fn gradients(name: &str, a16: bool) -> (&str, bool) {
+    if !name.starts_with("image_sample_d") {
+        return (name, a16);
+    }
+    let enabled = GRADIENT_PROBE.get().unwrap_or_else(metal_gradients);
+    layout(name, a16, enabled)
+}
+
+fn layout(name: &str, a16: bool, enabled: bool) -> (&str, bool) {
+    let base = name.strip_suffix("_g16");
+    let plain = base.unwrap_or(name);
+    if enabled
+        && matches!(
+            plain,
+            "image_sample_d" | "image_sample_d_cl" | "image_sample_d_o" | "image_sample_d_cl_o"
+        )
+    {
+        (plain, base.is_some())
+    } else {
+        (name, a16)
+    }
+}
+
 thread_local! {
+    static GRADIENT_PROBE: Cell<Option<bool>> = const { Cell::new(None) };
     // Offline probes exercise the production translator on other systems.
     // They never change the cache key or a concurrent translator.
     static PROBE: Cell<Option<bool>> = const { Cell::new(None) };
@@ -56,11 +98,37 @@ pub(in crate::emit) fn standalone_quad(
 }
 
 mod fixture;
-pub use fixture::{offset_comparisons, offset_programs};
+pub use fixture::{gradient_programs, offset_comparisons, offset_programs};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coordinate_precision_does_not_select_gradient_precision() {
+        for name in [
+            "image_sample_d",
+            "image_sample_d_cl",
+            "image_sample_d_o",
+            "image_sample_d_cl_o",
+        ] {
+            let packed = format!("{name}_g16");
+            for half in [false, true] {
+                assert_eq!(layout(name, half, true), (name, false));
+                assert_eq!(layout(&packed, half, true), (name, true));
+                assert_eq!(layout(&packed, half, false), (packed.as_str(), half));
+                assert_eq!(layout(name, half, false), (name, half));
+                for other in [
+                    "image_sample_c_d_g16",
+                    "image_sample_d_l",
+                    "image_gather4",
+                    "image_load",
+                ] {
+                    assert_eq!(layout(other, half, true), (other, half));
+                }
+            }
+        }
+    }
 
     #[test]
     fn quads_cannot_reorder_a_2d_group_or_split_shared_work() {

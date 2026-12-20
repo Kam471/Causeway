@@ -61,6 +61,22 @@ kernel void sample_offsets(texture2d<float> image [[texture(0)]],
         values[first + 192] = image.sample(nearestPoint, uv, level(lod), offset).r;
         values[first + 256] = image.sample(nearestPoint, uv, gradient2d(dx * 2.f, dy * 2.f), offset).r;
         values[first + 320] = image.sample(nearestPoint, uv, gradient2d(dx * 2.f, dy * 2.f), min_lod_clamp(lod), offset).r;
+
+        // In these six pairs, coordinate precision varies independently
+        // from derivative precision. Decode the two half components of
+        // each direction separately and put the larger step on each axis.
+        const float2 span(0.125f, 0.f);
+        const uint base = 416 + first;
+        values[base] = image.sample(nearestPoint, uv, gradient2d(span, span.yx)).r;
+        values[base + 64] = image.sample(nearestPoint, uv, gradient2d(span, span.yx), min_lod_clamp(lod)).r;
+        const float2 wideX(as_type<half2>(0x00003000u));
+        const float2 shortX(as_type<half2>(0x00002c00u));
+        const float2 wideY(as_type<half2>(0x30000000u));
+        const float2 tallY(as_type<half2>(0x38000000u));
+        values[base + 128] = image.sample(nearestPoint, uv, gradient2d(wideY, shortX)).r;
+        values[base + 192] = image.sample(nearestPoint, uv, gradient2d(shortX, tallY), min_lod_clamp(lod)).r;
+        values[base + 256] = image.sample(nearestPoint, uv, gradient2d(shortX.yx, wideX), offset).r;
+        values[base + 320] = image.sample(nearestPoint, uv, gradient2d(wideX, wideY), min_lod_clamp(lod), offset).r;
     }
     values[384 + lane] = depth.sample_compare(comparison, pos, 0.75f, level(0.f), offset);
 }

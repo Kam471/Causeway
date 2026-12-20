@@ -615,6 +615,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Read a neighboring texel at the selected mip level.',
     detail: 'Keep the offset separate from the bias, comparison and gradients. D3DMetal uses a new shader cache on first use. Other graphics profiles keep their translations.',
   },
+  LARP_METAL_GRADIENTS: {
+    fps: 'not measured', risk: 'watch', why: 'A misread texture gradient can select the wrong level of detail.',
+    speed: 'meh', picture: 'meh', pictureText: 'can restore texture detail',
+    simple: 'Read full and half precision texture gradients in the correct order.',
+    detail: 'Use G16 to choose gradient precision and A16 for coordinates, even when a sample has an offset or minimum level. Only D3DMetal needs a new shader cache.',
+  },
   LARP_METAL_PRESENT_MAX: {
     fps: 'not measured', risk: 'watch', why: 'A smaller final image can make text and fine details softer.',
     speed: 'meh', picture: 'meh', pictureText: 'can reduce detail',

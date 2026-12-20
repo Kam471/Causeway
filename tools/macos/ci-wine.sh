@@ -239,7 +239,7 @@ for (const file of files) {
   const valid = report.source === 'launcher' && report.ok && report.cancelled === false &&
     report.checkout === revision && report.graphicsRequested === false &&
     report.compositedPixels === 20992 && report.steps['UI composition'] === 'pass' &&
-    report.sampleValues === 416 && report.steps['Sample offsets'] === 'pass' &&
+    report.sampleValues === 416 && report.gradientValues === 384 && report.steps['Sample offsets'] === 'pass' &&
     Object.keys(report.steps).length === 18 && Object.values(report.steps).every(x => x === 'pass') &&
     report.guest.memory.pressureChecks === 8 && report.guest.devices.shortcutCases === 30 &&
     report.guest.devices.wheelCases === 240 && report.guest.files.hostVerified === true &&

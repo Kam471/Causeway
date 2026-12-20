@@ -139,6 +139,8 @@ const fields = {
     rayResults: ['Software ray results matched', oneOf(768)],
     queueRecovery: ['Simulated queue recovery and swap chain', bool],
     sampleValues: ['Offset sample values matched', oneOf(416)],
+    gradientValues: ['Explicit gradient values matched', oneOf(256, 384)],
+    gradientPrograms: ['Explicit gradient programs', oneOf(8, 12)],
     samplePrograms: ['Offset sample programs checked', oneOf(13)],
     rgbWords: ['RGB32 words matched', oneOf(4992)],
     rgbCases: ['RGB32 cases checked', oneOf(13)],
@@ -267,6 +269,7 @@ export function compare(a, b) {
   add('GPU-generated cases matched', r => r.generatedCases, oneOf(4, 8, 12, 16))
   add('Metal UI pixels matched', r => r.compositedPixels, oneOf(20992))
   add('Metal sample offsets matched', r => r.sampleValues, oneOf(416))
+  add('Metal gradient values matched', r => r.gradientValues, oneOf(384))
   for (const name of steps) add(name, r => r.steps[name], oneOf('pass', 'fail'))
   for (const [stage, metrics] of Object.entries(fields)) {
     for (const [key, [label, valid]] of Object.entries(metrics)) {

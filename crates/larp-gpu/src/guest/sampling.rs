@@ -120,12 +120,54 @@ fn views(
 }
 
 pub(super) fn check(device: &ID3D12Device) -> Result<()> {
+    let programs = emit::offset_programs()?;
+    ensure!(programs.len() == CASES, "wrong sample offset case count");
+    let observed = dispatch(device, programs, true)?;
+    if let Some((case, lane, got, want)) = sampling::mismatch(&observed) {
+        anyhow::bail!("sample offset case {case} lane {lane} gave {got}, expected {want}");
+    }
+    println!("D3D12: sample offsets matched {RESULTS} values in {CASES} programs.");
+    Ok(())
+}
+
+pub(super) fn gradients(device: &ID3D12Device, offsets: bool) -> Result<()> {
+    use larp_formats::sampling::{GRADIENT_CASES, GRADIENT_RESULTS, PLAIN_GRADIENT_CASES};
+    let programs = emit::gradient_programs(offsets)?;
+    let count = if offsets {
+        GRADIENT_CASES
+    } else {
+        PLAIN_GRADIENT_CASES
+    };
+    ensure!(programs.len() == count, "wrong gradient case count");
+    let observed = dispatch(device, programs, false)?;
+    let gradient = observed[..GRADIENT_RESULTS].try_into().unwrap();
+    if let Some((case, lane, got, want)) = sampling::gradient_mismatch(gradient, offsets) {
+        anyhow::bail!("explicit gradient case {case} lane {lane} gave {got}, expected {want}");
+    }
+    println!(
+        "D3D12: explicit gradients matched {} values in {count} programs.",
+        count * LANES
+    );
+    Ok(())
+}
+
+// The two checks share the texture and a 13-slot UAV layout. Initialize
+// even unused ranges to NaN before running the selected programs.
+fn dispatch(
+    device: &ID3D12Device,
+    programs: Vec<Vec<u8>>,
+    comparison: bool,
+) -> Result<[f32; RESULTS]> {
+    ensure!(
+        (1..=CASES).contains(&programs.len()),
+        "invalid sampling batch"
+    );
     let root = root(device)?;
-    let pipelines = emit::offset_programs()?
+    let written = programs.len() * LANES;
+    let pipelines = programs
         .into_iter()
         .map(|program| compute_pipeline(device, &root, program))
         .collect::<Result<Vec<_>>>()?;
-    ensure!(pipelines.len() == CASES, "wrong sample offset case count");
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     let gpu = D3D12_HEAP_TYPE_DEFAULT;
@@ -209,7 +251,12 @@ pub(super) fn check(device: &ID3D12Device) -> Result<()> {
         list.SetComputeRootShaderResourceView(1, tables.GetGPUVirtualAddress());
         list.SetComputeRootShaderResourceView(2, shifts.GetGPUVirtualAddress());
         for (i, pipeline) in pipelines.iter().enumerate() {
-            let words = [i as u32 * 128, u32::from(i == CASES - 1) * 16, 0, 0];
+            let words = [
+                i as u32 * 128,
+                u32::from(comparison && i == CASES - 1) * 16,
+                0,
+                0,
+            ];
             list.SetPipelineState(pipeline);
             list.SetComputeRoot32BitConstants(0, 4, words.as_ptr().cast(), 0);
             list.Dispatch(1, 1, 1);
@@ -236,9 +283,9 @@ pub(super) fn check(device: &ID3D12Device) -> Result<()> {
         readback.Unmap(0, None);
         result
     };
-    if let Some((case, lane, got, want)) = sampling::mismatch(&observed) {
-        anyhow::bail!("sample offset case {case} lane {lane} gave {got}, expected {want}");
-    }
-    println!("D3D12: sample offsets matched {RESULTS} values in {CASES} programs.");
-    Ok(())
+    ensure!(
+        observed[written..].iter().all(|v| v.is_nan()),
+        "write outside sample cases"
+    );
+    Ok(observed)
 }

@@ -29,6 +29,10 @@ const NOT_IN_KEY: &[(&str, &str)] = &[
         "keyed by metal_cache_tag on D3DMetal when the emulation changes the translated program",
     ),
     (
+        "LARP_METAL_GRADIENTS",
+        "the D3DMetal cache tag includes independent G16 and A16 gradient packing",
+    ),
+    (
         "LARP_METAL_SAMPLE_OFFSETS",
         "the D3DMetal shader cache tag selects offset samples without changing other translators",
     ),

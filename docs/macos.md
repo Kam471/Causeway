@@ -155,12 +155,13 @@ Keep game files, prefixes and outputs outside the checkout. See the [asset polic
 
 ### Check shader translation offline
 
-On macOS and Linux, `target/release/larp shader-check` creates 51 synthetic
+On macOS and Linux, `target/release/larp shader-check` creates 63 synthetic
 programs in memory. It checks the DXIL containers, stage identifiers and
 pipeline metadata. The set covers linked mesh and depth programs, pixel
 output, direct and batched compute replay, triangle weights, indirect arguments, ray preparation
 and traversal, packed light writes and reads, depth loads, 3D textures, writable mip dimensions,
-signed texture offsets with both full and packed coordinates, pixel comparison samples, three-channel buffers
+signed texture offsets, [independent texture gradient precision](#texture-gradient-precision),
+pixel comparison samples, three-channel buffers
 and native, emulated and grouped 64-bit image updates. It needs no files from a game, Wine,
 graphics driver or external compiler. The [portable kit](macos-kit.md)
 runs this check with `Tools/larp`.
@@ -1242,6 +1243,36 @@ a comparison on physical hardware.
 Turn off this option (`LARP_METAL_SAMPLE_OFFSETS=0`) to restore the old
 translation coverage and skip this extra check. Each setting uses a separate
 D3DMetal translation key. Windows and ordinary Wine keep their existing keys.
+
+### Texture gradient precision
+
+Leave **Settings → D3DMetal → Textures → Texture gradient precision** on
+for the first test. It separates two ways that a texture sample can pack
+its inputs. A16 stores coordinates and a minimum mip level in half precision.
+G16 does that for the slopes used to select a mip level. A sample can use
+either, both or neither. The decoder already counted these words separately.
+The old translator used coordinate precision for both and could read the
+wrong coordinates or reject the shader entirely.
+
+**D3D12 frame** checks 384 values from 12 compute programs, including a
+steep vertical slope that selects mip three despite a minimum of two.
+With **Texture sample offsets** off, it checks 256 values from eight
+programs. Look for `gradientValues` and `gradientPrograms` in the guest
+graphics report. Native **Sample offsets** always checks all 384 gradient
+values as well as its 416 offset values. Compare the native `gradientValues`
+with the guest result when both settings are on.
+
+Two alternating pairs per offset setting under Wine 10 and vkd3d-proton
+on Linux matched every enabled gradient value with the test shader model
+set to 6.6. The adapter still failed the feature level 12.0 requirement.
+These runs measure correctness on synthetic data. Physical Apple GPUs
+and D3DMetal still need verification.
+
+Turning this option off (`LARP_METAL_GRADIENTS=0`) restores the old gradient
+layout and D3DMetal cache key. Leave the decoder at its default as well.
+The switch changes only the D3DMetal translation cache. The first run with
+the new layout rebuilds its shaders. Comparison samples with explicit
+gradients are still unsupported.
 
 ### Packed lighting
 
