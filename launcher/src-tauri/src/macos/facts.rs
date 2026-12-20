@@ -135,6 +135,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["shortcutCases", "rosettaKeys"],
             );
             observe(
+                r"Input: (240) wheel splits matched \(Rosetta scrolling (true|false)\)\.",
+                &["wheelCases", "rosettaScroll"],
+            );
+            observe(
                 r"Input: (16384) button combinations, focus, reconnect and motor reset matched \(Rosetta focus (true|false)\)\.",
                 &["inputMasks", "rosettaFocus"],
             );
@@ -664,6 +668,18 @@ mod tests {
 
     #[test]
     fn synthetic_input_and_physical_controllers_are_independent() {
+        let wheel = "Input: 240 wheel splits matched (Rosetta scrolling true).";
+        assert_eq!(
+            extract(Action::Devices, wheel),
+            json!({"wheelCases":240,"rosettaScroll":true})
+        );
+        for bad in [
+            wheel.replace("240", "239"),
+            format!("{wheel} private"),
+            format!("{wheel}\n{wheel}"),
+        ] {
+            assert_eq!(extract(Action::Devices, &bad), json!({}));
+        }
         let line = "Input: 30 shortcut cases matched (Rosetta keys true).\nInput: 16384 button combinations, focus, reconnect and motor reset matched (Rosetta focus false).";
         let log = format!("{line}\r\nXInput: 0 connected slots.\r\n");
         assert_eq!(

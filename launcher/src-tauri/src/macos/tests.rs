@@ -233,12 +233,14 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             if action == Action::Devices {
                 assert_eq!(facts["inputMasks"], 16384);
                 assert_eq!(facts["shortcutCases"], 30);
+                assert_eq!(facts["wheelCases"], 240);
                 for key in [
                     "audioOutput",
                     "rawInput",
                     "xinput",
                     "rosettaFocus",
                     "rosettaKeys",
+                    "rosettaScroll",
                 ] {
                     assert!(facts[key].is_boolean(), "missing {key}");
                 }
@@ -472,6 +474,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.split_wide
             && !old.legacy_focus
             && !old.legacy_keys
+            && !old.legacy_scroll
             && !old.legacy_pressure
             && !old.legacy_budget
             && !old.legacy_output
@@ -491,6 +494,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_ROSETTA_WIDE"
         || k == "LARP_ROSETTA_FOCUS"
         || k == "LARP_ROSETTA_KEYS"
+        || k == "LARP_ROSETTA_SCROLL"
         || k == "LARP_APPLE_PRESSURE"
         || k == "LARP_APPLE_BUDGET"
         || k == "LARP_WINE_PCM_FOLLOW"
@@ -572,6 +576,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         split_wide: true,
         legacy_focus: true,
         legacy_keys: true,
+        legacy_scroll: true,
         legacy_pressure: true,
         legacy_budget: true,
         legacy_output: true,
@@ -654,6 +659,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_ROSETTA_WIDE"], "1");
         assert_eq!(env["LARP_ROSETTA_FOCUS"], "0");
         assert_eq!(env["LARP_ROSETTA_KEYS"], "0");
+        assert_eq!(env["LARP_ROSETTA_SCROLL"], "0");
         assert_eq!(env["LARP_APPLE_PRESSURE"], "0");
         assert_eq!(
             env.get("LARP_APPLE_BUDGET").copied(),
@@ -1364,7 +1370,7 @@ fn keyboard_and_controller_choices_only_reach_play() {
     let dirs = home.desktop().dirs;
     let mut profile = home.profile();
     profile.options =
-        serde_json::from_str(r#"{"controls":{"layout":"pc","throttle":250,"padWake":true}}"#)
+        serde_json::from_str(r#"{"controls":{"layout":"pc","throttle":250,"padWake":true,"aimSpeed":50,"vehicleLook":125,"mapWheel":true,"fastSwipe":true,"rawThread":true}}"#)
             .unwrap();
     profile.save(&dirs).unwrap();
     let saved = Profile::load(&dirs).unwrap();
@@ -1384,6 +1390,11 @@ fn keyboard_and_controller_choices_only_reach_play() {
         for (key, value) in [
             ("LARP_KEYBOARD", "1"),
             ("LARP_GAS_RISE_MS", "250"),
+            ("LARP_ADS_SENS", "0.50"),
+            ("LARP_MOUSE_SENS_VEHICLE", "1.25"),
+            ("LARP_MAP_MOUSE", "wheel"),
+            ("LARP_MOUSE_SWIPE", "1"),
+            ("LARP_MOUSE_RAW_THREAD", "1"),
             ("LARP_PAD_WAKE", "1"),
         ] {
             assert_eq!(

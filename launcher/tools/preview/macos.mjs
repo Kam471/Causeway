@@ -30,8 +30,8 @@ try {
       resolutions: ['3840x2160', '3440x1440', '2880x1800', '2560x1600', '2560x1440', '1920x1080', '1664x936', '1280x720'],
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null, upscaler: 'layer',
-        controls: { tune: null, face: 'off', vibration: null, layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, legacyWeights: false, legacyTriangle: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyIndex: false, legacySplitUnknown: false, tiles: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, legacyOffsets: false, lightCopy: false, presentMax: null, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, cushion: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyMonitor: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, borderless: null, rayTracing: null },
+        controls: { tune: null, face: 'off', vibration: null, layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, aimSpeed: null, vehicleLook: null, mapWheel: false, fastSwipe: false, rawThread: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, legacyWeights: false, legacyTriangle: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyIndex: false, legacySplitUnknown: false, tiles: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, legacyOffsets: false, lightCopy: false, presentMax: null, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyScroll: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, cushion: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyMonitor: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, borderless: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback, finishChecks
@@ -243,8 +243,8 @@ try {
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40, upscaler: 'layer',
-      controls: { tune: null, face: 'off', vibration: null, layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, legacyWeights: false, legacyTriangle: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyIndex: false, legacySplitUnknown: false, tiles: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, legacyOffsets: false, lightCopy: false, presentMax: null, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, cushion: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyMonitor: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, borderless: null, rayTracing: null })
+      controls: { tune: null, face: 'off', vibration: null, layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, aimSpeed: null, vehicleLook: null, mapWheel: false, fastSwipe: false, rawThread: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, legacyWeights: false, legacyTriangle: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyIndex: false, legacySplitUnknown: false, tiles: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, legacyOffsets: false, lightCopy: false, presentMax: null, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyScroll: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, cushion: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyMonitor: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, borderless: null, rayTracing: null })
   assert.equal(await page.inputValue('#upscaler'), 'layer')
   assert.match(await text('#upscaler-note'), /not found/)
   assert.equal(await page.locator('#upscaler optgroup').getAttribute('disabled'), '')
@@ -309,15 +309,40 @@ try {
   assert.equal(await page.isChecked('#rosetta-keys'), true)
   await click('#rosetta-keys')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyKeys, true)
+  await click('#wine-mouse')
+  await fits()
+  for (const id of ['vehicle-look', 'map-wheel', 'raw-thread', 'fast-swipe']) assert.equal(await active('#' + id), false)
+  await page.selectOption('#aim-speed', '75')
+  assert.equal((await calls('mac_options')).at(-1).args.options.controls.aimSpeed, 75)
+  assert.equal(await page.isChecked('#rosetta-scroll'), true)
+  await click('#rosetta-scroll')
+  assert.equal((await calls('mac_options')).at(-1).args.options.legacyScroll, true)
+  await click('#wine-keyboard')
   await page.selectOption('#controls-layout', 'pc')
   await page.selectOption('#throttle', '500')
   await click('#flight-mouse')
   await click('#trigger-keys')
+  await click('#wine-mouse')
+  assert.equal(await active('#rosetta-scroll'), false)
+  await page.selectOption('#vehicle-look', '125')
+  for (const id of ['map-wheel', 'raw-thread', 'fast-swipe']) await click('#' + id)
+  await fits()
+  await click('#wine-keyboard')
   await page.selectOption('#controls-layout', 'controller')
   assert.equal(await active('#throttle'), false)
   assert.match(await text('#controls-note'), /pointer free/)
+  await click('#wine-mouse')
+  assert.equal(await active('#aim-speed'), false)
+  assert.equal(await active('#rosetta-scroll'), false)
+  assert.equal(await active('#vehicle-look'), false)
+  await click('#wine-keyboard')
   await page.selectOption('#controls-layout', 'standard')
   assert.match(await text('#controls-note'), /standard keyboard/)
+  await click('#wine-mouse')
+  assert.equal(await active('#rosetta-scroll'), true)
+  assert.equal(await page.inputValue('#aim-speed'), '75')
+  assert.equal(await page.inputValue('#vehicle-look'), '125')
+  await click('#wine-keyboard')
   await page.selectOption('#controls-layout', 'pc')
   assert.equal(await page.inputValue('#throttle'), '500')
   await fits()
@@ -742,8 +767,8 @@ try {
   await fits()
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30, upscaler: 'layer',
-      controls: { tune: null, face: 'off', vibration: null, layout: 'pc', throttle: 500, triggerKeys: true, flightMouse: true, padWake: true, deadzone: true, hidePointer: true, padMenu: true },
-      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, legacyWeights: true, legacyTriangle: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyIndex: true, legacySplitUnknown: true, tiles: true, legacyLockRecovery: true, legacyVolume: true, legacySize: true, legacyOffsets: true, lightCopy: true, presentMax: 1080, legacyAtomics: true, legacyBallot: true, umax: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, splitWide: true, legacyFocus: true, legacyKeys: true, legacyPressure: true, legacyBudget: true, legacyOutput: true, cushion: true, applePads: true, appleRumble: true, backupBeforePlay: false, legacyMonitor: false, legacyReports: true, stereoMix: true, legacyAvx: true, resolution: '1280x720', borderless: true, rayTracing: 'off' })
+      controls: { tune: null, face: 'off', vibration: null, layout: 'pc', throttle: 500, triggerKeys: true, flightMouse: true, aimSpeed: 75, vehicleLook: 125, mapWheel: true, fastSwipe: true, rawThread: true, padWake: true, deadzone: true, hidePointer: true, padMenu: true },
+      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, legacyWeights: true, legacyTriangle: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyIndex: true, legacySplitUnknown: true, tiles: true, legacyLockRecovery: true, legacyVolume: true, legacySize: true, legacyOffsets: true, lightCopy: true, presentMax: 1080, legacyAtomics: true, legacyBallot: true, umax: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, splitWide: true, legacyFocus: true, legacyKeys: true, legacyScroll: true, legacyPressure: true, legacyBudget: true, legacyOutput: true, cushion: true, applePads: true, appleRumble: true, backupBeforePlay: false, legacyMonitor: false, legacyReports: true, stereoMix: true, legacyAvx: true, resolution: '1280x720', borderless: true, rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
   assert.equal(await page.inputValue('#console-model'), 's')

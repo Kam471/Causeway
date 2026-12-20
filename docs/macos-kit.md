@@ -89,6 +89,10 @@ uses a direct view (`lightPath` is `cast`), that view needs the same number.
 If only the direct view fails on D3DMetal, turn on **Settings → D3DMetal →
 Textures → Copy packed lighting**. Repeat the check and look for `forced`.
 
+Use **Settings → Wine → Keyboard** to choose a layout and **Mouse** for
+trackpad scrolling and aim speed. **Audio & input** checks 30 shortcuts
+and 240 wheel motions with generated input. Try physical controls separately.
+
 The kit also checks the image loader. The guest maps a small built-in test program
 in a fresh temporary folder, checks one import and four worker threads, then removes it.
 Eight writers also check 256 paired synthetic reports (`reportPairs`).

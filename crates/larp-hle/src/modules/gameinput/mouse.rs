@@ -53,6 +53,28 @@ fn mnk_enabled() -> bool {
 
 static RAW: crate::rawmotion::RawMotion = crate::rawmotion::RawMotion::new();
 static WHEEL_ACCUM: AtomicI32 = AtomicI32::new(0);
+
+pub(super) fn precise_wheel() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_loader::rosetta_wine() && larp_core::switch_on("LARP_ROSETTA_SCROLL"))
+}
+
+fn scroll() -> std::sync::MutexGuard<'static, crate::apple_scroll::Wheel> {
+    static SCROLL: OnceLock<std::sync::Mutex<crate::apple_scroll::Wheel>> = OnceLock::new();
+    SCROLL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn elapsed_ms() -> u64 {
+    static ORIGIN: OnceLock<std::time::Instant> = OnceLock::new();
+    ORIGIN.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+fn release_wheel() {
+    if precise_wheel() {
+        *scroll() = Default::default();
+    }
+}
+
 static MOUSE_BUTTONS: AtomicU32 = AtomicU32::new(0);
 static CAPTURED: AtomicBool = AtomicBool::new(false);
 /// The capture across the F10 settings menu's open/close (larpcity 2cf1ff7):
@@ -251,6 +273,7 @@ fn load_config() -> &'static Bindings {
 pub(super) fn discard_pending() {
     MOUSE_BUTTONS.store(0, Ordering::Relaxed);
     WHEEL_ACCUM.store(0, Ordering::Relaxed);
+    release_wheel();
     RAW.clear();
 }
 
@@ -333,6 +356,7 @@ fn set_capture(hwnd: *mut c_void, capture: bool) {
             ClipCursor(std::ptr::null());
             while ShowCursor(1) < 0 {}
             MOUSE_BUTTONS.store(0, Ordering::Relaxed);
+            release_wheel();
             RAW.clear();
             tracing::debug!("mouse: released");
         }
@@ -471,7 +495,11 @@ pub(super) fn handle_window_message(
             } else {
                 delta
             };
-            WHEEL_ACCUM.fetch_add(signed, Ordering::Relaxed);
+            if precise_wheel() {
+                scroll().push(elapsed_ms(), signed);
+            } else {
+                WHEEL_ACCUM.fetch_add(signed, Ordering::Relaxed);
+            }
         }
         // F10 (larp's settings menu) gives the cursor back, and the menu
         // closing takes it back (`menu_capture_step` above).
@@ -564,11 +592,17 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         buttons |= RIGHT_SHOULDER;
     }
 
-    // (the radial wheel is looked up only when the wheel moved and the switch is on)
-    let panels = wheel != 0
-        && WHEEL_RADIAL_PANELS.load(Ordering::Relaxed)
-        && crate::mouselook::radial_wheel_active();
-    buttons |= wheel_scroll_buttons(wheel, panels, true);
+    let resolve = |direction| {
+        let panels = direction != 0
+            && WHEEL_RADIAL_PANELS.load(Ordering::Relaxed)
+            && crate::mouselook::radial_wheel_active();
+        wheel_scroll_buttons(direction, panels, true)
+    };
+    buttons |= if precise_wheel() {
+        scroll().buttons(elapsed_ms(), !free && CAPTURED.load(Ordering::Relaxed), resolve)
+    } else {
+        resolve(wheel)
+    };
 
     let left_trigger = if mb & MB_RIGHT != 0 {
         1.0

@@ -757,12 +757,33 @@ your layout. This restores the original pointer handling too. These alternatives
 use the guest's existing foreground polling under Rosetta. They install no
 system shortcut or event monitor.
 
+**Settings → Wine → Mouse** remembers these choices when you change
+layouts. Set the layout under **Keyboard** before selecting mouse options.
+
+- **Trackpad scrolling** in Automatic and Mouse + keys turns 120 accumulated
+  Windows wheel units into one 70 ms button press. The next press waits 40 ms.
+  A fast swipe can queue four more notches. Reversing direction, releasing
+  capture or 500 ms without wheel movement clears pending motion. Turn it off
+  (`LARP_ROSETTA_SCROLL=0`) if a small movement should press a button
+  immediately. The PC layout and mouse-driven menus already count notches.
+- **Aim speed** multiplies the speed while aiming on foot. It applies to
+  Automatic, Mouse + keys and PC layout. Try 75% for finer control. The
+  in-game settings can also change the resulting speed.
+- In PC layout, **Vehicle look** adjusts camera turns in cars. **Keep pointer
+  captured on map** lets the wheel zoom while keys move the map. Leave it
+  off to drag the map. **Keep fast swipes** retains motion over a short
+  stall. Try **Separate mouse input thread** if Wine misses motion, then
+  recheck focus and release with **Left ⌥2**. These use the existing Windows
+  switches. Driver and physical trackpad behavior still need testing.
+
 **Settings → Wine → Controller** offers idle controller suppression, XInput
 dead zones, fullscreen cursor hiding and a **Menu + View** shortcut on one
 controller. These preferences work with Wine or the Apple gamepad bridge.
 The **Audio & input** test checks 30 generated shortcut cases, including key
 repeat and reversed release order. `rosettaKeys` reports whether the shortcuts
-are active. Run a physical test to check what your Wine keyboard layout sends.
+are active. The same check tries 240 ways to split a wheel notch over two
+messages. Look for `wheelCases` of 240 and `rosettaScroll` for the Rosetta
+switch state. Run a physical test to check what Wine sends from your devices.
 
 ### Tune a controller
 

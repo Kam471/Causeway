@@ -173,6 +173,7 @@ NODE
   if [[ $test == devices ]]; then
     if [[ $summary == *'"audioOutput":true'* ]]; then endpoint=yes; fi
     if [[ $summary != *'"inputMasks":16384'* || $summary != *'"rosettaFocus":true'* ||
+          $summary != *'"wheelCases":240'* || $summary != *'"rosettaScroll":true'* ||
           $summary != *'"shortcutCases":30'* || $summary != *'"rosettaKeys":true'* ]]; then
       echo 'Missing synthetic input or Rosetta focus protection.' >&2
       exit 1
@@ -186,6 +187,7 @@ const [file, value] = process.argv.slice(2)
 const profile = JSON.parse(readFileSync(file, 'utf8'))
 profile.options.legacyFocus = value === 'true'
 profile.options.legacyKeys = value === 'true'
+profile.options.legacyScroll = value === 'true'
 writeFileSync(file, JSON.stringify(profile))
 NODE
       expected=true
@@ -193,7 +195,8 @@ NODE
       checked=$(check_variant devices)
       [[ $checked == *'"inputMasks":16384'* && $checked == *"\"rosettaFocus\":$expected"* ]]
       [[ $checked == *'"shortcutCases":30'* && $checked == *"\"rosettaKeys\":$expected"* ]]
-      echo "Simulated input passed with Rosetta focus and keyboard shortcuts $expected."
+      [[ $checked == *'"wheelCases":240'* && $checked == *"\"rosettaScroll\":$expected"* ]]
+      echo "Simulated input passed with Rosetta focus, scrolling and keyboard shortcuts $expected."
     done
   fi
 done
@@ -238,7 +241,8 @@ for (const file of files) {
     report.compositedPixels === 20992 && report.steps['UI composition'] === 'pass' &&
     report.sampleValues === 416 && report.steps['Sample offsets'] === 'pass' &&
     Object.keys(report.steps).length === 18 && Object.values(report.steps).every(x => x === 'pass') &&
-    report.guest.memory.pressureChecks === 8 && report.guest.devices.shortcutCases === 30 && report.guest.files.hostVerified === true &&
+    report.guest.memory.pressureChecks === 8 && report.guest.devices.shortcutCases === 30 &&
+    report.guest.devices.wheelCases === 240 && report.guest.files.hostVerified === true &&
     report.guest.gamepads.hostVerified === true && report.guest.loader.reportPairs === 256 &&
     report.indexedCases > 0 && report.indexedCases === report.generatedCases &&
     !raw.includes(process.env.HOME) && !raw.includes('play/bin') && (statSync(file).mode & 0o777) === 0o600

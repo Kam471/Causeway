@@ -206,6 +206,11 @@ pub(crate) fn verify_input() -> std::io::Result<()> {
     use std::io::Error;
     use windows_sys::Win32::UI::Input::XboxController::XINPUT_GAMEPAD;
 
+    let splits = crate::apple_scroll::verify()?;
+    println!(
+        "Input: {splits} wheel splits matched (Rosetta scrolling {}).",
+        mouse::precise_wheel()
+    );
     let shortcuts = crate::apple_keys::verify()?;
     println!(
         "Input: {shortcuts} shortcut cases matched (Rosetta keys {}).",

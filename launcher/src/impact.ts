@@ -453,6 +453,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Use left Option with the number row in the Wine window.',
     detail: 'Left Option with 2 toggles the cursor, 9 cycles the panel and 0 opens settings. Ignore gameplay mouse input while the cursor is free. Only affects Rosetta.',
   },
+  LARP_ROSETTA_SCROLL: {
+    fps: 'not measured', risk: 'watch', why: 'Treating every small movement as a full step can repeat a button press.',
+    speed: 'meh', ...SAME,
+    simple: 'Count full wheel notches in Automatic and Mouse + keys.',
+    detail: 'On Rosetta, collect 120 wheel units per press and hold for 70 ms. Keep a 40 ms gap. Drop queued input when capture ends or motion reverses. PC layout and menu scrolling already use their own counters.',
+  },
   LARP_APPLE_PRESSURE: {
     fps: 'not measured', risk: 'watch', why: 'Recreating caches when memory is tight may add work.',
     speed: 'meh', ...SAME,

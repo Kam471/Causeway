@@ -76,7 +76,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case '--test-layer':
         result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true,"reportPairs":256}\n' : ''
         if (args[1] === 'graphics') result.stdout = 'Guest facts: ' + JSON.stringify(graphicsFacts) + '\n'
-        if (args[1] === 'devices') result.stdout = 'Guest facts: {"inputMasks":16384,"rosettaFocus":false,"shortcutCases":30,"rosettaKeys":false}\n'
+        if (args[1] === 'devices') result.stdout = 'Guest facts: {"inputMasks":16384,"rosettaFocus":false,"shortcutCases":30,"rosettaKeys":false,"wheelCases":240,"rosettaScroll":false}\n'
         if (args[1] === 'memory') result.stdout = 'Guest facts: ' + JSON.stringify(memoryFacts) + '\n'
         if (args[1] === 'spatial') result.stdout = 'Guest facts: {"objects":2,"stereoMix":false,"outputRecovery":false,"sampleHz":48000,"maxFrames":480,"updates":48,"frames":23040}\n'
         if (args[1] === 'gamepads') result.stdout = 'Guest facts: {"nativePads":0,"snapshot":true,"slots":4,"packets":32,"hapticPads":0,"motorReplies":32,"hostVerified":true}\n'
@@ -169,7 +169,7 @@ test('a partial native lighting comparison leaves the other texture results inta
 
 test('devices require both complete input suites with either switch setting', t => {
   const home = sandbox(t)
-  for (const [before, after] of [['16384', '4096'], ['30', '29'], ['rosettaFocus', 'extra'], ['rosettaKeys', 'other']]) {
+  for (const [before, after] of [['16384', '4096'], ['30', '29'], ['rosettaFocus', 'extra'], ['rosettaKeys', 'other'], ['240', '239'], ['rosettaScroll', 'missing']]) {
     const { report } = fixture(home, true, (result, tool, args) => {
       if (args[1] === 'devices') result.stdout = result.stdout.replace(before, after)
     })
@@ -431,7 +431,7 @@ test('guest failures retain only typed facts from the current stage', t => {
     if (action !== '--test-layer') return
     const inputs = {
       memory: { pageBytes: 16384, aliases: true, partialCommit: true, stores: 34, wideStores: 99, clears: 12, writeBacks: 20, pressureChecks: 8, cpuV3: false },
-      devices: { xinput: true, controllers: 0, inputMasks: 16384, rosettaFocus: false, shortcutCases: 30, rosettaKeys: true, mice: 1, keyboards: 0, otherHid: 1, id: home },
+      devices: { xinput: true, controllers: 0, inputMasks: 16384, rosettaFocus: false, shortcutCases: 30, rosettaKeys: true, wheelCases: 240, rosettaScroll: true, mice: 1, keyboards: 0, otherHid: 1, id: home },
       graphics: { mesh: false, shaderModel: '5.1', profile: 'D3DMetal', framePixels: 233576,
         present: true, frames: 4, meshLinked: true, indirectMode: home, wine: 1, driver: home },
     }
@@ -456,6 +456,8 @@ test('guest failures retain only typed facts from the current stage', t => {
   assert.equal(report.guest.devices.rosettaFocus, false)
   assert.equal(report.guest.devices.shortcutCases, 30)
   assert.equal(report.guest.devices.rosettaKeys, true)
+  assert.equal(report.guest.devices.rosettaScroll, true)
+  assert.equal(report.guest.devices.wheelCases, 240)
   assert.deepEqual(filterFacts('devices', { inputMasks: 16385, rosettaFocus: 'private' }), {})
   assert.ok(!JSON.stringify(report).includes(home))
 })

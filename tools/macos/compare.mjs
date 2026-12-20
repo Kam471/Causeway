@@ -52,6 +52,8 @@ const fields = {
     rosettaFocus: ['Release controls on app switch', bool],
     shortcutCases: ['Mac keyboard checks', oneOf(30)],
     rosettaKeys: ['Mac keyboard shortcuts', bool],
+    wheelCases: ['Wheel motion checks', oneOf(240)],
+    rosettaScroll: ['Trackpad scrolling', bool],
     rawInput: ['Raw Input available', bool],
     mice: ['Mice', integer(0, 9999)],
     keyboards: ['Keyboards', integer(0, 9999)],

@@ -264,6 +264,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
           if (name === 'devices') {
             const d = report.guest.devices
             if (d?.shortcutCases !== 30 || d.inputMasks !== 16384 ||
+                d.wheelCases !== 240 || typeof d.rosettaScroll !== 'boolean' ||
                 typeof d.rosettaFocus !== 'boolean' || typeof d.rosettaKeys !== 'boolean') return false
           }
           if (name === 'gamepads') {

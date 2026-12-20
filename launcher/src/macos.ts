@@ -17,6 +17,7 @@ type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Controls = Tuning & {
   layout: 'auto' | 'controller' | 'standard' | 'pc'
+  aimSpeed: number | null; vehicleLook: number | null; mapWheel: boolean; fastSwipe: boolean; rawThread: boolean
   throttle: number | null; triggerKeys: boolean; flightMouse: boolean
   padWake: boolean; deadzone: boolean; hidePointer: boolean; padMenu: boolean
 }
@@ -24,7 +25,7 @@ type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyScroll: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; borderless: boolean | null; rayTracing: string | null
   presentMax: 720 | 1080 | 1440 | null
   upscaler: 'layer' | 'game' | 'fsrUltraPerformance' | 'fsrPerformance' | 'fsrBalanced' | 'fsrQuality' | 'fsrUltraQuality' | 'fsrNative'
@@ -231,6 +232,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('rosetta-wide').checked = snapshot.options.splitWide
   $<HTMLInputElement>('rosetta-focus').checked = !snapshot.options.legacyFocus
   $<HTMLInputElement>('rosetta-keys').checked = !snapshot.options.legacyKeys
+  $<HTMLInputElement>('rosetta-scroll').checked = !snapshot.options.legacyScroll
   const input = snapshot.options.controls
   select('controls-layout').value = input.layout
   $('controls-note').textContent = {
@@ -240,6 +242,11 @@ function render(snapshot: Overview) {
     pc: 'Direct mouse look with WASD driving and flight keys.',
   }[input.layout]
   select('throttle').value = input.throttle?.toString() ?? ''
+  select('aim-speed').value = input.aimSpeed?.toString() ?? ''
+  select('vehicle-look').value = input.vehicleLook?.toString() ?? ''
+  $<HTMLInputElement>('map-wheel').checked = input.mapWheel
+  $<HTMLInputElement>('fast-swipe').checked = input.fastSwipe
+  $<HTMLInputElement>('raw-thread').checked = input.rawThread
   $<HTMLInputElement>('trigger-keys').checked = input.triggerKeys
   $<HTMLInputElement>('flight-mouse').checked = input.flightMouse
   $<HTMLInputElement>('pad-wake').checked = input.padWake
@@ -317,8 +324,13 @@ function controls() {
   for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#rosetta-options,#metal-options,#mac-options) :is(select,input)')) {
     item.disabled = !overview || busy || (item.id === 'pad-deadzone' && !!overview.options.controls.tune)
   }
-  if (overview?.options.controls.layout !== 'pc') {
-    for (const id of ['trigger-keys', 'flight-mouse', 'throttle']) $<HTMLInputElement | HTMLSelectElement>(id).disabled = true
+  const layout = overview?.options.controls.layout
+  if (layout === 'controller') select('aim-speed').disabled = true
+  if (layout === 'controller' || layout === 'pc') $<HTMLInputElement>('rosetta-scroll').disabled = true
+  if (layout !== 'pc') {
+    for (const id of ['trigger-keys', 'flight-mouse', 'throttle', 'vehicle-look', 'map-wheel', 'fast-swipe', 'raw-thread']) {
+      $<HTMLInputElement | HTMLSelectElement>(id).disabled = true
+    }
   }
   if (!overview?.options.applePads) $<HTMLInputElement>('apple-rumble').disabled = true
   if (!overview?.options.stereoMix) {
@@ -544,6 +556,11 @@ function saveOptions(baseline = false) {
       ...overview.options.controls,
       layout: select('controls-layout').value as Controls['layout'],
       throttle: Number(select('throttle').value) || null,
+      aimSpeed: Number(select('aim-speed').value) || null,
+      vehicleLook: Number(select('vehicle-look').value) || null,
+      mapWheel: $<HTMLInputElement>('map-wheel').checked,
+      fastSwipe: $<HTMLInputElement>('fast-swipe').checked,
+      rawThread: $<HTMLInputElement>('raw-thread').checked,
       triggerKeys: $<HTMLInputElement>('trigger-keys').checked,
       flightMouse: $<HTMLInputElement>('flight-mouse').checked,
       padWake: $<HTMLInputElement>('pad-wake').checked,
@@ -593,6 +610,7 @@ function saveOptions(baseline = false) {
     splitWide: $<HTMLInputElement>('rosetta-wide').checked,
     legacyFocus: !$<HTMLInputElement>('rosetta-focus').checked,
     legacyKeys: !$<HTMLInputElement>('rosetta-keys').checked,
+    legacyScroll: !$<HTMLInputElement>('rosetta-scroll').checked,
     legacyPressure: !$<HTMLInputElement>('apple-pressure').checked,
     legacyBudget: !$<HTMLInputElement>('apple-budget').checked,
     legacyOutput: !$<HTMLInputElement>('follow-output').checked,
@@ -622,7 +640,7 @@ document.addEventListener('click', event => {
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
     case 'open-mac-setup': showPage('mac'); break
-    case 'wine-devices': case 'wine-keyboard': case 'wine-controller': case 'wine-runtime':
+    case 'wine-devices': case 'wine-keyboard': case 'wine-mouse': case 'wine-controller': case 'wine-runtime':
     case 'metal-geometry': case 'metal-buffers': case 'metal-textures': case 'metal-images':
     case 'settings-game': case 'settings-wine': case 'settings-rosetta': case 'settings-metal':
     case 'settings-folders': {

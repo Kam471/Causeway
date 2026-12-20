@@ -114,6 +114,7 @@ pub struct Options {
     pub split_wide: bool,
     pub legacy_focus: bool,
     pub legacy_keys: bool,
+    pub legacy_scroll: bool,
     pub controls: controls::Controls,
     pub legacy_pressure: bool,
     pub legacy_budget: bool,
@@ -515,6 +516,9 @@ impl Profile {
         }
         if self.options.legacy_keys {
             command.env("LARP_ROSETTA_KEYS", "0");
+        }
+        if self.options.legacy_scroll {
+            command.env("LARP_ROSETTA_SCROLL", "0");
         }
         if self.options.legacy_pressure {
             command.env("LARP_APPLE_PRESSURE", "0");

@@ -146,6 +146,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_APPLE_RUMBLE = "1"  # Optional handle vibration with Apple gamepads in the Mac launcher.
 # $env:LARP_ROSETTA_FOCUS = "0"  # 0 keeps controller input while another Mac app is in front
 # $env:LARP_ROSETTA_KEYS = "0"  # Mac Wine: F2, F9 and F10 alone. Use the old pointer handling.
+# $env:LARP_ROSETTA_SCROLL = "0"  # use the original mouse wheel handling on Rosetta
 # $env:LARP_APPLE_PRESSURE = "0"  # ignore macOS memory warnings and use existing GPU limits alone
 # $env:LARP_APPLE_BUDGET = "0"  # Mac memory preset only. Use the original streaming share and DXGI figures alone
 # $env:LARP_CROSSOVER_BOTTLE = "0"  # Mac launcher only. Use WINEPREFIX alone for a custom CrossOver wrapper.

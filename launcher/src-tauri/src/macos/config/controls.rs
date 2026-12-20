@@ -20,6 +20,11 @@ pub struct Controls {
     pub throttle: Option<u16>,
     pub trigger_keys: bool,
     pub flight_mouse: bool,
+    pub aim_speed: Option<u16>,
+    pub vehicle_look: Option<u16>,
+    pub map_wheel: bool,
+    pub fast_swipe: bool,
+    pub raw_thread: bool,
     pub pad_wake: bool,
     pub deadzone: bool,
     pub hide_pointer: bool,
@@ -54,6 +59,12 @@ impl Controls {
             matches!(self.throttle, None | Some(250 | 500 | 1000)),
             "Choose a listed throttle time."
         );
+        for speed in [self.aim_speed, self.vehicle_look].into_iter().flatten() {
+            ensure!(
+                (25..=200).contains(&speed) && speed.is_multiple_of(25),
+                "Choose a listed mouse speed."
+            );
+        }
         if let Some(tune) = self.tune {
             ensure!(
                 tune.left.max(tune.right).max(tune.trigger) <= 90,
@@ -68,6 +79,14 @@ impl Controls {
     }
 
     pub fn apply(&self, command: &mut Command) {
+        // Use integer percentages in the profile. Decimal points in
+        // the guest environment stay independent of the system locale.
+        let multiplier = |pct: u16| format!("{}.{:02}", pct / 100, pct % 100);
+        if self.layout != Layout::Controller
+            && let Some(speed) = self.aim_speed
+        {
+            command.env("LARP_ADS_SENS", multiplier(speed));
+        }
         match self.layout {
             Layout::Auto => {}
             Layout::Controller => {
@@ -90,6 +109,18 @@ impl Controls {
                 }
                 if self.flight_mouse {
                     command.env("LARP_FLIGHT_MOUSE", "1");
+                }
+                if let Some(speed) = self.vehicle_look {
+                    command.env("LARP_MOUSE_SENS_VEHICLE", multiplier(speed));
+                }
+                if self.map_wheel {
+                    command.env("LARP_MAP_MOUSE", "wheel");
+                }
+                if self.fast_swipe {
+                    command.env("LARP_MOUSE_SWIPE", "1");
+                }
+                if self.raw_thread {
+                    command.env("LARP_MOUSE_RAW_THREAD", "1");
                 }
             }
         }
@@ -150,6 +181,53 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn mouse_settings_survive_a_layout_change_and_obey_its_scope() {
+        let mut controls = Controls {
+            aim_speed: Some(75),
+            vehicle_look: Some(125),
+            map_wheel: true,
+            fast_swipe: true,
+            raw_thread: true,
+            ..Default::default()
+        };
+        for layout in [
+            Layout::Pc,
+            Layout::Controller,
+            Layout::Auto,
+            Layout::Standard,
+            Layout::Pc,
+        ] {
+            controls.layout = layout;
+            controls.validate().unwrap();
+            let env = profile(&controls);
+            assert_eq!(
+                env.get("LARP_ADS_SENS").map(String::as_str),
+                (layout != Layout::Controller).then_some("0.75")
+            );
+            for (name, value) in [
+                ("LARP_MOUSE_SENS_VEHICLE", "1.25"),
+                ("LARP_MAP_MOUSE", "wheel"),
+                ("LARP_MOUSE_SWIPE", "1"),
+                ("LARP_MOUSE_RAW_THREAD", "1"),
+            ] {
+                assert_eq!(
+                    env.get(name).map(String::as_str),
+                    (layout == Layout::Pc).then_some(value)
+                );
+            }
+        }
+        for speed in [0, 24, 25, 26, 50, 100, 175, 200, 201, u16::MAX] {
+            let expected = matches!(speed, 25 | 50 | 100 | 175 | 200);
+            controls.vehicle_look = Some(speed);
+            assert_eq!(controls.validate().is_ok(), expected);
+            controls.vehicle_look = None;
+            controls.aim_speed = Some(speed);
+            assert_eq!(controls.validate().is_ok(), expected);
+            controls.aim_speed = None;
+        }
     }
 
     #[test]

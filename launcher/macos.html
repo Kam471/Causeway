@@ -309,6 +309,7 @@
         <div class="segments" role="group" aria-label="Wine settings">
           <button id="wine-devices" aria-pressed="true" aria-controls="device-options">Input and audio</button>
           <button id="wine-keyboard" aria-pressed="false" aria-controls="keyboard-options">Keyboard</button>
+          <button id="wine-mouse" aria-pressed="false" aria-controls="mouse-options">Mouse</button>
           <button id="wine-controller" aria-pressed="false" aria-controls="controller-options">Controller</button>
           <button id="wine-runtime" aria-pressed="false" aria-controls="runtime-options">Runtime</button>
         </div>
@@ -364,6 +365,42 @@
           <div class="row">
             <div class="detail"><label for="flight-mouse">Fly with the mouse</label><p id="flight-mouse-note">In PC layout, use the mouse to pitch and roll while piloting.</p></div>
             <input type="checkbox" role="switch" id="flight-mouse" aria-describedby="flight-mouse-note">
+          </div>
+        </div>
+        <div class="group" id="mouse-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="rosetta-scroll">Trackpad scrolling</label><p id="rosetta-scroll-note">Wait for a full notch in Automatic and Mouse + keys.</p></div>
+            <input type="checkbox" role="switch" id="rosetta-scroll" aria-describedby="rosetta-scroll-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="aim-speed">Aim speed</label><p id="aim-speed-note">Mouse speed while aiming on foot. Off in Controller first.</p></div>
+            <select id="aim-speed" aria-describedby="aim-speed-note">
+              <option value="">Default</option>
+              <option value="25">25%</option><option value="50">50%</option><option value="75">75%</option>
+              <option value="100">100%</option><option value="125">125%</option><option value="150">150%</option>
+              <option value="175">175%</option><option value="200">200%</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="vehicle-look">Vehicle look</label><p id="vehicle-look-note">PC layout only. Adjust camera speed in cars.</p></div>
+            <select id="vehicle-look" aria-describedby="vehicle-look-note">
+              <option value="">Default</option>
+              <option value="25">25%</option><option value="50">50%</option><option value="75">75%</option>
+              <option value="100">100%</option><option value="125">125%</option><option value="150">150%</option>
+              <option value="175">175%</option><option value="200">200%</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="map-wheel">Keep pointer captured on map</label><p id="map-wheel-note">PC layout only. Zoom with the wheel and use keys to move.</p></div>
+            <input type="checkbox" role="switch" id="map-wheel" aria-describedby="map-wheel-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="fast-swipe">Keep fast swipes</label><p id="fast-swipe-note">PC layout only. Keep mouse motion across short frame stalls.</p></div>
+            <input type="checkbox" role="switch" id="fast-swipe" aria-describedby="fast-swipe-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="raw-thread">Separate mouse input thread</label><p id="raw-thread-note">PC layout only. Try if Wine misses movement during slow frames.</p></div>
+            <input type="checkbox" role="switch" id="raw-thread" aria-describedby="raw-thread-note">
           </div>
         </div>
         <div class="group" id="controller-options" hidden>

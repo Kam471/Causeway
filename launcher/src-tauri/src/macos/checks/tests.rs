@@ -367,6 +367,7 @@ fn wine_batch_uses_a_private_summary() {
     assert_eq!(summary["ok"], true);
     assert_eq!(summary["guest"]["loader"]["reportPairs"], 256);
     assert_eq!(summary["guest"]["devices"]["shortcutCases"], 30);
+    assert_eq!(summary["guest"]["devices"]["wheelCases"], 240);
     for probe in ["files", "gamepads"] {
         assert_eq!(summary["guest"][probe]["hostVerified"], true);
     }

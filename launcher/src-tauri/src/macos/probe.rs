@@ -439,12 +439,14 @@ impl Expectation {
                     log.lines().any(|s| s == "Guest checks passed.")
                         && facts["inputMasks"] == 16384
                         && facts["shortcutCases"] == 30
+                        && facts["wheelCases"] == 240
                         && [
                             "rawInput",
                             "xinput",
                             "audioOutput",
                             "rosettaFocus",
-                            "rosettaKeys"
+                            "rosettaKeys",
+                            "rosettaScroll"
                         ]
                         .iter()
                         .all(|&key| facts[key].is_boolean()),
@@ -937,9 +939,11 @@ mod tests {
             "{report}Input: 16384 button combinations, focus, reconnect and motor reset matched (Rosetta focus true).\nGuest checks passed.\n"
         );
         assert!(devices.verify(&old).is_err());
+        let shortcuts = format!("Input: 30 shortcut cases matched (Rosetta keys false).\n{old}");
+        assert!(devices.verify(&shortcuts).is_err());
         devices
             .verify(&format!(
-                "Input: 30 shortcut cases matched (Rosetta keys false).\n{old}"
+                "Input: 240 wheel splits matched (Rosetta scrolling false).\n{shortcuts}"
             ))
             .unwrap();
     }
