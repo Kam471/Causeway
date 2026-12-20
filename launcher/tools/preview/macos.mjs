@@ -991,7 +991,10 @@ try {
   assert.equal(await active('[data-action=Restore]'), false)
   assert.equal((await calls('mac_saves')).length, count)
   await page.evaluate(() => window.mock.finish())
-  await click('#retry')
+  // The next session poll refreshes Saves automatically and hides the
+  // busy notice. Clicking Retry here can race its removal on a slow Mac.
+  await page.waitForFunction(n => window.mock.calls.filter(c => c.name === 'mac_saves').length > n, count)
+  assert.equal((await calls('mac_saves')).at(-1).args.request.kind, 'list')
   await page.waitForSelector('#notice', { state: 'hidden' })
   await click('[data-page=console]')
   await click('#frames-output-tab')
