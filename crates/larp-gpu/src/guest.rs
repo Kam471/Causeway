@@ -109,6 +109,30 @@ fn verify_row(frame: Frame, row: &[u8], y: usize) -> Result<()> {
     Ok(())
 }
 
+/// The generated clip-space corners (-1,-1), (3,-1), (-1,3) cover
+/// the target after division by W (1, 2, 3). Red is the perspective i
+/// weight, green is linear j and blue is the perspective interpolation
+/// of 1/4, 1/2 and 3/4. Alpha holds the P1-P0 difference.
+/// Allow one UNORM step for rasterizer arithmetic at a rounding boundary.
+fn verify_weights(frame: Frame, row: &[u8], y: usize) -> Result<()> {
+    ensure!(
+        frame.width > 0 && y < frame.height as usize && row.len() == frame.width as usize * 4,
+        "incomplete triangle weights row"
+    );
+    let j = 0.5 - (y as f64 + 0.5) / (2.0 * f64::from(frame.height));
+    for (x, pixel) in row.chunks_exact(4).enumerate() {
+        let i = (x as f64 + 0.5) / (2.0 * f64::from(frame.width));
+        let reciprocal_w = (1.0 - i - j) + i / 2.0 + j / 3.0;
+        let u = i / 2.0 / reciprocal_w;
+        let v = j / 3.0 / reciprocal_w;
+        let expected = [u, j, 0.25 + u * 0.25 + v * 0.5, 0.25]
+            .map(|x| (x * 255.0).round() as u8);
+        ensure!(pixel.iter().zip(expected).all(|(&got, want)| got.abs_diff(want) <= 1),
+            "triangle weights mismatch at ({x}, {y}): got {pixel:?}, expected {expected:?}");
+    }
+    Ok(())
+}
+
 struct Window(HWND);
 
 impl Drop for Window {
@@ -362,7 +386,7 @@ enum Geometry {
 /// Exercise the actual recompilation, signature linkage and D3D12 mesh
 /// pipeline. Only the small linked version uses a native mesh stage.
 /// The CPU side runs even on adapters without mesh support.
-fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool) -> Result<()> {
+fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool, check_weights: bool) -> Result<()> {
     use crate::d3dmetal::Backend;
     let source = larp_shader::emit::mesh_probe_source();
     let ms = larp_shader::emit::translate(&source).context("translate synthetic mesh")?;
@@ -381,8 +405,11 @@ fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool)
         })?
     };
     if replay && caps.replay_features() {
-        for indirect in [false, true] {
-            let replay = crate::pipeline::host::replay::Probe::new(device, &ps, indirect)?;
+        for (indirect, weights) in [(false, false), (true, false), (false, true)] {
+            if weights && !check_weights {
+                continue;
+            }
+            let replay = crate::pipeline::host::replay::Probe::new(device, &ps, indirect, weights)?;
             let root = replay.pipeline.graphics_root.clone();
             let pipeline = replay.pipeline.draw.clone();
             draw_frame(
@@ -392,7 +419,7 @@ fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool)
                 &pipeline,
                 Geometry::Replay(Box::new(replay)),
                 None,
-                FIRST,
+                if weights { Frame { split: 0, ..FIRST } } else { FIRST },
             )
             .context("draw the compute mesh alternative")?;
         }
@@ -686,11 +713,12 @@ fn draw_frame(
         // CopyTextureRegion need not write the padding after each row.
         let result = (0..frame.height as usize).try_for_each(|y| {
             let row = ptr.cast::<u8>().add(y * frame.pitch() as usize);
-            verify_row(
-                frame,
-                std::slice::from_raw_parts(row, frame.width as usize * 4),
-                y,
-            )
+            let row = std::slice::from_raw_parts(row, frame.width as usize * 4);
+            if matches!(&geometry, Geometry::Replay(probe) if probe.weights) {
+                verify_weights(frame, row, y)
+            } else {
+                verify_row(frame, row, y)
+            }
         });
         readback.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
         result?;
@@ -782,6 +810,8 @@ pub fn check(present: bool) -> Result<()> {
         missing.push("enhanced barriers");
     }
     let replay = caps.mesh_replay();
+    let weights = caps.mesh_weights();
+    println!("D3D12: triangle weight fallback {weights}.");
     println!("D3D12: compute mesh fallback {replay}.");
     if !caps.mesh && !replay {
         missing.push("mesh shaders (mesh draws would be dropped)");
@@ -808,7 +838,7 @@ pub fn check(present: bool) -> Result<()> {
     crate::overlay::blend::check_pipeline(&device).context("overlay blend pipeline")?;
     println!("D3D12: composition and overlay pipelines created.");
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
-    mesh_probe(&device, caps, replay).context("translated mesh check")?;
+    mesh_probe(&device, caps, replay, weights).context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 {
         if caps.binding_tier3 && !lighting::check(&device).context("packed lighting views")? {
@@ -834,6 +864,24 @@ pub fn check(present: bool) -> Result<()> {
         missing.join(", ")
     );
     Ok(())
+}
+
+#[test]
+fn checks_clip_w_linear_y_and_the_corner_difference_independently() {
+    let frame = Frame { width: 2, height: 1, split: 0 };
+    // i = 1/8 and 3/8, j = 1/4. Normalized perspective weights
+    // (i, j) are (3/37, 4/37) and (9/31, 4/31) respectively.
+    let samples = [21, 64, 83, 64, 74, 64, 99, 64];
+    verify_weights(frame, &samples, 0).unwrap();
+    for channel in 0..samples.len() {
+        let mut pixels = samples;
+        pixels[channel] += 1;
+        verify_weights(frame, &pixels, 0).unwrap();
+        pixels[channel] += 1;
+        assert!(verify_weights(frame, &pixels, 0).is_err());
+    }
+    assert!(verify_weights(frame, &samples[..4], 0).is_err());
+    assert!(verify_weights(frame, &samples, 1).is_err());
 }
 
 #[test]
@@ -940,5 +988,5 @@ fn warp_checks_translated_mesh() -> Result<()> {
             }
         }
     }
-    mesh_probe(&device, caps, true)
+    mesh_probe(&device, caps, true, true)
 }

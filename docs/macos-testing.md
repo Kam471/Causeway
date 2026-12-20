@@ -133,7 +133,7 @@ live output.
 | Stage | What to check if it fails |
 | --- | --- |
 | Signature or architecture | Rebuild from a native terminal. The local app must be signed and contain an arm64 slice. |
-| Offline shaders | Expect 28 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
+| Offline shaders | Expect 33 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
@@ -144,6 +144,7 @@ live output.
 | Apple controllers | Check the native snapshot, 32 packets and 32 verified `motorReplies`. Zero `hapticPads` is valid. Compare `nativePads` with `controllers` from the devices test. The bridge works without a paired controller for this check. For physical input, open [**Mac setup → Test controllers…**](macos.md#apple-gamepads) and check both sticks, triggers, buttons and reconnection. Try **Test vibration** once and note whether you felt the pulse on the selected controller only. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
 | Spatial audio | Expect two static objects and 48 silent updates at 48 kHz. A native Wine stream can defer up to eight full-buffer events without counting them as updates. If it stops, check `stopStage` and `completedBeforeStop`. If this fails, try [stereo mixing](macos.md#stereo-for-spatial-audio) and compare both reports. With stereo enabled, check for 256 frames per packet and 12,288 frames written. With **Follow default output** enabled, require `outputRecovery` on the simulated disconnect. |
+| Mesh triangles | With **Compute mesh fallback** and **Triangle weights** enabled, expect 33,153 matched pixels for each of direct replay, indirect replay and triangle weights. Expect 288 indirect argument words. A guest that reports native mesh support must also pass that path. |
 | Graphics memory | Expect four shared budget checks. Compare **DXGI local budget** and **Tracked all three graphics heaps**. Wine can report a zero budget or no immediate usage increase. The driver can delay releases. See [memory limits](macos.md#start-with-a-smaller-workload). |
 | Interface | Expect 2,304 scaled, 2,560 centred and 2,304 HDR10 pixels. These [offscreen comparisons](macos.md#wine-shader-helpers) work on an SDR display. Check actual text, window scaling and brightness separately. |
 | Packed lighting | Expect 24,192 `lightCopyTexels` and, when `lightPath` is `cast`, 24,192 `lightCastTexels`. A [forced copy](macos.md#packed-lighting) can isolate a broken direct view. |

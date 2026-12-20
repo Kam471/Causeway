@@ -299,6 +299,7 @@ impl Pipeline {
 /// consumer. These objects are kept with the submitted command list.
 pub(crate) struct Probe {
     pub(crate) pipeline: Pipeline,
+    pub(crate) weights: bool,
     scratch: ID3D12Resource,
     bases: ID3D12Resource,
     batches: Batches,
@@ -306,11 +307,37 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
-    pub(crate) fn new(device: &ID3D12Device, pixel: &[u8], indirect: bool) -> Result<Self> {
-        let source = larp_shader::emit::mesh_batch_source();
-        let mesh = larp_shader::emit::translate(&source).context("translate grouped mesh")?;
-        let pair = larp_shader::emit::mesh_replay(&source, &mesh)
-            .context("translate mesh as compute and vertex")?;
+    pub(crate) fn new(
+        device: &ID3D12Device,
+        pixel: &[u8],
+        indirect: bool,
+        weights: bool,
+    ) -> Result<Self> {
+        use larp_shader::emit;
+        let source = if weights {
+            emit::mesh_weights_source()
+        } else {
+            emit::mesh_batch_source()
+        };
+        let mesh = emit::translate(&source).context("translate grouped mesh")?;
+        let channels;
+        let (pair, pixel) = if weights {
+            let ps = emit::mesh_weights_pixel();
+            let original = emit::translate(&ps).context("translate native triangle weights")?;
+            let (pair, mut code) = emit::mesh_replay_weights(&source, &mesh, &ps, &original, false)
+                .context("translate triangle weights without barycentrics")?;
+            Backend::D3DMetal
+                .identify_shader(&mut code)
+                .map_err(anyhow::Error::msg)?;
+            channels = code;
+            (pair, channels.as_slice())
+        } else {
+            (
+                emit::mesh_replay(&source, &mesh)
+                    .context("translate mesh as compute and vertex")?,
+                pixel,
+            )
+        };
         ensure!(
             pair.reads_base && mesh.user_data.is_empty(),
             "unexpected synthetic mesh binding"
@@ -346,6 +373,7 @@ impl Probe {
         }
         Ok(Self {
             pipeline,
+            weights,
             scratch,
             bases,
             batches,
@@ -377,7 +405,13 @@ impl Probe {
     }
 
     pub(crate) fn check(&self) -> Result<&'static str> {
-        if let Some(test) = &self.indirect {
+        if self.weights {
+            ensure!(
+                self.indirect.is_none(),
+                "unexpected indirect triangle check"
+            );
+            Ok("mesh triangle weights")
+        } else if let Some(test) = &self.indirect {
             test.check()?;
             Ok("indirect mesh replay")
         } else {

@@ -30,16 +30,21 @@ fn put(dst: &mut [u8], at: usize, word: u32) {
 /// total 32 KiB packed and an estimated 38 KiB behind D3DMetal.
 /// Do not submit the unlinked version to the driver.
 pub fn mesh_probe_source() -> Vec<u8> {
-    mesh(false)
+    mesh(false, false)
 }
 
 /// The green component is bit 1 of the absolute group number. With
 /// three groups in batches of two, only the final group renders green.
 pub fn mesh_batch_source() -> Vec<u8> {
-    mesh(true)
+    mesh(true, false)
 }
 
-fn mesh(group: bool) -> Vec<u8> {
+/// A replay triangle whose COLOR0 is 1/4, 1/2 and 3/4 in index order.
+pub fn mesh_weights_source() -> Vec<u8> {
+    mesh(true, true)
+}
+
+fn mesh(group: bool, weights: bool) -> Vec<u8> {
     const RECORD: usize = 0x68;
     const STAGE: usize = RECORD + 0x54;
     const CODE: usize = STAGE + 0x450;
@@ -51,7 +56,7 @@ fn mesh(group: bool) -> Vec<u8> {
     put(&mut payload, 0x48, RECORD as u32);
     put(&mut payload, RECORD, CODE as u32);
     put(&mut payload, RECORD + 0x14, 1 << 5); // wave32
-    put(&mut payload, RECORD + 0x50, 8);
+    put(&mut payload, RECORD + 0x50, if weights { 9 } else { 8 });
     put(&mut payload, STAGE + 0x448, 128 | (128 << 16));
     put(&mut payload, STAGE + 0x44c, 1 | (2 << 24)); // triangles
     let mut outputs = vec![SigElement {
@@ -91,9 +96,22 @@ fn mesh(group: bool) -> Vec<u8> {
         (1 << 10) | (2 << 20), // v6 = packed indices 0, 1, 2
         0xf800_0141,
         6, // exp prim v6
-        0xf800_08cf,
-        0x0403_0201, // exp pos0 v1, v2, v3, v4
     ];
+    if weights {
+        // Keep projected coordinates unchanged while varying clip W
+        // across the three indexed vertices. The two interpolation modes
+        // now give different answers at essentially every sample.
+        code.extend([
+            0x7e10_0d00,        // v_cvt_f32_u32 v8, v0
+            vop2(3, 8, 242, 8), // W = lane + 1
+            vop2(8, 1, 256 + 8, 1),
+            vop2(8, 2, 256 + 8, 2),
+            0xf800_08cf,
+            0x0803_0201,
+        ]);
+    } else {
+        code.extend([0xf800_08cf, 0x0403_0201]); // exp pos0 v1, v2, v3, v4
+    }
     if group {
         code.extend([
             0x7e00_0505,         // v_readfirstlane_b32 s0, v5
@@ -103,9 +121,18 @@ fn mesh(group: bool) -> Vec<u8> {
             0x7e0e_0d07,         // v_cvt_f32_u32 v7, v7
         ]);
     }
+    if weights {
+        code.extend([
+            0x7e00_0d00,        // v_cvt_f32_u32 v0, v0
+            vop2(3, 0, 242, 0), // v_add_f32 v0, 1.0, v0
+            vop2(8, 0, 240, 0), // v_mul_f32 v0, 0.5, v0
+            vop2(8, 0, 240, 0),
+        ]);
+    }
     for (i, width) in widths.into_iter().enumerate() {
         let exp = 0xf800_0000 | ((32 + i as u32) << 4) | ((1 << width) - 1);
         let color = match (i, group) {
+            (0, _) if weights => 0,
             (13, true) => 0x0403_0703,
             (13, false) => 0x0403_0403,
             _ => 0x0403_0304,
@@ -116,6 +143,78 @@ fn mesh(group: bool) -> Vec<u8> {
     put(&mut payload, RECORD + 8, (code.len() * 4) as u32);
     payload.extend(code.into_iter().flat_map(u32::to_le_bytes));
 
+    pack(payload, 0xd0066, &outputs, None)
+}
+
+/// Expose both triangle weights, an interpolated scalar and the P1-P0
+/// difference of that scalar. The latter forces attributeAtVertex on the
+/// native path. A constant triangle color could hide a wrong corner.
+pub fn mesh_weights_pixel() -> Vec<u8> {
+    pixel_source(1, true, true)
+}
+
+#[cfg(test)]
+pub(in crate::emit) fn weights_pixel(mode: u32, attribute: bool) -> Vec<u8> {
+    pixel_source(mode, attribute, false)
+}
+
+fn pixel_source(mode: u32, attribute: bool, linear_j: bool) -> Vec<u8> {
+    const RECORD: usize = 0x68;
+    const STAGE: usize = RECORD + 0x54;
+    const CODE: usize = STAGE + 0x10f0;
+    let mut payload = vec![0; CODE];
+    put(&mut payload, 0, 6);
+    for slot in [8, 16, 24, 32, 40, 72, 96] {
+        payload[slot..slot + 8].copy_from_slice(&0xDEAD_BEEF_DEAD_BEEFu64.to_le_bytes());
+    }
+    put(&mut payload, 0x30, RECORD as u32);
+    put(&mut payload, RECORD, CODE as u32);
+    put(&mut payload, RECORD + 0x14, 1 << 5);
+    put(&mut payload, RECORD + 0x50, if linear_j { 5 } else { 4 });
+    let input_addr = (1 << mode) | (u32::from(linear_j) << 5);
+    put(&mut payload, STAGE + 0x134, input_addr);
+    put(&mut payload, STAGE + 0x13c, 15);
+    for target in 0..8 {
+        put(&mut payload, STAGE + 0x14c + target * 404, u32::MAX);
+    }
+    let mut code = Vec::new();
+    if linear_j {
+        // v3 holds the linear j weight on entry. Save it before the P10 load.
+        code.push(0x7e08_0303u32); // v_mov_b32 v4, v3
+    }
+    let mut inputs = Vec::new();
+    if attribute {
+        payload[STAGE + 0x24..STAGE + 0x28].copy_from_slice(&[6, 1, 1, 0]);
+        put(&mut payload, STAGE + 0x124, 1);
+        inputs.push(output(0, 1));
+        code.extend([
+            0xc808_0000u32, // v_interp_p1_f32 v2, v0, attr0.x
+            0xc809_0001,    // v_interp_p2_f32 v2, v1, attr0.x
+            0xc80e_0000,    // v_interp_mov_f32 v3, p10, attr0.x
+        ]);
+    } else {
+        code.extend([0x7e04_0280, 0x7e06_02f2]); // v2 = 0, v3 = 1
+    }
+    let rgba = if linear_j { 0x0302_0400 } else { 0x0302_0100 };
+    code.extend([0xf800_180f, rgba, 0xbf81_0000]); // exp mrt0, s_endpgm
+    put(&mut payload, RECORD + 8, (4 * code.len()) as u32);
+    payload.extend(code.into_iter().flat_map(u32::to_le_bytes));
+    let target = SigElement {
+        name: "SV_Target".into(),
+        kind: 16,
+        row: Some(0),
+        interp: 0,
+        ..output(0, 4)
+    };
+    pack(payload, 0x66, &[target], Some(&inputs))
+}
+
+fn pack(
+    payload: Vec<u8>,
+    kind: u32,
+    outputs: &[SigElement],
+    inputs: Option<&[SigElement]>,
+) -> Vec<u8> {
     let mut fssm = b"FSSM".to_vec();
     fssm.extend(0x101u32.to_le_bytes());
     fssm.extend((payload.len() as u64).to_le_bytes());
@@ -124,7 +223,7 @@ fn mesh(group: bool) -> Vec<u8> {
     let (packed, status) = zlib_rs::compress_slice(&mut compressed, &fssm, Default::default());
     assert_eq!(status, zlib_rs::ReturnCode::Ok);
     let mut dxil = vec![0; 48];
-    put(&mut dxil, 0, 0xd0066);
+    put(&mut dxil, 0, kind);
     dxil[8..12].copy_from_slice(b"DXIL");
     put(&mut dxil, 12, 0x106);
     dxil[24..28].copy_from_slice(b"XDAT");
@@ -141,10 +240,14 @@ fn mesh(group: bool) -> Vec<u8> {
     let size = dxil.len().next_multiple_of(4);
     dxil.resize(size, 0);
     put(&mut dxil, 4, (size / 4) as u32);
-    container::build(&[
-        (b"DXIL", &dxil),
-        (b"OSG1", &container::signature(&outputs, false)),
-    ])
+    let out = container::signature(outputs, false);
+    let mut parts = vec![(b"DXIL", dxil.as_slice()), (b"OSG1", out.as_slice())];
+    let input;
+    if let Some(elements) = inputs {
+        input = container::signature(elements, true);
+        parts.push((b"ISG1", input.as_slice()));
+    }
+    container::build(&parts)
 }
 
 /// Return the interpolated COLOR13. A link to the wrong output
@@ -196,4 +299,25 @@ pub fn mesh_probe_pixel() -> Vec<u8> {
     }
     ps.m.terminate(ps.entry, Term::Ret);
     ps.finish()
+}
+
+#[test]
+fn weights_probe_uses_the_real_barycentric_translation() {
+    use crate::emit::{translate, validator::Validator};
+    let mesh = translate(&mesh_weights_source()).expect("mesh");
+    let mut programs = vec![mesh.dxil];
+    for mode in [0, 1, 2, 4, 5, 6] {
+        for attribute in [false, true] {
+            let ps = translate(&weights_pixel(mode, attribute)).expect("pixel");
+            let c = crate::dxbc::Container::parse(&ps.dxil).unwrap();
+            let flags = c.part(crate::dxbc::FourCC::SFI0).unwrap().data;
+            assert_ne!(flags[2] & 2, 0);
+            programs.push(ps.dxil);
+        }
+    }
+    if let Ok(mut validator) = Validator::load(Validator::default_path().as_deref()) {
+        for program in &mut programs {
+            validator.validate(program).expect("valid DXIL");
+        }
+    }
 }

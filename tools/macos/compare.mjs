@@ -156,6 +156,8 @@ const fields = {
     meshPixels: ['Native mesh pixels matched', oneOf(33153)],
     meshFallback: ['Compute mesh fallback', bool],
     meshReplayPixels: ['Compute mesh pixels matched', oneOf(33153)],
+    meshWeights: ['Triangle weight fallback enabled', bool],
+    meshWeightPixels: ['Triangle weight pixels matched', oneOf(33153)],
     meshArgumentWords: ['Indirect mesh words matched', oneOf(288)],
     indirectMeshPixels: ['Indirect mesh pixels matched', oneOf(33153)],
   },

@@ -3591,6 +3591,8 @@ impl<'a> Lower<'a> {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
         // larp-fast-key-begin
+        super::mesh_replay::weights::finish_pixel(&mut self.s)
+            .ok_or_else(|| unsupported(0, "unsupported triangle interpolants"))?;
         if let Some(replay) = self.s.replay {
             replay.finish(&mut self.s)
                 .ok_or_else(|| unsupported(0, "unsupported mesh replay outputs"))?;
@@ -3956,6 +3958,11 @@ impl<'a> Lower<'a> {
         e.row = None;
         e.interp = mode;
         self.s.flags |= flags::BARYCENTRICS;
+        // larp-fast-key-begin
+        if let Some(bits) = super::mesh_replay::weights::screen_weight(&mut self.s, id, index + 1) {
+            return Val::I32(bits);
+        }
+        // larp-fast-key-end
         self.load_any_input(id, index + 1)
     }
 
@@ -13219,6 +13226,12 @@ impl<'a> Lower<'a> {
     /// Vertex `k` (0 the provoking vertex, as `barycentric` orders them)
     /// of a constant input element's channel, as a float.
     fn vertex_input(&mut self, id: usize, col: u8, k: u8) -> V {
+        // larp-fast-key-begin
+        if let Some(flat) = super::mesh_replay::weights::corner_input(&mut self.s, id, k) {
+            let Val::I32(raw) = self.load_any_input(flat, col) else { unreachable!() };
+            return self.as_float(raw);
+        }
+        // larp-fast-key-end
         let e = &mut self.s.inputs[id];
         e.usage |= 1 << col;
         let int = e.comp != 9;

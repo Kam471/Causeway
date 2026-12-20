@@ -124,6 +124,20 @@ impl Caps {
             && self.replay_features()
     }
 
+    /// The replay vertex stage can send the triangle basis and its
+    /// individual corner values even without native SV_Barycentrics.
+    pub(crate) fn mesh_weights(&self) -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        self.mesh_replay()
+            && *ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_MESH_WEIGHTS"))
+    }
+
+    pub(crate) fn needs_weights(&self, features: u64) -> bool {
+        !self.barycentrics
+            && features & SFI0_BARYCENTRICS != 0
+            && self.lacks(features & !SFI0_BARYCENTRICS).is_none()
+    }
+
     pub(crate) fn replay_features(&self) -> bool {
         self.shader_model >= D3D_SHADER_MODEL_6_6.0 && self.binding_tier3
     }
@@ -268,7 +282,11 @@ impl Caps {
             ),
             (
                 self.barycentrics,
-                "barycentrics: pixel programs that read them are not run",
+                if self.mesh_weights() {
+                    "barycentrics: replaying compatible triangle meshes with additional pixel inputs"
+                } else {
+                    "barycentrics: pixel programs that read them are not run"
+                },
             ),
             (
                 self.stencil_ref,
@@ -350,6 +368,21 @@ mod tests {
         }
         .into_pascal();
         assert_eq!(none.rt_tier, 0);
+    }
+
+    #[test]
+    fn weights_can_only_substitute_missing_barycentrics() {
+        let mut caps = Caps::full();
+        assert!(!caps.needs_weights(SFI0_BARYCENTRICS));
+        caps.barycentrics = false;
+        assert!(caps.needs_weights(SFI0_BARYCENTRICS));
+        assert!(!caps.needs_weights(0));
+        assert!(caps.needs_weights(SFI0_BARYCENTRICS | SFI0_STENCIL_REF));
+        caps.stencil_ref = false;
+        assert!(!caps.needs_weights(SFI0_BARYCENTRICS | SFI0_STENCIL_REF));
+        caps.rt_tier = 0;
+        assert!(!caps.needs_weights(SFI0_BARYCENTRICS | SFI0_RAYTRACING_1_1));
+        assert!(caps.lacks(SFI0_BARYCENTRICS).is_some());
     }
 
     #[test]

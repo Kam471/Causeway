@@ -83,6 +83,7 @@ pub struct Options {
     pub legacy_mesh: bool,
     pub legacy_link: bool,
     pub legacy_replay: bool,
+    pub legacy_weights: bool,
     pub ray_walks: RayWalks,
     pub legacy_views: bool,
     pub legacy_rgb32: bool,
@@ -403,6 +404,9 @@ impl Profile {
             }
             if self.options.legacy_replay {
                 command.env("LARP_METAL_MESH_REPLAY", "0");
+            }
+            if self.options.legacy_weights {
+                command.env("LARP_METAL_MESH_WEIGHTS", "0");
             }
             match self.options.ray_walks {
                 RayWalks::Auto => {}

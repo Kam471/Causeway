@@ -60,7 +60,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
       case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\nTexture uploads and sampling'; break
-      case 'shader-check': result.stdout = 'Offline shaders: 28 synthetic programs checked.\n'; break
+      case 'shader-check': result.stdout = 'Offline shaders: 33 synthetic programs checked.\n'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
       case 'metal-render':
@@ -450,6 +450,7 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   assert.deepEqual(filterFacts('graphics', { queueRecovery: true }), { queueRecovery: true })
   assert.deepEqual(filterFacts('graphics', { queueRecovery: 'true' }), {})
   const rgb = { rgbWords: 4992, rgbCases: 13 }
+  assert.deepEqual(filterFacts('graphics', { meshWeights: 'true', meshWeightPixels: 33152 }), {})
   assert.deepEqual(filterFacts('graphics', rgb), rgb)
   assert.deepEqual(filterFacts('graphics', { rgbWords: 4991, rgbCases: '13' }), {})
   const volume = { volumeTexels: 16384, volumeWrites: 4, volumeSplit: false }
@@ -470,7 +471,7 @@ test('compare sequential transfers and distinguish zero from unavailable without
   a.kitGuest = 'debug'
   a.hardware.chip = 'M2 Pro'
   a.guest = { devices: { controllers: 0, xinput: true }, graphics: { profile: 'D3DMetal', mesh: false,
-    meshFallback: true, meshReplayPixels: 33153, meshArgumentWords: 288, indirectMeshPixels: 33153 } }
+    meshFallback: true, meshReplayPixels: 33153, meshWeights: true, meshWeightPixels: 33153, meshArgumentWords: 288, indirectMeshPixels: 33153 } }
   const b = structuredClone(a)
   b.hardware.chip = 'M5 Pro'
   b.guest.devices = { xinput: false }

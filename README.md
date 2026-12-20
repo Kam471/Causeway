@@ -56,7 +56,7 @@ Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one
 
 The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. Choose **Checks → Run checks** to verify the app and GPU, then **Show summary in Finder**. Use **Play → Check Metal** for detailed results. These checks cover texture readback, packed lighting, multiple render passes, CPU and GPU-generated indexed draws, depth, stencil, blending and multisampling. No game, Rosetta or Wine is needed for these steps.
 
-Run `target/release/larp shader-check` for [28 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
+Run `target/release/larp shader-check` for [33 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
 
 The optional `--rosetta` flag adds an Intel helper without running it. Choose **Mac setup → Check Rosetta → Run check** to test x64 arithmetic before setting up Wine. macOS may offer to install Rosetta.
 
@@ -90,7 +90,7 @@ To repeat one test, use **Play → Test layer**. Open **Console** with **⌘L** 
 | **Apple controllers** | macOS extended gamepad count, a test snapshot, 32 synthetic packets to four guest slots and 32 replies. No physical vibration. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **Spatial audio** | Optional silent stream with separate left and right audio objects. Checks 48 updates across two starts. |
-| **D3D12 frame** | Four frame readbacks, resizing, UI scaling and HDR10 blending, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, depth reads and copies, [packed lighting](docs/macos.md#packed-lighting), RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
+| **D3D12 frame** | Four frame readbacks, resizing, UI scaling and HDR10 blending, simulated queue recovery on D3DMetal, indirect draws, mesh rendering and triangle weights, depth reads and copies, [packed lighting](docs/macos.md#packed-lighting), RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
 If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 
@@ -190,7 +190,7 @@ Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/r
 | Symptom | First check |
 | --- | --- |
 | Mac app builds but a guest check fails | Open **Console** and record the first failing stage. Check the [prefix drive mappings](docs/macos.md#optional-wine-handoff), runtime version and D3D12 feature report. |
-| Metal passes but D3D12 fails | The two paths use different drivers. Check shader model and enhanced barriers in the guest log. If D3DMetal reports no mesh tier, check both [compute mesh draws](docs/macos.md#d3dmetal-compatibility). Native Metal ray tracing does not guarantee DXR. |
+| Metal passes but D3D12 fails | The two paths use different drivers. Check shader model and enhanced barriers in the guest log. If D3DMetal reports no mesh tier, check [compute mesh draws and triangle weights](docs/macos.md#d3dmetal-compatibility). Native Metal ray tracing does not guarantee DXR. |
 | Black screen on Windows first start | Check [shader progress in Console](docs/install.md#black-screen-on-first-start) and free space on the play drive. |
 | Settings revert | Check the in-game setting. An explicit in-game choice can override a launcher switch. |
 | Streamline remains at 1× | Return to focused gameplay. For result 39, check the VRAM budget in **FPS monitor**. Try turning Frame Warp off or lowering output resolution. |

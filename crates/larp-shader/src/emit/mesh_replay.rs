@@ -1,7 +1,8 @@
 //! Alternate, uncached mesh pipeline for drivers without a native mesh
 //! stage. Run the same GFX10 program as compute. Replace only its exports
 //! with writes to a private group record. A vertex shader pulls one triangle
-//! corner at a time from that record. Pixel code and guest bindings stay put.
+//! corner at a time from that record. The optional triangle weight path
+//! recompiles the pixel stage too. All guest bindings must match.
 use super::HostShader;
 use super::bitcode::{Attr, Bin, Cast, Term, V, pred};
 use super::container::SigElement;
@@ -11,6 +12,7 @@ use std::cell::RefCell;
 
 mod arguments;
 mod vertex;
+pub(super) mod weights;
 pub use arguments::mesh_argument_program;
 
 /// Separate from guest root parameters and reserved table slots. Refuse

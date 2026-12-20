@@ -57,6 +57,7 @@ pub(super) fn program(
     );
     let culled = s.m.cmp(b, pred::EQ, packed, zero);
 
+    let mut clip_w = None;
     for (signature, origin, mut offset) in [(vertices, at, 0), (prims, prim, 4)] {
         for el in signature {
             let id = s.m.i32(s.outputs.len() as u32);
@@ -83,11 +84,157 @@ pub(super) fn program(
                 } else {
                     ("storeOutput.i32", bits)
                 };
+                if el.kind == 3 && col == 3 {
+                    clip_w = Some(value);
+                }
                 let col = s.m.i8(col);
                 s.op(b, op, Attr::NoUnwind, s.t.void, 5, &[id, zero, col, value]);
             }
         }
     }
+    for extra in weights::outputs()? {
+        let id = s.m.i32(s.outputs.len() as u32);
+        let mut target = extra.target;
+        let screen = matches!(extra.source, weights::Source::Basis { screen: true });
+        let source = match extra.source {
+            weights::Source::Basis { .. } => {
+                // Fill the entire basis for the rasterizer, including any
+                // component the fragment shader never reads.
+                target.usage = 7;
+                None
+            }
+            weights::Source::Corner { input, corner } => {
+                // Each of the three expanded corners reads the same named
+                // source vertex. Clipping cannot change a constant value.
+                let (primitive, offset) = locate(&input, target.usage, vertices, prims)?;
+                let origin = if primitive {
+                    prim
+                } else {
+                    let shift = s.m.i32(u32::from(corner) * 8);
+                    let shifted = s.m.bin(b, Bin::LShr, packed, shift);
+                    let raw = s.m.bin(b, Bin::And, shifted, byte);
+                    let ok = s.m.cmp(b, pred::IULT, raw, limit);
+                    let index = s.m.select(b, ok, raw, zero);
+                    address(
+                        &mut s,
+                        b,
+                        start,
+                        index,
+                        layout.vertex_size,
+                        layout.vertex_offset,
+                    )
+                };
+                Some((origin, offset))
+            }
+        };
+        for channel in 0..target.cols {
+            if target.usage & (1 << channel) == 0 {
+                continue;
+            }
+            let (op, value) = if let Some((base, offset)) = source {
+                let bytes = s.m.i32(offset + u32::from(channel) * 4);
+                let at = s.m.bin(b, Bin::Add, base, bytes);
+                ("storeOutput.i32", read(&mut s, b, buffer, at))
+            } else {
+                let index = s.m.i32(u32::from(channel));
+                let selected = s.m.cmp(b, pred::EQ, corner, index);
+                let one = if screen {
+                    clip_w?
+                } else {
+                    s.m.f32(1.0f32.to_bits())
+                };
+                let none = s.m.f32(0);
+                ("storeOutput.f32", s.m.select(b, selected, one, none))
+            };
+            let col = s.m.i8(channel);
+            s.op(b, op, Attr::NoUnwind, s.t.void, 5, &[id, zero, col, value]);
+        }
+        s.outputs.push(target);
+    }
     s.m.terminate(b, Term::Ret);
     Some(s.finish())
+}
+
+/// Match by semantic, as D3D12 does. A primitive record starts with its
+/// packed corner indices. A vertex record starts with the first attribute.
+fn locate(
+    input: &SigElement,
+    usage: u8,
+    vertices: &[SigElement],
+    prims: &[SigElement],
+) -> Option<(bool, u32)> {
+    let mut found = None;
+    for (sig, primitive) in [(vertices, false), (prims, true)] {
+        for (position, el) in sig.iter().enumerate() {
+            if el.index != input.index || !el.name.eq_ignore_ascii_case(&input.name) {
+                continue;
+            }
+            if found.is_some()
+                || el.kind != 0
+                || el.half
+                || el.comp != input.comp
+                || el.cols < input.cols
+                || el.col != input.col
+                || el.usage & usage != usage
+            {
+                return None;
+            }
+            found = Some((
+                primitive,
+                bytes(&sig[..position]) + u32::from(primitive) * 4,
+            ));
+        }
+    }
+    found
+}
+
+#[test]
+fn weights_need_one_matching_producer_with_every_requested_component() {
+    let input = SigElement {
+        name: "Color".into(),
+        index: 1,
+        kind: 0,
+        comp: 9,
+        interp: 1,
+        row: Some(0),
+        col: 0,
+        cols: 3,
+        usage: 0,
+        half: false,
+    };
+    let attr = SigElement {
+        name: "COLOR".into(),
+        usage: 5,
+        ..input.clone()
+    };
+    let attrs = std::slice::from_ref(&attr);
+    let previous = SigElement {
+        index: 0,
+        ..attr.clone()
+    };
+    assert_eq!(
+        locate(&input, 5, &[previous, attr.clone()], &[]),
+        Some((false, 12))
+    );
+    assert_eq!(locate(&input, 4, &[], attrs), Some((true, 4)));
+    assert!(locate(&input, 2, attrs, &[]).is_none());
+    assert!(locate(&input, 1, attrs, attrs).is_none());
+    assert!(locate(&input, 1, &[], &[]).is_none());
+    for unsupported in [
+        SigElement {
+            col: 1,
+            ..attr.clone()
+        },
+        SigElement {
+            comp: 5,
+            ..attr.clone()
+        },
+        SigElement {
+            half: true,
+            ..attr.clone()
+        },
+        SigElement { cols: 2, ..attr },
+    ] {
+        assert!(locate(&input, 1, &[unsupported], &[]).is_none());
+    }
 }

@@ -354,6 +354,14 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["meshReplayPixels"],
             );
             observe(
+                r"D3D12: mesh triangle weights, fence and readback matched all (33153) pixels\.",
+                &["meshWeightPixels"],
+            );
+            observe(
+                r"D3D12: triangle weight fallback (true|false)\.",
+                &["meshWeights"],
+            );
+            observe(
                 r"D3D12: compute mesh fallback (true|false)\.",
                 &["meshFallback"],
             );
@@ -546,7 +554,13 @@ mod tests {
         log.push_str("D3D12: compute mesh fallback true.\n");
         log.push_str("D3D12: indirect mesh batches matched all 288 words.\n");
         log.push_str("D3D12: indirect mesh replay, fence and readback matched all 33153 pixels.\n");
+        log.push_str("D3D12: triangle weight fallback true.\n");
+        log.push_str(
+            "D3D12: mesh triangle weights, fence and readback matched all 33153 pixels.\n",
+        );
         let replay = extract(Action::Graphics, &log);
+        assert_eq!(replay["meshWeights"], true);
+        assert_eq!(replay["meshWeightPixels"], 33153);
         assert_eq!(replay["meshFallback"], true);
         assert_eq!(replay["meshArgumentWords"], 288);
         assert_eq!(replay["indirectMeshPixels"], 33153);

@@ -354,6 +354,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_mesh
             && !old.legacy_link
             && !old.legacy_replay
+            && !old.legacy_weights
             && old.ray_walks == RayWalks::Auto
             && !old.legacy_views
             && !old.legacy_rgb32
@@ -402,6 +403,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_METAL_MESH_GUARD"
         || k == "LARP_METAL_MESH_LINK"
         || k == "LARP_METAL_MESH_REPLAY"
+        || k == "LARP_METAL_MESH_WEIGHTS"
         || k == "LARP_SOFT_RT"
         || k == "LARP_METAL_AUTO_RT"
         || k == "LARP_METAL_VIEW_FILLS"
@@ -437,6 +439,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_mesh: true,
         legacy_link: true,
         legacy_replay: true,
+        legacy_weights: true,
         ray_walks: RayWalks::RequireDxr,
         legacy_views: true,
         legacy_rgb32: true,
@@ -504,6 +507,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_MESH_GUARD"], "0");
         assert_eq!(env["LARP_METAL_MESH_LINK"], "0");
         assert_eq!(env["LARP_METAL_MESH_REPLAY"], "0");
+        assert_eq!(env["LARP_METAL_MESH_WEIGHTS"], "0");
         assert_eq!(env["LARP_METAL_AUTO_RT"], "0");
         assert!(!env.contains_key("LARP_SOFT_RT"));
         assert_eq!(env["LARP_METAL_VIEW_FILLS"], "0");

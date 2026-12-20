@@ -519,6 +519,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Recover mesh draws on drivers without native mesh support.',
     detail: 'In the D3DMetal profile, run triangle meshes in batches. The GPU stores their outputs in a temporary buffer, then reads the corners through a vertex shader. The original pixel stage stays in use.',
   },
+  LARP_METAL_MESH_WEIGHTS: {
+    fps: 'not measured', risk: 'watch', why: 'A mesh pixel shader can read triangle weights or individual corner data that the driver does not expose.',
+    speed: 'meh', picture: 'meh', pictureText: 'may recover geometry',
+    simple: 'Keep supported triangles when D3DMetal lacks pixel barycentrics.',
+    detail: 'Compute mesh fallback sends the weights and corner values as extra pixel inputs. Programs that cannot fit or link safely are still skipped. Other draws keep their native inputs.',
+  },
   LARP_METAL_AUTO_RT: {
     fps: 'not measured', risk: 'watch', why: 'A D3DMetal driver may lack inline ray queries.',
     speed: 'meh', picture: 'meh', pictureText: 'may restore lighting',

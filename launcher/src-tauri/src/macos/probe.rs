@@ -112,6 +112,7 @@ pub(super) enum Expectation {
     },
     Graphics {
         light_copy: bool,
+        weights: bool,
         legacy_rgb32: bool,
         legacy_queue: bool,
         lock_recovery: bool,
@@ -189,6 +190,7 @@ impl Expectation {
                 light_copy: command
                     .get_envs()
                     .any(|(k, v)| k == "LARP_METAL_LIGHT_COPY" && v.is_some_and(|s| s == "1")),
+                weights: !disabled("LARP_METAL_MESH_WEIGHTS"),
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
                 lock_recovery: !disabled("LARP_METAL_LOCK_RECOVERY"),
@@ -221,6 +223,7 @@ impl Expectation {
             }
             Self::Graphics {
                 light_copy,
+                weights,
                 legacy_rgb32,
                 legacy_queue,
                 lock_recovery,
@@ -295,6 +298,13 @@ impl Expectation {
                             && facts["lockBallot"] == (*locks && *ballot)
                             && facts["combinedMaxima"] == (*locks && *ballot && *umax)),
                     "Image atomic mode does not match the selected D3DMetal profile. Check the guest version."
+                );
+                ensure!(
+                    !metal
+                        || facts["meshFallback"] != true
+                        || (facts["meshWeights"] == *weights
+                            && (!*weights || facts["meshWeightPixels"] == 33153)),
+                    "Missing triangle weight results. Check the guest version and graphics runtime."
                 );
                 let fallback = metal
                     && facts["meshFallback"] == true
@@ -536,7 +546,9 @@ mod tests {
         );
         assert!(graphics.verify(&metal).is_err());
         let metal = format!(
-            "D3D12: compute mesh fallback true.\n\
+            "D3D12: triangle weight fallback true.\n\
+             D3D12: mesh triangle weights, fence and readback matched all 33153 pixels.\n\
+             D3D12: compute mesh fallback true.\n\
              D3D12: compute mesh replay, fence and readback matched all 33153 pixels.\n\
              D3D12: indirect mesh replay, fence and readback matched all 33153 pixels.\n\
              D3D12: indirect mesh batches matched all 288 words.\n{metal}"
@@ -623,7 +635,23 @@ mod tests {
             .replace("mesh shaders true", "mesh shaders false")
             .replace("translated mesh dispatch", "missing");
         graphics.verify(&fallback).unwrap();
+        let mut no_weights = Command::new("unused");
+        no_weights.env("LARP_METAL_MESH_WEIGHTS", "0");
+        let old = Expectation::new(&no_weights, Action::Graphics)
+            .unwrap()
+            .unwrap();
+        let without = fallback
+            .replace(
+                "triangle weight fallback true",
+                "triangle weight fallback false",
+            )
+            .replace("mesh triangle weights,", "missing");
+        old.verify(&without).unwrap();
+        assert!(old.verify(&fallback).is_err());
+        assert!(graphics.verify(&without).is_err());
         for missing in [
+            "triangle weight fallback true",
+            "mesh triangle weights,",
             "profile D3DMetal",
             "mesh shaders false",
             "compute mesh fallback true",

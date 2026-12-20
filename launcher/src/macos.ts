@@ -19,7 +19,7 @@ type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -176,6 +176,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-mesh').checked = !snapshot.options.legacyMesh
   $<HTMLInputElement>('mesh-link').checked = !snapshot.options.legacyLink
   $<HTMLInputElement>('mesh-replay').checked = !snapshot.options.legacyReplay
+  $<HTMLInputElement>('mesh-weights').checked = !snapshot.options.legacyWeights
   $<HTMLInputElement>('metal-views').checked = !snapshot.options.legacyViews
   $<HTMLInputElement>('metal-rgb32').checked = !snapshot.options.legacyRgb32
   $<HTMLInputElement>('metal-queue').checked = !snapshot.options.legacyQueue
@@ -483,6 +484,7 @@ function saveOptions(baseline = false) {
     legacyMesh: !$<HTMLInputElement>('metal-mesh').checked,
     legacyLink: !$<HTMLInputElement>('mesh-link').checked,
     legacyReplay: !$<HTMLInputElement>('mesh-replay').checked,
+    legacyWeights: !$<HTMLInputElement>('mesh-weights').checked,
     legacyViews: !$<HTMLInputElement>('metal-views').checked,
     legacyRgb32: !$<HTMLInputElement>('metal-rgb32').checked,
     legacyQueue: !$<HTMLInputElement>('metal-queue').checked,

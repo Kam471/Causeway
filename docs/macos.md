@@ -146,10 +146,10 @@ Keep game files, prefixes and outputs outside the checkout. See the [asset polic
 
 ### Check shader translation offline
 
-On macOS and Linux, `target/release/larp shader-check` creates 28 synthetic
+On macOS and Linux, `target/release/larp shader-check` creates 33 synthetic
 programs in memory. It checks the DXIL containers, stage identifiers and
 pipeline metadata. The set covers linked mesh and depth programs, pixel
-output, direct and batched compute replay, indirect arguments, ray preparation
+output, direct and batched compute replay, triangle weights, indirect arguments, ray preparation
 and traversal, packed light writes and reads, depth loads, 3D textures, writable mip dimensions, three-channel buffers
 and native, emulated and grouped 64-bit image updates. It needs no files from a game, Wine,
 graphics driver or external compiler. The [portable kit](macos-kit.md)
@@ -887,6 +887,22 @@ The opt-in path implements workarounds based on
   more than 4,096 command pairs are refused. Disable the fallback with
   `LARP_METAL_MESH_REPLAY=0` to drop those mesh draws and skip the fallback checks.
   This path has no gameplay or frame-time measurements on physical Macs yet.
+- **Triangle weights** helps when the driver reports no pixel barycentrics.
+  Barycentric weights tell the pixel shader how much of each triangle corner
+  contributes to a pixel. For supported mesh draws, the replay vertex stage
+  sends one basis vector per corner. For screen-linear weights it scales
+  those vectors by clip-space W, then normalizes the result at the pixel.
+  Both methods retain center, centroid or sample placement. Replay also
+  supplies flat copies of specific corner data
+  for `attributeAtVertex`. This can force compute replay on a driver that
+  supports native mesh shaders. Guest bindings must match and the new inputs
+  must fit the 32 output registers. Unmatched semantics, incompatible packing,
+  and reads of generated primitive numbers still prevent replay.
+  The check uses a triangle with different clip-space W values at the corners.
+  It compares perspective and linear weights, an interpolated attribute and
+  the difference between two corner values. Turn this off with
+  `LARP_METAL_MESH_WEIGHTS=0` to skip this check and restore the original
+  refusal when the driver lacks barycentrics.
 - **Recover stopped queues** in **Buffers and queues** checks graphics and compute
   work between frames. On some versions of D3DMetal the fence can pass while
   subsequent work is silently ignored. Causeway sends a 16-byte copy on each

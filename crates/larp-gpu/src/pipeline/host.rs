@@ -837,9 +837,20 @@ impl HostPipeline {
         // What the card lacks (`crate::hostcaps`): said here once a reason, not left to the
         // driver's refusal of each pipeline.
         let caps = crate::hostcaps::of(&host.device);
-        for &(s, _, quad) in &stages {
-            if let Some(why) = caps.lacks(crate::hostcaps::features(&translation(s, quad)?.host.dxil)) {
-                return refuse(why, shaders);
+        let mut supply_weights = false;
+        for &(s, visibility, quad) in &stages {
+            let features = crate::hostcaps::features(&translation(s, quad)?.host.dxil);
+            if let Some(why) = caps.lacks(features) {
+                if visibility == D3D12_SHADER_VISIBILITY_PIXEL && mesh.is_some()
+                    && caps.needs_weights(features) && caps.mesh_weights()
+                {
+                    // Even a native mesh device may need the vertex stage
+                    // to supply the triangle basis. Recheck the new PS below.
+                    replay_mesh = true;
+                    supply_weights = true;
+                } else {
+                    return refuse(why, shaders);
+                }
             }
         }
         // Only a guarded PSO needs a second translation. Its bytecode is
@@ -1030,13 +1041,35 @@ impl HostPipeline {
             if original.replaced || pixel.is_some_and(|ps| ps.replaced) {
                 return refuse("a replacement shader has no matching compute mesh translation", shaders);
             }
-            let Some(pair) = super::catch_translation(ms.stage, &ms.hash, false, || {
-                Ok(larp_shader::emit::mesh_replay(&ms.container, &original.host))
-            }).ok().flatten() else {
-                return refuse("unsupported compute mesh layout or input bindings", shaders);
+            let linked_pixel;
+            let (pair, ps) = if supply_weights {
+                let &(shader, _, masked) = stages.get(1)?;
+                let pixel = pixel?;
+                let Some((pair, mut code)) = super::catch_translation(shader.stage, &shader.hash, masked, || {
+                    Ok(larp_shader::emit::mesh_replay_weights(
+                        &ms.container, &original.host, &shader.container, &pixel.host, masked,
+                    ))
+                }).ok().flatten() else {
+                    return refuse("unsupported triangle weights or per-corner inputs", shaders);
+                };
+                if let Some(why) = caps.lacks(crate::hostcaps::features(&code)) {
+                    return refuse(why, shaders);
+                }
+                if crate::d3dmetal::backend().identify_shader(&mut code).is_err() {
+                    return refuse("could not identify triangle weight shader", shaders);
+                }
+                tracing::debug!(?shaders, "D3DMetal: supplying triangle weights through vertex outputs");
+                linked_pixel = code;
+                (pair, linked_pixel.as_slice())
+            } else {
+                let Some(pair) = super::catch_translation(ms.stage, &ms.hash, false, || {
+                    Ok(larp_shader::emit::mesh_replay(&ms.container, &original.host))
+                }).ok().flatten() else {
+                    return refuse("unsupported compute mesh layout or input bindings", shaders);
+                };
+                (pair, pixel.map_or(&[][..], |ps| ps.host.dxil.as_slice()))
             };
             let mask = if quad { u32::MAX } else { g.sample_mask };
-            let ps = pixel.map_or(&[][..], |ps| ps.host.dxil.as_slice());
             let replay = match replay::Pipeline::new(&host.device, pair, ps, g, mask, &params, &samplers) {
                 Ok(pipeline) => Box::new(pipeline),
                 Err(error) => {

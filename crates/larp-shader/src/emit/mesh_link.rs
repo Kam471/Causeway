@@ -9,7 +9,7 @@ use crate::native::{MeshIo, StageIo, Usage};
 /// Bound table reads before using the shared signature decoder. The
 /// consumer can be a generated pixel stage. A missing input table does
 /// not mean an empty input table.
-fn elements(part: &[u8]) -> Option<Vec<SigElement>> {
+pub(super) fn elements(part: &[u8]) -> Option<Vec<SigElement>> {
     use crate::dxbc::u32_at;
     let n = u32_at(part, 0).ok()? as usize;
     let base = u32_at(part, 4).ok()? as usize;

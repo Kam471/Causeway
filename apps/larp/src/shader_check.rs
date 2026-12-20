@@ -8,7 +8,7 @@ const PIXEL: u32 = 0;
 const VERTEX: u32 = 1;
 const COMPUTE: u32 = 5;
 const MESH: u32 = 13;
-const PROGRAMS: usize = 28;
+const PROGRAMS: usize = 33;
 
 fn check_stage(bytes: &[u8], stage: u32) -> Result<()> {
     let shader = Container::parse(bytes)?;
@@ -98,6 +98,17 @@ fn check(mut validator: Option<Validator>) -> Result<usize> {
         program("mesh replay vertex", VERTEX, pair.vertex)?;
     }
     program("mesh pixel", PIXEL, pixel)?;
+    let ms = emit::mesh_weights_source();
+    let ps = emit::mesh_weights_pixel();
+    let mesh = emit::translate(&ms)?;
+    let pixel = emit::translate(&ps)?;
+    let (pair, linked) = emit::mesh_replay_weights(&ms, &mesh, &ps, &pixel, false)
+        .context("linking per-corner pixel inputs")?;
+    program("weighted mesh", MESH, mesh.dxil)?;
+    program("native triangle weights", PIXEL, pixel.dxil)?;
+    program("weighted mesh compute", COMPUTE, pair.compute)?;
+    program("triangle weight producer", VERTEX, pair.vertex)?;
+    program("interpolated triangle weights", PIXEL, linked)?;
     ensure!(count == PROGRAMS, "incomplete offline shader check");
     Ok(count)
 }
