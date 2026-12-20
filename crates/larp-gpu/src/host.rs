@@ -15518,6 +15518,12 @@ impl Host {
     /// PC's memory shared with the card (where the system moves what does
     /// not fit on the card).
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
+        self.video_memory_for_budget(false)
+    }
+
+    /// A Mac with one pool can still use the local reading if Wine has no
+    /// second segment. Keep requiring both for ordinary DXGI callers.
+    pub(crate) fn video_memory_for_budget(&self, unified: bool) -> Option<[u64; 4]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -15526,9 +15532,12 @@ impl Host {
             adapter
                 .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)
                 .ok()?;
-            adapter
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
-                .ok()?;
+            if adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared).is_err() {
+                if !unified {
+                    return None;
+                }
+                shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            }
         }
         // The card's budget moved by 256 MB or more since the last look:
         // said at once, with what was in use at the last look, so the log

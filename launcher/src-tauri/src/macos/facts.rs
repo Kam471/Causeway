@@ -220,6 +220,23 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 r"D3D12: view heap protection (true|false)\.",
                 &["viewFills"],
             );
+            observe(r"DXGI: local memory query (true|false)\.", &["memoryQuery"]);
+            observe(
+                r"DXGI: local budget ([0-9]{1,7}) MiB\.",
+                &["localBudgetMiB"],
+            );
+            observe(
+                r"DXGI: local usage increased with three buffers (true|false)\.",
+                &["localUsageIncreased"],
+            );
+            observe(
+                r"D3D12: tracked three graphics heaps (true|false), released (true|false)\.",
+                &["trackedHeaps", "releasedHeaps"],
+            );
+            observe(
+                r"D3D12: (4) shared budget cases matched\.",
+                &["budgetCases"],
+            );
             observe(
                 r"D3D12: shader model ([56]\.[0-9]|unknown), enhanced barriers (true|false), binding tier 3 (true|false), typed UAV loads (true|false)\.",
                 &[
@@ -693,4 +710,26 @@ mod tests {
             assert_eq!(extract(action, log), json!({}));
         }
     }
+}
+
+#[test]
+fn graphics_memory_distinguishes_zero_usage_missing_and_late_releases() {
+    let log = "DXGI: local memory query true.\r\n\
+        DXGI: local budget 0 MiB.\r\n\
+        DXGI: local usage increased with three buffers false.\r\n\
+        D3D12: tracked three graphics heaps true, released false.\r\n\
+        D3D12: 4 shared budget cases matched.\r\n";
+    let result = extract(Action::Graphics, log);
+    assert_eq!(result["memoryQuery"], true);
+    assert_eq!(result["localBudgetMiB"], 0);
+    assert_eq!(result["localUsageIncreased"], false);
+    assert_eq!(result["trackedHeaps"], true);
+    assert_eq!(result["releasedHeaps"], false);
+    assert_eq!(result["budgetCases"], 4);
+    let result = extract(
+        Action::Graphics,
+        "DXGI: local memory query false.\nDXGI: local budget 99999999 MiB.\n",
+    );
+    assert_eq!(result["memoryQuery"], false);
+    assert!(result.get("localBudgetMiB").is_none());
 }

@@ -459,6 +459,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Let the Mac signal low memory even below the budget shown by Wine.',
     detail: 'With the Mac launcher only. A warning reduces spare heaps and idle ray tracing pages. A critical alert allows requested texture drops if pressure relief is enabled. No hard cap or game quality change is imposed.',
   },
+  LARP_APPLE_BUDGET: {
+    fps: 'not measured', risk: 'watch', why: 'The shared memory preset can miss graphics allocations if Wine reports no budget.',
+    speed: 'meh', ...SAME,
+    simple: 'Count the graphics heaps Causeway owns when using the Mac memory preset.',
+    detail: 'Use the higher of tracked graphics allocations and local usage. The Mac preset also avoids forcing a streaming budget below the normal minimum. The Windows launcher has no Mac preset.',
+  },
   LARP_CROSSOVER_BOTTLE: {
     fps: 'not measured', risk: 'watch', why: 'A Wine wrapper can select a different default bottle.',
     speed: 'meh', ...SAME,

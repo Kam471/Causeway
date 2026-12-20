@@ -17,7 +17,32 @@ pub(super) struct Limits {
     pub workers: u32,
 }
 
+impl Hardware {
+    /// Show exactly the budgets that Play will send for this profile.
+    pub fn for_profile(&self, legacy: bool) -> Self {
+        Self {
+            report: self.report.clone(),
+            limits: self.limits.map(|limits| limits.for_profile(legacy)),
+        }
+    }
+}
+
 impl Limits {
+    /// The automatic guest pager has a minimum below which loads can be
+    /// retried forever. If that and the GPU margin won't fit, leave the
+    /// choice to the pager by omitting the override (zero here).
+    pub(super) fn for_profile(mut self, legacy: bool) -> Self {
+        use larp_core::config::STREAM_FLOOR_MIB;
+        if !legacy {
+            self.stream_mib = if self.card_mib < STREAM_FLOOR_MIB + 256 {
+                0
+            } else {
+                self.stream_mib.max(STREAM_FLOOR_MIB)
+            };
+        }
+        self
+    }
+
     /// Lower-only inputs to existing layer controls. Round down in 256 MiB
     /// chunks. Never substitute a guess when the OS cannot supply a value.
     fn from_mac(ram_mib: u64, working_set_mib: u64, logical: u32) -> Option<Self> {
@@ -88,4 +113,31 @@ fn budget_tracks_memory_and_working_set_without_a_model_allowlist() {
     ] {
         assert_eq!(Limits::from_mac(ram, working_set, threads), None);
     }
+}
+
+#[test]
+fn small_macs_never_force_a_stream_pool_below_the_pager_minimum() {
+    use larp_core::config::STREAM_FLOOR_MIB;
+    for ram in [8, 12, 16, 24, 32, 36, 48, 64, 128] {
+        for cap in (1024..=(ram * 1024)).step_by(256) {
+            let raw = Limits::from_mac(ram * 1024, cap, 10).unwrap();
+            assert_eq!(raw.for_profile(true), raw);
+            let active = raw.for_profile(false);
+            assert_eq!(active.card_mib, raw.card_mib);
+            assert_eq!(active.workers, raw.workers);
+            assert!(active.stream_mib == 0 || active.stream_mib >= STREAM_FLOOR_MIB);
+            assert!(active.stream_mib <= 4096 && active.stream_mib + 256 <= active.card_mib);
+            assert_eq!(active.for_profile(false), active);
+        }
+    }
+    let small = Limits::from_mac(8192, 6144, 8).unwrap();
+    assert_eq!(small.for_profile(false).stream_mib, 2400);
+    assert_eq!(small.for_profile(true).stream_mib, 1536);
+    assert_eq!(
+        Limits::from_mac(8192, 2048, 8)
+            .unwrap()
+            .for_profile(false)
+            .stream_mib,
+        0
+    );
 }

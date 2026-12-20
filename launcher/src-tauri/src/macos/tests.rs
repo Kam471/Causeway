@@ -374,6 +374,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_focus
             && !old.legacy_keys
             && !old.legacy_pressure
+            && !old.legacy_budget
             && !old.legacy_output
             && !old.apple_pads
             && !old.apple_rumble
@@ -391,6 +392,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_ROSETTA_FOCUS"
         || k == "LARP_ROSETTA_KEYS"
         || k == "LARP_APPLE_PRESSURE"
+        || k == "LARP_APPLE_BUDGET"
         || k == "LARP_WINE_PCM_FOLLOW"
         || k == "LARP_ROSETTA_AVX"
         || k == "LARP_ROSETTA_STORES"
@@ -455,6 +457,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_focus: true,
         legacy_keys: true,
         legacy_pressure: true,
+        legacy_budget: true,
         legacy_output: true,
         apple_pads: true,
         apple_rumble: true,
@@ -522,6 +525,10 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_ROSETTA_FOCUS"], "0");
         assert_eq!(env["LARP_ROSETTA_KEYS"], "0");
         assert_eq!(env["LARP_APPLE_PRESSURE"], "0");
+        assert_eq!(
+            env.get("LARP_APPLE_BUDGET").copied(),
+            (action == Action::Play).then_some("0")
+        );
         assert_eq!(env["LARP_WINE_PCM_FOLLOW"], "0");
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
@@ -1248,4 +1255,42 @@ fn keyboard_and_controller_choices_only_reach_play() {
     }
     profile.options.controls.throttle = Some(4000);
     assert!(profile.command(&dirs, Action::Play).is_err());
+}
+
+#[test]
+fn unified_accounting_and_streaming_minimum_require_the_mac_preset_and_play() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    for (enabled, legacy, action, card_mib, expected, stream) in [
+        (false, false, Action::Play, 3072, None, None),
+        (true, false, Action::Memory, 3072, None, None),
+        (true, false, Action::Graphics, 3072, None, None),
+        (true, false, Action::Preflight, 3072, None, None),
+        (true, false, Action::Play, 3072, Some("1"), Some("2400")),
+        (true, true, Action::Play, 3072, Some("0"), Some("1536")),
+        (true, false, Action::Play, 2048, Some("1"), None),
+        (true, false, Action::Play, 6400, Some("1"), Some("3072")),
+    ] {
+        profile.options.shared_limits = enabled;
+        profile.options.legacy_budget = legacy;
+        let limits = hardware::Limits {
+            card_mib,
+            stream_mib: card_mib / 512 * 256,
+            workers: 4,
+        };
+        let cmd = profile
+            .command_with_limits(&dirs, action, Some(limits))
+            .unwrap();
+        let env = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "LARP_APPLE_BUDGET")
+            .and_then(|(_, value)| value?.to_str());
+        let mut args = cmd.get_args();
+        let amount = args
+            .find(|arg| *arg == "--stream-budget")
+            .and_then(|_| args.next()?.to_str());
+        assert_eq!(env, expected);
+        assert_eq!(amount, stream);
+    }
 }

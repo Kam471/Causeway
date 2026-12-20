@@ -91,12 +91,14 @@ pub(crate) fn class(pool: Pool) -> Class {
 
 /// The budget the launch asked for, in bytes; 0: the system's.
 static ASKED: AtomicU64 = AtomicU64::new(0);
+pub(crate) mod unified;
 
 /// The launch names a budget of the card's memory (`larp run
 /// --card-budget`), in bytes: it takes the place of the system's where it
 /// is lower. Call before the title runs. `LARP_PRETEND_GPU=pascal` holds it
 /// to an 11 GB card's (`crate::hostcaps`).
 pub fn ask(budget: Option<u64>) {
+    unified::configure(budget);
     let pascal = crate::hostcaps::pretend_pascal().then_some(crate::hostcaps::PASCAL_BUDGET_MB << 20);
     let budget = budget.into_iter().chain(pascal).min();
     ASKED.store(budget.unwrap_or(0), Relaxed);
@@ -264,12 +266,21 @@ fn look() -> (Option<Snapshot>, u64) {
         return (l.figures, l.heaps);
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| {
-        h.video_memory().map(|v| {
-            Snapshot::from_video_memory(v, asked, h.uma_classification(), nonlocal_pressure())
-        })
+    let unified = unified::active() && asked != 0;
+    let host = crate::host::host();
+    let values = host.and_then(|h| {
+        if unified { h.video_memory_for_budget(true) } else { h.video_memory() }
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
+    l.figures = host.and_then(|h| {
+        if unified {
+            // This same heap sample is the baseline for growth between looks.
+            let tracked = crate::hostmem::unified_bytes(l.heaps);
+            Some(unified::plan(asked, values, tracked))
+        } else {
+            values.map(|v| Snapshot::from_video_memory(v, asked, h.uma_classification(), nonlocal_pressure()))
+        }
+    });
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);

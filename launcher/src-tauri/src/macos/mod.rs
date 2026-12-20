@@ -41,7 +41,7 @@ struct Desktop {
 struct Overview {
     version: &'static str,
     architecture: &'static str,
-    hardware: &'static hardware::Hardware,
+    hardware: hardware::Hardware,
     rosetta: bool,
     crossover: bool,
     backup_override: Option<bool>,
@@ -88,7 +88,7 @@ impl Desktop {
         Ok(Overview {
             version: env!("CARGO_PKG_VERSION"),
             architecture: std::env::consts::ARCH,
-            hardware: hardware::hardware(),
+            hardware: hardware::hardware().for_profile(profile.options.legacy_budget),
             rosetta: rosetta::available(),
             crossover: profile.crossover(),
             backup_override: saves::backup_override(),

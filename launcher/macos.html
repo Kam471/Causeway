@@ -274,6 +274,10 @@
           <div class="detail"><label for="apple-pressure">Respond to memory pressure</label><p id="apple-pressure-note">Release idle graphics caches when macOS reports low memory.</p></div>
           <input type="checkbox" role="switch" id="apple-pressure" aria-describedby="apple-pressure-note">
         </div>
+        <div class="row">
+          <div class="detail"><label for="apple-budget">Count shared GPU memory</label><p id="apple-budget-note">With memory limits on, count graphics heaps and protect the streaming minimum.</p></div>
+          <input type="checkbox" role="switch" id="apple-budget" aria-describedby="apple-budget-note">
+        </div>
       </div>
       <div id="wine-options" hidden>
         <div class="segments" role="group" aria-label="Wine settings">

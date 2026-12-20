@@ -21,6 +21,7 @@ use windows::{
 use crate::host;
 
 mod atomic;
+mod budget;
 mod composite;
 mod depth;
 mod images;
@@ -739,6 +740,7 @@ pub fn check(present: bool) -> Result<()> {
         "D3D12: view heap protection {}.",
         crate::d3dmetal::view_batches().active()
     );
+    budget::check(&device).context("shared graphics memory accounting")?;
     // Ask exactly what the layer asks when it builds real pipelines. A
     // triangle using the legacy compiler alone needs none of these features.
     let caps = crate::hostcaps::of(&device);
@@ -901,6 +903,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
         D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device)?;
     }
     let device = device.context("no WARP device")?;
+    budget::check(&device)?;
     check_compute_queue(&device)?;
     composite::check(&device)?;
     // SAFETY: private WARP queue, with no application work.

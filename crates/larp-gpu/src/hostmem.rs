@@ -330,17 +330,31 @@ impl Account {
 /// writes only when it asks the system for the budget; no lock of the
 /// layer's).
 pub(crate) fn now() -> Account {
+    let mut account = fixed_pools();
+    let [heaps, taken] = crate::texheap::bytes().unwrap_or_default();
+    account.streamed_free = heaps.saturating_sub(taken);
+    account.pools[Pool::Streamed as usize][Place::Card as usize] += taken;
+    account.free[Place::Card as usize] += account.streamed_free;
+    account
+}
+
+/// Both D3D12 heap types consume the same physical memory on Apple Silicon.
+/// The streamed heaps are supplied by the caller, so no allocator query
+/// or second sample between this count and the growth check is needed.
+pub(crate) fn unified_bytes(streamed_heaps: u64) -> Option<u64> {
+    let account = fixed_pools();
+    account.pools.iter().flatten().chain(&account.free)
+        .try_fold(streamed_heaps, |sum, &bytes| sum.checked_add(bytes))
+        .filter(|&bytes| bytes != u64::MAX)
+}
+
+fn fixed_pools() -> Account {
     let mut pools = [[0u64; 2]; N];
     for (p, bytes) in pools.iter_mut().zip(&BYTES) {
         *p = [0, 1].map(|i| bytes[i].load(Ordering::Relaxed));
     }
     let free_of = |i: usize| HEAPS[i].load(Ordering::Relaxed).saturating_sub(IN_HEAPS[i].load(Ordering::Relaxed));
-    let mut free = [free_of(0), free_of(1)];
-    let [heaps, taken] = crate::texheap::bytes().unwrap_or_default();
-    let streamed_free = heaps.saturating_sub(taken);
-    pools[Pool::Streamed as usize][Place::Card as usize] += taken;
-    free[Place::Card as usize] += streamed_free;
-    Account { pools, free, streamed_free }
+    Account { pools, free: [free_of(0), free_of(1)], streamed_free: 0 }
 }
 
 /// The title's write-combined heap's allocator object, 0 until named

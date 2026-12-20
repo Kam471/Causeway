@@ -19,7 +19,7 @@ type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -163,7 +163,7 @@ function render(snapshot: Overview) {
   $('rosetta').hidden = !snapshot.rosetta
   const { limits } = snapshot.hardware
   $('limits-note').textContent = limits
-    ? `GPU ${limits.cardMib} MiB · Streaming ${limits.streamMib} MiB · ${limits.workers} workers`
+    ? `GPU ${limits.cardMib} MiB · Streaming ${limits.streamMib ? limits.streamMib + ' MiB' : 'auto'} · ${limits.workers} workers`
     : 'Unified memory limits unavailable. Use the layer defaults.'
   select('backend').value = snapshot.options.d3dMetal ? 'metal' : 'configured'
   $('metal-profile-status').textContent = snapshot.options.d3dMetal ? 'D3DMetal profile selected' : 'D3DMetal profile off'
@@ -217,6 +217,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('pad-hide').checked = input.hidePointer
   $<HTMLInputElement>('pad-menu').checked = input.padMenu
   $<HTMLInputElement>('apple-pressure').checked = !snapshot.options.legacyPressure
+  $<HTMLInputElement>('apple-budget').checked = !snapshot.options.legacyBudget
   $<HTMLInputElement>('follow-output').checked = !snapshot.options.legacyOutput
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   select('resolution').value = snapshot.options.resolution ?? ''
@@ -504,6 +505,7 @@ function saveOptions(baseline = false) {
     legacyFocus: !$<HTMLInputElement>('rosetta-focus').checked,
     legacyKeys: !$<HTMLInputElement>('rosetta-keys').checked,
     legacyPressure: !$<HTMLInputElement>('apple-pressure').checked,
+    legacyBudget: !$<HTMLInputElement>('apple-budget').checked,
     legacyOutput: !$<HTMLInputElement>('follow-output').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,

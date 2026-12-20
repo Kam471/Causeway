@@ -404,6 +404,7 @@ export const META: Record<string, Meta> = {
   LARP_ROSETTA_FOCUS: ['Release input on app switch', 'input', 'Clear held controls and rumble while another Mac app is in front', INV],
   LARP_ROSETTA_KEYS: ['Mac keyboard shortcuts', 'input', 'Use left Option plus 2, 9 or 0 as alternatives to F2, F9 or F10', INV],
   LARP_APPLE_PRESSURE: ['Respond to memory pressure', 'performance', 'Release idle graphics memory when macOS warns about shared RAM', INV],
+  LARP_APPLE_BUDGET: ['Count shared GPU memory', 'performance', 'Use the Mac memory limit even if Wine cannot report a GPU budget', INV],
   LARP_CROSSOVER_BOTTLE: ['CrossOver bottles', 'performance', 'Choose the named bottle when using the CrossOver app on macOS', INV],
   LARP_APPLE_BACKUP: ['Back up before Play on Mac', 'performance', 'Verify a local backup of changed saves before starting Wine', B],
   LARP_WINE_PCM_FOLLOW: ['Follow default output', 'audio', 'Reopen the Wine stereo stream when the default output changes', INV],

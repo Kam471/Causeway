@@ -30,7 +30,7 @@ try {
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null,
         controls: { layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, lightCopy: false, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null },
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, lightCopy: false, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback, finishChecks
@@ -222,10 +222,13 @@ try {
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40,
       controls: { layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, lightCopy: false, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null })
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, lightCopy: false, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null })
   assert.equal(await page.isChecked('#apple-pressure'), true)
   await click('#apple-pressure')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyPressure, true)
+  assert.equal(await page.isChecked('#apple-budget'), true)
+  await click('#apple-budget')
+  assert.equal((await calls('mac_options')).at(-1).args.options.legacyBudget, true)
   await click('#settings-wine')
   assert.equal(await page.locator('#settings-wine').getAttribute('aria-pressed'), 'true')
   assert.equal(await page.locator('#options').isVisible(), false)
@@ -537,7 +540,7 @@ try {
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30,
       controls: { layout: 'pc', throttle: 500, triggerKeys: true, flightMouse: true, padWake: true, deadzone: true, hidePointer: true, padMenu: true },
-      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyLockRecovery: true, legacyVolume: true, legacySize: true, lightCopy: true, legacyAtomics: true, legacyBallot: true, umax: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, splitWide: true, legacyFocus: true, legacyKeys: true, legacyPressure: true, legacyOutput: true, applePads: true, appleRumble: true, backupBeforePlay: false, legacyReports: true, stereoMix: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
+      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyLockRecovery: true, legacyVolume: true, legacySize: true, lightCopy: true, legacyAtomics: true, legacyBallot: true, umax: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, splitWide: true, legacyFocus: true, legacyKeys: true, legacyPressure: true, legacyBudget: true, legacyOutput: true, applePads: true, appleRumble: true, backupBeforePlay: false, legacyReports: true, stereoMix: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
   assert.equal(await page.inputValue('#console-model'), 's')

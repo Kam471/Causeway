@@ -104,6 +104,7 @@ pub struct Options {
     pub legacy_keys: bool,
     pub controls: controls::Controls,
     pub legacy_pressure: bool,
+    pub legacy_budget: bool,
     pub legacy_output: bool,
     pub apple_pads: bool,
     pub apple_rumble: bool,
@@ -559,12 +560,20 @@ impl Profile {
             let limits = limits.context(
                 "Cannot read unified memory limits. Turn off shared memory limits in Mac setup.",
             )?;
+            let limits = limits.for_profile(self.options.legacy_budget);
             command
                 .arg("--card-budget")
                 .arg(limits.card_mib.to_string())
-                .arg("--stream-budget")
-                .arg(limits.stream_mib.to_string())
+                .env(
+                    "LARP_APPLE_BUDGET",
+                    if self.options.legacy_budget { "0" } else { "1" },
+                )
                 .env("LARP_PIPELINE_WORKERS", limits.workers.to_string());
+            if limits.stream_mib > 0 {
+                command
+                    .arg("--stream-budget")
+                    .arg(limits.stream_mib.to_string());
+            }
         }
         if let Some(tag) = &self.options.language {
             command.env(i18n::LANGUAGE, tag);

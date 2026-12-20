@@ -995,9 +995,32 @@ Settings. Turning ray tracing off can change lighting. Mesh handling is separate
 **Limit memory and shader workers** is a separate experiment for unified memory.
 Before launch the app shows the GPU budget, streaming budget and worker count. It uses
 the lower of 40% of RAM and Metal's recommended working set, rounded down to 256 MiB,
-for `--card-budget`. The `--stream-budget` is half that, rounded down to 256 MiB and
-capped at 4096 MiB. The layer uses either budget only to lower its own. The worker count
-is half the logical CPUs, rounded down and clamped to 1–8. These controls do not bound
+for `--card-budget`. The worker count is half the logical CPUs, rounded down and clamped
+to 1–8. The streaming suggestion starts at half the GPU limit, rounded down to 256 MiB.
+
+**Settings → Game → Count shared GPU memory** is on with that preset. Wine can report a
+zero budget, expose only one memory segment or report no change for a new allocation.
+The guest uses the smaller of the requested limit and a positive DXGI local budget.
+When the local budget is unavailable, the requested limit still applies. The usage
+estimate takes the higher of DXGI local usage and the graphics heaps Causeway tracks
+on both sides of the CPU/GPU boundary. Adding those figures could count the same
+memory twice. This only guides optional copies, heap growth and texture caching.
+The OS pressure signal below still works independently.
+
+The app clamps the streaming suggestion to 2,400–4,096 MiB. If the GPU budget cannot
+fit the minimum plus 256 MiB, **Streaming auto** leaves that decision to the guest.
+
+| Unified RAM | GPU limit | Streaming suggestion |
+| --- | ---: | ---: |
+| 8 GiB | 3,072 MiB | 2,400 MiB |
+| 16 GiB | 6,400 MiB | 3,072 MiB |
+| 24 GiB | 9,728 MiB | 4,096 MiB |
+| 32 GiB | 13,056 MiB | 4,096 MiB |
+
+These examples assume Metal recommends at least the listed GPU limit. Turning off
+**Count shared GPU memory** (`LARP_APPLE_BUDGET=0`) restores the previous streaming
+suggestion with only the upper cap and uses DXGI figures alone. The setting has no
+effect with **Limit memory and shader workers** off. These controls do not bound
 the entire process. Watch memory pressure in Activity Monitor. Switch them off to use
 the existing layer defaults. Macs with very little memory may run the probes and still
 be unable to fit the game.

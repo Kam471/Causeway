@@ -8,6 +8,10 @@ use anyhow::{Context, Result};
 
 use crate::policy::ensure_outside_repo;
 
+/// The stream pager's automatic lower bound. A suggested memory preset
+/// should not force a smaller pool than the layer can keep supplied.
+pub const STREAM_FLOOR_MIB: u64 = 2400;
+
 #[derive(Debug, Default, Clone)]
 pub struct Config {
     /// The user's dump of the title (`LARP_GAME_DIR`).

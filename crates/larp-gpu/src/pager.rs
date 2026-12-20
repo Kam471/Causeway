@@ -290,7 +290,7 @@ fn auto_stream_budget_for_adapter(
 }
 
 /// The least automatic pool budget (a multiple of 64 KiB).
-const AUTO_FLOOR: u64 = 2400 << 20;
+const AUTO_FLOOR: u64 = larp_core::config::STREAM_FLOOR_MIB << 20;
 
 /// What a discrete card's automatic budget leaves of the room: the
 /// title's memory outside the pool, the layer's own heaps and a reserve.
