@@ -147,7 +147,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_RUMBLE` | pad motors | also an f10 row | off |
 | `LARP_DS_PLAYER_INDEX` | dualsense player lights | the player leds show the slot | off |
 | `LARP_PAD_HIDES_CURSOR` | pad hides the cursor | moving the mouse shows it again | on: 1 |
-| `LARP_PAD_DEADZONE` | pad dead zone | sticks and triggers. 1 = the xinput default, or 0 to 0.9 | on: 1 |
+| `LARP_PAD_DEADZONE` | Pad dead zone | 0 disables filtering. 1 uses XInput radii. A positive fraction up to 0.90 sets the left radius. The right uses at least 26.5%. Triggers use 11.8% with either filter. | 1 |
 | `LARP_PAD_WAKE` | resting pad stays quiet | a resting pad no longer steals control from keyboard and mouse | on: 1 |
 | `LARP_KBM_RETURN` | keyboard takes control back | 1.5 s after the pad goes idle | on: 1 |
 | `LARP_IGNORE_PADS` | hide pads from the game | physical pads are hidden from the game | off |

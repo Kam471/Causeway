@@ -15,7 +15,7 @@ The installer and portable ZIP both include Causeway's launcher, compatibility l
 The installer is unsigned. If Windows shows an unknown publisher warning, confirm that the file came from the release you intended to download. In the download folder, run PowerShell with the actual file name.
 
 ```powershell
-Get-FileHash -LiteralPath '.\Causeway_2.2.1_x64-setup.exe' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\Causeway_2.2.2_x64-setup.exe' -Algorithm SHA256
 ```
 
 Match all 64 characters against the **same filename** in that release's `SHA256SUMS`. A mismatch means you should discard the download. The checksum detects mismatched or damaged files. It does not establish a publisher's identity.
@@ -38,7 +38,7 @@ Quit normally using the close button or **Quit** in the tray. If the download is
 
 - If the game or shader preparation is still active when you quit, the update waits for another session. A completed download can be reused after its checksum is checked against the current release.
 - Open **Updates** to see progress, install immediately with **Update now**, or turn automatic updates off. Switching off automatic launcher updates, changing channels or choosing **Stay offline** cancels an automatic install queued for exit. **Restart immediately** is available in advanced options. Setup-only releases and switching back to an earlier version require manual action.
-- The **Automatic layer updates** switch controls the game layer separately. A standard play folder can receive the layer and scripts without changing your saves or settings. Causeway asks before replacing a build that needs prepared pipelines rebuilt. Custom launch scripts keep their own layer. When a recognized v47–v53 build supports a new control missing from the script, Causeway writes the choice to the generated run copy. Rolling back below that control’s version suspends the extra line and keeps your choice. Existing script lines stay in charge of their own defaults.
+- The **Automatic layer updates** switch controls the game layer separately. A standard play folder can receive the layer and scripts without changing your saves or settings. Causeway asks before replacing a build that needs prepared pipelines rebuilt. Custom launch scripts keep their own layer. When a recognized v47–v54 build supports a new control missing from the script, Causeway writes the choice to the generated run copy. Rolling back below that control’s version suspends the extra line and keeps your choice. Existing script lines stay in charge of their own defaults.
 
 If you are upgrading from an older version, that version’s update and restart behavior still applies for the first upgrade.
 

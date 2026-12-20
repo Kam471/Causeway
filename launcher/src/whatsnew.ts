@@ -48,6 +48,17 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '2.2.2',
+    lines: [
+      'Use Profiles to review, rename, duplicate or update a setup. Share graphics files without sending personal details or overwriting the current setup.',
+      'Choose a named render scale in Graphics and see its estimated resolution before starting.',
+      'If an in-game setting takes priority, select Review to check just that setting. You can undo a reset.',
+      'See which apps may be using video memory in PC setup. Estimates are local and refresh on request.',
+      'Inspect output gaps for direct NGX, FSR and MVFG with layer v54. Compare matching modes or jump to the longest gap in Console.',
+      'PC setup keeps your keyboard focus. The launcher does less background work while you play.',
+    ],
+  },
+  {
     version: '2.2.1',
     lines: [
       'Under Graphics, see how much video memory was left in the last measured run. Jump to the tightest point in the session chart.',
