@@ -433,6 +433,7 @@ try {
   const pairUndo = await full.evaluate(() => window.pairUndo)
   assert.deepEqual(pairUndo.restoreCap, { expected: '40', fps: 30 })
   assert.equal(pairUndo.expected, 'pair-revision')
+  assert.equal(pairUndo.restorePins, true)
   await full.locator('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"]').click()
   await full.waitForSelector('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"][aria-pressed="true"]')
   assert.deepEqual(await full.evaluate(() => window.pairEdits.at(-1).ops), [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"0"' }])

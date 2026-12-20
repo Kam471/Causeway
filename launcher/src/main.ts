@@ -900,7 +900,7 @@ async function undoLast(): Promise<void> {
     const res = u.capOnly && u.restoreCap
       ? { snapshot: await invoke<Snapshot>('set_frame_rate', { ...u.restoreCap }), skipped: 0 }
       : await invoke<{ snapshot: Snapshot; skipped: number }>('apply_settings_code', {
-      expected: u.expected, switches: u.sw, seriesS: u.seriesS, intro: u.intro,
+      expected: u.expected, switches: u.sw, seriesS: u.seriesS, intro: u.intro, restorePins: true,
       ...(u.restoreCap ? { restoreCap: u.restoreCap } : {}),
     })
     snap = res.snapshot

@@ -465,6 +465,7 @@ fn apply_settings_code(
     series_s: Option<bool>,
     intro: Option<bool>,
     restore_cap: Option<profiles::CapChange>,
+    restore_pins: Option<bool>,
 ) -> Reply<AppliedSettings> {
     let map: std::collections::BTreeMap<String, model::Value> = switches
         .into_iter()
@@ -479,10 +480,15 @@ fn apply_settings_code(
             Ok(n) => n,
             Err(e) => anyhow::bail!("{e}"),
         };
-        let kept = state.overrides.len();
-        if restore_cap.is_some() && rig::game_running() {
-            anyhow::bail!("Close the game first to restore a frame cap.");
+        if (restore_pins == Some(true) || restore_cap.is_some()) && rig::game_running() {
+            anyhow::bail!("Close the game first to restore the previous settings.");
         }
+        if restore_pins == Some(true) {
+            for (name, value) in &map {
+                state.retain_pin(&daily, name, value);
+            }
+        }
+        let kept = state.overrides.len();
         profiles::save_pair(&app.paths, &state, restore_cap)?;
         Ok(AppliedSettings { snapshot: snapshot(&app), kept, skipped })
     })();
