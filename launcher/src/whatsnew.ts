@@ -50,7 +50,8 @@ export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
     version: '2.2.0',
     lines: [
-      'Name and compare sessions, hide failed starts and export frame pacing as CSV.',
+      'Name and compare sessions, hide failed starts and export the performance timeline as CSV.',
+      'Turn on Reflex PC latency in FPS monitor to see simulation-to-GPU timing live and in comparisons.',
       'Manage VISE plugins individually or try one solo launch with VISE and native mods off.',
       'Open Play → Game settings → Controls for the keyboard guide and live mouse speed instructions.',
       'The new sunset icon identifies Causeway in the taskbar, tray and setup.',

@@ -33,6 +33,17 @@
   background: var(--ok);
 }
 .rh-legend .rh-single::before { background: var(--warn); }
+.run-health .rh-latency {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+  color: var(--fg-muted);
+  line-height: 1.5;
+  font-size: 12px;
+  margin: 0 0 10px;
+}
+.rh-latency b { font-size: 13px; color: var(--fg); }
 .rh-legend .rh-over::before { background: var(--memory); }
 .rh-plot { margin: 11px 0 5px; }
 .rh-bars { display: flex; gap: 1px; height: 62px; margin: 0 6px 16px; }

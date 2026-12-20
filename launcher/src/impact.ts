@@ -763,10 +763,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: 'Splits rumble over the two DualSense motors like a PS5 does. No FPS cost on 12-10. On by default.',
   },
   LARP_LATENCY_REPORT: {
-    fps: 'no cost', risk: 'safe', why: 'On: free, helps tests.',
-    speed: 'good', ...SAME,
-    simple: 'Writes your input lag to the log every 5 seconds.',
-    detail: 'Adds a PC latency line to play.log every 5 s, which the a/b tests read. No FPS cost. On by default.',
+    fps: 'unmeasured', risk: 'safe', why: 'Optional. Useful when tuning frame generation.',
+    speed: 'meh', ...SAME,
+    simple: 'Measure the time from the game tick to the end of GPU rendering.',
+    detail: 'Reads NVIDIA Reflex timing every five seconds where available. F9 shows the latest median under PC. History averages eligible sample windows. Device and display delay are outside this measurement.',
   },
   LARP_BCPACK_AVX2: {
     fps: 'faster loading', risk: 'safe', why: 'On: same result, 3 clean runs.',

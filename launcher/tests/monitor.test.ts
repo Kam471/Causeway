@@ -1,9 +1,41 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { budgetNote, envelope, frameTrace, isFresh, MonitorBuffer, parseReading, summary } from '../src/monitor-data.ts'
+import { budgetNote, envelope, frameTrace, isFresh, MonitorBuffer, parseReading, parseReflex, summary } from '../src/monitor-data.ts'
 
 const values = 'v1 render=29.80 output=30.10 path=Streamline target=4 focus=0 gpu=95 vram=12346/15110 us=33000,34122,30211'
 const current = (at: number) => parseReading(at, 'larp_gpu::monitor', values)!
+const timing = "Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 45112 us, p95 57233 us; sim start to present start median 22000 us, p95 31000 us; present end to GPU render end no samples"
+
+test('Reflex uses only the PC stage and keeps clear of short or invalid windows', () => {
+  assert.deepEqual(parseReflex(9, timing), { at: 9, median: 45.112, p95: 57.233 })
+  for (const [a,b] of [['64 reports', '8 reports'], ['64 reports', '65 reports'], ['45112', '0'], ['57233', '40000'], ['45112', '-1'], ['57233', '1000001'], ['median 45112 us, p95 57233 us', 'no samples']]) {
+    assert.equal(parseReflex(9, timing.replace(a, b)), undefined)
+  }
+  assert.equal(parseReflex(NaN, timing), undefined)
+})
+
+test('frozen measurements keep their own timing and focus loss or a new log clears it', () => {
+  const b = new MonitorBuffer()
+  const focused = (at: number) => ({ ...current(at), focus: true })
+  b.driver(100, timing)
+  b.push(focused(200))
+  b.freeze()
+  b.driver(5000, timing.replace('45112', '52000'))
+  b.push(focused(5500))
+  assert.equal(b.latest?.reflex?.median, 52)
+  assert.equal(b.view(15).at(-1)?.reflex?.median, 45.112)
+  b.freeze()
+  b.push(current(6000))
+  b.push(focused(7000))
+  assert.equal(b.latest?.reflex, undefined)
+  b.driver(7100, timing)
+  b.push(focused(15100))
+  assert.equal(b.latest?.reflex, undefined)
+  b.driver(16000, timing)
+  b.clear()
+  b.push(focused(17000))
+  assert.equal(b.latest?.reflex, undefined)
+})
 const old = (at: number) => parseReading(at, 'larp_gpu::host::meter', '28.4 fps, 35.2 ms/frame (1.1 ms preparing)')!
 
 test('a budget warning reports the exact overage without assuming generation stopped', () => {

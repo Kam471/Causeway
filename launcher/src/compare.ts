@@ -1,5 +1,6 @@
 import type { SessionRecap } from './recap.ts'
 import { formatDuration, formatWhen, singleShare } from './recap.ts'
+import { reflexTiming } from './run-health.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
@@ -65,6 +66,15 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   ]
   const changed = fields.filter(([, x, y]) => x && y && x !== y)
   const notes: string[] = []
+  const rtA = reflexTiming(a.perf), rtB = reflexTiming(b.perf)
+  if (rtA || rtB) {
+    metrics.push(
+      { label: 'Reflex median (ms)', a: rtA?.median ?? null, b: rtB?.median ?? null, digits: 1 },
+      { label: 'Reflex p95 (ms)', a: rtA?.p95 ?? null, b: rtB?.p95 ?? null, digits: 1 },
+    )
+    notes.push('Reflex covers simulation start to GPU completion. Values average ' +
+      (rtA?.windows ?? 0) + ' and ' + (rtB?.windows ?? 0) + ' driver windows under load. Device and display delay are excluded.')
+  }
   if (a.perf || b.perf) {
     notes.push('Loaded figures use focused samples at 85% GPU or higher after one minute. 1× share counts only time with generation requested.')
     if (Math.min(a.perf?.busyMs ?? 0, b.perf?.busyMs ?? 0) < 60000) notes.push('Limited high-load coverage. Repeat the same route before drawing conclusions.')

@@ -4,6 +4,7 @@ import { parseMeterFps } from './advice.ts'
 
 export type MonitorRange = 15 | 30 | 60
 export type MonitorChart = 'time' | 'fps'
+export interface ReflexReading { at: number; median: number; p95: number }
 export interface Reading {
   at: number
   fps: number
@@ -15,6 +16,19 @@ export interface Reading {
   gpu: number | null
   vram: { used: number; budget: number } | null
   times: number[]
+  reflex?: ReflexReading
+}
+
+// The other two sections on the same line measure different stages.
+// A missing PC window must never silently substitute one of those.
+const reflexLine = /^Reflex latency over (\d{1,2}) reports: PC latency, the game's part \(sim start to GPU render end\) median (\d{1,7}) us, p95 (\d{1,7}) us; sim start to present start /
+export function parseReflex(at: number, text: string): ReflexReading | undefined {
+  if (!Number.isFinite(at) || at < 0 || text.length > 1024) return
+  const match = reflexLine.exec(text)
+  if (!match) return
+  const [, n, median, p95] = match.map(Number)
+  if (n < 16 || n > 64 || !median || p95 < median || p95 > 1000000) return
+  return { at, median: median / 1000, p95: p95 / 1000 }
 }
 
 const monitorLine = /^v1 render=(\d+(?:\.\d+)?) output=(\d+(?:\.\d+)?) path=(Off|Streamline|NGX|FSR|MVFG) target=([1-4]) focus=(-1|0|1) gpu=(-1|\d{1,3}) vram=(\d{1,9})\/(\d{1,9}) us=([\d,]*)$/
@@ -58,11 +72,17 @@ export function parseReading(at: number, target: string, text: string): Reading 
 /** A reset is a new log or the final join of play.log.err. Never append
  * the same session to itself. A newer layer writes both formats. */
 export class MonitorBuffer {
+  private reflex?: ReflexReading
   private live: Reading[] = []
   private held: Reading[] | null = null
   get frozen(): boolean { return this.held !== null }
   get latest(): Reading | undefined { return this.live.at(-1) }
-  clear(): void { this.live = []; this.held = null }
+  clear(): void { this.live = []; this.held = null; this.reflex = undefined }
+  driver(at: number, text: string): void {
+    if (!text.startsWith('Reflex latency over ')) return
+    if (this.reflex && at < this.reflex.at) return
+    this.reflex = parseReflex(at, text)
+  }
   freeze(): void { this.held = this.held ? null : this.live.length ? this.live.slice() : null }
 
   push(row: Reading): boolean {
@@ -70,6 +90,10 @@ export class MonitorBuffer {
     if (prev && (row.at < prev.at || (row.output === null && prev.output !== null))) return false
     if (prev?.output === null && row.output !== null) this.live = []
     else if (prev?.at === row.at) this.live.pop()
+    // A report is emitted about every five seconds. Never hold across a
+    // focus change, log rotation or long gap. Frozen rows stay immutable.
+    if (row.focus === false || (this.reflex && row.at - this.reflex.at > 7500)) this.reflex = undefined
+    if (this.reflex && row.at >= this.reflex.at && row.focus === true) row = { ...row, reflex: this.reflex }
     this.live.push(row)
     // A fixed ceiling also bounds malformed logs containing many lines a second.
     while (this.live.length > 90 || this.live[0].at < row.at - 65000) this.live.shift()

@@ -3980,12 +3980,19 @@ function renderMonitor(): string {
   const guide = sw('LARP_F9_GUIDE')
   const guideControl = guide && featureOf(guide).control
   const quick = guide && guideControl?.kind === 'bool' && boolOn(guideControl, guide.eff)
+  const pad = !sw('LARP_PERF_PAD') || controlOn('LARP_PERF_PAD')
+  const cycle = pad ? 'F9 or holding both sticks cycles views.' : 'F9 cycles views.'
+  const latency = sw('LARP_LATENCY_REPORT')
+  const timing = latency ? '<div><label for="monitor-reflex">Reflex PC latency</label>' +
+    '<p>Measure simulation start to GPU completion every five seconds on supported NVIDIA cards. ' +
+    'View results here and in session comparisons. Takes effect next launch.</p></div>' +
+    featureControl(latency, featureOf(latency), 'monitor-reflex', running() || starting) : ''
   const message = !startingView ? 'Press F9 to cycle through the views your layer supports.' :
     enabled && setting?.kind === 'bool' && !boolOn(setting, enabled.eff)
       ? 'FPS monitor is off in Switches. The compact and full views are still available.'
-      : quick ? 'Shift+F9 hides or restores the panel. F9 or holding both sticks cycles views. P95 covers the last 120 rendered frames. Lows cover up to a minute.'
-      : 'Press F9 twice from Off for the monitor, or hold both sticks to cycle. Lows cover up to 60 seconds. Cycle through Off to reset them after loading.'
-  return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`)
+      : quick ? cycle + ' Shift+F9 hides or restores the panel. P95 covers up to 120 frames. Lows cover up to a minute.'
+      : cycle + ' Lows cover up to a minute. Cycle through Off to reset them after loading.'
+  return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing)
 }
 
 async function pollLog(): Promise<void> {

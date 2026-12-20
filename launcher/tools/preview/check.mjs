@@ -454,7 +454,9 @@ try {
       + '  INFO larp_gpu::monitor: v1 render=30.00 output=' + fps + '.00 path=Streamline target=4 focus=' + focus
       + ' gpu=91 vram=' + (n === 2 ? '11333/11269' : '12000/15100') + ' us=33333,33000,54000'
     window.logBatches = [{ lines: [line(1, 120, 1), line(2, 30, 0)], reset: true }]
-    window.nextSample = () => window.logBatches.push({ lines: [line(3, 117, 1)], reset: false })
+    const timing = new Date(stamp + 2800).toISOString() +
+      "  INFO larp_gpu::reflex: Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 49900 us, p95 56800 us; sim start to present start median 40000 us, p95 50000 us; present end to GPU render end no samples"
+    window.nextSample = () => window.logBatches.push({ lines: [timing, line(3, 117, 1)], reset: false })
     window.imported = []
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.summary = text } } })
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
@@ -496,15 +498,21 @@ try {
   assert.match(summary, /Reported output 30.0 FPS/)
   assert.match(summary, /64 MiB over/)
   assert.match(summary, /over 50 ms 2/)
+  assert.doesNotMatch(summary, /Reflex/)
   await monitor('freeze').click()
   assert.match(await full.innerText('#monitor-metrics'), /117\.0/)
   assert.doesNotMatch(await full.innerText('#monitor-details'), /MiB over/)
+  assert.match(await full.innerText('#monitor-details'), /49\.9 ms/)
+  assert.equal(await full.locator('#monitor-reflex').count(), 1)
+  await monitor('copy').click()
+  await full.waitForFunction(() => window.summary?.includes('p95 56.8 ms'))
   await full.evaluate(() => window.logBatches.push({ reset: true, lines: [
     new Date().toISOString() + '  INFO larp_gpu::host::meter: 28.4 fps, 35.2 ms/frame (1.1 ms preparing)',
   ] }))
   await full.waitForFunction(() => document.querySelector('#monitor-state').textContent.includes('Meter averages'))
   assert.match(await full.innerText('#monitor-metrics'), /28\.4/)
   assert.doesNotMatch(await full.innerText('#monitor-metrics'), /117\.0/)
+  assert.doesNotMatch(await full.innerText('#monitor-details'), /49\.9 ms/)
   await full.evaluate(() => window.logBatches.push({ reset: true, lines: [] }))
   await full.waitForSelector('.monitor-blank')
   assert.ok(await monitor('copy').isDisabled())

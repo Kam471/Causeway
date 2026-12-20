@@ -1,6 +1,16 @@
 // Numeric summaries only. SessionPerf is derived from the layer's monitor
 // intervals in the bounded Rust recap pass. No log text or paths in the CSV.
-export interface Band { busyMs: number; singleMs: number; overMs: number }
+// Both time fields are sums of the driver windows' respective percentiles.
+interface Reflex { windows: number; medianUs: number; p95Us: number }
+export interface Band { busyMs: number; singleMs: number; overMs: number; reflex?: Reflex }
+
+export function reflexTiming(b?: Band): { windows: number; median: number; p95: number } | null {
+  const t = b?.reflex
+  if (!t || ![t.windows, t.medianUs, t.p95Us].every(Number.isSafeInteger) ||
+      t.windows <= 0 || t.windows > 604801 || t.medianUs < t.windows ||
+      t.p95Us < t.medianUs || t.p95Us > 1000000 * t.windows) return null
+  return { windows: t.windows, median: t.medianUs / (t.windows * 1000), p95: t.p95Us / (t.windows * 1000) }
+}
 export interface SessionPerf extends Band {
   generatingTargetMs: number
   longestSingleMs: number
@@ -33,6 +43,8 @@ export function healthLine(s: SessionPerf): string {
   const parts = [spanText(s.busyMs) + ' under load', s.baseFps.toFixed(1) + ' base FPS', 'p95 ' + time(s.p95Ms)]
   if (s.generatingTargetMs) parts.push(spanText(s.singleMs) + ' at 1×')
   if (s.lowestMarginMib != null) parts.push(spanText(s.overMs) + ' above VRAM budget')
+  const rt = reflexTiming(s)
+  if (rt) parts.push('Reflex ' + time(rt.median) + ' mean of window medians')
   return parts.join(' · ')
 }
 
@@ -49,6 +61,8 @@ export function bandText(s: SessionPerf, index: number): string {
   const parts = [label, spanText(b.busyMs) + ' under load']
   if (s.generatingTargetMs) parts.push(spanText(b.singleMs) + ' at 1×')
   if (s.lowestMarginMib != null) parts.push(spanText(b.overMs) + ' above budget')
+  const latency = reflexTiming(b)
+  if (latency) parts.push('Reflex ' + time(latency.median))
   return parts.join(' · ')
 }
 
@@ -62,11 +76,16 @@ export function notableBand(s: SessionPerf): number {
 }
 
 export function healthCsv(s: SessionPerf): string {
-  const lines = ['start_s,end_s,high_load_ms,one_x_with_fg_target_ms,over_local_vram_budget_ms']
+  const timed = !!reflexTiming(s)
+  const lines = ['start_s,end_s,high_load_ms,one_x_with_fg_target_ms,over_local_vram_budget_ms' +
+    (timed ? ',reflex_windows,mean_window_median_ms,mean_window_p95_ms' : '')]
   s.bands.forEach((b, i) => {
     const start = s.startOffset + i * s.binWidth
-    lines.push([start, start + s.binWidth, b.busyMs, s.generatingTargetMs ? b.singleMs : null,
-      s.lowestMarginMib !== null ? b.overMs : null].map(n => n !== null && Number.isSafeInteger(n) && n >= 0 ? n : '').join(','))
+    const fields = [start, start + s.binWidth, b.busyMs, s.generatingTargetMs ? b.singleMs : null,
+      s.lowestMarginMib !== null ? b.overMs : null].map(n => n !== null && Number.isSafeInteger(n) && n >= 0 ? String(n) : '')
+    const t = reflexTiming(b)
+    if (timed) fields.push(...(t ? [String(t.windows), t.median.toFixed(3), t.p95.toFixed(3)] : ['0', '', '']))
+    lines.push(fields.join(','))
   })
   return lines.join('\r\n') + '\r\n'
 }
@@ -89,11 +108,15 @@ export function runHealth(s: SessionPerf | undefined, id: number): string {
     : ''
   const fg = s.generatingTargetMs > 0
   const initial = bandText(s, current)
+  const rt = reflexTiming(s)
+  const reflex = rt ? '<p class="rh-latency"><span>Reflex · sim to GPU</span><b>' + time(rt.median) +
+    ' median</b><b>' + time(rt.p95) + ' p95</b><span>Mean across ' + rt.windows +
+    (rt.windows === 1 ? ' sample window' : ' sample windows') + '</span></p>' : ''
   return '<section class="run-health" data-summary="' + id + '" aria-label="Performance under load">' +
     '<header><h3>Under load <small>' + spanText(s.busyMs) + '</small></h3>' +
     '<button type="button" class="btn sm ghost" data-action="health-export" title="Save a table of time windows, without log text or file paths">Export CSV</button></header>' +
     '<div class="rh-stats">' + stat('Base FPS', s.baseFps.toFixed(1)) + (fg ? stat('Reported FPS', s.reportedFps.toFixed(1)) : '') +
-    stat('Frame time p95', time(s.p95Ms)) + stat('Frame time p99', time(s.p99Ms)) + '</div>' +
+    stat('Frame time p95', time(s.p95Ms)) + stat('Frame time p99', time(s.p99Ms)) + '</div>' + reflex +
     '<div class="rh-legend"><span>High load</span>' +
     (fg ? '<span class="rh-single">' + spanText(s.singleMs) + ' at 1× with generation requested</span>' : '') +
     (s.lowestMarginMib != null ? '<span class="rh-over">' + spanText(s.overMs) + ' above VRAM budget</span>' : '') + '</div>' +
@@ -102,7 +125,9 @@ export function runHealth(s: SessionPerf | undefined, id: number): string {
     '" min="0" max="' + (s.bands.length - 1) + '" step="1" value="' + current + '" data-health-range></div>' +
     '<output>' + initial + '</output>' + (detail ? '<p class="rh-finding">' + detail + '</p>' : '') +
     '<p class="rh-method">In focus at 85% GPU or higher, after the first minute. Menus can count. Times start at the first monitor sample. ' +
-    'P95 and p99 use base frame intervals. Reported FPS includes provider estimates.</p></section>'
+    'Frame times use base frames. Reported FPS includes provider estimates.' +
+    (rt ? ' Reflex runs from simulation start to the end of GPU rendering. Input devices and display delay are excluded.' : '') +
+    '</p></section>'
 }
 
 export function currentHealth(host: HTMLElement, lookup: (id: number) => SessionPerf | undefined): SessionPerf | undefined {

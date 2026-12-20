@@ -225,7 +225,7 @@ export const META: Record<string, Meta> = {
   LARP_PATCH_INSERTQ: ['Insertq crash fix', 'performance', 'Runs two old AMD CPU steps natively. Fixes a crash', B],
   LARP_DS_LIGHTBAR_TITLE: ['DualSense light bar', 'input', 'The light bar follows the game', B],
   LARP_DS_RUMBLE_CURVE: ['DualSense rumble', 'input', 'PS5 style motor split on a DualSense', B],
-  LARP_LATENCY_REPORT: ['Latency in the log', 'diagnostics', 'A PC latency line in play.log every 5 s', B],
+  LARP_LATENCY_REPORT: ['Reflex PC latency', 'diagnostics', 'Sample simulation to GPU completion every 5 s for F9, monitor and history.', B],
   LARP_REFLEX_STATE_GATE: ['Reflex reports without jams', 'diagnostics', 'On by default. Streamline Reflex calls take turns; 0 = old unsynchronized calls', INV],
   LARP_TDR_ADVICE: ['Removal advice in the log', 'diagnostics', 'On by default. Better removal advice; 0 = old report', INV],
   LARP_BCPACK_AVX2: ['Faster texture decode', 'performance', 'AVX2 texture decoding. Same result', B],

@@ -267,6 +267,23 @@ test('load timeline uses measured time, marks missing windows and exports number
   assert.doesNotMatch(runHealth({ ...load, singleMs: 0, generatingTargetMs: 0 }, 0), /1× with generation/)
 })
 
+test('Reflex windows are averaged as windows and absent readings stay absent', () => {
+  const reflex = { windows: 3, medianUs: 154500, p95Us: 190500 }
+  const sample = { ...load, reflex, bands: [{ ...load.bands[0], reflex }, load.bands[1]] }
+  const cmp = comparison(base({ perf: sample }), base({ sourceName: 'b.log', perf: load }))
+  const row = cmp.metrics.find(m => m.label === 'Reflex p95 (ms)')!
+  assert.equal(row.a, 63.5)
+  assert.equal(row.b, null)
+  assert.equal(deltaText(row), '—')
+  assert.match(bandText(sample, 0), /Reflex 51\.5 ms/)
+  assert.doesNotMatch(bandText(sample, 1), /Reflex/)
+  assert.match(runHealth(sample, 1), /Mean across 3 sample windows/)
+  assert.match(healthCsv(sample), /3,51\.500,63\.500\r\n140,220,30000,19000,20000,0,,\r\n$/)
+  assert.doesNotMatch(healthCsv(load), /reflex/)
+  const bogus = { ...sample, reflex: { ...reflex, medianUs: Number.NaN } }
+  assert.doesNotMatch(runHealth(bogus, 0), /NaN|Reflex/)
+})
+
 test('comparisons exclude round-tripped duplicates, live Windows names and capped sessions', () => {
   const a = base({ sourceName: 'one.log', perf: load })
   const b = base({ sourceName: 'two.log', perf: { ...load, singleMs: 0 } })

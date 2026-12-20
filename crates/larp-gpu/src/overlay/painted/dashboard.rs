@@ -277,9 +277,16 @@ pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
         c.text(14., 249., 11., LABEL, "P95");
         let p = p95.map_or_else(|| "--".to_string(), |v| if v >= 1000. { "1 s+".into() } else { format!("{v:.1} ms") });
         c.text(44., 248., 12., if p95.is_some_and(|v| v > 50.) { AMBER } else { PAPER }, &p);
+        let pc = if sys.focused == Some(true) { crate::reflex::panel_ms() } else { None };
+        if let Some(ms) = pc {
+            c.text(111., 249., 11., LABEL, "PC");
+            c.text(136., 248., 12., PAPER, &format!("{ms:.0} ms"));
+        }
         if let Some((label, tone)) = headroom(vram) {
-            c.text(142., 249., 11., LABEL, "Budget");
-            c.text(193., 248., 12., tone, &label);
+            if pc.is_none() {
+                c.text(142., 249., 11., LABEL, "Budget");
+            }
+            c.text(if pc.is_some() { 207. } else { 193. }, 248., 12., tone, &label);
         }
     }
     c.0

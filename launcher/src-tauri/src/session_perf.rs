@@ -11,12 +11,58 @@ const MIN_GPU: u8 = 85;
 const ONE_SECOND: u64 = 1_000_000;
 const CAP: usize = 10_000; // 0.1 ms histogram, final bin includes >= 1 s
 
+// The driver exposes percentiles for a small, changing set of frames.
+// Keep the sums and a count so timelines can combine windows without
+// mistaking a mean of window p95s for a percentile of the whole run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Reflex {
+    windows: u64,
+    median_us: u64,
+    p95_us: u64,
+}
+
+impl Reflex {
+    fn empty(&self) -> bool {
+        self.windows == 0
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.windows += other.windows;
+        self.median_us += other.median_us;
+        self.p95_us += other.p95_us;
+    }
+
+    fn parse(msg: &str) -> Option<Self> {
+        if msg.len() > 1024 {
+            return None;
+        }
+        let (n, timing) = msg.strip_prefix("Reflex latency over ")?.split_once(
+            " reports: PC latency, the game's part (sim start to GPU render end) median ",
+        )?;
+        let (median, tail) = timing.split_once(" us, p95 ")?;
+        let (p95, _) = tail.split_once(" us; sim start to present start ")?;
+        let median_us = median.parse::<u64>().ok()?;
+        let p95_us = p95.parse::<u64>().ok()?;
+        ((16..=64).contains(&n.parse::<u32>().ok()?)
+            && (1..=1_000_000).contains(&median_us)
+            && (median_us..=1_000_000).contains(&p95_us))
+        .then_some(Self {
+            windows: 1,
+            median_us,
+            p95_us,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Band {
     busy_ms: u64,
     single_ms: u64,
     over_ms: u64,
+    #[serde(skip_serializing_if = "Reflex::empty")]
+    reflex: Reflex,
 }
 
 impl Band {
@@ -24,6 +70,7 @@ impl Band {
         self.busy_ms += other.busy_ms;
         self.single_ms += other.single_ms;
         self.over_ms += other.over_ms;
+        self.reflex.merge(other.reflex);
     }
 }
 
@@ -45,12 +92,16 @@ pub struct SessionPerf {
     pub start_offset: u32,
     pub bin_width: u32,
     pub bands: Vec<Band>,
+    #[serde(skip_serializing_if = "Reflex::empty")]
+    reflex: Reflex,
 }
 
 #[derive(Default)]
 pub struct PerfAccumulator {
     first: Option<i64>,
     last_busy: Option<i64>,
+    busy_since: Option<i64>,
+    last_reflex: Option<i64>,
     streak_ms: u64,
     elapsed_us: u64,
     output: f64,
@@ -132,6 +183,28 @@ fn parse(msg: &str) -> Option<Row> {
 }
 
 impl PerfAccumulator {
+    /// Count a timing report only beside a recent foreground monitor row
+    /// after several seconds of sustained load. Discard repeated lines.
+    pub fn reflex(&mut self, stamp: &str, msg: &str) {
+        let (Some(from), Some(last), Some(window)) =
+            (self.busy_since, self.last_busy, Reflex::parse(msg))
+        else {
+            return;
+        };
+        let Some(t) = at(stamp) else { return };
+        if !(0..=1).contains(&(t - last))
+            || last - from < 3
+            || self.last_reflex.is_some_and(|prev| t <= prev)
+        {
+            return;
+        }
+        if let Some(band) = self.summary.bands.last_mut() {
+            self.last_reflex = Some(t);
+            band.reflex.merge(window);
+            self.summary.reflex.merge(window);
+        }
+    }
+
     pub fn push(&mut self, stamp: &str, msg: &str) {
         let (Some(t), Some(row)) = (at(stamp), parse(msg)) else {
             return;
@@ -142,6 +215,7 @@ impl PerfAccumulator {
         };
         if !(WARMUP..=7 * 86400).contains(&elapsed) || !row.busy {
             self.streak_ms = 0;
+            self.busy_since = None;
             return;
         }
         if self.last_busy.is_some_and(|prev| t < prev) {
@@ -149,7 +223,9 @@ impl PerfAccumulator {
         }
         if self.last_busy.is_none_or(|prev| t - prev > 2) {
             self.streak_ms = 0;
+            self.busy_since = None;
         }
+        self.busy_since.get_or_insert(t);
         self.last_busy = Some(t);
         let s = &mut self.summary;
         if s.bands.is_empty() {
@@ -235,6 +311,56 @@ impl PerfAccumulator {
 mod tests {
     use super::*;
     const ONE: &str = "v1 render=4.00 output=4.00 path=Streamline target=4 focus=1 gpu=95 vram=6000/5700 us=100000,200000,300000,400000";
+    const TIMING: &str = "Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 44100 us, p95 59000 us; sim start to present start median 30251 us, p95 48900 us; present end to GPU render end no samples";
+
+    #[test]
+    fn driver_reports_require_recent_sustained_load_and_survive_coarsening() {
+        let mut p = PerfAccumulator::default();
+        p.push("2026-01-01T00:00:00", ONE);
+        for i in 0..10 {
+            let t = format!("2026-01-01T00:01:0{i}");
+            p.push(&t, ONE);
+            if [0, 3, 8].contains(&i) {
+                p.reflex(&t, TIMING);
+                p.reflex(&t, TIMING);
+            }
+        }
+        p.push("2026-01-01T00:01:10", &ONE.replace("focus=1", "focus=0"));
+        p.reflex("2026-01-01T00:01:10", TIMING);
+        p.push("2026-01-01T00:01:11", ONE);
+        p.reflex("2026-01-01T00:01:11", TIMING);
+        p.reflex("2026-01-01T00:02:11", TIMING);
+        p.push("2026-01-01T01:00:00", ONE);
+        p.reflex("2026-01-01T01:00:00", TIMING);
+        let s = p.finish().unwrap();
+        assert_eq!(
+            s.reflex,
+            Reflex {
+                windows: 2,
+                median_us: 88_200,
+                p95_us: 118_000
+            }
+        );
+        assert_eq!(s.bands[0].reflex, s.reflex);
+        assert!(s.bands.last().unwrap().reflex.empty());
+    }
+
+    #[test]
+    fn reject_missing_misordered_and_out_of_range_timings() {
+        for (from, to) in [
+            ("64 reports", "1 reports"),
+            ("64 reports", "65 reports"),
+            ("44100", "0"),
+            ("44100", "67000"),
+            ("44100", "NaN"),
+            ("59000", "18446744073709551615"),
+            ("median 44100 us, p95 59000 us", "no samples"),
+            ("sim start to GPU render end", "another stage"),
+        ] {
+            assert!(Reflex::parse(&TIMING.replace(from, to)).is_none());
+        }
+        assert!(Reflex::parse(&TIMING.repeat(8)).is_none());
+    }
 
     #[test]
     fn discard_warmup_and_background_and_break_streaks() {

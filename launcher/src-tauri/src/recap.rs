@@ -199,6 +199,10 @@ impl Acc {
             self.perf.push(m.stamp, msg);
             return;
         }
+        if target == "larp_gpu::reflex" && msg.starts_with("Reflex latency over ") {
+            self.perf.reflex(m.stamp, msg);
+            return;
+        }
         if msg.starts_with("title: ending") {
             r.clean_end = true;
         }
