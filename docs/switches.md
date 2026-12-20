@@ -82,6 +82,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 
 | Switch | Name | What it does | In launch.ps1 |
 |---|---|---|---|
+| `LARP_WINE_XMEM` | Wine memory regions | Under Wine with late commit enabled, verify both ends of a tracked private allocation when protections split it into several regions. Keep neighbouring placeholders after an explicit replacement. Set `0` to restore the single region size check and previous bookkeeping. Native Windows is unchanged. | on |
 | `LARP_WARM_PROFILES` | Keep recent pipeline indexes | Keeps up to four warm indexes per cache folder. Switching back to a previous build or settings can reuse its matching index. Each entry still needs its own pipeline blob on disk. Set to `0` to read and write only the original file. | on |
 | `LARP_RETIRE_GROUPS` | Group GPU releases | Check adjacent GPU objects together if they are waiting for the same submission. Keeps the original release order, completion checks and background memory limit. Set to `0` for the previous per-object scan. | on |
 | `LARP_PIPELINE_WORKERS` | Shader compile threads | Set 1 to 24 workers for building pipelines in the game. A lower limit can leave CPU time for other programs. Leave the line commented for automatic sizing. `LARP_PRELOAD_THREADS` or `LARP_PRELOAD_CPU` takes priority. | Auto |

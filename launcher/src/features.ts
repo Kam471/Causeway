@@ -336,6 +336,7 @@ export const META: Record<string, Meta> = {
   LARP_MANIFEST_SIZE_SAT: ['Quota fix', 'game', 'No tiny quota from a huge number', INV],
   LARP_XMEM_MAP_OVERFLOW: ['Memory map guard', 'performance', 'Crash hardening for memory maps', INV],
   LARP_XMEM_LATE_COMMIT: ['Late memory commit', 'performance', 'Committing part of a reserved range later works instead of failing', INV],
+  LARP_WINE_XMEM: ['Wine memory regions', 'performance', 'Verify split allocations and preserve adjacent reservations under Wine', INV],
   LARP_DSTORAGE_READ_RANGE: ['Bad read guard', 'performance', 'A bad streaming read fails fast', INV],
   LARP_DSTORAGE_STAGING_CLAMP: ['Staging size clamp', 'performance', 'A bad staging size setting clamps', INV],
   LARP_BUFFER_EXTENT: ['Buffer size guard', 'performance', 'Overflowing buffer sizes refused', INV],

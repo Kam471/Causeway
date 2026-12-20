@@ -363,6 +363,18 @@ fn virtual_alloc_with(
     if kind & MEM_RESERVE != 0 {
         let mut physical = physical();
         let start = at as usize;
+        if kind & MEM_REPLACE_PLACEHOLDER != 0
+            && !physical.reports_placeholders
+            && wine_regions()
+            && start.is_multiple_of(PAGE)
+            && size.is_multiple_of(PAGE)
+        {
+            // An explicit replacement proves the caller split out this exact
+            // range. Wine 10 doesn't report the placeholder flag. Remember the
+            // untouched neighbours of a known reservation before forgetting
+            // the replaced part. Host checks still guard every subsequent use.
+            physical.placeholders.split(start, size);
+        }
         physical.forget_range(start, size);
         if kind & MEM_RESERVE_PLACEHOLDER != 0 {
             // Some hosts expose only the older region flags. Check support on
@@ -576,6 +588,15 @@ fn map_overflow_check() -> bool {
 fn late_commit_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| larp_core::switch_on("LARP_XMEM_LATE_COMMIT"))
+}
+
+/// Wine 10 reports a run of equal protection from the queried address
+/// instead of the full private allocation in MemoryRegionInfo.
+fn wine_regions() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        larp_gpu::on_wine() && larp_core::switch_on("LARP_WINE_XMEM")
+    });
+    *ON
 }
 
 /// A section, and which of its pages are committed (a bit each, in order;
@@ -1463,6 +1484,28 @@ fn region_bytes(info: &MEMORY_BASIC_INFORMATION, at: usize, end: usize) -> Optio
     past.min(end).checked_sub(at)
 }
 
+/// A Windows allocation is contiguous and every part has the same
+/// AllocationBase. On Wine verify its last byte and the next boundary, even
+/// if one run happens to match the old size. Never trust the table alone.
+fn exact_private_extent(
+    base: usize,
+    tracked: usize,
+    reported: usize,
+    wine: bool,
+    mut owner: impl FnMut(usize) -> Option<usize>,
+) -> bool {
+    if !wine {
+        return tracked == reported;
+    }
+    let Some(end) = base.checked_add(tracked) else {
+        return false;
+    };
+    reported > 0
+        && reported <= tracked
+        && owner(end - 1) == Some(base)
+        && owner(end).is_some_and(|next| next != base)
+}
+
 /// Capture the allocation error here: splitting, joining and rolling back
 /// placeholders all call VirtualFree and can change the thread's last error.
 fn commit_private(span: &Range<usize>, kind: u32, protect: u32) -> Result<(), u32> {
@@ -1590,7 +1633,11 @@ fn commit_placeholders_with(
                 };
             if placeholder {
                 physical.private_commits.remove(&allocation);
-            } else if physical.private_commits.get(&allocation) != Some(&region.RegionSize)
+            } else if !physical.private_commits.get(&allocation).is_some_and(|&len| {
+                exact_private_extent(allocation, len, region.RegionSize, wine_regions(), |address| {
+                    query_region(address).map(|info| info.AllocationBase as usize)
+                })
+            })
                 || !write_watched(allocation)
             {
                 // Only an ordinary host call starting here may commit this
@@ -2373,6 +2420,26 @@ mod tests {
         assert_eq!(region_bytes(&info, 2 * PAGE, 6 * PAGE), Some(2 * PAGE));
         assert_eq!(region_bytes(&info, 2 * PAGE, 3 * PAGE), Some(PAGE));
         assert_eq!(region_bytes(&info, 4 * PAGE, 6 * PAGE), Some(0));
+    }
+
+    #[test]
+    fn wine_short_regions_need_two_verified_allocation_boundaries() {
+        let base = PAGE;
+        let owns = |len| move |at| Some(if at < base + len { base } else { 0 });
+        let check = |reported, actual| {
+            exact_private_extent(base, PAGE, reported, true, owns(actual))
+        };
+        assert!(check(4096, PAGE));
+        assert!(check(PAGE, PAGE));
+        assert!(!check(0, PAGE));
+        assert!(!check(4096, PAGE / 2));
+        assert!(!check(PAGE, 2 * PAGE));
+        assert!(!check(2 * PAGE, PAGE));
+        assert!(!exact_private_extent(base, PAGE, 4096, true, |_| None));
+        assert!(!exact_private_extent(base, PAGE, PAGE, true, |at| (at < 2 * PAGE).then_some(base)));
+        assert!(!exact_private_extent(usize::MAX, PAGE, PAGE, true, |_| unreachable!()));
+        assert!(exact_private_extent(base, PAGE, PAGE, false, |_| unreachable!()));
+        assert!(!exact_private_extent(base, PAGE, 4096, false, |_| unreachable!()));
     }
 
     #[test]

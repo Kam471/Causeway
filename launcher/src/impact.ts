@@ -330,6 +330,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Committing part of a reserved memory range later works instead of failing.',
     detail: 'From larpcity PR #6901 by ExzoTikStyle (GPL-3.0-or-later), adapted to Causeway xmem: a fixed-address MEM_COMMIT inside a physical-page reservation walks the span, replaces placeholder gaps with write-watched private memory, recommits decommitted or reprotected private spans, and commits mapped views last (alias-pool views stay reserved), rolling replacements back to placeholders on failure and preserving the allocation error across logging. It applies only to commit-only requests: a fixed reserve+commit or an explicit placeholder replace keeps the host collision semantics, and a failed late commit also restores decommitted spans and changed protections before retrying. Mixed and unaligned ranges are not published to the GPU committed-heap classifier. Default on in the layer; a "0" line restores the plain host-call behaviour exactly. Unit tests cover the walk (partial commit beside mapped pages, overlaps, decommits, foreign reuse, alias-pool views, error preservation); not measured live yet, no shader-cache impact.',
   },
+  LARP_WINE_XMEM: {
+    fps: 'not measured', risk: 'watch', why: 'Wine can report one protected region as if it were the whole allocation.',
+    speed: 'meh', ...SAME,
+    simple: 'Helps Wine commit reserved memory after remapping or protection changes.',
+    detail: 'Checks the ends of write-watched allocations and remembers adjacent placeholders after replacement. Enabled under Wine with Late memory commit. Native Windows is unchanged. Switch off to compare the previous memory checks.',
+  },
   LARP_DSTORAGE_READ_RANGE: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

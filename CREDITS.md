@@ -117,7 +117,7 @@ These are not part of this repository. Each keeps its own licence.
 | larpcity/larp PR #6887 | ExzoTikStyle | GPL-3.0-or-later | Ray tracing update source revalidation, ordered refusal markers and fallback span reacquisition (`LARP_RT_UPDATE_REVALIDATE`), adapted from head a1acea10. |
 | larpcity/larp PR #1955 | HolyRoses | GPL-3.0-or-later | APU stream and XMA buffer retention across activations (`LARP_APU_RETAIN`), adapted. |
 | larpcity/larp PR #6911 | ExzoTikStyle | GPL-3.0-or-later | DXGI non-local memory pressure handling on discrete adapters (`LARP_CARD_NONLOCAL_PRESSURE`), adapted. |
-| larpcity/larp PR #6901 | ExzoTikStyle | GPL-3.0-or-later | Late partial MEM_COMMIT on 64 KiB placeholder ranges with rollback (`LARP_XMEM_LATE_COMMIT`), adapted. |
+| larpcity/larp PR #6901 | ExzoTikStyle | GPL-3.0-or-later | Late partial MEM_COMMIT on 64 KiB placeholder ranges with rollback (`LARP_XMEM_LATE_COMMIT`), adapted. Causeway adds allocation boundary checks and neighbour tracking for Wine after testing that path on Wine 10 (`LARP_WINE_XMEM`). |
 | VODKA PR #2817 | skuza-oss/vodka | GPL-3.0-or-later | Releasing card-copy notes when a host command list is cleared (`LARP_THIN_LIST_RELEASE`), adapted. |
 | VODKA PR #2808 | skuza-oss/vodka | GPL-3.0-or-later | Separate 4K UI overlay plane and single-plane Frame Warp guard (`LARP_FW_UI_PLANE`), adapted. |
 | VODKA PR #2834 | skuza-oss/vodka | GPL-3.0-or-later | Inline heap-span endpoint storage (`LARP_HEAP_LOCK_ALLOC`), adapted. |
