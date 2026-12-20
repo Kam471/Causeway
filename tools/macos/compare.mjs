@@ -22,6 +22,7 @@ const fields = {
   loader: {
     workers: ['Mapped image TLS workers', oneOf(4)],
     afterUnload: ['Host thread after unload', bool],
+    reportPairs: ['Concurrent reports matched', oneOf(256)],
   },
   files: {
     bytesPerFile: ['Bytes per test file', oneOf(131109)],

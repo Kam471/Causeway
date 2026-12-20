@@ -109,6 +109,7 @@ impl Expectation {
             Action::Loader => Self::Check(&[
                 "Loader: mapped image, import, entry and static TLS matched on 4 workers.",
                 "Loader: host worker kept independent storage after unload.",
+                "Loader: 256 synthetic report headers matched their text.",
             ]),
             Action::Files => bail!("File tests need both native scratch folders."),
             Action::Memory => Self::Check(&[

@@ -58,7 +58,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-textures': result.stdout = '176 subresources matched'; break
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
-        result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true}\n' : ''
+        result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true,"reportPairs":256}\n' : ''
         if (args[1] === 'memory') result.stdout = 'Guest facts: ' + JSON.stringify(memoryFacts) + '\n'
         if (args[1] === 'spatial') result.stdout = 'Guest facts: {"objects":2,"stereoMix":false,"outputRecovery":false,"sampleHz":48000,"maxFrames":480,"updates":48,"frames":23040}\n'
         if (args[1] === 'gamepads') result.stdout = 'Guest facts: {"nativePads":0,"snapshot":true,"slots":4,"packets":32}\n'
@@ -237,6 +237,7 @@ test('a moved kit reports its build, uses no git and checks the guest before run
   assert.equal(report.loaderRequested, true)
   assert.equal(report.steps['Wine loader'], 'pass')
   assert.equal(report.guest.loader.workers, 4)
+  assert.equal(report.guest.loader.reportPairs, 256)
   assert.ok(!calls.some(([tool]) => tool === 'git'))
   assert.ok(!JSON.stringify(report).includes(kit))
   writeFileSync(join(kit, 'Guest/play/bin/larp.exe'), 'different')
@@ -431,7 +432,7 @@ test('memory checks require split stores and all the simulated pressure transiti
 test('only a complete image test proves the guest loader is available', t => {
   assert.throws(() => verify({ home: sandbox(t), loader: true }), /--wine/)
   const { report } = fixture(sandbox(t), true, (result, tool, [, name]) => {
-    if (name === 'loader') result.stdout = 'Guest facts: {"workers":4}\nGuest test passed.'
+    if (name === 'loader') result.stdout = 'Guest facts: {"workers":4,"afterUnload":true,"reportPairs":255}\nGuest test passed.'
   }, undefined, false, false, true)
   assert.equal(report.steps['Wine loader'], 'fail')
   assert.equal(report.steps['Wine memory'], 'pass')

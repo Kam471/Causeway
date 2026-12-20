@@ -59,6 +59,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
         }
         Action::Loader => {
             observe(
+                r"Loader: (256) synthetic report headers matched their text\.",
+                &["reportPairs"],
+            );
+            observe(
                 r"Loader: mapped image, import, entry and static TLS matched on (4) workers\.",
                 &["workers"],
             );

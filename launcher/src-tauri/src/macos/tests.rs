@@ -183,6 +183,7 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             if action == Action::Loader {
                 assert_eq!(facts["workers"], 4);
                 assert_eq!(facts["afterUnload"], true);
+                assert_eq!(facts["reportPairs"], 256);
             }
             if action == Action::Memory {
                 assert_eq!(facts["stores"], 34);

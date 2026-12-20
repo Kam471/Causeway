@@ -115,6 +115,8 @@ pub fn check_loader() -> Result<()> {
         "Host TLS missing after unload"
     );
     println!("Loader: host worker kept independent storage after unload.");
+    crate::crash::wine_append::verify_records()?;
+    println!("Loader: 256 synthetic report headers matched their text.");
     Ok(())
 }
 

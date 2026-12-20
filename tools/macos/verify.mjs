@@ -231,7 +231,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
             if (!p?.snapshot || p.slots !== 4 || p.packets !== 32 || p.nativePads == null) return false
           }
           if (name === 'files' && (report.guest.files?.bytesPerFile !== 131109 || !report.guest.files.hostVerified)) return false
-          if (name === 'loader' && (report.guest.loader?.workers !== 4 || !report.guest.loader.afterUnload)) return false
+          if (name === 'loader' && (report.guest.loader?.workers !== 4 || !report.guest.loader.afterUnload || report.guest.loader.reportPairs !== 256)) return false
           return lines.length === 1 && lines[0] === 'Guest test passed.'
         },
       })

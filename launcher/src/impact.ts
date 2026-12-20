@@ -1647,6 +1647,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Flushes the CPU code cache after the layer patches code.',
     detail: 'Flushes the CPU instruction cache after patching code. No stated risk. From kit 4, on by default in the build; a "0" line turns it off. Not measured on hardware.',
   },
+  LARP_CRASH_RECORD: {
+    fps: 'not measured', risk: 'safe', why: 'Preserves complete reports when several threads fail at the same time.',
+    speed: 'meh', ...SAME,
+    simple: 'Write each crash report and its header together.',
+    detail: 'On Wine, another writer can reuse the same end of the file. The layer tries to coordinate appends for up to 100 ms, then makes a best-effort write. Turning this off restores separate writes.',
+  },
   LARP_CRASH_STDERR_SAFE: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

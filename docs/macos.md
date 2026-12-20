@@ -305,6 +305,15 @@ Only that program can run. The guest creates a fresh directory under the Wine or
 temporary folder, verifies the prepared file, unloads it and removes the file and directory.
 A forced stop may leave this temporary copy behind. A fifth worker verifies the host's own thread-local storage after unload. The probe
 does not use the game exit handler.
+
+Eight threads then append 256 synthetic reports to a new temporary file.
+The check verifies every header against its own text and removes the file.
+It never reads the real crash log or triggers a crash. Wine 10 and 11 can
+read the same end-of-file position on two threads. For grouped crash reports,
+Causeway tries to lock a shared byte outside the normal log for up to 100 ms
+before falling back to a single unlocked write. With a direct guest command,
+`LARP_CRASH_RECORD=0` restores separate writes during play. The loader
+check always exercises the grouped path.
 On Windows CI, `CAUSEWAY_LOADER_PROBE=1` asks Clang and LLD to build the fixture.
 The Mac guest script sets this variable and uses Zig. Normal Windows builds omit it.
 
