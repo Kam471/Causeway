@@ -1,5 +1,6 @@
-//! Read-only device probes for the x64 guest. No streams, recording,
-//! button polling, output effects, or hardware identifiers.
+//! Device probes for the x64 guest. The regular report is read-only.
+//! A separate opt-in test queues silence to the default output. Neither
+//! captures audio, reads controls or reports hardware identifiers.
 use windows::Win32::Media::Audio::{
     IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
 };
@@ -11,7 +12,13 @@ use windows_sys::Win32::UI::Input::{
     GetRawInputDeviceList, RAWINPUTDEVICELIST, RIM_TYPEHID, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
 };
 
-fn audio() -> windows::core::Result<String> {
+mod playback;
+
+pub use playback::check as check_audio;
+
+fn with_output<T, E: From<windows::core::Error>>(
+    run: impl FnOnce(&IAudioClient) -> Result<T, E>,
+) -> Result<T, E> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -19,34 +26,45 @@ fn audio() -> windows::core::Result<String> {
             unsafe { CoUninitialize() };
         }
     }
-    // SAFETY: only the default playback endpoint is queried. All COM
-    // interfaces drop before the apartment. Copy values out of the packed
-    // format before freeing the COM allocation, including on later errors.
+    // SAFETY: query only the default playback endpoint. The COM
+    // interfaces used by both checks drop before the apartment.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _apartment = Apartment;
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let endpoint = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
         let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
-        let format = client.GetMixFormat()?;
-        if format.is_null() {
-            return Err(windows::core::Error::empty());
-        }
-        let (rate, channels, bits) = (
-            (*format).nSamplesPerSec,
-            (*format).nChannels,
-            (*format).wBitsPerSample,
-        );
-        CoTaskMemFree(Some(format.cast()));
-        let mut period = 0;
-        let period = match client.GetDevicePeriod(Some(&mut period), None) {
-            Ok(()) if period > 0 => format!(", {:.2} ms default period", period as f64 / 10000.0),
-            _ => String::new(),
-        };
-        Ok(format!(
-            "{channels} channels at {rate} Hz, {bits} bits{period}"
-        ))
+        run(&client)
     }
+}
+
+fn audio() -> windows::core::Result<String> {
+    with_output(|client| {
+        // SAFETY: GetMixFormat returns a COM allocation. Copy the packed
+        // fields by value and free it before any further fallible calls.
+        unsafe {
+            let format = client.GetMixFormat()?;
+            if format.is_null() {
+                return Err(windows::core::Error::empty());
+            }
+            let (rate, channels, bits) = (
+                (*format).nSamplesPerSec,
+                (*format).nChannels,
+                (*format).wBitsPerSample,
+            );
+            CoTaskMemFree(Some(format.cast()));
+            let mut period = 0;
+            let period = match client.GetDevicePeriod(Some(&mut period), None) {
+                Ok(()) if period > 0 => {
+                    format!(", {:.2} ms default period", period as f64 / 10000.0)
+                }
+                _ => String::new(),
+            };
+            Ok(format!(
+                "{channels} channels at {rate} Hz, {bits} bits{period}"
+            ))
+        }
+    })
 }
 
 fn raw_inputs() -> Option<[usize; 3]> {

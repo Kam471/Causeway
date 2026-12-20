@@ -105,6 +105,7 @@ impl Session {
             Action::Runtime => "runtime",
             Action::Memory => "memory",
             Action::Devices => "devices",
+            Action::Audio => "audio",
             Action::Graphics => "graphics",
             Action::Play => "play",
         };
@@ -145,6 +146,7 @@ impl Session {
                         | Action::Runtime
                         | Action::Memory
                         | Action::Devices
+                        | Action::Audio
                         | Action::Graphics
                 )
             ),

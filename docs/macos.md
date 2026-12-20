@@ -190,6 +190,7 @@ cd "$HOME/Causeway guest/play"
 "$WINE" bin/larp.exe guest-check
 "$WINE" bin/larp.exe guest-check --memory
 "$WINE" bin/larp.exe guest-check --devices
+"$WINE" bin/larp.exe guest-check --audio
 "$WINE" bin/larp.exe guest-check --graphics
 "$WINE" bin/larp.exe guest-check --present
 ```
@@ -204,6 +205,7 @@ one failure from hiding another.
 |---|---|
 | `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. The test uses small anonymous allocations. |
 | `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
+| `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
 | `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. An accepted Present does not prove the compositor displayed it. |
 
@@ -234,6 +236,7 @@ or patch either one. A file header check cannot establish authenticity or game c
    (⌘R) validates them again.
 4. Choose **Startup & paths**, then **Test layer**. This runs `config`. Run **CPU & threads**,
    **Memory**, **Audio & input** and **D3D12 frame** using the [test guest](#build-a-test-guest).
+   Optionally select **Silent playback** to exercise the default output.
    These checks need no game. They create the Mac data, cache and log directories and Wine
    can update the prefix. **Stop test** in Console stops only the test child launched by
    Causeway. For a read-only path check use `--dry-run` on the Mac launcher. Startup also

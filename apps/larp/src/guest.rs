@@ -20,6 +20,9 @@ pub(super) struct Checks {
     /// Report playback format and input device counts without polling controls.
     #[arg(long)]
     devices: bool,
+    /// Stream silence to the default output and check clock progress after restart.
+    #[arg(long)]
+    audio: bool,
     /// Draw and read back a synthetic D3D12 frame and check device support.
     #[arg(long)]
     graphics: bool,
@@ -125,6 +128,13 @@ pub(super) fn run(checks: Checks) -> Result<()> {
     if checks.devices {
         larp_hle::guest::devices();
     }
+    if checks.audio {
+        larp_hle::guest::check_audio()
+            .map_err(anyhow::Error::from_boxed)
+            .context(
+                "Silent playback check failed. Confirm the guest has a default audio output",
+            )?;
+    }
     if checks.memory {
         larp_hle::modules::xmem::check_memory()
             .map_err(anyhow::Error::msg)
@@ -158,8 +168,19 @@ mod tests {
             Command::GuestCheck(Checks {
                 memory: true,
                 devices: true,
+                audio: false,
                 graphics: false,
                 present: false
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["larp", "guest-check", "--audio"])
+                .unwrap()
+                .command,
+            Command::GuestCheck(Checks {
+                audio: true,
+                devices: false,
+                ..
             })
         ));
         assert!(Cli::try_parse_from(["larp", "guest-check", "--present"]).is_ok());

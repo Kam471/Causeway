@@ -18,8 +18,9 @@ pub(super) fn parse(args: &[OsString]) -> Result<Action> {
         [name] if name == "runtime" => Ok(Action::Runtime),
         [name] if name == "memory" => Ok(Action::Memory),
         [name] if name == "devices" => Ok(Action::Devices),
+        [name] if name == "audio" => Ok(Action::Audio),
         [name] if name == "graphics" => Ok(Action::Graphics),
-        _ => bail!("Expected --test-layer paths|runtime|memory|devices|graphics"),
+        _ => bail!("Expected --test-layer paths|runtime|memory|devices|audio|graphics"),
     }
 }
 
@@ -76,6 +77,10 @@ impl Expectation {
                 "Memory: partial commit",
             ]),
             Action::Devices => Self::Check(&["WASAPI:", "Raw Input:", "XInput:"]),
+            Action::Audio => Self::Check(&[
+                "WASAPI: silent shared output at ",
+                "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
+            ]),
             Action::Graphics => Self::Check(&[
                 "D3D12: draw, fence and readback matched",
                 "DXGI: Present accepted four frames across two buffer resizes.",
@@ -123,7 +128,7 @@ mod tests {
 
     #[test]
     fn no_test_maps_to_play_or_allows_extra_arguments() {
-        for name in ["paths", "runtime", "memory", "devices", "graphics"] {
+        for name in ["paths", "runtime", "memory", "devices", "audio", "graphics"] {
             assert_ne!(parse(&[name.into()]).unwrap(), Action::Play);
             assert!(parse(&[name.into(), "--execute".into()]).is_err());
         }
@@ -175,6 +180,22 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn enumerating_a_device_is_not_a_silent_playback_test() {
+        let audio = Expectation::new(&Command::new("unused"), Action::Audio)
+            .unwrap()
+            .unwrap();
+        let report = "WASAPI: default output, 2 channels at 48000 Hz.\nGuest checks passed.\n";
+        assert!(audio.verify(report).is_err());
+        let opened = "WASAPI: silent shared output at 48000 Hz, 4800 frames per buffer.\n";
+        assert!(
+            audio
+                .verify(&format!("{opened}Guest checks passed."))
+                .is_err()
+        );
+        audio.verify(&format!("{opened}WASAPI: playback clock and silent buffer refills advanced before and after restart.\nGuest checks passed.")).unwrap();
     }
 
     #[test]

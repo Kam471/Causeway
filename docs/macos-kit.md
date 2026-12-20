@@ -59,6 +59,7 @@ and guest checks from Terminal after saving those choices, run
 node Tools/verify.mjs --kit --wine
 ```
 
+Add `--audio` for a silent playback clock and buffer test on the default output.
 The Wine checks can update the test prefix and open a temporary window. They never start
 a game. Failure on a driver requirement can follow a successful drawing test. Record the
 first failing stage and repeat it once. Do not use a personal save folder for testing.

@@ -77,6 +77,7 @@ node tools/macos/verify.mjs --wine
 ```
 
 This repeats the native checks, then uses the saved launcher profile for five guest tests.
+Add `--audio` for a sixth, silent playback test if a default output is available.
 Wine can initialize services and update its own prefix. One temporary graphics window is
 expected. Each test times out after 150 seconds. The command exits nonzero if any required
 check fails. Review the first failure and repeat that test from **Play → Test layer** for
@@ -90,6 +91,7 @@ live output.
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases or partial commits. |
 | Devices | Check the default playback endpoint and controller count. No connected pad or playback endpoint is a valid report. No sound is played. |
+| Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, screen pipeline creation and the indirect argument comparison succeeded. Missing mesh support, enhanced barriers or shader features can block this stage on an otherwise working Mac. |
 
 ## 3. Compare the results

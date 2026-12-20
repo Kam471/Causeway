@@ -190,7 +190,7 @@ try {
   await click('#stop-test')
   assert.match(await text('#session'), /Test stopped/)
   assert.equal((await calls('mac_stop_test'))[0].args.id, 2)
-  for (const [kind, note] of [['memory', /remapping/], ['devices', /recording/]]) {
+  for (const [kind, note] of [['memory', /remapping/], ['devices', /recording/], ['audio', /silence/]]) {
     await click('[data-page=play]')
     await page.selectOption('#test-kind', kind)
     assert.match(await text('#readiness'), note)
@@ -218,7 +218,7 @@ try {
   assert.equal(await active('#launch'), false)
   await click('[data-select=game]')
   await click('#launch')
-  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'memory', 'devices', 'graphics', 'play'])
+  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'memory', 'devices', 'audio', 'graphics', 'play'])
   assert.equal(await page.locator('#stop-test').isVisible(), false)
   await menu('busy')
   assert.match(await text('#notice'), /Quit the game/)

@@ -69,12 +69,13 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | Check | What it verifies |
 | --- | --- |
 | **Startup & paths** | The guest sees the Mac data and cache folders through the prefix's drive mappings. |
-| **CPU & threads** | x86-64-v3 features, thread-local storage, a cross-thread clock and Windows exception handling. |
+| **CPU & threads** | x86-64-v3 arithmetic, thread-local storage, a cross-thread clock and Windows exception handling. |
 | **Memory** | Write tracking, physical page aliases, remapping and partial commits. |
 | **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
+| **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **D3D12 frame** | Device requirements, pixel readback, presentation, resizing, screen pipelines and bounds on synthetic indirect draws. A simple draw can succeed on a driver missing required features. |
 
-After setting up Wine, `node tools/macos/verify.mjs --wine` runs all five checks alongside the native tests. See the [first-session checklist](docs/macos-testing.md) to compare Macs. Keep an independent copy of saves before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
+After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alongside the native tests. Add `--audio` for silent playback. See the [first-session checklist](docs/macos-testing.md) to compare Macs. Keep an independent copy of saves before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
 
 [Mac file locations](docs/macos.md#use-the-launcher) · [Lower settings for a first test](docs/macos.md#start-with-a-smaller-workload) · [Port status](docs/macos.md#what-still-needs-porting) · [Reference projects](docs/macos.md#reference-projects)
 

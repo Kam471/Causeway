@@ -46,6 +46,7 @@ pub enum Action {
     Runtime,
     Memory,
     Devices,
+    Audio,
     Graphics,
     Play,
 }
@@ -347,6 +348,7 @@ impl Profile {
                 Action::Runtime => command.arg("guest-check"),
                 Action::Memory => command.args(["guest-check", "--memory"]),
                 Action::Devices => command.args(["guest-check", "--devices"]),
+                Action::Audio => command.args(["guest-check", "--audio"]),
                 Action::Graphics => command.args(["guest-check", "--present"]),
                 Action::Play => unreachable!(),
             };

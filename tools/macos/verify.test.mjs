@@ -26,7 +26,7 @@ function trace(warmup = 32) {
   return rows.join('\n') + '\n'
 }
 
-function fixture(home, wine, change = () => {}, kit, rosetta = false) {
+function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = false) {
   const calls = []
   const call = (file, args, env) => {
     const tool = basename(file)
@@ -56,7 +56,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false) {
     change(result, tool, args)
     return result
   }
-  const report = verify({ home, wine, rosetta, kit, call, print() {} })
+  const report = verify({ home, wine, rosetta, audio, kit, call, print() {} })
   return { report, calls }
 }
 
@@ -109,6 +109,17 @@ test('isolates failed stages, rejects missing results and never invokes Play', t
     ['paths', 'runtime', 'memory', 'devices', 'graphics'])
   assert.ok(!calls.flat().includes('play'))
   assert.throws(() => summarize(trace(1)), /warmup/)
+})
+
+test('silent playback needs explicit selection and its failure does not suppress graphics', t => {
+  assert.throws(() => verify({ home: sandbox(t), audio: true }), /--wine/)
+  const { report, calls } = fixture(sandbox(t), true, (result, tool, args) => {
+    if (args[1] === 'audio') result.status = 1
+  }, undefined, false, true)
+  assert.equal(report.audioRequested, true)
+  assert.equal(report.steps['Wine audio'], 'fail')
+  assert.equal(report.steps['Wine graphics'], 'pass')
+  assert.equal(calls.filter(([, action, name]) => action === '--test-layer' && name === 'audio').length, 1)
 })
 
 test('does not launch an app that failed its signature check', t => {

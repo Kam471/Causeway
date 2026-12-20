@@ -106,12 +106,16 @@ fn wine_guest_receives_the_mapped_mac_profile() {
         profile.choose(selection, Some(std::env::var_os(key).expect(key).into()));
     }
     let mut session = Session::default();
-    for action in [
+    let mut actions = vec![
         Action::Check,
         Action::Runtime,
         Action::Memory,
         Action::Devices,
-    ] {
+    ];
+    if std::env::var("CAUSEWAY_TEST_AUDIO").as_deref() == Ok("1") {
+        actions.push(Action::Audio);
+    }
+    for action in actions {
         let command = profile.command(&dirs, action).unwrap();
         session.start(&dirs, &profile, action).unwrap();
         let start = Instant::now();
@@ -151,6 +155,9 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             assert!(status.output.contains("Guest checks passed."));
             if action == Action::Memory {
                 assert!(status.output.contains("partial commit preserved"));
+            }
+            if action == Action::Audio {
+                assert!(status.output.contains("before and after restart"));
             }
             if action == Action::Devices {
                 for kind in ["WASAPI:", "Raw Input:", "XInput:"] {
@@ -494,6 +501,7 @@ printf 'CPU: x86-64-v3 arithmetic matched.\nThreads: ok\nExceptions: ok\nGuest c
     .unwrap();
     run(Action::Runtime).unwrap();
     assert!(run(Action::Devices).is_err());
+    assert!(run(Action::Audio).is_err());
 }
 
 #[test]
@@ -506,6 +514,7 @@ fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test()
         (Action::Runtime, vec!["guest-check"]),
         (Action::Memory, vec!["guest-check", "--memory"]),
         (Action::Devices, vec!["guest-check", "--devices"]),
+        (Action::Audio, vec!["guest-check", "--audio"]),
         (Action::Graphics, vec!["guest-check", "--present"]),
     ] {
         let command = profile.command(&dirs, action).unwrap();

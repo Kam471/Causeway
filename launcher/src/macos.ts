@@ -20,16 +20,17 @@ type Overview = {
   locations: Location[]
   options: Options
 }
-type Action = 'check' | 'runtime' | 'memory' | 'devices' | 'graphics' | 'play'
+type Action = 'check' | 'runtime' | 'memory' | 'devices' | 'audio' | 'graphics' | 'play'
 type Status = { id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
-  check: 'Layer test', runtime: 'CPU and threads', memory: 'Memory', devices: 'Audio and input',
+  check: 'Layer test', runtime: 'CPU and threads', memory: 'Memory', devices: 'Audio and input', audio: 'Silent playback',
   graphics: 'D3D12 frame', play: 'Game',
 }
 const testNotes = new Map([
   ['runtime', 'Checks x64 arithmetic, the clock, threads and exceptions.'],
   ['memory', 'Tests dirty pages, remapping and partial memory commits.'],
   ['devices', 'Reports playback format and input counts. No sound or recording.'],
+  ['audio', 'Streams silence and checks that the playback clock advances after restart.'],
   ['graphics', 'Presents four D3D12 frames at two sizes in a temporary window.'],
 ])
 
@@ -297,7 +298,7 @@ document.addEventListener('click', event => {
     case 'baseline': saveOptions(true); break
     case 'check': {
       const kind = select('test-kind').value
-      if (kind === 'check' || kind === 'runtime' || kind === 'memory' || kind === 'devices' || kind === 'graphics') start(kind)
+      if (kind === 'check' || kind === 'runtime' || kind === 'memory' || kind === 'devices' || kind === 'audio' || kind === 'graphics') start(kind)
       break
     }
     case 'stop-test':
