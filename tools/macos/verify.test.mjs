@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { checkKit, writeKit } from './kit.mjs'
+import { compare, filterFacts, readSummary } from './compare.mjs'
 import { hardware, newFolder, summarize, verify } from './verify.mjs'
 
 function sandbox(t) {
@@ -154,7 +155,7 @@ function stagedKit(t) {
   for (const name of [
     'Causeway.app/Contents/MacOS/causeway', 'Causeway.app/Contents/Helpers/causeway-rosetta',
     'Guest/play/bin/larp.exe',
-    'Tools/larp', 'Tools/xtask', 'Tools/rosetta', 'Tools/kit.mjs', 'Tools/verify.mjs',
+    'Tools/larp', 'Tools/xtask', 'Tools/rosetta', 'Tools/kit.mjs', 'Tools/verify.mjs', 'Tools/compare.mjs',
   ]) {
     const file = join(kit, name)
     mkdirSync(dirname(file), { recursive: true })
@@ -224,4 +225,109 @@ test('kit source fields are bounded and file links cannot substitute for copied 
   rmSync(target)
   symlinkSync(join(kit, 'Tools/larp'), target)
   assert.throws(() => checkKit(kit), /link/)
+})
+
+test('guest failures retain only typed facts from the current stage', t => {
+  const home = sandbox(t)
+  const { report } = fixture(home, true, (result, tool, [action, stage]) => {
+    if (action !== '--test-layer') return
+    const inputs = {
+      memory: { pageBytes: 16384, aliases: true, stores: 34, clears: 12, cpuV3: false },
+      devices: { xinput: true, controllers: 0, mice: 1, keyboards: 0, otherHid: 1, id: home },
+      graphics: { mesh: false, shaderModel: '5.1', profile: 'D3DMetal', framePixels: 233576,
+        present: true, frames: 4, meshLinked: true, indirectMode: home, wine: 1, driver: home },
+    }
+    if (inputs[stage]) result.stdout = 'Guest facts: ' + JSON.stringify(inputs[stage]) + '\r\n' + result.stdout
+    if (stage === 'graphics') {
+      result.status = 1
+      result.stdout = result.stdout.split('\r')[0]
+    }
+    if (stage === 'runtime') result.stdout = 'Guest facts: {bad}\nGuest test passed.'
+  })
+  assert.equal(report.ok, false)
+  assert.equal(report.steps['Wine graphics'], 'fail')
+  assert.equal(report.steps['Wine runtime'], 'fail')
+  assert.equal(report.steps['Wine memory'], 'pass')
+  assert.equal(report.steps['Wine devices'], 'pass')
+  assert.deepEqual(report.guest.graphics, { mesh: false, shaderModel: '5.1', profile: 'D3DMetal',
+    framePixels: 233576, present: true, frames: 4, meshLinked: true })
+  assert.deepEqual(report.guest.memory, { pageBytes: 16384, aliases: true, stores: 34, clears: 12 })
+  assert.equal(report.guest.devices.controllers, 0)
+  assert.ok(!JSON.stringify(report).includes(home))
+})
+
+test('rejects duplicate facts and a nonzero exit even with a success marker', t => {
+  const { report } = fixture(sandbox(t), true, (result, tool, [action, stage]) => {
+    if (action !== '--test-layer') return
+    if (stage === 'devices') result.stdout = 'Guest facts: {"controllers":4}\n'.repeat(2) + result.stdout
+    if (stage === 'graphics') {
+      result.status = 1
+      result.stdout = 'Guest facts: {"mesh":true}\n' + result.stdout
+    }
+  })
+  assert.deepEqual(report.guest, { graphics: { mesh: true } })
+  assert.equal(report.steps['Wine graphics'], 'fail')
+  assert.equal(report.steps['Wine devices'], 'fail')
+  assert.deepEqual(filterFacts('constructor', {}), {})
+  assert.deepEqual(filterFacts('devices', { controllers: -1, xinput: 'false', rawInput: null, channels: Infinity }), {})
+  assert.deepEqual(filterFacts('graphics', { indirectMode: ['parallel'], framePixels: 0, shaderModel: '6.6\nbad' }), {})
+})
+
+test('compare sequential transfers and distinguish zero from unavailable without echoing free text', t => {
+  const home = sandbox(t)
+  const { report: a } = fixture(home, true)
+  a.modified = false
+  a.kitGuest = 'debug'
+  a.hardware.chip = 'M2 Pro'
+  a.guest = { devices: { controllers: 0, xinput: true }, graphics: { profile: 'D3DMetal', mesh: false } }
+  const b = structuredClone(a)
+  b.hardware.chip = 'M5 Pro'
+  b.guest.devices = { xinput: false }
+  b.guest.graphics = { mesh: true, profile: 'Default', shaderModel: home }
+  b.kitGuest = 'release'
+  b.checkout = 'c'.repeat(40)
+  b.rosettaRequested = true
+  b.steps[home] = 'pass'
+  b.steps['Wine devices'] = home
+  b.steps['Transfer 2'] = 'fail'
+  b.transfer.runs[3].p95 = 0
+  b.hardware.macOS = '15.2 | ' + home
+  b.hardware.sampleCounts = [1, 2, 4, home]
+  b.hardware.memoryMiB = [7]
+  const output = compare(a, b)
+  assert.ok(output.includes('Chip | M2 Pro | M5 Pro |'))
+  assert.ok(output.includes('Connected XInput slots | 0 | — |'))
+  assert.ok(output.includes('XInput available | yes | no |'))
+  assert.ok(output.includes('Mesh shaders | no | yes |'))
+  assert.ok(output.includes('Transfer 1 (ns) | 500 / 950 / 990 / 1000 | 500 / 950 / 990 / 1000 |'))
+  for (const n of [2, 4]) assert.ok(output.includes('Transfer ' + n + ' (ns) | 500 / 950 / 990 / 1000 | — |'))
+  for (const note of ['Source revisions', 'guest builds', 'Different checks', 'Graphics profiles differ']) {
+    assert.ok(output.includes(note))
+    assert.ok(!compare(a, a).includes(note))
+  }
+  assert.ok(!output.includes(home))
+  assert.throws(() => compare({}, {}), /summaries/)
+})
+
+test('comparison CLI reads regular summaries only and never prints filenames or parse errors', t => {
+  const home = sandbox(t)
+  const { report } = fixture(home, false)
+  const file = join(home, 'summary.json')
+  writeFileSync(file, JSON.stringify(report))
+  const run = path => spawnSync(process.execPath, ['tools/macos/compare.mjs', file, path], { encoding: 'utf8' })
+  assert.deepEqual(readSummary(file), report)
+  assert.equal(run(file).stdout, compare(report, report) + '\n')
+  const link = join(home, 'link')
+  const malformed = join(home, 'malformed')
+  const oversized = join(home, 'large')
+  symlinkSync(file, link)
+  writeFileSync(malformed, home)
+  writeFileSync(oversized, 'x'.repeat(131073))
+  for (const path of [link, home, malformed, oversized, join(home, 'absent')]) {
+    const result = run(path)
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.match(result.stderr, /Could not compare/)
+    assert.ok(!result.stderr.includes(home))
+  }
 })

@@ -104,7 +104,7 @@ Each run creates a new `~/Library/Logs/Causeway/check-…/` folder. Nothing is u
 
 | File | Contents |
 | --- | --- |
-| `summary.json` | Checkout revision and modification flag at test time, selected hardware fields, each stage's status and transfer percentiles in nanoseconds. Review before sharing. |
+| `summary.json` | Source revision, local changes flag, hardware, stage results, transfer percentiles in nanoseconds and selected guest results, including partial results after a failure. Review before sharing. |
 | `transfer-1.csv` through `transfer-4.csv` | One first transfer, 32 warmups and 1,000 timed transfers per successful capture. Only traces accepted by the Rust validator enter the summary. |
 | `diagnostics.log` | Private command output and errors. Wine logs are separate files one level up. These can contain personal paths. |
 
@@ -113,7 +113,22 @@ so stale binaries could give a misleading comparison. The script never runs a bu
 measuring. Times include command submission, waiting and CPU verification. They do not
 measure game FPS or predict the speed of a different Mac.
 
-For a two-machine check, fill in the first two columns below. The same sequence applies to
+Copy just the two reviewed summaries to one machine. From the checkout, put the M2 Pro
+first and the M5 Pro second, substituting the actual paths.
+
+```sh
+node tools/macos/compare.mjs A/summary.json B/summary.json
+```
+
+From a kit use `node Tools/compare.mjs A/summary.json B/summary.json`. This reads only
+the two summaries and prints Markdown. It flags different builds, profiles and requested
+checks. A dash means the value was unavailable. For example, zero controllers means
+XInput answered, while a missing count could mean the query failed. A failed graphics
+stage can still show the exact number of successful frame readbacks, the reported
+shader model and whether the translated mesh reached the GPU. A successful drawing
+test alone cannot confirm full graphics support.
+
+Use this table for notes alongside the report. The same sequence applies to
 any Apple Silicon model. Keep the Wine version and graphics runtime together with the
 results, since the native Metal and guest D3D12 feature sets can differ.
 

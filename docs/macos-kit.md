@@ -72,6 +72,18 @@ first failing stage and repeat it once. Do not use a personal save folder for te
 Results stay in `~/Library/Logs/Causeway/`. Review `summary.json` before sharing.
 Keep `diagnostics.log` and Wine output private. They can include personal paths.
 
+To compare Macs, put the two reviewed summaries in separate folders and run this
+from the extracted kit, substituting their paths.
+
+```sh
+node Tools/compare.mjs A/summary.json B/summary.json
+```
+
+It prints a Markdown table. Mac A is the first file. A dash means no result was
+reported. The rows can include individual matches even when a later check failed.
+Transfer times are synthetic measurements. Record the Wine version and power mode
+separately.
+
 See `Kit.json` for the source revision, local modification flag and file checksums.
 The [source repository](https://github.com/Kam471/Causeway) contains the build scripts.
 For an exact checkout, use the recorded revision. If `modified` is true, keep the local

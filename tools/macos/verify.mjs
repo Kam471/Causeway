@@ -1,6 +1,7 @@
 // No package install or build here. Measure a previously built native app,
 // keep raw logs private, and use the same guest actions as the launcher.
 import { checkKit } from './kit.mjs'
+import { filterFacts } from './compare.mjs'
 import { spawnSync } from 'node:child_process'
 import {
   appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync,
@@ -98,18 +99,18 @@ export function verify({ home, wine, rosetta = false, audio = false, kit, call =
   const source = metadata ?? checkoutInfo(call, clean)
   const report = {
     checkout: source.revision, modified: source.modified, kitGuest: source.guest ?? null,
-    guestRequested: wine, rosettaRequested: rosetta, audioRequested: audio, steps: {}, hardware: null, indexedCases: null,
+    guestRequested: wine, rosettaRequested: rosetta, audioRequested: audio, steps: {}, hardware: null, indexedCases: null, guest: {},
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
   print('Private results in ' + dir)
   const local = data => appendFileSync(join(dir, 'diagnostics.log'), data, { mode: 0o600 })
-  function step(label, file, args, { env = clean, trace = false, accept = () => true } = {}) {
+  function step(label, file, args, { env = clean, trace = false, partial = false, accept = () => true } = {}) {
     const result = call(file, args, env)
     const { stdout = '', stderr = '', error, status } = result
     local(`\n[${label}] exit ${status}\n` + (trace ? '' : stdout) + (stderr || '') + (error?.message || ''))
     let ok = !error && status === 0
-    if (ok) {
-      try { ok = accept(stdout) } catch (e) { ok = false; local('\n' + e.message + '\n') }
+    if (ok || partial) {
+      try { ok = accept(stdout || '') && ok } catch (e) { ok = false; local('\n' + e.message + '\n') }
     }
     report.steps[label] = ok ? 'pass' : 'fail'
     print(`${ok ? 'PASS' : 'FAIL'}  ${label}`)
@@ -184,7 +185,19 @@ export function verify({ home, wine, rosetta = false, audio = false, kit, call =
     actions.push('graphics')
     for (const name of actions) {
       step('Wine ' + name, launcher, ['--test-layer', name], {
-        accept: text => text.trim() === 'Guest test passed.',
+        // Failed guest checks can still report capabilities and readbacks.
+        // A structured result alone is never a successful exit.
+        partial: true,
+        accept(text) {
+          const lines = text.trim().split(/\r?\n/)
+          if (lines[0].startsWith('Guest facts: ')) {
+            const line = lines.shift()
+            if (line.length > 4096 || lines.length > 1 || lines[0]?.startsWith('Guest facts: ')) return false
+            const facts = filterFacts(name, JSON.parse(line.slice('Guest facts: '.length)))
+            if (Object.keys(facts).length) report.guest[name] = facts
+          }
+          return lines.length === 1 && lines[0] === 'Guest test passed.'
+        },
       })
     }
   }

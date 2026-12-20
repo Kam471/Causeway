@@ -55,7 +55,7 @@ else
   bash tools/macos/build-guest.sh "$root/Guest"
 fi
 ditto launcher/src-tauri/target/release/bundle/macos/Causeway.app "$root/Causeway.app"
-cp target/release/larp target/release/xtask target/macos/rosetta tools/macos/kit.mjs tools/macos/verify.mjs "$root/Tools/"
+cp target/release/larp target/release/xtask target/macos/rosetta tools/macos/{kit,verify,compare}.mjs "$root/Tools/"
 cp docs/macos-kit.md "$root/Read Me.md"
 cp LICENSE COPYRIGHT-GIMZZY.txt CREDITS.md CREDITS-HOMIE.txt THIRD-PARTY-NOTICES.txt "$root/"
 [[ $(git rev-parse --verify HEAD) == "$revision" ]] || fail "The checkout changed during the build. Rebuild the kit."
@@ -87,6 +87,7 @@ mkdir "$stage/Profile"
   "$exe" --dry-run
   Tools/larp metal-info
   Tools/xtask metal-csv --help >/dev/null
+  node Tools/compare.mjs --help >/dev/null
 )
 (cd "$out" && shasum -a 256 Causeway-Mac.zip > Causeway-Mac.zip.sha256)
 echo "Verified kit in $out"

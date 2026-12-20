@@ -38,6 +38,8 @@ pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    let output = session.status()?.output;
+    println!("Guest facts: {}", super::facts::extract(action, &output));
     ensure!(
         session.passed,
         "Guest test failed. Inspect its log in the Causeway logs folder."
@@ -47,6 +49,7 @@ pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<(
 
 pub(super) enum Expectation {
     Paths { cache: String, data: String },
+    Graphics,
     Check(&'static [&'static str]),
 }
 
@@ -83,12 +86,7 @@ impl Expectation {
                 "WASAPI: silent shared output at ",
                 "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
             ]),
-            Action::Graphics => Self::Check(&[
-                "D3D12: draw, fence and readback matched",
-                "DXGI: Present accepted four frames across two buffer resizes.",
-                "D3D12: composition and overlay pipelines created.",
-                "D3D12: indirect clamp matched all ",
-            ]),
+            Action::Graphics => Self::Graphics,
         }))
     }
 
@@ -109,6 +107,19 @@ impl Expectation {
                         "Guest {label} missing or different. Check the prefix drive mappings."
                     );
                 }
+            }
+            Self::Graphics => {
+                let facts = super::facts::extract(Action::Graphics, log);
+                ensure!(
+                    log.lines().any(|s| s == "Guest checks passed.")
+                        && facts["frames"] == 4
+                        && facts["present"] == true
+                        && facts["composition"] == true
+                        && facts["indirectWords"] == 1280
+                        && facts["meshLinked"] == true
+                        && facts["meshPixels"] == 33153,
+                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments and mesh readback."
+                );
             }
             Self::Check(expected) => {
                 ensure!(
@@ -164,16 +175,25 @@ mod tests {
             .unwrap()
             .unwrap();
         let sample = "D3D12: draw, fence and readback matched all 33153 pixels.\n\
+            D3D12: draw, fence and readback matched all 83635 pixels.\n\
+            D3D12: draw, fence and readback matched all 83635 pixels.\n\
+            D3D12: draw, fence and readback matched all 33153 pixels.\n\
             DXGI: Present accepted four frames across two buffer resizes.\n\
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
+            D3D12: translated and linked the synthetic mesh.\n\
+            D3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n\
             Guest checks passed.\n";
         graphics.verify(sample).unwrap();
         for missing in [
+            "83635 pixels.",
             "composition and overlay",
             "indirect clamp",
             "DXGI:",
             "two buffer resizes",
+            "translated and linked",
+            "translated mesh dispatch",
+            "33153 pixels.\nGuest",
             "Guest checks",
         ] {
             assert!(

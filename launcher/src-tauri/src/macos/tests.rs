@@ -153,15 +153,32 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             }
         } else {
             assert!(status.output.contains("Guest checks passed."));
+            let facts = facts::extract(action, &status.output);
+            if action == Action::Runtime {
+                assert_eq!(facts["cpuV3"], true);
+                assert_eq!(facts["exception"], true);
+                assert!(facts["clockHz"].as_u64().is_some());
+            }
             if action == Action::Memory {
+                assert_eq!(facts["stores"], 34);
+                assert_eq!(facts["clears"], 12);
+                assert_eq!(facts["aliases"], true);
+                assert_eq!(facts["partialCommit"], true);
+                assert!(facts["pageBytes"].as_u64().is_some());
                 assert!(status.output.contains("partial commit preserved"));
                 assert!(status.output.contains("34 write-watch cases"));
                 assert!(status.output.contains("12 write-watch cases"));
             }
             if action == Action::Audio {
+                assert_eq!(facts["restart"], true);
+                assert!(facts["bufferFrames"].as_u64().is_some());
+                assert!(facts["sampleHz"].as_u64().is_some());
                 assert!(status.output.contains("before and after restart"));
             }
             if action == Action::Devices {
+                for key in ["audioOutput", "rawInput", "xinput"] {
+                    assert!(facts[key].is_boolean(), "missing {key}");
+                }
                 for kind in ["WASAPI:", "Raw Input:", "XInput:"] {
                     assert!(status.output.contains(kind));
                 }

@@ -1,0 +1,295 @@
+//! Public subset of the guest's local log. Never copy an arbitrary line,
+//! path, device name, driver string, error or command argument. Preserve
+//! completed checks even when a later requirement fails.
+
+use super::config::Action;
+use regex::Regex;
+use serde_json::{Map, Value};
+
+/// Only exact lines with bounded numbers, booleans or fixed alternatives
+/// reach the CLI. Enforce the same constraints again in the kit when
+/// reading a report from a different machine.
+pub(super) fn extract(action: Action, log: &str) -> Value {
+    let mut facts = Map::new();
+    let has = |text| log.lines().any(|line| line == text);
+    let mut observe = |pattern: &str, keys: &[&str]| {
+        let pattern = Regex::new(&format!(r"(?m)^{pattern}\r?$")).expect("guest report pattern");
+        let mut matches = pattern.captures_iter(log);
+        let Some(fields) = matches.next() else { return };
+        if matches.next().is_some() {
+            return; // Don't pick between contradictory reports.
+        }
+        assert_eq!(keys.len() + 1, fields.len());
+        for (name, value) in keys.iter().zip(fields.iter().skip(1)) {
+            let Some(field) = value else { continue };
+            let value = match field.as_str() {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                other => match other.parse::<u64>() {
+                    Ok(n) => Value::from(n),
+                    Err(_) => Value::from(other),
+                },
+            };
+            facts.insert((*name).to_owned(), value);
+        }
+    };
+    match action {
+        Action::Runtime => {
+            observe(
+                r"Threads: independent thread-local values matched\. Clock advanced across threads \(reported frequency ([1-9][0-9]{0,10}) Hz\)\.",
+                &["clockHz"],
+            );
+            if has("CPU: x86-64-v3 arithmetic matched.") {
+                facts.insert("cpuV3".into(), true.into());
+            }
+            if has("Exceptions: a Windows handler received and resumed a test exception.") {
+                facts.insert("exception".into(), true.into());
+            }
+            for (line, ok) in [
+                (
+                    "Rosetta: isolated vector check passed without OSXSAVE.",
+                    true,
+                ),
+                ("Rosetta: isolated vector check did not pass.", false),
+            ] {
+                if has(line) {
+                    facts.insert("vectorCheck".into(), ok.into());
+                }
+            }
+        }
+        Action::Memory => {
+            observe(
+                r"Memory: dirty pages and reset matched \((4096|8192|16384|32768|65536) bytes per write-watch page\)\.",
+                &["pageBytes"],
+            );
+            observe(
+                r"Memory: translated vector stores matched all (34) write-watch cases\.",
+                &["stores"],
+            );
+            observe(
+                r"Memory: translated cache-line clears matched all (12) write-watch cases\.",
+                &["clears"],
+            );
+            if has("Memory: 64 KiB aliases shared writes and separated after remapping.") {
+                facts.insert("aliases".into(), true.into());
+            }
+            if has("Memory: partial commit preserved the adjacent page's protection.") {
+                facts.insert("partialCommit".into(), true.into());
+            }
+        }
+        Action::Devices => {
+            observe(
+                r"Raw Input: mice ([0-9]{1,4}), keyboards ([0-9]{1,4}), other HID devices ([0-9]{1,4})\.",
+                &["mice", "keyboards", "otherHid"],
+            );
+            observe(r"XInput: ([0-4]) connected slots\.", &["controllers"]);
+            observe(
+                r"WASAPI: default output, ([1-9][0-9]?) channels at ([1-9][0-9]{3,5}) Hz, (8|16|24|32|64) bits(?:, [0-9]{1,4}\.[0-9]{2} ms default period)?\.",
+                &["channels", "sampleHz", "sampleBits"],
+            );
+            if has("Raw Input: enumeration unavailable.") {
+                facts.insert("rawInput".into(), false.into());
+            } else if facts.contains_key("mice") {
+                facts.insert("rawInput".into(), true.into());
+            }
+            if has("XInput: capability query unavailable.") {
+                facts.insert("xinput".into(), false.into());
+            } else if facts.contains_key("controllers") {
+                facts.insert("xinput".into(), true.into());
+            }
+            if facts.contains_key("channels") {
+                facts.insert("audioOutput".into(), true.into());
+            } else if log
+                .lines()
+                .any(|l| l.starts_with("WASAPI: default output unavailable ("))
+            {
+                facts.insert("audioOutput".into(), false.into());
+            }
+        }
+        Action::Audio => {
+            observe(
+                r"WASAPI: silent shared output at ([1-9][0-9]{3,5}) Hz, ([1-9][0-9]{0,5}) frames per buffer\.",
+                &["sampleHz", "bufferFrames"],
+            );
+            if has(
+                "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
+            ) {
+                facts.insert("restart".into(), true.into());
+            }
+        }
+        Action::Graphics => {
+            observe(
+                r"D3D12: feature level (11\.0|12\.0) device created \(Wine: (true|false)\)\.",
+                &["featureLevel", "wine"],
+            );
+            observe(
+                r"D3D12: compatibility profile (Default|D3DMetal)\.",
+                &["profile"],
+            );
+            observe(
+                r"D3D12: shader model ([56]\.[0-9]|unknown), enhanced barriers (true|false), binding tier 3 (true|false), typed UAV loads (true|false)\.",
+                &[
+                    "shaderModel",
+                    "enhancedBarriers",
+                    "bindingTier3",
+                    "typedUav",
+                ],
+            );
+            observe(
+                r"D3D12: wave operations (true|false) \(([0-9]{1,3}) to ([0-9]{1,3}) lanes\), 64-bit integers (true|false), mesh shaders (true|false)\.",
+                &["waveOps", "minWave", "maxWave", "int64", "mesh"],
+            );
+            observe(
+                r"D3D12: DXR tier 1\.1 (true|false), barycentrics (true|false), stencil reference output (true|false), GPU upload heaps (true|false)\.",
+                &["dxr11", "barycentrics", "stencilRef", "gpuUpload"],
+            );
+            observe(
+                r"D3D12: Wine shader helpers (true|false)\.",
+                &["wineShaders"],
+            );
+            observe(
+                r"D3D12: indirect clamp matched all (1280) words \((precompiled|parallel|serial), (2|4) parts\)\.",
+                &["indirectWords", "indirectMode", "indirectParts"],
+            );
+            observe(
+                r"D3D12: translated mesh dispatch, fence and readback matched all (33153) pixels\.",
+                &["meshPixels"],
+            );
+            let frames = log
+                .lines()
+                .filter_map(|line| match line {
+                    "D3D12: draw, fence and readback matched all 33153 pixels." => Some(33153),
+                    "D3D12: draw, fence and readback matched all 83635 pixels." => Some(83635),
+                    _ => None,
+                })
+                .take(5)
+                .collect::<Vec<u32>>();
+            if !frames.is_empty() && [33153, 83635, 83635, 33153].starts_with(&frames) {
+                facts.insert("frames".into(), frames.len().into());
+                facts.insert("framePixels".into(), frames.iter().sum::<u32>().into());
+            }
+            for (name, line) in [
+                (
+                    "present",
+                    "DXGI: Present accepted four frames across two buffer resizes.",
+                ),
+                (
+                    "composition",
+                    "D3D12: composition and overlay pipelines created.",
+                ),
+                (
+                    "meshLinked",
+                    "D3D12: translated and linked the synthetic mesh.",
+                ),
+            ] {
+                if has(line) {
+                    facts.insert(name.into(), true.into());
+                }
+            }
+        }
+        Action::Check | Action::Play => {}
+    }
+    Value::Object(facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn incomplete_graphics_report_preserves_work_and_negative_capabilities() {
+        let mut log = "D3D12: feature level 11.0 device created (Wine: true).\r\n\
+            D3D12: compatibility profile D3DMetal.\r\n\
+            D3D12: shader model 5.1, enhanced barriers false, binding tier 3 true, typed UAV loads true.\r\n\
+            D3D12: wave operations true (8 to 32 lanes), 64-bit integers true, mesh shaders false.\r\n\
+            D3D12: DXR tier 1.1 false, barycentrics false, stencil reference output true, GPU upload heaps false.\r\n\
+            D3D12: Wine shader helpers true.\r\n\
+            D3D12: composition and overlay pipelines created.\r\n\
+            D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\r\n\
+            D3D12: translated and linked the synthetic mesh.\r\n\
+            Error: private driver message\r\n".to_string();
+        for pixels in [33153, 83635, 83635, 33153] {
+            log.push_str(&format!(
+                "D3D12: draw, fence and readback matched all {pixels} pixels.\r\n"
+            ));
+        }
+        let result = extract(Action::Graphics, &log);
+        assert_eq!(result["shaderModel"], "5.1");
+        assert_eq!(result["profile"], "D3DMetal");
+        assert_eq!(result["mesh"], false);
+        assert_eq!(result["meshLinked"], true);
+        assert_eq!(result["enhancedBarriers"], false);
+        assert_eq!(result["gpuUpload"], false);
+        assert_eq!(result["maxWave"], 32);
+        assert_eq!(result["indirectMode"], "serial");
+        assert_eq!(result["framePixels"], 233576);
+        assert!(result.get("present").is_none());
+        assert!(result.get("meshPixels").is_none());
+        log.push_str("DXGI: Present accepted four frames across two buffer resizes.\nD3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n");
+        let completed = extract(Action::Graphics, &log);
+        assert_eq!(completed["meshPixels"], 33153);
+        assert_eq!(completed["present"], true);
+        assert!(!completed.to_string().contains("private"));
+    }
+
+    #[test]
+    fn distinguish_unavailable_devices_from_zero_and_report_silent_playback() {
+        let log = "Raw Input: mice 1, keyboards 2, other HID devices 3.\n\
+            XInput: 0 connected slots.\n\
+            WASAPI: default output, 2 channels at 48000 Hz, 32 bits, 10.00 ms default period.\n\
+            WASAPI: silent shared output at 48000 Hz, 480 frames per buffer.\n\
+            WASAPI: playback clock and silent buffer refills advanced before and after restart.\n";
+        assert_eq!(
+            extract(Action::Devices, log),
+            json!({"rawInput":true, "mice":1, "keyboards":2, "otherHid":3,
+            "xinput":true, "controllers":0, "audioOutput":true, "channels":2, "sampleHz":48000, "sampleBits":32})
+        );
+        assert_eq!(
+            extract(Action::Audio, log),
+            json!({"sampleHz":48000, "bufferFrames":480, "restart":true})
+        );
+        let none = "WASAPI: default output unavailable (private error).\nRaw Input: enumeration unavailable.\nXInput: capability query unavailable.";
+        assert_eq!(
+            extract(Action::Devices, none),
+            json!({"xinput":false,"rawInput":false,"audioOutput":false})
+        );
+    }
+
+    #[test]
+    fn capture_memory_and_runtime_checks_only_in_the_expected_stage() {
+        let log = "Rosetta: isolated vector check passed without OSXSAVE.\n\
+            CPU: x86-64-v3 arithmetic matched.\n\
+            Threads: independent thread-local values matched. Clock advanced across threads (reported frequency 10000000 Hz).\n\
+            Exceptions: a Windows handler received and resumed a test exception.\n\
+            Memory: dirty pages and reset matched (4096 bytes per write-watch page).\n\
+            Memory: 64 KiB aliases shared writes and separated after remapping.\n\
+            Memory: partial commit preserved the adjacent page's protection.\n\
+            Memory: translated vector stores matched all 34 write-watch cases.\n\
+            Memory: translated cache-line clears matched all 12 write-watch cases.";
+        assert_eq!(
+            extract(Action::Runtime, log),
+            json!({"cpuV3":true,"clockHz":10000000,"exception":true,"vectorCheck":true})
+        );
+        assert_eq!(
+            extract(Action::Memory, log),
+            json!({"aliases":true,"partialCommit":true,"stores":34,"clears":12,"pageBytes":4096})
+        );
+        assert_eq!(extract(Action::Check, log), json!({}));
+        assert_eq!(extract(Action::Play, log), json!({}));
+    }
+
+    #[test]
+    fn no_untrusted_strings_malformed_or_duplicate_measurements() {
+        let log = "XInput: 1 connected slots.\nXInput: 3 connected slots.\n\
+            D3D12: compatibility profile private.\n\
+            D3D12: indirect clamp matched all 1280 words (private, 4 parts).\n\
+            D3D12: draw, fence and readback matched all 83635 pixels.\n\
+            WASAPI: default output, 2 channels at 48000 Hz, 32 bits, private.\n\
+            Raw Input: mice 99999, keyboards 0, other HID devices 0.\n\
+            Guest facts: {\"controllers\":3}\n";
+        for action in [Action::Graphics, Action::Devices] {
+            assert_eq!(extract(action, log), json!({}));
+        }
+    }
+}

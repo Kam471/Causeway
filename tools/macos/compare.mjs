@@ -1,0 +1,190 @@
+// Compare two reviewed summaries without reading logs or invoking the app.
+// Every displayed label is fixed. Values use the same whitelist at capture
+// and comparison time, including when reading another machine's report.
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+const bool = v => typeof v === 'boolean'
+const integer = (min, max) => v => Number.isSafeInteger(v) && v >= min && v <= max
+const oneOf = (...valid) => v => valid.includes(v)
+const matches = pattern => v => typeof v === 'string' && pattern.test(v)
+const record = value => value && typeof value === 'object' && !Array.isArray(value)
+const frequency = integer(1000, 999999)
+const reported = ['paths', 'runtime', 'memory', 'devices', 'audio', 'graphics']
+
+const fields = {
+  runtime: {
+    cpuV3: ['x86-64-v3 arithmetic', bool],
+    vectorCheck: ['Isolated Rosetta check', bool],
+    exception: ['Exception resumed', bool],
+    clockHz: ['Clock frequency (Hz)', integer(1, 99999999999)],
+  },
+  memory: {
+    pageBytes: ['Write-watch page (bytes)', oneOf(4096, 8192, 16384, 32768, 65536)],
+    aliases: ['Alias and remap', bool],
+    partialCommit: ['Partial commit', bool],
+    stores: ['Vector stores matched', oneOf(34)],
+    clears: ['Cache-line clears matched', oneOf(12)],
+  },
+  devices: {
+    rawInput: ['Raw Input available', bool],
+    mice: ['Mice', integer(0, 9999)],
+    keyboards: ['Keyboards', integer(0, 9999)],
+    otherHid: ['Other HID devices', integer(0, 9999)],
+    xinput: ['XInput available', bool],
+    controllers: ['Connected XInput slots', integer(0, 4)],
+    audioOutput: ['Default audio output', bool],
+    channels: ['Output channels', integer(1, 99)],
+    sampleHz: ['Mix rate (Hz)', frequency],
+    sampleBits: ['Sample width (bits)', oneOf(8, 16, 24, 32, 64)],
+  },
+  audio: {
+    sampleHz: ['Playback rate (Hz)', frequency],
+    bufferFrames: ['Frames per buffer', integer(1, 999999)],
+    restart: ['Silent playback restarted', bool],
+  },
+  graphics: {
+    wine: ['Wine detected', bool],
+    profile: ['Graphics profile', oneOf('Default', 'D3DMetal')],
+    featureLevel: ['D3D feature level', oneOf('11.0', '12.0')],
+    shaderModel: ['Shader model', matches(/^(?:[56]\.[0-9]|unknown)$/)],
+    enhancedBarriers: ['Enhanced barriers', bool],
+    bindingTier3: ['Binding tier 3', bool],
+    typedUav: ['Typed UAV loads', bool],
+    waveOps: ['Wave operations', bool],
+    minWave: ['Minimum wave lanes', integer(0, 999)],
+    maxWave: ['Maximum wave lanes', integer(0, 999)],
+    int64: ['64-bit shader integers', bool],
+    mesh: ['Mesh shaders', bool],
+    dxr11: ['DXR 1.1', bool],
+    barycentrics: ['Barycentrics', bool],
+    stencilRef: ['Stencil reference output', bool],
+    gpuUpload: ['GPU upload heaps', bool],
+    frames: ['Frames matched', integer(1, 4)],
+    framePixels: ['Frame pixels matched', oneOf(33153, 116788, 200423, 233576)],
+    present: ['Present and two resizes', bool],
+    wineShaders: ['Wine shader helpers', bool],
+    composition: ['Composition and overlay', bool],
+    indirectMode: ['Indirect arguments', oneOf('parallel', 'serial', 'precompiled')],
+    indirectParts: ['Indirect parts', oneOf(2, 4)],
+    indirectWords: ['Indirect words matched', oneOf(1280)],
+    meshLinked: ['Translated mesh linked', bool],
+    meshPixels: ['Mesh pixels matched', oneOf(33153)],
+  },
+}
+
+export function filterFacts(stage, raw) {
+  const result = {}
+  if (record(raw) && Object.hasOwn(fields, stage)) {
+    for (const [key, [, valid]] of Object.entries(fields[stage])) {
+      if (Object.hasOwn(raw, key) && valid(raw[key])) result[key] = raw[key]
+    }
+  }
+  return result
+}
+
+const build = matches(/^[a-f0-9]{40}$/)
+const guest = oneOf('debug', 'release')
+const steps = [
+  'App signature', 'App architecture', 'CLI architecture', 'Empty profile',
+  'Packaged Metal checks', 'Hardware', 'Draw', 'Indexed rendering', 'Textures',
+  'Transfer 1', 'Transfer 2', 'Transfer 3', 'Transfer 4',
+  'Rosetta tool signature', 'Rosetta tool architecture', 'Rosetta arithmetic',
+  ...reported.map(stage => 'Wine ' + stage),
+]
+
+function run(report, n) {
+  const t = report.transfer
+  if (t?.unit !== 'ns' || t.warmup !== 32 || t.samples !== 1000 ||
+      !Array.isArray(t.runs) || t.runs.length > 4 || report.steps['Transfer ' + n] !== 'pass') return
+  const rows = t.runs.filter(r => r?.run === n)
+  if (rows.length !== 1) return
+  const { p50, p95, p99, max } = rows[0]
+  if ([p50, p95, p99, max].every(integer(1, Number.MAX_SAFE_INTEGER)) && p50 <= p95 && p95 <= p99 && p99 <= max) {
+    return [p50, p95, p99, max].join(' / ')
+  }
+}
+
+export function compare(a, b) {
+  const reports = [a, b]
+  if (reports.some(r => !record(r?.steps) || !oneOf('pass', 'fail')(r.steps['App signature']))) {
+    throw new Error('Expected two Causeway summaries.')
+  }
+  const lines = ['# Causeway Mac comparison', '']
+  if (!build(a.checkout) || a.checkout !== b.checkout || reports.some(r => r.modified !== false)) {
+    lines.push('Source revisions differ, include local edits or could not be verified.', '')
+  }
+  if (a.kitGuest !== b.kitGuest || reports.some(r => r.guestRequested && !guest(r.kitGuest))) {
+    lines.push('Check the guest builds before comparing Wine results.', '')
+  }
+  if (['guestRequested', 'rosettaRequested', 'audioRequested'].some(k => a[k] !== b[k])) {
+    lines.push('Different checks were requested on these Macs.', '')
+  }
+  const [left, right] = reports.map(r => Object.fromEntries(reported.map(name =>
+    [name, filterFacts(name, r.guest?.[name])])))
+  if (left.graphics.profile !== right.graphics.profile) {
+    lines.push('Graphics profiles differ or one was unavailable.', '')
+  }
+  lines.push('A dash means no result was reported. A failed stage can still have individual matches.', '',
+    '| Check | Mac A | Mac B |', '| --- | --- | --- |')
+  function row(label, values, valid) {
+    const cells = values.map(v => !valid(v) ? '—' : bool(v) ? (v ? 'yes' : 'no') : v)
+    if (cells.some(cell => cell !== '—')) lines.push('| ' + [label, ...cells].join(' | ') + ' |')
+  }
+  const add = (label, get, valid) => row(label, reports.map(get), valid)
+  add('Source revision', r => build(r.checkout) ? r.checkout.slice(0, 12) : null, matches(/^[a-f0-9]{12}$/))
+  add('Local edits', r => r.modified, bool)
+  add('Kit guest', r => r.kitGuest, guest)
+  add('Chip', r => r.hardware?.chip, matches(/^M\d{1,3}(?: Pro| Max| Ultra)?(?: \(Virtual\))?$/))
+  add('macOS', r => r.hardware?.macOS, matches(/^\d{1,3}(?:\.\d{1,3}){0,2}$/))
+  for (const [key, label] of Object.entries({
+    logicalCPUs: 'Logical CPUs', memoryMiB: 'Memory (MiB)', appleGPUFamily: 'Apple GPU family',
+    recommendedMiB: 'Recommended working set (MiB)', maxBufferMiB: 'Max buffer (MiB)',
+  })) add(label, r => r.hardware?.[key], integer(1, 2 ** 30))
+  add('BC textures', r => r.hardware?.bcTextures, bool)
+  add('Metal ray tracing API', r => r.hardware?.rayTracingAPI, bool)
+  add('Sample counts', r => {
+    const values = r.hardware?.sampleCounts
+    if (Array.isArray(values) && values.length <= 5 && values.every(oneOf(1, 2, 4, 8, 16))) return values.join(', ')
+  }, Boolean)
+  add('Indexed cases matched', r => r.indexedCases, oneOf(4, 8, 12, 16))
+  for (const name of steps) add(name, r => r.steps[name], oneOf('pass', 'fail'))
+  for (const [stage, metrics] of Object.entries(fields)) {
+    for (const [key, [label, valid]] of Object.entries(metrics)) {
+      row(label, [left[stage][key], right[stage][key]], valid)
+    }
+  }
+  for (let n = 1; n <= 4; n++) add('Transfer ' + n + ' (ns)', r => run(r, n), Boolean)
+  lines.push('', 'Each transfer row shows p50 / p95 / p99 / max for 1,000 synthetic transfers after 32 warmups.',
+    'Times include waiting and CPU verification. They do not measure game frame rate.')
+  return lines.join('\n')
+}
+
+export function readSummary(path) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const file = fstatSync(fd)
+    if (!file.isFile() || !file.size || file.size > 128 * 1024) throw new Error('Expected a small summary file.')
+    const buffer = Buffer.alloc(file.size + 1)
+    const count = readSync(fd, buffer, 0, buffer.length, 0)
+    if (count !== file.size) throw new Error('Summary changed during the read.')
+    return JSON.parse(buffer.toString('utf8', 0, count))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2)
+  if (args.length !== 2) {
+    console.log('Usage: node compare.mjs A/summary.json B/summary.json')
+    process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 2
+  } else {
+    try {
+      console.log(compare(...args.map(readSummary)))
+    } catch {
+      console.error('Could not compare both summaries. Choose two regular summary.json files under 128 KiB.')
+      process.exitCode = 1
+    }
+  }
+}

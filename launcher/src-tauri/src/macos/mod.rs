@@ -1,6 +1,7 @@
 //! Mac desktop entry point and the native operations available to macos.html.
 mod config;
 mod drives;
+mod facts;
 mod hardware;
 mod probe;
 mod rosetta;
