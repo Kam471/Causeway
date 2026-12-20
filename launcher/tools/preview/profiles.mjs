@@ -23,6 +23,7 @@ export async function verifyProfiles(browser, url, mock) {
       const profile = state.profiles[0]
       state.profiles.push({ ...profile, name: 'City', active: false, frameRate: 40, revision: 'city-id' })
       window.edits = []
+      window.trialCalls = []
       window.reads = []
       window.files = []
       const graphics = { format: 'causeway-graphics-1', frameRate: 40, choices: [
@@ -32,6 +33,20 @@ export async function verifyProfiles(browser, url, mock) {
         { name: 'LARP_DLSS_PRESET', value: 'K' },
       ] }
       api.invoke = async (cmd, args) => {
+        if (cmd === 'precompile_run' && args.trial) {
+          window.trialCalls.push([cmd, args.trial])
+          return { code: 0 }
+        }
+        if (cmd === 'launch_profile') {
+          window.trialCalls.push([cmd, args.trial])
+          if (window.failTrial) throw 'Settings changed on disk. Review the profile again.'
+          window.trialRunning = true
+          return null
+        }
+        if (cmd === 'launch' || cmd === 'apply_profile') {
+          window.trialCalls.push([cmd, args])
+          throw 'Unexpected persistent profile or ordinary launch'
+        }
         if (cmd === 'export_graphics_file') {
           window.files.push(args)
           if (!args.source) return new Promise(resolve => { window.waiting = () => resolve(graphics) })
@@ -48,6 +63,11 @@ export async function verifyProfiles(browser, url, mock) {
         }
         if (cmd === 'profile_preview') {
           window.reads.push(args)
+          if (args.name === 'Shared setup') {
+            return { skipped: 0, changes: [
+              { name: 'LARP_FRAME_GENERATION', before: { on: true, val: '"2"' }, after: { on: true, val: '"3"' }, pinned: true },
+            ] }
+          }
           if (args.name === 'daily') return new Promise(resolve => { window.late = resolve })
           if (window.stale) {
             window.stale = false
@@ -60,6 +80,7 @@ export async function verifyProfiles(browser, url, mock) {
           ] }
         }
         if (cmd === 'load') return structuredClone(state)
+        if (cmd === 'status' && window.trialRunning !== undefined) return { ...await call(cmd, args), running: window.trialRunning }
         if (cmd === 'manage_profile') {
           window.edits.push(args)
           const index = state.profiles.findIndex(p => p.name === args.name)
@@ -89,6 +110,7 @@ export async function verifyProfiles(browser, url, mock) {
     assert.match(await diff.innerText(), /40 FPS/)
     assert.match(await diff.innerText(), /Value hidden/)
     assert.match(await diff.innerText(), /1 unavailable switch/)
+    assert.equal(await diff.locator('[data-profile-once]').count(), 0)
     assert.equal(await diff.locator('img').count(), 0)
     assert.deepEqual(await page.evaluate(() => window.edits), [])
     await page.click('[data-profile-rename]')
@@ -174,6 +196,36 @@ export async function verifyProfiles(browser, url, mock) {
     assert.equal(calls.length, 4)
     assert.equal(calls[3].name, 'Shared setup')
     assert.deepEqual(JSON.parse(calls[3].text), doc)
+    await details('Shared setup').click()
+    const once = page.locator('[data-profile-once="Shared setup"]')
+    await once.waitFor()
+    await page.evaluate(() => {
+      localStorage.setItem('causeway.prepMode', 'full')
+      localStorage.removeItem('causeway.shadersReady')
+      window.failTrial = true
+    })
+    await once.click()
+    await page.locator('#notice:has-text("Review the profile again")').waitFor()
+    const request = await page.evaluate(() => window.reads.at(-1))
+    assert.equal(request.name, 'Shared setup')
+    assert.equal(request.revision, 'new')
+    assert.equal(request.expectedFrameRate, '30')
+    assert.equal(await page.evaluate(() => localStorage.getItem('causeway.shadersReady')), null)
+    await page.evaluate(() => { window.failTrial = false })
+    await once.click()
+    await page.waitForFunction(() => window.trialCalls.length >= 4)
+    const expected = [['precompile_run', request], ['launch_profile', request]]
+    assert.deepEqual(await page.evaluate(() => window.trialCalls), [...expected, ...expected])
+    assert.match(await page.innerText('#notice'), /Playing this profile once/)
+    await page.locator('.cw-profile:has-text("Shared setup") .cw-tag:has-text("This run")').waitFor()
+    await page.locator('.cw-profile.is-active .cw-tag:has-text("Next start")').waitFor()
+    assert.deepEqual((await diff.locator('thead th').allTextContents()).slice(1), ['Next start', 'This run'])
+    assert.equal(await once.count(), 0)
+    assert.match(await diff.innerText(), /Playing once/)
+    await page.waitForFunction(() => !document.getElementById('nav-dot-console').hidden)
+    await page.evaluate(() => { window.trialRunning = false })
+    await page.locator('.cw-profile.is-active .cw-tag:has-text("In use")').waitFor()
+    assert.equal(await page.locator('.cw-profile .cw-tag:has-text("This run")').count(), 0)
     assert.equal(await page.locator('.cw-profile.is-active').count(), 1)
     assert.match(await page.locator('.cw-profile.is-active').innerText(), /daily/)
     assert.deepEqual(errors, [])

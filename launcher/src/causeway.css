@@ -387,6 +387,11 @@
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
+.setting-row.cw-profile.is-trial .cw-tag {
+  background: var(--accent);
+  color: var(--bg);
+}
+
 .cw-tag {
   padding: 1px 7px;
   border-radius: 4px;
@@ -1051,17 +1056,32 @@
 .cw-daily-actions {
   display: flex;
   align-items: center;
-  gap: 14px;
-  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px 10px;
 }
 
 .cw-daily-actions .link-btn {
   margin: 0;
 }
 
+.cw-history-btn {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.cw-history-btn[data-action="redo-last"] svg {
+  transform: scaleX(-1);
+}
+
+.cw-history-btn svg,
 .cw-daily-btn svg {
   width: 14px;
   height: 14px;
+}
+
+@media (max-width: 950px) {
+  .cw-daily-actions .cw-history-btn svg { display: none; }
 }
 
 .cw-daily.has-changes .cw-daily-btn:not(:disabled) {

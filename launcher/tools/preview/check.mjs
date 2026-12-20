@@ -10,7 +10,9 @@ import { verifyWelcome } from './welcome.mjs'
 import { verifyCoop } from './coop.mjs'
 import { verifyPanel } from './panel.mjs'
 import { verifyIniReview } from './ini.mjs'
+import { verifyController } from './controller.mjs'
 import { verifyProfiles } from './profiles.mjs'
+import { verifyHistory } from './edits.mjs'
 import { verifyQuietGame } from './quiet.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
@@ -271,7 +273,7 @@ try {
   await action('undo-last').waitFor({ state: 'hidden' })
   const undo = await page.evaluate(() => window.writes.at(-1))
   assert.equal(undo.expected, 'city-active')
-  assert.deepEqual(undo.restoreCap, { expected: '40', fps: 30 })
+  assert.deepEqual(undo.restore?.cap, { expected: '40', fps: 30 })
   await tab('play')
   if (!await page.locator('#game-graphics').count()) await action('home-more').click()
   await page.click('#game-graphics')
@@ -416,7 +418,7 @@ try {
     window.padEdits = []
     window.pairEdits = []
     api.invoke = async (cmd, args) => {
-      if (cmd === 'apply_settings_code' && args.restoreCap) {
+      if (cmd === 'apply_settings_code' && args.restore?.cap) {
         window.pairUndo = args
         return { snapshot: structuredClone(await invoke('load')), skipped: 0 }
       }
@@ -429,7 +431,7 @@ try {
         state.reviewKey = 'pair-revision'
         return state
       }
-      if (['LARP_KEYBOARD', 'LARP_RESOLUTION', 'LARP_UPSCALER_SCALE', 'LARP_REFLEX_SLEEP'].includes(args.ops?.[0]?.name)) {
+      if (['LARP_KEYBOARD', 'LARP_PROMPTS', 'LARP_RESOLUTION', 'LARP_UPSCALER_SCALE', 'LARP_REFLEX_SLEEP'].includes(args.ops?.[0]?.name)) {
         for (const op of args.ops) {
           const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
           row.eff = { on: op.on, val: op.val ?? row.def.val }
@@ -437,7 +439,7 @@ try {
         }
         return structuredClone(await invoke('load'))
       }
-      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS'].includes(args.ops?.[0]?.name)) {
+      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS', 'LARP_DPAD_KEYS', 'LARP_PAD_VIBRATION'].includes(args.ops?.[0]?.name)) {
         if (args.ops[0].name === 'LARP_DS_BT_HAPTICS') window.padEdits.push(args.ops)
         const op = args.ops[0]
         const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
@@ -462,13 +464,41 @@ try {
       return structuredClone(await invoke('load'))
     }
   })
-  await full.click('[data-action="home-more"]')
-  await full.click('#game-input')
+  await full.waitForSelector('.play-shortcuts')
+  assert.equal(await full.locator('.play-shortcuts button').count(), 5)
+  assert.ok(await full.locator('.coast-art').evaluate(async e => { await e.decode(); return e.naturalWidth > 1024 }))
+  for (const choice of ['compact', 'classic', 'lagoon']) {
+    await full.click('#tab-settings')
+    await full.click(`[data-look-choice="${choice}"]`)
+    assert.equal(await full.getAttribute(`[data-look-choice="${choice}"]`, 'aria-pressed'), 'true')
+    await full.click('#tab-play')
+    assert.equal(await full.getAttribute('#app-frame', 'data-look'), choice)
+    assert.equal(await full.locator('.play-shortcuts').count(), choice === 'classic' ? 0 : 1)
+    assert.equal(await full.locator('.coast-art').isVisible(), choice !== 'compact')
+    assert.equal(await full.locator('.cw-hero-play').isVisible(), true)
+  }
+  await full.click('.play-shortcuts [data-section="input"]')
+  await full.waitForSelector('#game-input[aria-pressed="true"]')
+  assert.equal(await full.evaluate(() => document.activeElement.id), 'game-input')
+  const prompt = full.locator('[data-prompt-mode]')
+  for (const [kind, val] of [['auto', 'auto'], ['keyboard', 'xbox'], ['xbox', 'xbox'], ['playstation', 'playstation'], ['live', 'live']]) {
+    await prompt.selectOption(kind)
+    await full.waitForFunction(([caps, name]) => {
+      const read = key => window.__MOCK_SWITCHES.find(s => s.name === key).eff
+      return read('LARP_KEY_PROMPTS').on === caps && read('LARP_PROMPTS').val === `"${name}"`
+    }, [kind === 'keyboard', val])
+    assert.equal(await prompt.inputValue(), kind)
+  }
   await full.click('#game-keys summary')
   await full.click('[data-seg="input"][data-val="kbm"]')
   await full.waitForSelector('[data-seg="input"][data-val="kbm"][aria-pressed="true"]')
   assert.ok(await full.locator('#game-keys').evaluate(el => el.open && el.innerText.includes('Mouse 4')))
   const triggerKeys = full.locator('[data-feat="LARP_TRIGGER_KEYS"]')
+  const dpadKeys = full.locator('[data-feat="LARP_DPAD_KEYS"]')
+  assert.equal(await dpadKeys.isChecked(), false)
+  await dpadKeys.locator('..').click()
+  await full.waitForSelector('[data-feat="LARP_DPAD_KEYS"]:checked', { state: 'attached' })
+  assert.match(await full.innerText('#game-keys'), /Left Alt \+ WASD/)
   const gas = '[data-feat-pick="LARP_GAS_RISE_MS"]'
   await full.click(gas + '[data-val="2"]')
   await full.waitForSelector(gas + '[data-val="2"][aria-pressed="true"]')
@@ -483,6 +513,15 @@ try {
   await full.waitForSelector('[data-seg="input"][data-val="pad"][aria-pressed="true"]')
   assert.ok(!(await full.innerText('#game-keys')).includes('Mouse 4'))
   assert.equal(await triggerKeys.count(), 0)
+  assert.equal(await dpadKeys.count(), 0)
+  const motors = full.getByRole('slider', { name: 'Vibration strength' })
+  assert.equal(await motors.inputValue(), '100')
+  await motors.press('Home')
+  await full.waitForSelector('[data-feat-num="LARP_PAD_VIBRATION"][value="0"]')
+  await motors.press('ArrowRight')
+  await full.waitForSelector('[data-feat-num="LARP_PAD_VIBRATION"][value="5"]')
+  await motors.press('End')
+  await full.waitForSelector('[data-feat-num="LARP_PAD_VIBRATION"][value="100"]')
   assert.equal(await full.locator(gas).count(), 0)
   await full.click('[data-seg="input"][data-val="auto"]')
   await full.waitForSelector('[data-seg="input"][data-val="auto"][aria-pressed="true"]')
@@ -541,9 +580,9 @@ try {
   await full.locator('[data-action="undo-last"]').first().click()
   await full.waitForSelector('[data-action="undo-last"]', { state: 'hidden' })
   const pairUndo = await full.evaluate(() => window.pairUndo)
-  assert.deepEqual(pairUndo.restoreCap, { expected: '40', fps: 30 })
+  assert.deepEqual(pairUndo.restore?.cap, { expected: '40', fps: 30 })
   assert.equal(pairUndo.expected, 'pair-revision')
-  assert.equal(pairUndo.restorePins, true)
+  assert.ok(pairUndo.restore)
   await full.locator('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"]').click()
   await full.waitForSelector('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"][aria-pressed="true"]')
   assert.deepEqual(await full.evaluate(() => window.pairEdits.at(-1).ops), [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"0"' }])
@@ -575,8 +614,8 @@ try {
   await shaders.first().click()
   await full.waitForSelector('[data-seg="shaders"][aria-pressed="true"]:has-text("Automatic")')
   assert.deepEqual(await full.evaluate(() => window.shaderEdits), [
-    { cmd: 'set_switches', args: { ops: [{ name: 'LARP_SHADER_REPLACE', on: true, val: '"0"' }] } },
-    { cmd: 'reset_switch', args: { name: 'LARP_SHADER_REPLACE' } },
+    { cmd: 'set_switches', args: { expected: 'test-revision', ops: [{ name: 'LARP_SHADER_REPLACE', on: true, val: '"0"' }] } },
+    { cmd: 'reset_switch', args: { expected: 'test-revision', name: 'LARP_SHADER_REPLACE' } },
   ])
   await full.click('#tab-switches')
   await full.click('[data-action="new-only"]')
@@ -830,7 +869,9 @@ try {
   assert.deepEqual(await full.evaluate(() => window.imported), [{ dir: 'fixtures', selection: 'a' }])
   assert.deepEqual(errors, [])
   await verifyIniReview(browser, url, mock)
+  await verifyController(browser, url, mock)
   await verifyProfiles(browser, url, mock)
+  await verifyHistory(browser, url, mock)
   await verifyQuietGame(browser, url, mock)
   console.log('Launcher interaction checks passed with ' + shipped.length + ' shipped switches.')
   await verifyUpdateFlow(browser, url, mock)

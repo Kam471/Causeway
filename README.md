@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2.2
+# Causeway 2.3
 
 **A Windows launcher and Direct3D 12 compatibility layer for the Xbox Series build.**
 
@@ -12,7 +12,7 @@
 
 </div>
 
-![The Play page in Causeway 2 with a profile, a frame cap and a recent session. All values are examples.](docs/images/launcher-home.png)
+![Causeway 2.3 in Lagoon with profile and frame cap choices, direct settings shortcuts and a recent session. Example data.](docs/images/launcher-home.png)
 
 > [!IMPORTANT]
 > Bring your own legally obtained **Xbox Series build 1.0.2.1**. Causeway runs it on your PC. Neither the installer nor the portable download contains the game or its assets.
@@ -28,7 +28,7 @@ Prefer to keep everything together? [Use the portable ZIP](docs/install.md#the-z
 
 ## Coming back to Causeway
 
-Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. **Settings → Appearance** lets you replay the V2 tour. See [what changed in 2.2](docs/release-notes.md) for the new controls and layer fixes.
+Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.3](docs/release-notes.md).
 
 | I want to… | Where to go |
 | --- | --- |
@@ -36,7 +36,9 @@ Look for the **sunset bridge** icon in Windows and the tray. Keep your existing 
 | Keep a few settings on Play | Star a row in **Switches**. Open **Play → Game settings → Favorites**. |
 | Try a recommendation | Open **PC setup** and review the changes. Check only the ones you want. |
 | Find another app using video memory | In **PC setup**, choose **Check apps**. Windows estimates appear only in that panel. Hide them or leave the panel to clear the list. |
-| Choose between an F10 setting and a launcher value | Close the game. On **Play**, choose **Review**, check the settings you want the launcher to manage and apply. You can undo the last edit. |
+| Fix a drifting stick | Open **Controls → Test and tune**. Let the controller rest flat, measure drift and try the suggested dead zones before saving. |
+| Change the buttons shown on screen | In **Controls → Button prompts**, choose **Live** to follow each input. **At startup** picks a controller once. You can also keep keyboard, PlayStation or Xbox symbols. This does not change the controls. |
+| Undo a setting | Press **Ctrl+Z** after a switch or frame cap edit. Use **Ctrl+Y** or **Ctrl+Shift+Z** to redo it. The launcher keeps up to 20 edits during the session. Text fields keep their own Undo. |
 | Drive with a keyboard | Under **Controls → Mouse + keys**, try **Progressive throttle**. **Adjustable trigger keys** gives Z and X separate pressure levels. |
 | Find a video memory spike | In **Graphics**, choose **Inspect run** to check a measured session. Use **Find in chart** to jump to its smallest memory margin. |
 | See a hitch as it happens | Open **More → FPS monitor**, or click the live FPS value on Play. Freeze the graph to inspect a spike. |
@@ -45,7 +47,7 @@ Look for the **sunset bridge** icon in Windows and the tray. Keep your existing 
 | Move the in-game panel | Under **FPS monitor → Design the F9 panel**, drag the preview or use arrow keys. Choose a tint, size and layout, then save for the next run. |
 | Compare two runs | In **Play → Session history**, label each run. Select two to compare pacing, generation, latency and settings. Hide false starts without deleting logs. |
 | Save a frame cap with a profile | Pick **Cap and multiplier** in **Play → Game settings → Graphics**. Include the cap when saving the profile. Older profiles keep your current cap. |
-| Try a variation | In **Profiles**, open **Details** and duplicate a profile. Review the values that would change before switching. |
+| Try a variation for one run | Under **Profiles → Details**, review the changes and choose **Play once**. It starts a solo run and leaves your usual profile and frame cap in place. To keep a separate variation, choose **Duplicate**. |
 | Borrow a graphics setup | In **Profiles → Share graphics** choose **Review export** or **Open file**. An import creates a new profile. Review it before switching. Your paths, display, controls and mods stay local. |
 | Rule out a mod issue | Open the menu next to **Play** and choose **Play once without VISE or native mods**. This starts solo with the same graphics settings. External graphics add-ons can still load. |
 | Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |

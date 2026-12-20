@@ -222,6 +222,7 @@ struct Snapshot {
     /// one line when launcher.json was damaged and a fallback copy (or no choices) was used
     state_note: Option<String>,
     review_key: String,
+    weather_on: bool,
     switches: Vec<SwitchView>,
     series_s: bool,
     intro: bool,
@@ -308,6 +309,7 @@ fn snapshot(app: &App) -> Snapshot {
         error,
         state_note,
         review_key,
+        weather_on: varweather::chosen(&state),
         switches,
         series_s: state.series_s,
         intro: state.intro,
@@ -329,11 +331,20 @@ fn snapshot(app: &App) -> Snapshot {
 }
 
 /// Reads the daily script and the choices fresh, changes the choices, saves them.
-fn edit(app: &App, change: impl FnOnce(&model::Daily, &mut model::State)) -> Result<Snapshot> {
+fn edit(
+    app: &App, expected: Option<String>, weather: Option<bool>,
+    change: impl FnOnce(&model::Daily, &mut model::State),
+) -> Result<Snapshot> {
     {
         let _lock = app.io.lock().unwrap();
         let daily = app.paths.read_daily()?;
         let mut state = app.paths.load_state_for_edit(&daily)?;
+        if let Some(key) = expected {
+            state.check_review(&daily, &key).map_err(anyhow::Error::msg)?;
+        }
+        if weather.is_some_and(|on| on != varweather::chosen(&state)) {
+            anyhow::bail!("Settings changed on disk. Check Variable weather and try again.");
+        }
         change(&daily, &mut state);
         app.paths.save_state(&state)?;
     }
@@ -461,6 +472,15 @@ struct AppliedSettings {
     skipped: usize,
 }
 
+// Undo restores pinned values, including any explicit defaults. A normal
+// settings import must never have file changes attached to it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreEdit {
+    cap: Option<profiles::CapChange>,
+    weather: Option<varweather::Restore>,
+}
+
 #[tauri::command(async)]
 fn apply_settings_code(
     app: State<'_, App>,
@@ -468,8 +488,7 @@ fn apply_settings_code(
     switches: std::collections::BTreeMap<String, CodeSwitch>,
     series_s: Option<bool>,
     intro: Option<bool>,
-    restore_cap: Option<profiles::CapChange>,
-    restore_pins: Option<bool>,
+    restore: Option<RestoreEdit>,
 ) -> Reply<AppliedSettings> {
     let map: std::collections::BTreeMap<String, model::Value> = switches
         .into_iter()
@@ -484,36 +503,45 @@ fn apply_settings_code(
             Ok(n) => n,
             Err(e) => anyhow::bail!("{e}"),
         };
-        if (restore_pins == Some(true) || restore_cap.is_some()) && rig::game_running() {
-            anyhow::bail!("Close the game first to restore the previous settings.");
-        }
-        if restore_pins == Some(true) {
+        let cap = if let Some(edit) = restore {
+            if skipped != 0 {
+                anyhow::bail!("Some choices are no longer available. Review the current settings.");
+            }
+            if rig::game_running() {
+                anyhow::bail!("Close the game first to restore the previous settings.");
+            }
+            if let Some(change) = edit.weather {
+                change.apply(&mut state, varweather::installed(&app.paths))?;
+            }
             for (name, value) in &map {
                 state.retain_pin(&daily, name, value);
             }
-        }
+            edit.cap
+        } else {
+            None
+        };
         let kept = state.overrides.len();
-        profiles::save_pair(&app.paths, &state, restore_cap)?;
+        profiles::save_pair(&app.paths, &state, cap)?;
         Ok(AppliedSettings { snapshot: snapshot(&app), kept, skipped })
     })();
     reply(result)
 }
 
 #[tauri::command(async)]
-fn reset_switch(app: State<'_, App>, name: String) -> Reply<Snapshot> {
-    reply(edit(&app, |_, s| {
+fn reset_switch(app: State<'_, App>, name: String, expected: Option<String>) -> Reply<Snapshot> {
+    reply(edit(&app, expected, None, |_, s| {
         s.overrides.remove(&name);
     }))
 }
 
 #[tauri::command(async)]
-fn reset_all(app: State<'_, App>) -> Reply<Snapshot> {
-    reply(edit(&app, |_, s| s.overrides.clear()))
+fn reset_all(app: State<'_, App>, expected: Option<String>) -> Reply<Snapshot> {
+    reply(edit(&app, expected, None, |_, s| s.overrides.clear()))
 }
 
 #[tauri::command(async)]
-fn set_start(app: State<'_, App>, series_s: Option<bool>, intro: Option<bool>) -> Reply<Snapshot> {
-    reply(edit(&app, |_, s| {
+fn set_start(app: State<'_, App>, series_s: Option<bool>, intro: Option<bool>, expected: Option<String>) -> Reply<Snapshot> {
+    reply(edit(&app, expected, None, |_, s| {
         if let Some(v) = series_s {
             s.series_s = v;
         }
@@ -525,8 +553,8 @@ fn set_start(app: State<'_, App>, series_s: Option<bool>, intro: Option<bool>) -
 
 /// "something broke? go back to daily": no switch choice, no series s, no intro. Profiles stay.
 #[tauri::command(async)]
-fn back_to_daily(app: State<'_, App>) -> Reply<Snapshot> {
-    reply(edit(&app, |_, s| {
+fn back_to_daily(app: State<'_, App>, expected: Option<String>, expected_weather: Option<bool>) -> Reply<Snapshot> {
+    reply(edit(&app, expected, expected_weather, |_, s| {
         s.back_to_daily();
         // variable weather is a choice too: the daily launcher has none
         varweather::set_chosen(s, false);
@@ -938,10 +966,18 @@ struct PrepLine {
 
 /// prepare shaders: blocks until the precompile ends; its lines come as "precompile-line" events
 #[tauri::command(async)]
-fn precompile_run(app: State<'_, App>, handle: tauri::AppHandle, if_needed: bool, used_only: bool, translate_only: bool, start: Option<String>) -> Reply<precompile::Done> {
+fn precompile_run(
+    app: State<'_, App>, handle: tauri::AppHandle, if_needed: bool, used_only: bool,
+    translate_only: bool, start: Option<String>, trial: Option<profiles::Trial>,
+) -> Reply<precompile::Done> {
     let _files = reply(deps::exclusive())?;
     update::yield_to_play();
     let start = start.filter(|m| m == "safe" || m == "tested" || m == "solo");
+    let start = match trial {
+        Some(q) if start.is_none() => precompile::Start::Once(q),
+        Some(_) => return Err("Choose one start mode.".into()),
+        None => precompile::Start::Regular(start),
+    };
     reply(precompile::run(&app.paths, if_needed, used_only, translate_only, start, move |line| {
         let _ = handle.emit("precompile-line", PrepLine { line: line.to_owned() });
     }))
@@ -1039,6 +1075,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 #[tauri::command]
 fn set_show_console(on: bool) {
     rig::SHOW_CONSOLE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command(async)]
+fn launch_profile(app: State<'_, App>, trial: profiles::Trial) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
+    update::yield_to_play();
+    let _lock = app.io.lock().unwrap();
+    reply(payload::ensure_payload(&app.paths).and_then(|_| rig::launch_profile(&app.paths, &trial)))
 }
 
 #[tauri::command(async)]
@@ -1414,7 +1458,7 @@ fn weather_set(app: State<'_, App>, on: bool) -> Reply<varweather::View> {
     if on && !varweather::installed(&app.paths) {
         return Err("Install the weather add-on first".to_owned());
     }
-    reply(edit(&app, |_, s| varweather::set_chosen(s, on)))?;
+    reply(edit(&app, None, None, |_, s| varweather::set_chosen(s, on)))?;
     Ok(varweather::view(&app.paths))
 }
 
@@ -1620,6 +1664,7 @@ fn main() {
             set_install,
             status,
             launch,
+            launch_profile,
             rollback,
             read_log,
             open_folder,

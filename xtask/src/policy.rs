@@ -48,6 +48,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ("launcher/src/fonts/archivo-latin.woff2", "the launcher's font, Archivo, SIL Open Font License (launcher/src/fonts/OFL.txt)"),
     ("launcher/src/fonts/archivo-italic-latin.woff2", "the launcher's font, Archivo italic, SIL Open Font License"),
     ("launcher/src-tauri/icons/icon.ico", "the launcher's window and exe icon"),
+    ("launcher/src/lagoon.webp", "original illustration of a fictional waterfront for Play, pinned in launcher/tests/play-look.test.ts. No game content."),
     ("docs/images/launcher-home.png", "a screenshot of the launcher's home page for the README (no game picture)"),
     ("docs/images/launcher-switches.png", "a screenshot of the launcher's switches page for the README (no game picture)"),
 ];

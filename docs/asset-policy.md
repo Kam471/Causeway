@@ -43,6 +43,10 @@ workflow builds with the stubs and the release notes say so.
 * struct and field offsets, name hashes the title's scripts use (joaat), public version numbers;
 * small interoperability constants (magic numbers, enum values) we write;
 * synthetic test data made by our own code.
+* original launcher artwork. The Play header at `launcher/src/lagoon.webp`
+  is an illustration of a fictional waterfront created for Causeway using
+  OpenAI image generation from text alone. The launcher test pins this one
+  image by size and SHA-256. Other WebP and RIFF files remain disallowed.
 * the size and SHA-256 of each file of the Xbox package, in the launcher's
   `launcher/src-tauri/src/game-files.json`, so it can tell a player whether their copy is complete.
   A hash gives out no game data. The owner allowed this on 2026-12-13: "hashes are fine as long as

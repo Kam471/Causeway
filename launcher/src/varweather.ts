@@ -151,6 +151,7 @@ async function run(task: () => Promise<void>): Promise<void> {
 async function setOn(on: boolean): Promise<void> {
   await run(async () => {
     view = await invoke<WeatherView>('weather_set', { on })
+    window.dispatchEvent(new CustomEvent('cw-weather-chosen', { detail: on }))
   })
 }
 
@@ -164,6 +165,7 @@ async function installThenOn(): Promise<void> {
     installing = null
     offer = false
     view = await invoke<WeatherView>('weather_set', { on: true })
+    window.dispatchEvent(new CustomEvent('cw-weather-chosen', { detail: true }))
     fold = false
   } catch (e) {
     // what was there stays; the offer stays for another try

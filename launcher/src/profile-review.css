@@ -17,6 +17,17 @@
   overflow-wrap: anywhere;
 }
 .profile-review p.profile-warn { color: var(--fg); border-left: 3px solid var(--accent) }
+.profile-once {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+.profile-once p { padding: 0; flex: 1; }
+.profile-once .btn { flex-shrink: 0; color: var(--accent); border: 1px solid currentColor; }
+.profile-once .btn:hover:not(:disabled) { color: var(--fg); border-color: var(--accent); }
 .profile-scroll { max-height: 244px; overflow: auto; overscroll-behavior: contain }
 .profile-scroll:focus-visible { outline-offset: -3px }
 .profile-scroll table {

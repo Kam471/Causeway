@@ -36,6 +36,10 @@ Returning players see four highlights. Fresh installations also get PC checks, s
 | --- | --- | --- |
 | Add a layer switch | `src/features.ts` and `../package/play/bin/launch.ps1` | `tests/features.test.ts` reads the real script. Review the version gate for older play folders. |
 | Change navigation or search | `src/main.ts` and `src/command.ts` | **Ctrl+K**, Favorites and both modes at narrow and wide sizes |
+| Change the Play screen | `src/play-look.ts`, `src/play-look.css`, `src/coast.ts` | Test Lagoon, Classic and Compact, shortcuts, keyboard focus, and the reduced-motion brand mark. The local Lagoon WebP is decorative and needs no network connection. |
+| Tune a controller | `src/controller-filter.ts` and `src/controller-test.ts` | Check unplug, focus loss, held buttons, stale settings, dead zones and curve endpoints. Compare with `pad_tune.rs` in the layer. |
+| Undo a setting | `src/choice-history.ts` and `tools/preview/edits.mjs` | Exercise failed writes, redo branches, profile and cap revisions, external edits, text fields and selective F10 Undo. |
+| Try a profile | `src-tauri/src/profiles.rs` and `src-tauri/src/precompile.rs` | Review restrictions, revalidate before launch, discard the temporary choices at exit and retain the active profile. |
 | Change the tour | `src/onboarding.ts`, `src/welcome.ts`, `src/shoreline.ts` and `src/welcome.css` | `tools/preview/welcome.mjs` |
 | Check controller output | `src/controller-status.ts` and `tests/controller-status.test.ts` | Keep the last recognized log event separate from the Bluetooth preference. Clear it when the log changes. |
 | Change live metrics | `src/monitor-data.ts`, `src/monitor.ts` and `src-tauri/src/recap.rs` | Check stale data, sparse logs and a new session. Preserve the distinction between rendered FPS and reported generation. |

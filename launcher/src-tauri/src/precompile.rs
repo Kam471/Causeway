@@ -147,8 +147,31 @@ pub struct Done {
 }
 
 /// Writes the precompile copy and runs it hidden. Each line of its output goes to `line`.
-/// Blocks until it ends or is cancelled. `mode` ("safe", "tested") gives it that start's switches.
-pub fn run(paths: &Paths, if_needed: bool, used_only: bool, translate_only: bool, mode: Option<String>, line: impl Fn(&str) + Send + Sync + 'static) -> Result<Done> {
+pub enum Start {
+    Regular(Option<String>),
+    Once(crate::profiles::Trial),
+}
+
+impl Start {
+    pub(crate) fn script(&self, paths: &Paths) -> Result<Vec<String>> {
+        let (daily, state) = match self {
+            Self::Once(trial) => {
+                let (daily, state, _) = trial.resolve(paths)?;
+                (daily, state)
+            }
+            Self::Regular(mode) => {
+                let daily = paths.read_daily()?;
+                let mut state = paths.load_state(&daily);
+                rig::start_tweaks(mode.as_deref(), &daily, &mut state);
+                (daily, state)
+            }
+        };
+        Ok(model::rewrite(&daily, &state).0)
+    }
+}
+
+/// Block until done or cancelled. Both passes use the same start selection.
+pub fn run(paths: &Paths, if_needed: bool, used_only: bool, translate_only: bool, mode: Start, line: impl Fn(&str) + Send + Sync + 'static) -> Result<Done> {
     if rig::game_running() {
         bail!("Close the game first");
     }
@@ -162,11 +185,11 @@ pub fn run(paths: &Paths, if_needed: bool, used_only: bool, translate_only: bool
         CANCELLED.store(early, Ordering::SeqCst);
     }
     let line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(line);
-    let mut result = run_once(paths, true, if_needed, used_only, translate_only, mode.as_deref(), line.clone());
+    let mut result = run_once(paths, true, if_needed, used_only, translate_only, &mode, line.clone());
     // a larp from before --progress: the same run without it (the bar then comes on stderr)
     let retry = matches!(&result, Ok((done, old)) if *old && done.code != Some(0) && !done.cancelled);
     if retry {
-        result = run_once(paths, false, if_needed, used_only, translate_only, mode.as_deref(), line);
+        result = run_once(paths, false, if_needed, used_only, translate_only, &mode, line);
     }
     *PID.lock().unwrap() = None;
     *CANCEL_AT.lock().unwrap() = None;
@@ -175,14 +198,11 @@ pub fn run(paths: &Paths, if_needed: bool, used_only: bool, translate_only: bool
 }
 
 /// One run; the bool is true when larp did not know --progress.
-fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, translate_only: bool, mode: Option<&str>, line: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(Done, bool)> {
+fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, translate_only: bool, mode: &Start, line: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(Done, bool)> {
     if CANCELLED.load(Ordering::SeqCst) {
         return Ok((cancelled_before_start(paths), false));
     }
-    let daily = paths.read_daily()?;
-    let mut state = paths.load_state(&daily);
-    rig::start_tweaks(mode, &daily, &mut state);
-    let (lines, _) = model::rewrite(&daily, &state);
+    let lines = mode.script(paths)?;
     let game = crate::gamefiles::game_dir(paths);
     let files: Vec<PathBuf> = game.iter().flat_map(|g| GAME_FILES.iter().map(move |f| g.join(f))).filter(|p| p.is_file()).collect();
     let Some(lines) = script_lines(&lines, &args(progress, if_needed, used_only, translate_only, &files), &paths.exe_name()) else {
