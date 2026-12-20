@@ -567,6 +567,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Cover the last tiles of a wide render pass.',
     detail: 'D3DMetal can split an unclassified one-dimensional dispatch when its shader accepts a group offset. Known small dispatches keep the direct path. Extra GPU commands can cost time.',
   },
+  LARP_METAL_TILES: {
+    fps: 'not measured', risk: 'watch', why: 'Some drivers mishandle tile remapping and can hang.',
+    speed: 'meh', ...SAME,
+    simple: 'Try only after a successful baseline on D3DMetal.',
+    detail: 'On Rosetta with D3DMetal, test tier 2 remapping, copies and zero reads before mapping large geometry buffers on demand. Driver issues can still cause hangs. Ray tracing keeps its existing buffers.',
+  },
   LARP_METAL_LOCK_RECOVERY: {
     fps: 'not measured', risk: 'watch', why: 'An interrupted update can leave an image lock held across later frames.',
     speed: 'meh', picture: 'meh', pictureText: 'may restore image updates',

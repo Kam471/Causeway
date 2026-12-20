@@ -6,7 +6,7 @@ mod cpu_guard;
 #[path = "../../apps/larp/src/guest/isa.rs"]
 mod isa;
 use cpu_guard::vectors;
-#[path = "../../crates/larp-loader/src/apple/virtual_cpu.rs"]
+#[path = "../../crates/larp-core/src/virtual_cpu.rs"]
 mod virtual_cpu;
 
 #[cfg(target_os = "macos")]

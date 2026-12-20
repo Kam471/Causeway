@@ -347,7 +347,7 @@ pub(crate) unsafe fn submit<T>(
 /// # Safety
 /// All lists must be closed and use the supplied allocator. The caller
 /// transfers resources needed by the lists and a fresh fence.
-unsafe fn submit_lists<T>(
+pub(crate) unsafe fn submit_lists<T>(
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
     allocator: ID3D12CommandAllocator,
@@ -886,6 +886,15 @@ pub fn check(present: bool) -> Result<()> {
     let rays = crate::rt::choice::configure(caps);
     println!("D3D12: ray walk mode {}.", rays.label());
     let mut missing = caps.missing();
+    if crate::sparse::metal::requested() {
+        match crate::sparse::metal::check(&device) {
+            Ok(tier) => println!("D3D12: geometry tiles tier {tier} verified 262144 words."),
+            Err(error) => {
+                println!("D3D12: geometry tiles unavailable. Disable Sparse geometry. {error}");
+                missing.push("verified sparse geometry");
+            }
+        }
+    }
     if rays == crate::rt::choice::Path::Missing
         && crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal
     {
@@ -1058,6 +1067,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
         D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device)?;
     }
     let device = device.context("no WARP device")?;
+    crate::sparse::metal::warp(&device)?;
     budget::check(&device)?;
     check_compute_queue(&device)?;
     composite::check(&device)?;

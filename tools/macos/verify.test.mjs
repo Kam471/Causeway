@@ -468,6 +468,9 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   assert.deepEqual(filterFacts('graphics', { geometryWeights: 1, indexedWeightPixels: 33023 }), {})
   assert.deepEqual(filterFacts('graphics', rgb), rgb)
   assert.deepEqual(filterFacts('graphics', { rgbWords: 4991, rgbCases: '13' }), {})
+  const tiles = { tileTier: 2, tileWords: 262144 }
+  assert.deepEqual(filterFacts('graphics', tiles), tiles)
+  assert.deepEqual(filterFacts('graphics', { tileTier: 1, tileWords: '262144' }), {})
   const groups = { indirectGroups: 259200, groupParts: 4 }
   assert.deepEqual(filterFacts('graphics', groups), groups)
   assert.deepEqual(filterFacts('graphics', { indirectGroups: 259201, groupParts: '4' }), {})

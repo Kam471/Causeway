@@ -1085,6 +1085,32 @@ selected compatibility profile during **D3D12 frame**. The profile identifies th
 requested workarounds. It cannot identify the installed driver. Verify visuals on a real
 Mac before relying on these changes.
 
+### Sparse geometry
+
+Leave **Settings → D3DMetal → Buffers and queues → Sparse geometry**
+off for your first run. If large streamed geometry buffers put your Mac
+under memory pressure, try this separately after a passing **D3D12 frame**.
+The experiment maps 64 KiB tiles on demand. Some drivers can hang on tile
+mapping. Close other work first, repeat the frame test with the switch on
+and turn it off if the test hangs, fails or geometry disappears.
+
+With `LARP_METAL_TILES=1` in the D3DMetal profile, the guest checks for
+Rosetta, a non-NVIDIA adapter and tiled resources tier 2 or higher. It
+maps four GPU-only tiles, copies through a second queue, reorders the
+tiles and sends a late copy to an unmapped slot. The GPU must still
+read zero there. The fourth pass checks that the other writes followed
+physical memory through another remap. Expect `tileTier` of 2, 3 or 4 and
+`tileWords` of 262144 in the comparison. Each Play process checks its own
+device once on the first large geometry request. A failed check keeps
+the existing Wine buffer policy.
+
+The switch leaves ray tracing, CPU-visible memory and all other graphics
+profiles alone. Do not disable Wine's general guard for this experiment.
+An explicit `LARP_WINE_NO_SPARSE` value or `LARP_RT_WHOLE` in a command-line
+guest takes precedence. The launcher builds its own guest environment.
+The check tests correctness in a small allocation. Memory savings and
+performance in play are unmeasured.
+
 ### Wide tile passes
 
 A compute pass covering the screen can exceed Direct3D's limit of 65,535
@@ -1340,7 +1366,8 @@ Turn off the option (`LARP_APPLE_PRESSURE=0`) to compare. The switch affects
 Play. **Test layer → Memory** always exercises eight simulated transitions
 without creating pressure on your Mac. Look for `pressureChecks` set to 8.
 Use the guest and launcher from the same build, especially with the
-combined controller and memory stream.
+combined controller and memory stream. After a passing D3DMetal baseline,
+[sparse geometry](#sparse-geometry) is a separate, experimental memory option.
 
 ## Native Metal checks
 

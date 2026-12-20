@@ -1,8 +1,8 @@
 use super::cache_line::Operation;
-use super::virtual_cpu::virtual_apple;
 use super::{lower, scan, slot, wide};
 use crate::PreparedImage;
 use anyhow::{Context, Result, ensure};
+use larp_core::virtual_cpu::virtual_apple;
 use std::ffi::{CStr, c_char};
 use std::ptr;
 use std::sync::OnceLock;

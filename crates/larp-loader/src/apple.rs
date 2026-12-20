@@ -12,8 +12,6 @@ mod fixture;
 mod probe;
 mod scan;
 mod store;
-#[cfg(windows)]
-mod virtual_cpu;
 mod wide;
 #[cfg(windows)]
 mod windows;

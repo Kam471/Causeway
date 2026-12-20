@@ -165,6 +165,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_METAL_QUEUE_RECOVERY = "0"  # D3DMetal: disable queue health checks and recovery
 # $env:LARP_METAL_SHADER_INDEX = "0"  # keep the complete recorded shader catalog in memory when using D3DMetal
 # $env:LARP_METAL_SPLIT_UNKNOWN = "0"  # keep the original list of indirect dispatches to split under D3DMetal
+# $env:LARP_METAL_TILES = "1"  # D3DMetal: check and map large geometry buffers on Rosetta
 # $env:LARP_METAL_LOCK_RECOVERY = "0"  # D3DMetal: leave abandoned image locks alone.
 # $env:LARP_METAL_VOLUME_READS = "0"  # D3DMetal: keep writable to readable 3D texture transitions in the original queue call.
 # $env:LARP_METAL_UAV_SIZE = "0"  # Restore implicit writable texture levels on Wine with D3DMetal

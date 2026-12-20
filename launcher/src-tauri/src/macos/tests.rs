@@ -448,6 +448,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_queue
             && !old.legacy_index
             && !old.legacy_split_unknown
+            && !old.tiles
             && !old.legacy_lock_recovery
             && !old.legacy_volume
             && !old.legacy_size
@@ -505,6 +506,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_METAL_QUEUE_RECOVERY"
         || k == "LARP_METAL_SHADER_INDEX"
         || k == "LARP_METAL_SPLIT_UNKNOWN"
+        || k == "LARP_METAL_TILES"
         || k == "LARP_METAL_LOCK_RECOVERY"
         || k == "LARP_METAL_VOLUME_READS"
         || k == "LARP_METAL_UAV_SIZE"
@@ -545,6 +547,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_queue: true,
         legacy_index: true,
         legacy_split_unknown: true,
+        tiles: true,
         legacy_lock_recovery: true,
         legacy_volume: true,
         legacy_size: true,
@@ -619,6 +622,10 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_QUEUE_RECOVERY"], "0");
         assert_eq!(env["LARP_METAL_SHADER_INDEX"], "0");
         assert_eq!(env["LARP_METAL_SPLIT_UNKNOWN"], "0");
+        assert_eq!(
+            env.get("LARP_METAL_TILES").copied(),
+            matches!(action, Action::Graphics | Action::Play).then_some("1")
+        );
         assert_eq!(env["LARP_METAL_LOCK_RECOVERY"], "0");
         assert_eq!(env["LARP_METAL_VOLUME_READS"], "0");
         assert_eq!(env["LARP_METAL_UAV_SIZE"], "0");

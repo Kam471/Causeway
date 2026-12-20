@@ -95,6 +95,7 @@ pub struct Options {
     pub legacy_queue: bool,
     pub legacy_index: bool,
     pub legacy_split_unknown: bool,
+    pub tiles: bool,
     pub legacy_lock_recovery: bool,
     pub legacy_volume: bool,
     pub legacy_size: bool,
@@ -459,6 +460,9 @@ impl Profile {
             }
             if self.options.legacy_split_unknown {
                 command.env("LARP_METAL_SPLIT_UNKNOWN", "0");
+            }
+            if self.options.tiles && matches!(action, Action::Graphics | Action::Play) {
+                command.env("LARP_METAL_TILES", "1");
             }
             if self.options.legacy_lock_recovery {
                 command.env("LARP_METAL_LOCK_RECOVERY", "0");

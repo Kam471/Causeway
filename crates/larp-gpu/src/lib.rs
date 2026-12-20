@@ -36,6 +36,10 @@ mod shader_index;
 #[path = "guest/atomic.rs"]
 mod guest_atomic;
 
+#[cfg(all(test, not(windows)))]
+#[path = "sparse/tiles.rs"]
+mod geometry_tiles;
+
 #[cfg(test)]
 #[path = "indirect/container.rs"]
 mod helper_container;

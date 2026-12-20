@@ -111,6 +111,7 @@ pub(super) enum Expectation {
         legacy_rgb32: bool,
         legacy_offsets: bool,
         legacy_split_unknown: bool,
+        tiles: bool,
         legacy_queue: bool,
         lock_recovery: bool,
         locks: bool,
@@ -196,6 +197,9 @@ impl Expectation {
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_offsets: disabled("LARP_METAL_SAMPLE_OFFSETS"),
                 legacy_split_unknown: disabled("LARP_METAL_SPLIT_UNKNOWN"),
+                tiles: command
+                    .get_envs()
+                    .any(|(k, v)| k == "LARP_METAL_TILES" && v.is_some_and(|s| s == "1")),
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
                 lock_recovery: !disabled("LARP_METAL_LOCK_RECOVERY"),
                 locks: !disabled("LARP_METAL_ATOMIC_LOCKS"),
@@ -232,6 +236,7 @@ impl Expectation {
                 legacy_rgb32,
                 legacy_offsets,
                 legacy_split_unknown,
+                tiles,
                 legacy_queue,
                 lock_recovery,
                 locks,
@@ -274,6 +279,10 @@ impl Expectation {
                     "Packed lighting copy failed or incomplete. Check the guest build and graphics runtime."
                 );
                 let forced = *light_copy && metal;
+                ensure!(
+                    !*tiles || (metal && facts["tileWords"] == 262144),
+                    "Sparse geometry needs a successful D3DMetal tier 2 remap check. Turn it off in Buffers and queues and retry."
+                );
                 ensure!(
                     !metal
                         || *legacy_split_unknown
@@ -613,6 +622,32 @@ mod tests {
             "D3D12: verified 259200 indirect groups in 4 parts and restored group zero.\n{metal}"
         );
         graphics.verify(&metal).unwrap();
+        let mut command = Command::new("unused");
+        command.env("LARP_METAL_TILES", "1");
+        let tiles = Expectation::new(&command, Action::Graphics)
+            .unwrap()
+            .unwrap();
+        assert!(tiles.verify(&metal).is_err());
+        let tiled = format!("D3D12: geometry tiles tier 2 verified 262144 words.\n{metal}");
+        tiles.verify(&tiled).unwrap();
+        for tier in [3, 4] {
+            tiles
+                .verify(&tiled.replace("tiles tier 2", &format!("tiles tier {tier}")))
+                .unwrap();
+        }
+        assert!(
+            tiles
+                .verify(&tiled.replace("tiles tier 2", "tiles tier 1"))
+                .is_err()
+        );
+        assert!(tiles.verify(&tiled.replace("262144", "262143")).is_err());
+        assert!(
+            tiles
+                .verify(&format!(
+                    "D3D12: geometry tiles tier 4 verified 262144 words.\n{tiled}"
+                ))
+                .is_err()
+        );
         let two = metal.replace("259200 indirect groups in 4", "100000 indirect groups in 2");
         assert!(graphics.verify(&two).is_err());
         graphics
