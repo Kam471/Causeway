@@ -152,8 +152,8 @@ the layer's x86-64-v3 target. They include the public stubs and notices. They om
 data, shader replacements, Windows runtimes, Wine and commercial translation software.
 Keep this test folder separate from a working Windows install.
 
-The default build needs no external shader compiler. For a guest with an additional
-64-thread argument clamp, choose **one** trusted local DXC that can compile Shader Model
+The default build needs no external shader compiler. To embed the 64-thread argument
+clamp and seven ray preparation passes, choose **one** trusted local DXC that can compile Shader Model
 6.0. This step is optional. Use an absolute path and keep the compiler and its validator
 together. For example, if your graphics toolkit supplies a DXC library, run
 
@@ -165,7 +165,7 @@ CAUSEWAY_DXC_LIBRARY="/absolute/path/to/libdxcompiler.dylib" \
 For a native command-line compiler use `CAUSEWAY_HELPER_DXC="/absolute/path/to/dxc"`
 instead. The library option builds a small host tool for the library's architecture.
 An Intel-only library requires Rosetta. No compiler, toolkit or DLL is redistributed.
-Both two-part and four-part versions are built from the layer's own HLSL. The build
+The two- and four-part clamps and ray helpers are built from the layer's own HLSL. The build
 rejects incomplete compiler output. On Wine the guest tries the embedded shader first
 and retries runtime compilation if the driver refuses it. **D3D12 frame** reports
 `precompiled`, `parallel` or `serial` after the GPU result matches. See
@@ -415,6 +415,15 @@ sharpening, the guest retries with individual texture samples. That path may cos
 This does not supply an upscaler or enable NVIDIA features on a Mac. Turn the setting
 off (`LARP_WINE_HLSL=0`) to compare the Windows compilation path in the same prefix.
 Wine also skips the NVIDIA working-set scan by default. See [switches](switches.md).
+
+For drivers reporting DXR tier 1.1 and Shader Model 6.6, **D3D12 frame** now compares
+all 4,781 words across seven geometry preparation passes. It decodes packed indices and
+quantized vertices, writes single and paired triangles, copies a strided buffer, and checks
+instance lookups with and without invalid-transform cleanup. This exercises the same
+pipelines as Play, including the miss counter and guard regions. It does not test ray
+intersections. On Wine, the runtime path uses Shader Model 5.0 for four passes and the
+layer's DXIL writer for three operations the built-in Wine 10 compiler rejects. If a
+build with DXC cannot create an embedded pass, it retries just that pass at runtime.
 
 When the compiler rejects the normal 64-thread argument clamp, the guest tries a serial
 shader. It uses a separate read-only snapshot of the current work budget for each group

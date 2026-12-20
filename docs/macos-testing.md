@@ -99,7 +99,7 @@ live output.
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 vector stores, 12 cache-line clears and 20 write-back loop cases. |
 | Devices | Check the default playback endpoint and controller count. No connected pad or playback endpoint is a valid report. No sound is played. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
-| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, screen pipeline creation, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. Missing enhanced barriers or shader features can still block this stage. |
+| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, screen pipeline creation, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. If DXR 1.1 is present, check seven ray preparation passes and 4,781 words. Missing enhanced barriers or shader features can still block this stage. |
 
 ## 3. Compare the results
 
@@ -148,6 +148,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Indirect compute mesh replay, 288 words and 33,153 pixels (D3DMetal) | | |
 | Writable texture sizes (4 mip views) and explicit level setting | | |
 | 64-bit image updates (native or emulated, 24 texels and 512 return values) | | |
+| DXR tier 1.1 and ray preparation (7 passes, 4,781 words if available) | | |
 | First failure and whether it repeats | | |
 
 For a change on one machine, compare A, B, A, B with a warm cache. The four default captures

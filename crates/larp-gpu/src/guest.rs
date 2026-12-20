@@ -302,7 +302,9 @@ fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool)
         }
     }
     if !caps.mesh {
-        println!("D3D12: native mesh dispatch skipped, adapter lacks mesh shaders at shader model 6.6.");
+        println!(
+            "D3D12: native mesh dispatch skipped, adapter lacks mesh shaders at shader model 6.6."
+        );
         return Ok(());
     }
     let root = host::root_signature_from_params(device, &[])?;
@@ -657,6 +659,9 @@ pub fn check(present: bool) -> Result<()> {
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
     mesh_probe(&device, caps, replay).context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
+    if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.rt_tier >= D3D12_RAYTRACING_TIER_1_1.0 {
+        crate::rt::probe::check(&device)?;
+    }
     ensure!(
         missing.is_empty(),
         "layer graphics requirements unmet: {}",
@@ -734,6 +739,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
     let device = device.context("no WARP device")?;
     let caps = crate::hostcaps::of(&device);
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
+        crate::rt::probe::warp(&device)?;
         images::dimensions(&device, false)?;
         images::dimensions(&device, true)?;
         if caps.int64 && images::atomic_support(&device) {

@@ -113,6 +113,7 @@ mod lower;
 // larp-fast-key-begin
 // D3DMetal-only output is keyed by metal_cache_tag in shader_cache::build.
 mod metal;
+pub use metal::{ray_copy_program, ray_instances_program};
 pub use metal::{LOCK_BYTES, image_atomic_probe, image_dimensions_probe, metal_atomic_locks, metal_cache_tag, metal_lock_slot, metal_uav_size};
 // PSO-only API. Its result depends on another stage, so it must never
 // enter the single-program cache. Ordinary translate() has no call to it.

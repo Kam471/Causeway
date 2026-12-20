@@ -79,6 +79,8 @@ const fields = {
     heapAtomics64: ['64-bit atomics on heap resources', bool],
     atomicTexels: ['Atomic texels matched', oneOf(24)],
     atomicReturns: ['Atomic return values matched', oneOf(512)],
+    rayWords: ['Ray helper words matched', oneOf(4781)],
+    rayPasses: ['Ray preparation passes matched', oneOf(7)],
     explicitMip: ['Explicit writable texture level', bool],
     mipViews: ['Writable mip sizes matched', oneOf(4)],
     meshLinked: ['Translated mesh linked', bool],

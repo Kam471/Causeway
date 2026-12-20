@@ -28,7 +28,16 @@ pub(crate) enum Stage {
 /// space on a raw buffer in 5.1 even on a successful compile. Model 5.0
 /// uses the same registers without space metadata.
 pub(crate) fn compile(source: &str, entry: PCSTR, stage: Stage) -> windows::core::Result<Vec<u8>> {
-    let target = match (stage, enabled()) {
+    compile_for(source, entry, stage, enabled())
+}
+
+pub(crate) fn compile_for(
+    source: &str,
+    entry: PCSTR,
+    stage: Stage,
+    wine: bool,
+) -> windows::core::Result<Vec<u8>> {
+    let target = match (stage, wine) {
         (Stage::Vertex, true) => s!("vs_5_0"),
         (Stage::Vertex, false) => s!("vs_5_1"),
         (Stage::Pixel, true) => s!("ps_5_0"),
@@ -36,7 +45,7 @@ pub(crate) fn compile(source: &str, entry: PCSTR, stage: Stage) -> windows::core
         (Stage::Compute, true) => s!("cs_5_0"),
         (Stage::Compute, false) => s!("cs_5_1"),
     };
-    if enabled() {
+    if wine {
         crate::host::compile(&format!("{PRELUDE}{source}"), entry, target)
     } else {
         crate::host::compile(source, entry, target)

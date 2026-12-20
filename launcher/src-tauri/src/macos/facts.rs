@@ -181,6 +181,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["atomicTexels", "atomicReturns"],
             );
             observe(
+                r"D3D12: ray tracing helpers matched all (4781) words across (7) passes\.",
+                &["rayWords", "rayPasses"],
+            );
+            observe(
                 r"D3D12: explicit writable texture level (true|false)\.",
                 &["explicitMip"],
             );
@@ -307,6 +311,11 @@ mod tests {
         let completed = extract(Action::Graphics, &log);
         assert_eq!(completed["atomicTexels"], 24);
         assert_eq!(completed["atomicReturns"], 512);
+        assert!(completed.get("rayWords").is_none());
+        log.push_str("D3D12: ray tracing helpers matched all 4781 words across 7 passes.\n");
+        let ray = extract(Action::Graphics, &log);
+        assert_eq!(ray["rayWords"], 4781);
+        assert_eq!(ray["rayPasses"], 7);
         assert_eq!(completed["mipViews"], 4);
         assert_eq!(completed["meshPixels"], 33153);
         assert_eq!(completed["present"], true);

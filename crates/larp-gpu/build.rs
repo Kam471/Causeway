@@ -1,5 +1,5 @@
 //! Compiles D3D12 Memory Allocator and the layer's two C functions over it (`d3d12ma/`), for
-//! `src/texheap.rs`. Optionally compile our argument clamp. Only Windows targets have D3D12.
+//! `src/texheap.rs`. Optionally compile the layer's shader helpers. Only Windows targets have D3D12.
 
 #[path = "src/indirect/container.rs"]
 mod container;
@@ -16,7 +16,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    compile_clamps();
+    compile_helpers();
     cc::Build::new()
         .cpp(true)
         .std("c++17")
@@ -27,9 +27,9 @@ fn main() {
         .compile("larp_d3d12ma");
 }
 
-// Build only the layer's own argument clamp with an explicitly supplied,
+// Build only the layer's own shader helpers with an explicitly supplied,
 // trusted host compiler. No network access, runtime DLL or repository blob.
-fn compile_clamps() {
+fn compile_helpers() {
     use std::{env, fs, path::PathBuf, process::Command};
 
     const SOURCE: &str = include_str!("src/indirect/parallel.hlsl");
@@ -55,13 +55,10 @@ fn compile_clamps() {
         println!("cargo::rerun-if-changed={name}");
     }
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let mut previous = None;
-    for parts in [2, 4] {
-        let src = dir.join(format!("clamp-{parts}.hlsl"));
-        let out = dir.join(format!("clamp-{parts}.dxil"));
-        let declaration = "static const uint SPLIT = 2;";
-        assert_eq!(SOURCE.matches(declaration).count(), 1);
-        let source = SOURCE.replace(declaration, &format!("static const uint SPLIT = {parts};"));
+    let mut compiled = std::collections::BTreeSet::new();
+    let mut compile = |name: &str, source: &str| {
+        let src = dir.join(format!("{name}.hlsl"));
+        let out = dir.join(format!("{name}.dxil"));
         fs::write(&src, source).expect("write the layer's compute helper");
         // A wrapper that exits successfully without writing must not pick
         // up stale bytecode from a previous build.
@@ -72,21 +69,37 @@ fn compile_clamps() {
             .arg(&src)
             .status()
             .expect("run CAUSEWAY_HELPER_DXC");
-        assert!(
-            status.success(),
-            "DXC could not compile the {parts}-part helper"
-        );
+        assert!(status.success(), "DXC could not compile the {name} helper");
         let bytes = fs::read(out).expect("read the compiled helper");
         container::check(&bytes).unwrap_or_else(|why| {
             panic!("DXC produced unusable output ({why}). Keep the compiler and validator together or unset {VAR}.");
         });
-        if let Some(earlier) = &previous {
-            assert!(
-                earlier != &bytes,
-                "DXC returned identical results for different split sizes"
-            );
+        assert!(
+            compiled.insert(bytes),
+            "DXC repeated an earlier program for {name}"
+        );
+    };
+    for parts in [2, 4] {
+        let declaration = "static const uint SPLIT = 2;";
+        assert_eq!(SOURCE.matches(declaration).count(), 1);
+        let source = SOURCE.replace(declaration, &format!("static const uint SPLIT = {parts};"));
+        compile(&format!("clamp-{parts}"), &source);
+    }
+    for name in [
+        "decode",
+        "positions",
+        "instances",
+        "instances_sanitized",
+        "triangles",
+        "copy",
+    ] {
+        let path = format!("src/rt/{name}.hlsl");
+        println!("cargo::rerun-if-changed={path}");
+        let source = fs::read_to_string(path).expect("read ray tracing helper");
+        compile(&format!("rt-{name}"), &source);
+        if name == "triangles" {
+            compile("rt-paired", &format!("#define BATCH_COPIES 1\n{source}"));
         }
-        previous = Some(bytes);
     }
     println!("cargo::rustc-cfg=larp_helper_dxc");
 }

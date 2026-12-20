@@ -125,6 +125,10 @@ impl Expectation {
                     && facts["meshReplayPixels"] == 33153
                     && facts["meshArgumentWords"] == 288
                     && facts["indirectMeshPixels"] == 33153;
+                let rays = facts["dxr11"] == false
+                    || (facts["dxr11"] == true
+                        && facts["rayWords"] == 4781
+                        && facts["rayPasses"] == 7);
                 let native = facts["mesh"] == true && facts["meshPixels"] == 33153;
                 ensure!(
                     log.lines().any(|s| s == "Guest checks passed.")
@@ -135,10 +139,11 @@ impl Expectation {
                         && facts["atomicTexels"] == 24
                         && facts["atomicReturns"] == 512
                         && facts["mipViews"] == 4
+                        && rays
                         && facts["meshLinked"] == true
                         && (!metal || facts["meshFallback"] == false || fallback)
                         && (native || (facts["mesh"] == false && fallback)),
-                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments, writable textures, image atomics and mesh readback."
+                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments, writable textures, image atomics, ray tracing helpers and mesh readback."
                 );
             }
             Self::Check(expected) => {
@@ -202,6 +207,8 @@ mod tests {
             D3D12: draw, fence and readback matched all 83635 pixels.\n\
             D3D12: draw, fence and readback matched all 33153 pixels.\n\
             DXGI: Present accepted four frames across two buffer resizes.\n\
+            D3D12: DXR tier 1.1 true, barycentrics true, stencil reference output true, GPU upload heaps false.\n\
+            D3D12: ray tracing helpers matched all 4781 words across 7 passes.\n\
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
             D3D12: writable texture sizes matched all 4 mip views.\n\
@@ -210,6 +217,16 @@ mod tests {
             D3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n\
             Guest checks passed.\n";
         graphics.verify(sample).unwrap();
+        let missing = sample.replace("4781 words", "100 words");
+        assert!(graphics.verify(&missing).is_err());
+        graphics
+            .verify(&missing.replace("DXR tier 1.1 true", "DXR tier 1.1 false"))
+            .unwrap();
+        assert!(
+            graphics
+                .verify(&sample.replace("DXR tier 1.1", "unknown"))
+                .is_err()
+        );
         let metal = format!("D3D12: compatibility profile D3DMetal.\n{sample}");
         assert!(graphics.verify(&metal).is_err());
         let metal = format!(

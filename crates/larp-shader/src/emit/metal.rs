@@ -3,6 +3,8 @@ use super::bitcode::{Attr, Term, V};
 use super::shader::Shader;
 
 mod atomic;
+mod ray;
+pub use ray::{ray_copy_program, ray_instances_program};
 pub(super) mod locks;
 pub use atomic::image_atomic_probe;
 pub use locks::{LOCK_BYTES, metal_lock_slot};
