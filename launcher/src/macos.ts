@@ -236,13 +236,13 @@ function start(action: Action) {
 
 function runMetal() {
   void task('metal', async () => {
-    $('metal-status').textContent = 'Checking transfers and offscreen drawing…'
+    $('metal-status').textContent = 'Checking transfers, drawing and texture sampling…'
     $('results').hidden = true
     $('metal-status').classList.remove('problem')
     try {
       const result = await invoke<{ device: string; summary: string }>('mac_metal')
       metal = result.summary
-      $('metal-status').textContent = 'Transfers and drawing passed on ' + result.device + '.'
+      $('metal-status').textContent = 'Transfers, drawing and texture sampling passed on ' + result.device + '.'
     } catch (error) {
       $('metal-status').classList.add('problem')
       metal = String(error)

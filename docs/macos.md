@@ -40,13 +40,15 @@ target/release/larp config
 target/release/larp metal-info
 target/release/larp metal-check
 target/release/larp metal-draw
+target/release/larp metal-textures
 ```
 
 The hardware checks need a Metal device. Their Rust tests are opt-in so headless builders
-can run the rest of the suite. Run these two tests on macOS.
+can run the rest of the suite. Run these tests on macOS.
 
 ```sh
 cargo test -p larp-metal --locked gpu_matches_reference -- --ignored --nocapture
+cargo test -p larp-metal --locked gpu_mip_arrays_and_volumes -- --ignored --nocapture
 cargo test -p larp-gpu --locked gpu_draw_checks_both_triangles -- --ignored --nocapture
 ```
 
@@ -96,8 +98,8 @@ default GPU leaves the offline tools available. The native Metal ray tracing API
 present without hardware acceleration. Check DirectX ray tracing and mesh shaders inside
 Wine separately. There is no chip-name allowlist.
 
-**Check Metal** runs both tests on the Mac itself. Open **Results** for the device,
-transfer timings and draw result. **Settings** (⌘,) controls the next launch and opens folders in Finder.
+**Check Metal** runs the transfer, draw and texture tests on the Mac itself. Open **Results**
+to see each result, including failures. **Settings** (⌘,) controls the next launch and opens folders in Finder.
 **Console** (⌘L) switches between Metal results and the latest Wine session. The Wine view
 follows up to 64 KiB of combined output. Older log files stay on disk.
 
@@ -234,7 +236,7 @@ be unable to fit the game.
 
 ## Measure a synthetic transfer
 
-The two checks answer different questions.
+The checks answer different questions.
 
 - `metal-draw` checks rendering. Causeway's [rectangle expansion](../crates/larp-gpu/src/primitive.rs)
   converts three corners into two triangles. The [Metal draw](../crates/larp-metal/src/draw.rs)
@@ -244,6 +246,13 @@ The two checks answer different questions.
   This check has no timing output, swap chain or game shaders.
 - `metal-check` measures a complete transfer and verifies its result. Only this command
   writes timing CSVs. The launcher runs the draw after the last timed transfer.
+- `metal-textures` tests [typed texture transfers](../crates/larp-metal/src/texture.rs)
+  with odd sizes, arrays, full and partial mip chains and a 3D volume. It samples two
+  layers at different mip levels in one render pass, then repeats with different dimensions.
+  Each fixture uses two patterns. Staging memory is overwritten before readback to detect a
+  missed copy. All active rows must match the reference before and after writing back to
+  tiled memory. BC1 and BC7 blocks are copied byte for byte where the device supports BC.
+  Those block transfers test storage, independently of decompression quality.
 
 The [Rust test](../crates/larp-metal/src/device.rs) builds a compute pipeline from a small,
 original Metal shader. Causeway's [texture layout](../crates/larp-formats/src/texture.rs)

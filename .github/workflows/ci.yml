@@ -90,6 +90,14 @@ jobs:
       # Virtual runners need no Metal device, title, Wine or signing identity.
       - name: Test, build, verify the signature and run with an empty profile
         run: bash tools/macos/build.sh --test
+      - name: Run packaged Metal checks when the runner exposes a GPU
+        run: |
+          info=$(target/release/larp metal-info)
+          if [[ "$info" == *"No default Metal device."* ]]; then
+            echo "No GPU on this runner. Hardware verification still required."
+          else
+            launcher/src-tauri/target/release/bundle/macos/Causeway.app/Contents/MacOS/causeway --metal-check
+          fi
       - name: Cross-build the x64 Windows guest on Apple Silicon
         run: |
           python3 -m venv "$RUNNER_TEMP/zig"

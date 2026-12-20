@@ -127,16 +127,41 @@ struct MetalResult {
 }
 
 fn check_metal() -> Result<MetalResult> {
-    // Keep pipeline setup and the separate, untimed draw out of the
-    // transfer samples. Neither check opens a drawable or starts Wine.
-    let report = larp_gpu::metal::check(8, 120)?;
-    let device = larp_gpu::metal::check_draw().context("Offscreen Metal draw failed")?;
-    Ok(MetalResult {
-        summary: format!(
-            "{report}\n\nOffscreen draw on {device}. Both passes matched the CPU reference."
+    // Keep the separate, untimed tests out of the transfer samples.
+    // A failure in one test should not hide the results of the others.
+    let mut device = String::new();
+    let mut passed = true;
+    let checks = [
+        (
+            "Transfers",
+            larp_gpu::metal::check(8, 120).map(|report| {
+                device.clone_from(&report.device);
+                report.to_string()
+            }),
         ),
-        device: report.device,
-    })
+        (
+            "Offscreen draw",
+            larp_gpu::metal::check_draw()
+                .map(|name| format!("Both passes matched the CPU reference on {name}.")),
+        ),
+        (
+            "Texture uploads and sampling",
+            larp_gpu::metal::check_textures(),
+        ),
+    ];
+    let summary = checks
+        .into_iter()
+        .map(|(label, result)| match result {
+            Ok(report) => format!("{label}\n{report}"),
+            Err(e) => {
+                passed = false;
+                format!("{label} failed\n{e:#}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    anyhow::ensure!(passed, "{summary}");
+    Ok(MetalResult { device, summary })
 }
 
 #[tauri::command]

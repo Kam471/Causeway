@@ -1,6 +1,8 @@
 //! A small, title-independent test of the transfer from tiled memory to a
 //! private Metal texture. The reference layout also runs on hosts without Metal.
 
+pub mod texture;
+
 #[cfg(any(test, target_os = "macos"))]
 mod measure;
 #[cfg(target_os = "macos")]

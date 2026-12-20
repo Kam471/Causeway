@@ -64,6 +64,10 @@ They are part of the format, not our work, and the repository's licence does not
    long hex or base64 runs. Exceptions need an entry with a reason in `xtask/src/policy.rs`.
 3. Tests that need real files take their paths from environment variables and skip when unset.
 
+The Metal checks use three original, synthetic `.metal` programs. The policy lists their
+exact source paths and applies every text and embedded-data check to them. Compiled
+`.air` and `.metallib` outputs stay in the build directory.
+
 ## If something slips through
 
 A follow-up commit is not enough: the history has to be rewritten. Tell the repository's owner

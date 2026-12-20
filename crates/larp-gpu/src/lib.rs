@@ -31,6 +31,7 @@ mod d3dmetal;
 #[cfg(target_os = "macos")]
 pub mod metal {
     pub use larp_metal::{Report, SystemInfo, Timings, check, system_info};
+    pub use larp_metal::texture::check_textures;
 
     /// Exercise the same rectangle expansion the Windows fallback uses.
     pub fn check_draw() -> anyhow::Result<String> {

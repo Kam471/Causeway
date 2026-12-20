@@ -56,6 +56,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
     (b"MZ", "PE executable"),
     (b"DXBC", "shader container"),
+    (b"MTLB", "compiled Metal library"),
     (b"DDS ", "DDS texture"),
     (b"RIFF", "RIFF (audio/video)"),
     (b"BC\xC0\xDE", "LLVM bitcode"),
@@ -166,7 +167,16 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    let allowed = ALLOWED_NAMES.contains(&name)
+    // Original test programs compiled by both xcrun and the Metal runtime.
+    // Restrict this source type to the known fixtures. All normal payload
+    // checks still apply, unlike the binary exceptions above.
+    let metal_source = matches!(
+        path,
+        "crates/larp-metal/src/detile.metal"
+            | "crates/larp-metal/src/draw.metal"
+            | "crates/larp-metal/src/texture/sample.metal"
+    );
+    let allowed = metal_source || ALLOWED_NAMES.contains(&name)
         || ext
             .as_deref()
             .is_some_and(|e| ALLOWED_EXTENSIONS.contains(&e));
@@ -254,6 +264,17 @@ mod tests {
         assert!(check("crates/x/src/lib.rs", b"fn main() {}\n").is_empty());
         assert!(check(".gitignore", b"/target/\n").is_empty());
         assert!(check(".githooks/pre-commit", b"#!/bin/sh\n").is_empty());
+    }
+
+    #[test]
+    fn metal_support_only_admits_the_original_test_sources() {
+        let source = "crates/larp-metal/src/draw.metal";
+        assert!(check(source, b"#include <metal_stdlib>\n").is_empty());
+        assert!(!check("other.metal", b"shader").is_empty());
+        assert!(!check("crates/larp-metal/src/draw.air", b"air").is_empty());
+        assert!(!check(source, b"MTLB").is_empty());
+        assert!(!check(source, b"binary\0").is_empty());
+        assert!(!check(source, &vec![b'1'; 513]).is_empty());
     }
 
     #[test]

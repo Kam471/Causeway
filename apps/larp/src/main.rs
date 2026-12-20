@@ -212,6 +212,9 @@ enum Command {
     /// Report Mac memory and native Metal capabilities without running a workload.
     MetalInfo,
     #[cfg(target_os = "macos")]
+    /// Verify mip chains, array sampling, volumes and BC transfers in Metal.
+    MetalTextures,
+    #[cfg(target_os = "macos")]
     /// Verify a synthetic rectangle across two offscreen Metal render passes.
     MetalDraw,
     #[cfg(target_os = "macos")]
@@ -374,6 +377,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(target_os = "macos")]
+        Command::MetalTextures => {
+            println!("{}", larp_gpu::metal::check_textures()?);
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
         Command::MetalDraw => {
             let device = larp_gpu::metal::check_draw()?;
             println!("Synthetic rectangle on {device}. Both render passes matched the CPU reference.");
@@ -462,6 +470,8 @@ mod macos_cli_tests {
         assert!(matches!(Cli::try_parse_from(["larp", "metal-check"]).unwrap().command, Command::MetalCheck { .. }));
         assert!(matches!(Cli::try_parse_from(["larp", "metal-draw"]).unwrap().command, Command::MetalDraw));
         assert!(matches!(Cli::try_parse_from(["larp", "metal-info"]).unwrap().command, Command::MetalInfo));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-textures"]).unwrap().command, Command::MetalTextures));
+        assert!(Cli::try_parse_from(["larp", "metal-textures", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "metal-draw", "--csv"]).is_err());
         for (flag, count) in [("--samples", "0"), ("--samples", "100001"), ("--warmup", "10001")] {
             assert!(Cli::try_parse_from(["larp", "metal-check", flag, count]).is_err());

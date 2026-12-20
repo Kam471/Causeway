@@ -43,6 +43,17 @@ echo "Building with $(rustc --version) on $host"
 [[ $host == aarch64-apple-darwin ]] || fail "Use the arm64 Apple rustup toolchain."
 cargo xtask policy
 if [[ $tests == yes ]]; then
+  # The command-line tools alone may lack Apple's offline Metal compiler.
+  # Where available, check the same MSL we embed even on headless builders.
+  if xcrun --sdk macosx metal --version >/dev/null 2>&1; then
+    mkdir -p target/metal-check
+    for source in crates/larp-metal/src/*.metal crates/larp-metal/src/texture/*.metal; do
+      xcrun --sdk macosx metal -std=metal3.0 -mmacosx-version-min=13.0 -c "$source" \
+        -o "target/metal-check/$(basename "$source" .metal).air"
+    done
+  else
+    echo "Offline Metal compiler unavailable. Hardware checks use the runtime compiler."
+  fi
   cargo clippy --workspace --all-targets --locked
   cargo test --workspace --locked --no-fail-fast
 fi
@@ -74,6 +85,7 @@ HOME="$temp_home" "$exe" --dry-run
 "$exe" --metal-info
 if [[ $hardware == yes ]]; then
   cargo test --locked -p larp-metal gpu_matches_reference -- --ignored --nocapture
+  cargo test --locked -p larp-metal gpu_mip_arrays_and_volumes -- --ignored --nocapture
   cargo test --locked -p larp-gpu gpu_draw_checks_both_triangles -- --ignored --nocapture
   "$exe" --metal-check
 fi

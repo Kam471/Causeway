@@ -62,13 +62,7 @@ impl Target {
             );
         }
         blit.endEncoding();
-        command.commit();
-        command.waitUntilCompleted();
-        ensure!(
-            command.status() == MTLCommandBufferStatus::Completed,
-            "Metal command failed: {:?}",
-            command.error()
-        );
+        complete(command)?;
         // SAFETY: The initialized shared allocation is alive and no longer in
         // use by the GPU. The slice never escapes to a subsequent transfer.
         let readback = unsafe {
@@ -76,4 +70,15 @@ impl Target {
         };
         verify(expected, readback)
     }
+}
+
+pub(super) fn complete(command: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<()> {
+    command.commit();
+    command.waitUntilCompleted();
+    ensure!(
+        command.status() == MTLCommandBufferStatus::Completed,
+        "Metal command failed: {:?}",
+        command.error()
+    );
+    Ok(())
 }

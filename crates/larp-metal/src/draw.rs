@@ -10,17 +10,7 @@ use objc2_metal::*;
 use crate::fixture::{HEIGHT, WIDTH, image};
 use crate::target::Target;
 
-const DRAW: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-vertex float4 rect_vertex(constant float2 *vertices [[buffer(0)]], uint i [[vertex_id]]) {
-    return float4(vertices[i], 0, 1);
-}
-fragment uint4 rect_pixel(float4 position [[position]], constant uint &mask [[buffer(0)]]) {
-    uint2 p = uint2(position.xy);
-    return uint4(p.x ^ mask, p.y, p.x ^ p.y, 255);
-}
-"#;
+const DRAW: &str = include_str!("draw.metal");
 
 /// Draw two triangles from the layer's rectangle expansion. The six vertices
 /// are pairs of little-endian f32 clip-space coordinates. Return the device
