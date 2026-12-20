@@ -308,6 +308,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["rgbWords", "rgbCases"],
             );
             observe(
+                r"D3D12: sample offsets matched (416) values in (13) programs\.",
+                &["sampleValues", "samplePrograms"],
+            );
+            observe(
                 r"D3D12: packed light copy matched ([0-9]{1,5}) of 24192 texels across 3 mips\.",
                 &["lightCopyTexels"],
             );
@@ -594,6 +598,7 @@ mod tests {
         log.push_str("D3D12: writable texture sizes matched all 4 mip views.\n");
         log.push_str(
             "D3D12: simulated queue loss recovered on direct and compute queues, swap chain recreated.\n\
+            D3D12: sample offsets matched 416 values in 13 programs.\n\
             D3D12: RGB32 buffers matched 4992 words across 13 cases.\n\
             D3D12: volume reads matched all 16384 texels across 4 writes (split true).\n",
         );
@@ -613,6 +618,8 @@ mod tests {
         assert_eq!(walked["rayResults"], 768);
         assert_eq!(completed["mipViews"], 4);
         assert_eq!(completed["queueRecovery"], true);
+        assert_eq!(completed["sampleValues"], 416);
+        assert_eq!(completed["samplePrograms"], 13);
         assert_eq!(completed["rgbWords"], 4992);
         assert_eq!(completed["rgbCases"], 13);
         assert_eq!(completed["volumeTexels"], 16384);

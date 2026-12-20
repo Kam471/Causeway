@@ -125,6 +125,9 @@ fn build() -> &'static [u8; 32] { // larp-fast-build
         if larp_shader::emit::metal_atomic_umax() {
             hash.update(b"D3DMetal:umax-v1\0");
         }
+        if larp_shader::emit::metal_sample_offsets() {
+            hash.update(b"D3DMetal:sample-offsets-v1\0");
+        }
         if larp_shader::emit::metal_rgb32() {
             hash.update(b"D3DMetal:rgb32-raw-v1\0");
         }

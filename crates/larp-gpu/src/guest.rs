@@ -26,6 +26,7 @@ mod composite;
 mod depth;
 mod images;
 mod lighting;
+mod sampling;
 mod rgb;
 mod volume;
 
@@ -267,13 +268,21 @@ fn heap_signature(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER1],
 ) -> Result<ID3D12RootSignature> {
+    indexed_signature(device, params, D3D12_ROOT_SIGNATURE_FLAG_NONE)
+}
+
+fn indexed_signature(
+    device: &ID3D12Device,
+    params: &[D3D12_ROOT_PARAMETER1],
+    extra: D3D12_ROOT_SIGNATURE_FLAGS,
+) -> Result<ID3D12RootSignature> {
     let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
         Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
         Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
             Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
                 NumParameters: params.len() as u32,
                 pParameters: params.as_ptr(),
-                Flags: D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED,
+                Flags: D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | extra,
                 ..Default::default()
             },
         },
@@ -926,6 +935,9 @@ pub fn check(present: bool) -> Result<()> {
             println!("D3D12: packed light mismatch. If the copy passed on D3DMetal, try Copy packed lighting.");
             missing.push("correct packed light aliases");
         }
+        if caps.binding_tier3 && larp_shader::emit::metal_sample_offsets() {
+            sampling::check(&device).context("translated texture offsets")?;
+        }
         if caps.binding_tier3 && larp_shader::emit::metal_rgb32() {
             rgb::check(&device).context("three-channel buffer reads and writes")?;
         }
@@ -1055,6 +1067,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
     println!("D3D12: simulated queue loss recovered on WARP direct and compute queues.");
     let caps = crate::hostcaps::of(&device);
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
+        sampling::check(&device).context("WARP translated texture offsets")?;
         ensure!(depth::check(&device)?, "WARP depth readback differs");
         ensure!(lighting::check(&device)?, "WARP packed light readback differs");
         if host::enhanced_barriers(&device).is_ok() {

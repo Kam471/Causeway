@@ -109,6 +109,7 @@ pub(super) enum Expectation {
         weights: bool,
         triangle: bool,
         legacy_rgb32: bool,
+        legacy_offsets: bool,
         legacy_queue: bool,
         lock_recovery: bool,
         locks: bool,
@@ -192,6 +193,7 @@ impl Expectation {
                 weights: !disabled("LARP_METAL_MESH_WEIGHTS"),
                 triangle: !disabled("LARP_METAL_TRIANGLE_WEIGHTS"),
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
+                legacy_offsets: disabled("LARP_METAL_SAMPLE_OFFSETS"),
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
                 lock_recovery: !disabled("LARP_METAL_LOCK_RECOVERY"),
                 locks: !disabled("LARP_METAL_ATOMIC_LOCKS"),
@@ -226,6 +228,7 @@ impl Expectation {
                 weights,
                 triangle,
                 legacy_rgb32,
+                legacy_offsets,
                 legacy_queue,
                 lock_recovery,
                 locks,
@@ -276,6 +279,12 @@ impl Expectation {
                         _ => false,
                     },
                     "Packed lighting view failed or incomplete. On D3DMetal try Copy packed lighting."
+                );
+                ensure!(
+                    !metal
+                        || *legacy_offsets
+                        || (facts["sampleValues"] == 416 && facts["samplePrograms"] == 13),
+                    "Incomplete texture sample test. Check the guest version and texture offsets."
                 );
                 ensure!(
                     !metal
@@ -567,6 +576,7 @@ mod tests {
         assert!(graphics.verify(&metal).is_err());
         let mut legacy = Command::new("unused");
         legacy
+            .env("LARP_METAL_SAMPLE_OFFSETS", "0")
             .env("LARP_METAL_RGB32", "0")
             .env("LARP_METAL_QUEUE_RECOVERY", "0");
         Expectation::new(&legacy, Action::Graphics)
@@ -579,7 +589,14 @@ mod tests {
         let metal = format!(
             "D3D12: simulated queue loss recovered on direct and compute queues, swap chain recreated.\n{metal}"
         );
+        assert!(graphics.verify(&metal).is_err());
+        let metal = format!("D3D12: sample offsets matched 416 values in 13 programs.\n{metal}");
         graphics.verify(&metal).unwrap();
+        assert!(
+            graphics
+                .verify(&metal.replace("416 values", "415 values"))
+                .is_err()
+        );
         let forced = metal.replace("path copy.", "path forced.");
         assert!(graphics.verify(&forced).is_err());
         let copied = Expectation::new(

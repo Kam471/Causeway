@@ -60,7 +60,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
       case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\n20992 composited pixels matched across 7 passes.\nTexture uploads and sampling'; break
-      case 'shader-check': result.stdout = 'Offline shaders: 36 synthetic programs checked.\n'; break
+      case 'shader-check': result.stdout = 'Offline shaders: 51 synthetic programs checked.\n'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
       case 'metal-render':
@@ -468,6 +468,9 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   assert.deepEqual(filterFacts('graphics', { geometryWeights: 1, indexedWeightPixels: 33023 }), {})
   assert.deepEqual(filterFacts('graphics', rgb), rgb)
   assert.deepEqual(filterFacts('graphics', { rgbWords: 4991, rgbCases: '13' }), {})
+  const samples = { sampleValues: 416, samplePrograms: 13 }
+  assert.deepEqual(filterFacts('graphics', samples), samples)
+  assert.deepEqual(filterFacts('graphics', { sampleValues: 415, samplePrograms: '13' }), {})
   const volume = { volumeTexels: 16384, volumeWrites: 4, volumeSplit: false }
   assert.deepEqual(filterFacts('graphics', volume), volume)
   assert.deepEqual(filterFacts('graphics', { volumeTexels: 4096, volumeWrites: 2, volumeSplit: 'true' }), {})

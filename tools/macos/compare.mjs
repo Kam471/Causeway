@@ -129,6 +129,8 @@ const fields = {
     softwareRays: ['Software rays matched', oneOf(64)],
     rayResults: ['Software ray results matched', oneOf(768)],
     queueRecovery: ['Simulated queue recovery and swap chain', bool],
+    sampleValues: ['Offset sample values matched', oneOf(416)],
+    samplePrograms: ['Offset sample programs checked', oneOf(13)],
     rgbWords: ['RGB32 words matched', oneOf(4992)],
     rgbCases: ['RGB32 cases checked', oneOf(13)],
     lightPath: ['Packed light view', oneOf('copy', 'cast', 'forced', 'refused')],

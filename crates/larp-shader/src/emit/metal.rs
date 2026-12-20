@@ -4,6 +4,9 @@ use super::shader::Shader;
 
 mod atomic;
 mod umax;
+mod offsets;
+pub use offsets::{metal_sample_offsets, offset_comparisons, offset_programs};
+pub(super) use offsets::{offset_sample, standalone_quad};
 mod lighting;
 pub use lighting::lighting_program;
 mod depth;

@@ -573,6 +573,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Ask for sizes at the level selected by each writable texture view.',
     detail: 'This sets an explicit mip operand for writable texture queries on D3DMetal. Toggling it switches shader caches. Windows and other Wine profiles keep their existing shaders.',
   },
+  LARP_METAL_SAMPLE_OFFSETS: {
+    fps: 'not measured', risk: 'watch', why: 'An unsupported texture instruction can leave a shader untranslated.',
+    speed: 'meh', picture: 'meh', pictureText: 'may recover texture samples',
+    simple: 'Read a neighboring texel at the selected mip level.',
+    detail: 'Keep the offset separate from the bias, comparison and gradients. D3DMetal uses a new shader cache on first use. Other graphics profiles keep their translations.',
+  },
   LARP_METAL_PRESENT_MAX: {
     fps: 'not measured', risk: 'watch', why: 'A smaller final image can make text and fine details softer.',
     speed: 'meh', picture: 'meh', pictureText: 'can reduce detail',

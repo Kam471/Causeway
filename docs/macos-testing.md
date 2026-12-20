@@ -139,7 +139,7 @@ live output.
 | Stage | What to check if it fails |
 | --- | --- |
 | Signature or architecture | Rebuild from a native terminal. The local app must be signed and contain an arm64 slice. |
-| Offline shaders | Expect 36 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
+| Offline shaders | Expect 51 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
@@ -156,7 +156,7 @@ live output.
 | Interface | Expect 2,304 scaled, 4,608 fractional (32∶9), 2,560 centred and 2,304 HDR10 pixels. These [offscreen comparisons](macos.md#wine-shader-helpers) work on an SDR display. Check actual text, window scaling and brightness separately. |
 | Packed lighting | Expect 24,192 `lightCopyTexels` and, when `lightPath` is `cast`, 24,192 `lightCastTexels`. A [forced copy](macos.md#packed-lighting) can isolate a broken direct view. |
 | Depth | Look for six true results each on D32 and D24. Missing or zero copies with a working clear can point to [D3DMetal depth copy support](macos.md#build-a-test-guest). Record the exact version. |
-| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
+| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), [416 offset sample values in 13 programs](macos.md#texture-sample-offsets) on D3DMetal, four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
 
 If you also have a trusted game installation, the separate [**Check imports…**](macos.md#check-game-imports)
 button lets you test mapping it without playing. After the D3D12 check, try

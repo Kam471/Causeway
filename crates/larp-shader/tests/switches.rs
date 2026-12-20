@@ -29,6 +29,10 @@ const NOT_IN_KEY: &[(&str, &str)] = &[
         "keyed by metal_cache_tag on D3DMetal when the emulation changes the translated program",
     ),
     (
+        "LARP_METAL_SAMPLE_OFFSETS",
+        "the D3DMetal shader cache tag selects offset samples without changing other translators",
+    ),
+    (
         "LARP_METAL_RGB32",
         "keyed separately in shader_cache::build on D3DMetal when raw RGB32 translation is enabled",
     ),

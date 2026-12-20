@@ -1668,6 +1668,9 @@ pub(super) fn with_lane_pairs<R>(f: impl FnOnce() -> R) -> R {
 /// Whether an instruction of this name samples with implicit derivatives, which the console
 /// takes from the lanes of a quad (in a compute program: [`Lower::quad_lanes`]).
 fn implicit_derivatives(name: &str) -> bool {
+    // larp-fast-key-begin
+    let name = super::metal::offset_sample(name).unwrap_or(name);
+    // larp-fast-key-end
     matches!(name, "image_sample" | "image_sample_o" | "image_sample_cl" | "image_sample_b" | "image_sample_b_cl")
 }
 
@@ -2476,6 +2479,17 @@ impl<'a> Lower<'a> {
             // within one wave, where the console compiler leaves out barriers.
             console_lanes = insts().any(|i| {
                 let n = i.name();
+                // larp-fast-key-begin
+                // SM 6.6 defines 1D compute quads by adjacent thread
+                // indices. A straight-line sample that is the only reason
+                // to pin the wave needs just its four lanes. Leave every
+                // other cross-lane and mask check in place.
+                if super::metal::standalone_quad(n, cs.threads, s.lds_dwords, p.blocks.len())
+                    && !reads_mask_as_data(x.st, i)
+                {
+                    return false;
+                }
+                // larp-fast-key-end
                 implicit_derivatives(n)
                     || n.starts_with("ds_swizzle")
                     || n.contains("permute")
@@ -6744,6 +6758,16 @@ impl<'a> Lower<'a> {
                 }
             }
         };
+        // larp-fast-key-begin
+        // No fixed-size wave for a standalone 1D quad. Read by the
+        // guaranteed compute quad order, independent of host wave size.
+        if !self.console_lanes {
+            return std::array::from_fn(|k| {
+                let k = self.s.m.i32(k as u32);
+                self.s.op(at, "quadReadLaneAt.i32", Attr::NoUnwind, i32t, 122, &[x, k])
+            });
+        }
+        // larp-fast-key-end
         let lane = self.s.op(at, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
         let not3 = self.s.m.i32(!3);
         let first = self.s.m.bin(at, Bin::And, lane, not3);
@@ -13543,6 +13567,15 @@ impl<'a> Lower<'a> {
             self.end_guarded(at, &[]);
             return Ok(());
         }
+        // larp-fast-key-begin
+        // Offset is the first full VGPR. Reuse the non-offset operation
+        // for everything else (clamp, derivatives, bias and comparison).
+        let extended_offset = super::metal::offset_sample(name);
+        if extended_offset.is_some() && kind == 5 {
+            return Err("a cube sample with a texel offset");
+        }
+        let name = extended_offset.unwrap_or(name);
+        // larp-fast-key-end
         let has_cl = name.ends_with("_cl");
         let (op, sample) = match name {
             "image_sample" | "image_sample_o" | "image_sample_cl" => (60, true),
@@ -13632,6 +13665,9 @@ impl<'a> Lower<'a> {
             // Texel offsets (`_o`) come first: x in bits 0-5, y in 8-13,
             // signed (programmable offsets: gathers only).
             let offset_word = name.ends_with("_o");
+            // larp-fast-key-begin
+            let offset_word = offset_word || extended_offset.is_some();
+            // larp-fast-key-end
             let first = usize::from(offset_word)
                 + usize::from(name.starts_with("image_sample_b"))
                 + usize::from(cmp);
@@ -13764,6 +13800,13 @@ impl<'a> Lower<'a> {
                         *o = self.s.m.i32(f as u32);
                     }
                 } else {
+                    // larp-fast-key-begin
+                    if extended_offset.is_some() {
+                        // SM 6.6 sample offsets are small immediates. Never
+                        // silently truncate or emit invalid dynamic offsets.
+                        return Err("a nonconstant or out of range sample offset");
+                    }
+                    // larp-fast-key-end
                     for (k, at) in [(0, 26), (1, 18), (2, 10)].into_iter().take(offsets) {
                         // Bits at..at+5 sign-extended: shift up, then down.
                         let left = self.s.m.i32(at);
@@ -13871,7 +13914,13 @@ impl<'a> Lower<'a> {
                 // layer). A bias scales both gradients by 2^bias: the level they select is the
                 // one the bias moves to, and their ratio (anisotropy) is kept.
                 60 | 61 if self.s.threads.is_some() && self.s.mesh.is_none() => {
+                    // larp-fast-key-begin
+                    if self.console_lanes {
+                    // larp-fast-key-end
                     self.cross_lane(false)?;
+                    // larp-fast-key-begin
+                    }
+                    // larp-fast-key-end
                     let bias = if op == 61 { Some(read_bias(self)?) } else { None };
                     let mut lanes: [Vec<V>; 3] = Default::default();
                     for (j, &x) in raw.iter().enumerate() {

@@ -91,6 +91,7 @@ Mac or verify an installed D3DMetal bridge.
 
 | Environment | What was exercised |
 |---|---|
+| [Two macOS generations](https://github.com/Kam471/Causeway/actions/runs/50628067659), virtual M1 on macOS 15.8.3 and 26.7.3 | Both extracted kits passed native checks including Metal composition, packed lighting, textures and four transfer captures. The Rosetta and Wine 11 checks passed with simulated controllers, audio, spatial sound and two packaged reports. |
 | [Apple Silicon CI](https://github.com/Kam471/Causeway/actions/runs/50608645735), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes, 12 indexed cases with CPU arguments, 12 with GPU-generated arguments (1×, 2× and 4×) and 176 texture subresources matched, including BC1 and BC7. The Wine guest also checked 256 report pairs and 32 synthetic motor replies. No physical controller was connected. |
 | [UI composition](https://github.com/Kam471/Causeway/actions/runs/50626731743), virtual M1 on macOS 15 | The packaged native app and command line each matched 20,992 pixels over seven Metal passes. The same run passed four Wine memory checks and compared two packaged launcher summaries. |
 | [Wine 11 under Rosetta](https://github.com/Kam471/Causeway/actions/runs/50579981337), virtual M1 on macOS 15.8.3 | The extracted app and Windows guest passed paths, x86-64-v3 arithmetic, clock, exceptions, four loader workers and a fresh thread after unload, 34 store, 12 clear and 20 cache write-back checks, device enumeration and restarting silent playback at 48 kHz. The runner did not test audible playback, a physical controller or D3DMetal. |
@@ -154,11 +155,12 @@ Keep game files, prefixes and outputs outside the checkout. See the [asset polic
 
 ### Check shader translation offline
 
-On macOS and Linux, `target/release/larp shader-check` creates 36 synthetic
+On macOS and Linux, `target/release/larp shader-check` creates 51 synthetic
 programs in memory. It checks the DXIL containers, stage identifiers and
 pipeline metadata. The set covers linked mesh and depth programs, pixel
 output, direct and batched compute replay, triangle weights, indirect arguments, ray preparation
-and traversal, packed light writes and reads, depth loads, 3D textures, writable mip dimensions, three-channel buffers
+and traversal, packed light writes and reads, depth loads, 3D textures, writable mip dimensions,
+signed texture offsets with both full and packed coordinates, pixel comparison samples, three-channel buffers
 and native, emulated and grouped 64-bit image updates. It needs no files from a game, Wine,
 graphics driver or external compiler. The [portable kit](macos-kit.md)
 runs this check with `Tools/larp`.
@@ -991,6 +993,9 @@ The opt-in path implements workarounds based on
   requested level. This changes the translation key for D3DMetal, so shaders
   rebuild once. Turn it off (`LARP_METAL_UAV_SIZE=0`) to use the earlier key
   and queries. Windows and ordinary Wine keep their existing shader caches.
+- [**Texture sample offsets**](#texture-sample-offsets) in **Textures** adds
+  support for signed offsets on samples with a level, bias, gradients, a
+  minimum mip or a comparison. It has a separate D3DMetal shader cache key.
 - [**Copy packed lighting**](#packed-lighting) in **Textures** is a fallback
   for incorrect lighting colors when a driver accepts a direct view.
 - **64-bit image updates** in **Image atomics** works around drivers that accept a native 64-bit
@@ -1027,6 +1032,31 @@ These changes require a guest built with the switch. A line in **Console** shows
 selected compatibility profile during **D3D12 frame**. The profile identifies the
 requested workarounds. It cannot identify the installed driver. Verify visuals on a real
 Mac before relying on these changes.
+
+### Texture sample offsets
+
+A shader can ask for a neighboring texel relative to a sample at a chosen
+level of detail. The offset is a whole word even when coordinates are packed
+in pairs. The translator now accepts the extra offset forms when their signed
+components are constant and in the Shader Model 6.6 range of −8 through 7.
+It rejects dynamic and oversized offsets for those forms. Cube offsets,
+half-precision comparisons and implicit comparisons outside pixel shaders
+remain unsupported.
+
+With **Settings → D3DMetal → Textures → Texture sample offsets** enabled,
+**D3D12 frame** translates 13 small compute programs, reads a texture through
+a sampler and compares all 416 results to expected values. The check includes
+a level-zero comparison, both coordinate widths, and a bias of one that should
+move the read from mip one to mip two. The bias case follows
+[WinMac’s D3DMetal observation](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/docs/macos.md#other-differences-found-by-the-tests).
+Causeway takes compute derivatives from four neighboring lanes
+and scales them before sampling. Straight-line groups of four to 32
+threads in one row with only these new quad reads and no shared memory
+can use Shader Model 6.6 compute quads without pinning a 32-lane wave.
+
+Turn off this option (`LARP_METAL_SAMPLE_OFFSETS=0`) to restore the old
+translation coverage and skip this extra check. Each setting uses a separate
+D3DMetal translation key. Windows and ordinary Wine keep their existing keys.
 
 ### Packed lighting
 
