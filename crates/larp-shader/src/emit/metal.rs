@@ -2,6 +2,9 @@
 use super::bitcode::{Attr, Term, V};
 use super::shader::Shader;
 
+mod atomic;
+pub use atomic::image_atomic_probe;
+
 /// A writable view already selects a single mip. D3DMetal can return a
 /// zero size when the nominally unused level operand is undefined.
 /// See WinMac 9f4adbb9, docs/macos.md, "Size queries on writable images".

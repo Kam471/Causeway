@@ -1,6 +1,6 @@
-//! Writable texture sizes. Some D3DMetal versions return zero for the
-//! ordinary DXIL query. Verify through the same bindless heap, DXIL writer
-//! and readback path used for the other guest tests.
+//! Synthetic writable images. Check both the return path through a raw
+//! buffer and (for atomics) actual texels read back by the copy engine.
+//! D3DMetal can report support yet produce zeros. See WinMac 9f4adbb9.
 
 use super::*;
 use crate::d3dmetal::Backend;
@@ -9,9 +9,43 @@ use larp_shader::emit;
 const LEVELS: u32 = 4;
 const WIDTH: u32 = 515;
 const HEIGHT: u32 = 259;
-const BYTES: u64 = LEVELS as u64 * 8;
+const PITCH: u32 = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+const PLANE_BYTES: u64 = PITCH as u64 * atomic::ROWS as u64;
+const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32G32_UINT;
+const _: () = assert!(atomic::COLUMNS * 8 <= PITCH as usize);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Test {
+    Size(bool),
+    Atomic,
+}
+
+pub(super) fn atomic_support(device: &ID3D12Device) -> bool {
+    let mut typed = D3D12_FEATURE_DATA_D3D12_OPTIONS9::default();
+    let mut heap = D3D12_FEATURE_DATA_D3D12_OPTIONS11::default();
+    // SAFETY: each query receives the complete, matching feature structure.
+    let (typed, heap) = unsafe {
+        let a = device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS9,
+            (&raw mut typed).cast(),
+            size_of_val(&typed) as u32,
+        );
+        let b = device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS11,
+            (&raw mut heap).cast(),
+            size_of_val(&heap) as u32,
+        );
+        (
+            a.is_ok() && typed.AtomicInt64OnTypedResourceSupported.as_bool(),
+            b.is_ok() && heap.AtomicInt64OnDescriptorHeapResourceSupported.as_bool(),
+        )
+    };
+    println!("D3D12: 64-bit atomics on typed resources {typed}, on heap resources {heap}.");
+    typed && heap
+}
 
 pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Result<()> {
+    let supported = atomic_support(device);
     let enabled = emit::metal_uav_size();
     println!("D3D12: explicit writable texture level {enabled}.");
     if caps.shader_model < D3D_SHADER_MODEL_6_6.0 || !caps.binding_tier3 {
@@ -20,7 +54,16 @@ pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Resu
         );
         return Ok(());
     }
-    dimensions(device, enabled)
+    dimensions(device, enabled)?;
+    if !caps.int64 {
+        println!("D3D12: image atomics skipped, requires 64-bit shader integers.");
+        return Ok(());
+    }
+    ensure!(
+        supported,
+        "64-bit atomics unavailable for typed heap images"
+    );
+    atomics(device)
 }
 
 fn root(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
@@ -59,23 +102,79 @@ fn root(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
 }
 
 pub(super) fn dimensions(device: &ID3D12Device, level_zero: bool) -> Result<()> {
-    let mut program = emit::image_dimensions_probe(level_zero);
+    run(device, Test::Size(level_zero))
+}
+
+pub(super) fn atomics(device: &ID3D12Device) -> Result<()> {
+    run(device, Test::Atomic)
+}
+
+/// The atomic upload contains three zero rows. Readback uses the same
+/// footprint, followed by a pair of u64 return values for each thread.
+/// Size queries use just a buffer of width/height pairs.
+fn run(device: &ID3D12Device, test: Test) -> Result<()> {
+    let (mut program, format, width, height, levels, groups, bytes, offset) = match test {
+        Test::Size(level_zero) => (
+            emit::image_dimensions_probe(level_zero),
+            DXGI_FORMAT_R32G32B32A32_FLOAT,
+            WIDTH,
+            HEIGHT,
+            LEVELS,
+            1,
+            LEVELS as u64 * 8,
+            0,
+        ),
+        Test::Atomic => (
+            emit::image_atomic_probe(),
+            FORMAT,
+            atomic::COLUMNS as u32,
+            atomic::ROWS as u32,
+            1,
+            atomic::THREADS as u32 / 32,
+            atomic::THREADS as u64 * 16,
+            PLANE_BYTES,
+        ),
+    };
     // Exercise both shader identifiers on WARP too. No cached data changes.
     Backend::D3DMetal
         .identify_shader(&mut program)
         .map_err(anyhow::Error::msg)?;
     let root = root(device)?;
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    let format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    let dst = D3D12_RESOURCE_STATE_COPY_DEST;
+    let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    let zeros = if test == Test::Atomic {
+        let upload = buffer(
+            device,
+            D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            PLANE_BYTES,
+        )?;
+        // SAFETY: the buffer has PLANE_BYTES, all written and unmapped before use.
+        unsafe {
+            let mut address = std::ptr::null_mut();
+            upload.Map(
+                0,
+                Some(&D3D12_RANGE { Begin: 0, End: 0 }),
+                Some(&mut address),
+            )?;
+            ensure!(!address.is_null(), "missing atomic texture upload");
+            address.cast::<u8>().write_bytes(0, PLANE_BYTES as usize);
+            upload.Unmap(0, None);
+        }
+        Some(upload)
+    } else {
+        None
+    };
     let texture = resource(
         device,
         D3D12_HEAP_TYPE_DEFAULT,
         &D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            Width: WIDTH.into(),
-            Height: HEIGHT,
+            Width: width.into(),
+            Height: height,
             DepthOrArraySize: 1,
-            MipLevels: LEVELS as u16,
+            MipLevels: levels as u16,
             Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
@@ -84,22 +183,17 @@ pub(super) fn dimensions(device: &ID3D12Device, level_zero: bool) -> Result<()> 
             Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             ..Default::default()
         },
-        write,
+        if zeros.is_some() { dst } else { write },
     )?;
-    let output = buffer(device, D3D12_HEAP_TYPE_DEFAULT, write, BYTES)?;
-    let readback = buffer(
-        device,
-        D3D12_HEAP_TYPE_READBACK,
-        D3D12_RESOURCE_STATE_COPY_DEST,
-        BYTES,
-    )?;
+    let output = buffer(device, D3D12_HEAP_TYPE_DEFAULT, write, bytes)?;
+    let readback = buffer(device, D3D12_HEAP_TYPE_READBACK, dst, offset + bytes)?;
     let direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     // SAFETY: the pipeline borrows program and root only during creation.
-    // Each descriptor selects a distinct, valid mip. The one thread writes
-    // exactly eight u32s. The heap, resources and state objects stay alive
-    // until the fence completes and the buffer is mapped only afterwards.
-    let observed = unsafe {
+    // Each descriptor selects a distinct valid mip. The shader writes
+    // exactly `bytes` into its output. Keep every GPU resource alive until
+    // fence completion. Map the readback only after it completes.
+    unsafe {
         let pipeline: ID3D12PipelineState =
             device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::transmute_copy(&root),
@@ -112,13 +206,13 @@ pub(super) fn dimensions(device: &ID3D12Device, level_zero: bool) -> Result<()> 
         let heap: ID3D12DescriptorHeap =
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
-                NumDescriptors: LEVELS,
+                NumDescriptors: levels,
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 ..Default::default()
             })?;
         let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
         let increment = device.GetDescriptorHandleIncrementSize(kind) as usize;
-        for level in 0..LEVELS {
+        for level in 0..levels {
             let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                 Format: format,
                 ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
@@ -140,35 +234,96 @@ pub(super) fn dimensions(device: &ID3D12Device, level_zero: bool) -> Result<()> 
         let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(direct)?;
         let list: ID3D12GraphicsCommandList =
             device.CreateCommandList(0, direct, &allocator, &pipeline)?;
+        if let Some(upload) = &zeros {
+            list.CopyTextureRegion(&texels(&texture), 0, 0, 0, &rows(upload), None);
+            list.ResourceBarrier(&[host::transition(&texture, dst, write)]);
+        }
         list.SetDescriptorHeaps(&[Some(heap.clone())]);
         list.SetComputeRootSignature(&root);
         list.SetComputeRootUnorderedAccessView(0, output.GetGPUVirtualAddress());
-        list.Dispatch(1, 1, 1);
-        list.ResourceBarrier(&[host::transition(
-            &output,
-            write,
-            D3D12_RESOURCE_STATE_COPY_SOURCE,
-        )]);
-        list.CopyBufferRegion(&readback, 0, &output, 0, BYTES);
-        let (_, _, _, _, _, readback) = submit(
+        list.Dispatch(groups, 1, 1);
+        if zeros.is_some() {
+            list.ResourceBarrier(&[host::transition(&texture, write, src)]);
+            list.CopyTextureRegion(&rows(&readback), 0, 0, 0, &texels(&texture), None);
+        }
+        list.ResourceBarrier(&[host::transition(&output, write, src)]);
+        list.CopyBufferRegion(&readback, offset, &output, 0, bytes);
+        let (_, _, _, _, _, _, readback) = submit(
             queue,
             fence,
             allocator,
             list,
-            (pipeline, root, heap, texture, output, readback),
+            (pipeline, root, heap, texture, output, zeros, readback),
         )?;
         let mut address = std::ptr::null_mut();
         readback.Map(0, None, Some(&mut address))?;
-        ensure!(!address.is_null(), "missing texture size readback");
-        let sizes = address
-            .cast::<[[u32; 2]; LEVELS as usize]>()
-            .read_unaligned();
+        ensure!(!address.is_null(), "missing writable texture readback");
+        let values = address.cast::<u8>().add(offset as usize);
+        let result = match test {
+            Test::Size(_) => {
+                let sizes = values
+                    .cast::<[[u32; 2]; LEVELS as usize]>()
+                    .read_unaligned();
+                verify(&sizes).map(|()| {
+                    println!("D3D12: writable texture sizes matched all {LEVELS} mip views.")
+                })
+            }
+            Test::Atomic => {
+                // Copy only the valid texels. Padding need not have been written.
+                let rows = std::array::from_fn(|y| {
+                    address
+                        .cast::<u8>()
+                        .add(y * PITCH as usize)
+                        .cast::<[u64; atomic::COLUMNS]>()
+                        .read_unaligned()
+                });
+                let old = values
+                    .cast::<[[u64; 2]; atomic::THREADS]>()
+                    .read_unaligned();
+                atomic::verify(&rows, &old)
+                    .map_err(anyhow::Error::msg)
+                    .map(|()| {
+                        println!(
+                            "D3D12: 64-bit image atomics matched 24 texels and 512 return values."
+                        )
+                    })
+            }
+        };
         readback.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
-        sizes
-    };
-    verify(&observed)?;
-    println!("D3D12: writable texture sizes matched all {LEVELS} mip views.");
-    Ok(())
+        result
+    }
+}
+
+// The two borrowed copy descriptors only live through CopyTextureRegion.
+unsafe fn texels(texture: &ID3D12Resource) -> D3D12_TEXTURE_COPY_LOCATION {
+    D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: the caller keeps texture alive through the synchronous call.
+        pResource: unsafe { std::mem::transmute_copy(texture) },
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
+    }
+}
+
+unsafe fn rows(buffer: &ID3D12Resource) -> D3D12_TEXTURE_COPY_LOCATION {
+    D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: the caller keeps buffer alive through the synchronous call.
+        pResource: unsafe { std::mem::transmute_copy(buffer) },
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: FORMAT,
+                    Width: atomic::COLUMNS as u32,
+                    Height: atomic::ROWS as u32,
+                    Depth: 1,
+                    RowPitch: PITCH,
+                },
+            },
+        },
+    }
 }
 
 fn verify(observed: &[[u32; 2]; LEVELS as usize]) -> Result<()> {

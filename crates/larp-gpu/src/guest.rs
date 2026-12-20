@@ -20,6 +20,7 @@ use windows::{
 
 use crate::host;
 
+mod atomic;
 mod images;
 
 // Odd dimensions on both sides of a 256-byte pitch boundary. Change the
@@ -632,7 +633,7 @@ pub fn check(present: bool) -> Result<()> {
     println!("D3D12: composition and overlay pipelines created.");
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
     mesh_probe(&device, caps.mesh).context("translated mesh check")?;
-    images::check(&device, caps).context("writable texture dimensions")?;
+    images::check(&device, caps).context("writable texture checks")?;
     ensure!(
         missing.is_empty(),
         "layer graphics requirements unmet: {}",
@@ -712,6 +713,9 @@ fn warp_checks_translated_mesh() -> Result<()> {
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
         images::dimensions(&device, false)?;
         images::dimensions(&device, true)?;
+        if caps.int64 && images::atomic_support(&device) {
+            images::atomics(&device)?;
+        }
     }
     mesh_probe(&device, caps.mesh)
 }

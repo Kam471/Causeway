@@ -268,6 +268,14 @@ views into one 515 × 259 texture. The GPU must report 515 × 259, 257 × 129,
 identifies the first incorrect level. The report includes the explicit level
 setting and the number of matches on success.
 
+A separate 64-bit image test checks both the advertised capabilities and the actual
+texels. In each of eight columns, 32 threads add with a carry, take an unsigned
+maximum across the sign bit and compete to replace zero. A copy back to the CPU must
+match all 24 texels and 512 returned values, allowing any correct thread order.
+The test needs 64-bit integer support. The native instruction path also needs atomic
+support on typed and descriptor heap resources. A driver can report one without
+the other.
+
 The frame test reports missing layer requirements together. These include feature level 12.0,
 Shader Model 6.6, enhanced barriers, resource binding tier 3, wave operations, 64-bit integers
 and additional typed UAV loads. It also fails if mesh draws would be dropped. A diagnostic

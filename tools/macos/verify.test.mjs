@@ -275,6 +275,10 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   assert.equal(report.steps['Wine graphics'], 'fail')
   assert.equal(report.steps['Wine devices'], 'fail')
   assert.deepEqual(filterFacts('constructor', {}), {})
+  const verified = { typedAtomics64: false, heapAtomics64: true, atomicTexels: 24, atomicReturns: 512,
+    mipViews: 4, explicitMip: true }
+  assert.deepEqual(filterFacts('graphics', verified), verified)
+  assert.deepEqual(filterFacts('graphics', { atomicTexels: 23, atomicReturns: '512', mipViews: 3 }), {})
   assert.deepEqual(filterFacts('devices', { controllers: -1, xinput: 'false', rawInput: null, channels: Infinity }), {})
   assert.deepEqual(filterFacts('graphics', { indirectMode: ['parallel'], framePixels: 0, shaderModel: '6.6\nbad' }), {})
 })

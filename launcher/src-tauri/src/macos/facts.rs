@@ -165,6 +165,14 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["indirectWords", "indirectMode", "indirectParts"],
             );
             observe(
+                r"D3D12: 64-bit atomics on typed resources (true|false), on heap resources (true|false)\.",
+                &["typedAtomics64", "heapAtomics64"],
+            );
+            observe(
+                r"D3D12: 64-bit image atomics matched (24) texels and (512) return values\.",
+                &["atomicTexels", "atomicReturns"],
+            );
+            observe(
                 r"D3D12: explicit writable texture level (true|false)\.",
                 &["explicitMip"],
             );
@@ -226,6 +234,7 @@ mod tests {
             D3D12: shader model 5.1, enhanced barriers false, binding tier 3 true, typed UAV loads true.\r\n\
             D3D12: wave operations true (8 to 32 lanes), 64-bit integers true, mesh shaders false.\r\n\
             D3D12: DXR tier 1.1 false, barycentrics false, stencil reference output true, GPU upload heaps false.\r\n\
+            D3D12: 64-bit atomics on typed resources false, on heap resources true.\r\n\
             D3D12: explicit writable texture level false.\r\n\
             D3D12: Wine shader helpers true.\r\n\
             D3D12: composition and overlay pipelines created.\r\n\
@@ -252,9 +261,15 @@ mod tests {
         assert!(result.get("meshPixels").is_none());
         assert!(result.get("mipViews").is_none());
         assert_eq!(result["explicitMip"], false);
+        assert_eq!(result["typedAtomics64"], false);
+        assert_eq!(result["heapAtomics64"], true);
+        assert!(result.get("atomicTexels").is_none());
         log.push_str("DXGI: Present accepted four frames across two buffer resizes.\nD3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n");
         log.push_str("D3D12: writable texture sizes matched all 4 mip views.\n");
+        log.push_str("D3D12: 64-bit image atomics matched 24 texels and 512 return values.\n");
         let completed = extract(Action::Graphics, &log);
+        assert_eq!(completed["atomicTexels"], 24);
+        assert_eq!(completed["atomicReturns"], 512);
         assert_eq!(completed["mipViews"], 4);
         assert_eq!(completed["meshPixels"], 33153);
         assert_eq!(completed["present"], true);

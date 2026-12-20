@@ -28,6 +28,10 @@ pub mod console;
 #[cfg(any(windows, test))]
 mod d3dmetal;
 
+#[cfg(all(test, not(windows)))]
+#[path = "guest/atomic.rs"]
+mod guest_atomic;
+
 #[cfg(test)]
 #[path = "indirect/container.rs"]
 mod helper_container;
