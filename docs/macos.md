@@ -129,6 +129,15 @@ launcher. The headline reflects your local paths. **Ready to launch** means the
 selected files passed the launcher checks. Run **Checks** to exercise Rosetta, Wine
 and graphics separately. Having paths in place does not establish playability.
 
+Once all four paths are valid, **Play** shows the current console, resolution
+and intro choices. Set a frame cap of **30**, **40** or **60** FPS, or select
+**Game** to return control to the game menu. The millisecond target is the
+budget per rendered frame. For measurements open **Console → Frames**.
+The **Graphics**, **Controls** and **In-game settings** buttons lead straight
+to their editors. **Paths and tests** brings back every path, the import
+check and the individual tests. When any path fails validation the launcher
+shows setup again.
+
 In **Settings → Appearance**, pick one of the seven desktop palettes or **Follow
 macOS** for automatic light and dark colors. Choose **Classic** for the vector
 waterfront or **Compact** to hide the picture. These choices stay in the webview

@@ -131,3 +131,56 @@
 #search-panel .below p:last-child { text-align: end; }
 .search-hit:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .search-hit:not(:focus) { background: var(--tint); }
+
+#back-to-home { float: right; margin-top: -6px; }
+.home-status, .home-quick, .play-cards { display: grid; align-items: center; gap: 16px; }
+.home-status { grid-template-columns: 1fr auto auto; margin-block: 13px; color: var(--muted); }
+#path-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: start;
+  color: var(--ink);
+  padding: 7px 13px;
+  border: 1px solid color-mix(in srgb, var(--ok) 65%, var(--surface));
+  border-radius: 24px;
+  background: var(--surface);
+}
+#path-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.home-quick { grid-template-columns: 1fr 1fr; border-block: 1px solid var(--line); padding-block: 12px; }
+.home-quick > div + div { padding-left: 20px; border-left: 1px solid var(--line); }
+#play-home .heading { margin: 0; min-height: 32px; }
+#play-home h2 { font-size: 15px; margin: 0; }
+.home-quick p { margin-top: 8px; }
+:root[data-theme] #play-home p { font-size: 14px; }
+#profile-open { color: var(--ok); background: var(--surface); border: 1px solid var(--line); min-width: 64px; }
+#quick-cap { background: var(--rail); }
+#quick-cap button { min-width: 36px; font-weight: 650; padding-inline: 8px; }
+#quick-cap [aria-pressed=true] { color: var(--accent-fg); background: var(--accent); }
+#play-home .play-jump { margin-block: 19px; }
+.play-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; gap: 10px; }
+.play-cards button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  text-align: left;
+  white-space: normal;
+  padding: 16px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  font-size: 16px;
+}
+.play-cards button:hover { border-color: var(--rim); }
+.play-cards span { grid-column: 1/-1; align-self: start; color: var(--muted); font-size: 13px; }
+.play-cards i { color: var(--muted); }
+#play-home .below { margin-top: 16px; }
+@media (max-width: 980px) {
+  .home-quick { gap: 10px; }
+  .home-quick > div + div { padding-left: 10px; }
+  #quick-cap button { min-width: 32px; padding-inline: 7px; }
+  :root[data-theme] #play-home p { font-size: 12px; }
+  .play-cards button { padding: 12px; }
+}
+@media (max-height: 660px) {
+  #play-home .play-jump, .home-status { margin-block: 11px; }
+}

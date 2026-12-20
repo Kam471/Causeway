@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { preview } from 'vite'
+import { checkHome } from './macos-home.mjs'
 import { checkSearch } from './macos-search.mjs'
 import { checkAppearance } from './macos-appearance.mjs'
 
@@ -222,6 +223,7 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' })
   await checkAppearance({ page, click, text, menu, mock, calls, fits })
   await checkSearch({ page, click, text, menu, mock, calls, fits })
+  await checkHome({ page, click, text, menu, mock, calls, fits })
   await fits()
 
   await click('[data-page=checks]')
@@ -1072,11 +1074,14 @@ try {
 
   await menu('game')
   await page.waitForSelector('#launch:enabled')
+  await click('#manage-paths')
   await click('[data-forget=game]')
   assert.equal(await active('#launch'), false)
   assert.equal(await page.locator('#check-imports').count(), 0)
   assert.equal(await active('#prepare-open'), false)
   await click('[data-select=game]')
+  await fits()
+  await click('#manage-paths')
   await fits()
   await click('#check-imports')
   await page.waitForSelector('#preflight-dialog[open]')

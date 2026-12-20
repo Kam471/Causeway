@@ -2,6 +2,7 @@ import { setupPreparation, type Preparation, type Progress } from './macos-prepa
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { setupSearch, type Page } from './macos-search'
+import { setupHome } from './macos-home'
 import { setupAppearance } from './macos-appearance'
 import { icons } from './icons'
 import { setupChecks } from './macos-checks'
@@ -35,7 +36,7 @@ type Options = {
   upscaler: 'layer' | 'game' | 'fsrUltraPerformance' | 'fsrPerformance' | 'fsrBalanced' | 'fsrQuality' | 'fsrUltraQuality' | 'fsrNative'
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
-type Overview = {
+export type Overview = {
   version: string
   architecture: string
   rosetta: boolean
@@ -51,7 +52,7 @@ type Overview = {
   options: Options
 }
 type Action = Preparation | 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'preflight' | 'play'
-type Status = { monitoring?: boolean; power?: Power | null; progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
+export type Status = { monitoring?: boolean; power?: Power | null; progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
   check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', gamepads: 'Apple controllers', audio: 'Silent playback', spatial: 'Spatial audio',
   graphics: 'D3D12 frame', preflight: 'Import check', play: 'Game',
@@ -110,6 +111,7 @@ let request = 0
 
 const appearance = setupAppearance()
 const search = setupSearch(showPage)
+const home = setupHome(search.jump, frameCap)
 for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
   // The Mac title bar handles dragging. The shared mark lives in the sidebar here.
   node.innerHTML = icons[node.dataset.icon as keyof typeof icons].replace(' data-tauri-drag-region', '')
@@ -193,6 +195,7 @@ function render(snapshot: Overview) {
   overview = snapshot
   appearance.enable(snapshot.shared_home)
   search.enable(snapshot.shared_home)
+  home.profile(snapshot)
   $('version').textContent = snapshot.version + ' · ' + snapshot.architecture
   $('hardware').textContent = snapshot.hardware.report
   $('rosetta').hidden = !snapshot.rosetta
@@ -373,6 +376,7 @@ function controls() {
     : !canCheck ? 'Choose the package, Wine and prefix to test without a game.'
       : testNotes.get(kind) ?? (problems.length ? 'Test the layer now or choose a game folder to enable Play.'
         : 'Paths checked. Play through Wine is experimental.')
+  home.controls(busy, session, $('readiness').textContent ?? '')
 }
 
 async function task(name: string, operation: () => Promise<void>) {
@@ -573,6 +577,15 @@ function saveProfile(options: Options) {
   return invoke<Overview>('mac_options', {
     options, previous: overview.options,
     expectedPackage: overview.locations.find(x => x.selection === 'package')?.path ?? null,
+  })
+}
+
+function frameCap(frameRate: number | null) {
+  const snapshot = overview
+  if (!snapshot || !snapshot.shared_home || ![null, 30, 40, 60].includes(frameRate)) return
+  void task('options', async () => {
+    render(await saveProfile({ ...snapshot.options, frameRate }))
+    $('saved').textContent = 'Frame cap saved for the next launch.'
   })
 }
 

@@ -12,6 +12,7 @@ const shortcuts: [string, string, string][] = [
   ['pads-open', 'Test controllers', 'gamepad bluetooth Apple calibration vibration input'],
   ['checks-compare', 'Compare summaries', 'two Macs results reports differences'],
   ['prepare-open', 'Prepare shaders', 'DXIL compile warm cache pipelines'],
+  ['manage-paths', 'Paths and tests', 'game folder package wine prefix check imports'],
   ['test-kind', 'Test the Windows layer', 'Wine startup loader audio files memory graphics'],
   ['metal', 'Check Metal', 'GPU drawing transfer hardware'],
   ['settings-folders', 'Folders', 'finder cache data logs backups'],
@@ -35,6 +36,7 @@ function catalog(): CommandItem[] {
   const index: CommandItem[] = []
   for (const [id, title, keywords] of shortcuts) {
     const target = el(id)
+    if (id === 'manage-paths' && el('play-home').hidden) continue
     if (target.hidden || (id === 'f10-open' && el('f10-actions').hidden)) continue
     index.push({ id, title, keywords, kind: 'action', subtitle: route(target).section })
   }
@@ -66,6 +68,7 @@ export function setupSearch(showPage: (page: Page) => void) {
     const target = el(id)
     const { page, tabs } = route(target)
     showPage(page)
+    if (!el('play-home').hidden && target.closest('#setup-tools,#path-controls')) el('manage-paths').click()
     if (target.id === 'f10-open') el('settings-game').click()
     for (const tab of tabs) tab.click()
     if (target.id === 'frames-output-tab') target.click()
