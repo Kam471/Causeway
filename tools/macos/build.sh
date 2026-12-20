@@ -88,6 +88,7 @@ if [[ $hardware == yes ]]; then
   cargo test --locked -p larp-metal gpu_matches_reference -- --ignored --nocapture
   cargo test --locked -p larp-metal gpu_mip_arrays_and_volumes -- --ignored --nocapture
   cargo test --locked -p larp-gpu gpu_draw_checks_both_triangles -- --ignored --nocapture
+  cargo test --locked -p larp-metal gpu_indexed_rendering -- --ignored --nocapture
   node tools/macos/verify.mjs
 fi
 printf '\nVerified local app. Open it with\n  open "%s"\n' "$app"

@@ -111,7 +111,7 @@ app=src-tauri/target/release/bundle/macos/Causeway.app
 open "$app"
 ```
 
-`--dry-run` reports missing or invalid paths without launching Wine. `--metal-info` reads the hardware report. `--metal-check` tests transfers, drawing, mip chains, array sampling, volumes and supported BC formats. The [Mac guide](../docs/macos.md) covers prerequisites, runtime choices and the remaining porting work.
+`--dry-run` reports missing or invalid paths without launching Wine. `--metal-info` reads the hardware report. `--metal-check` tests transfers, indexed draws, depth, stencil, blending, multisampling, mip chains, array sampling, volumes and supported BC formats. The [Mac guide](../docs/macos.md) covers prerequisites, runtime choices and the remaining porting work.
 
 The [Tauri overlay](src-tauri/tauri.macos.conf.json) selects the Mac frontend. The app writes `~/Library/Application Support/Causeway/macos.json` atomically and keeps [data, logs and caches separate](../docs/macos.md#use-the-launcher). It does not read Windows `launcher.json` or execute `launch.ps1`. The guest command starts with inherited `LARP_*` values removed. It uses the selected prefix's existing drive mappings.
 

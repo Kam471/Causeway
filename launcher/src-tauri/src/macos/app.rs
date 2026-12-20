@@ -144,6 +144,7 @@ fn check_metal() -> Result<MetalResult> {
             larp_gpu::metal::check_draw()
                 .map(|name| format!("Both passes matched the CPU reference on {name}.")),
         ),
+        ("Indexed rendering", larp_gpu::metal::check_render()),
         (
             "Texture uploads and sampling",
             larp_gpu::metal::check_textures(),

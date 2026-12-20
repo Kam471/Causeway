@@ -41,6 +41,7 @@ target/release/larp config
 target/release/larp metal-info
 target/release/larp metal-check
 target/release/larp metal-draw
+target/release/larp metal-render
 target/release/larp metal-textures
 ```
 
@@ -51,6 +52,7 @@ can run the rest of the suite. Run these tests on macOS.
 cargo test -p larp-metal --locked gpu_matches_reference -- --ignored --nocapture
 cargo test -p larp-metal --locked gpu_mip_arrays_and_volumes -- --ignored --nocapture
 cargo test -p larp-gpu --locked gpu_draw_checks_both_triangles -- --ignored --nocapture
+cargo test -p larp-metal --locked gpu_indexed_rendering -- --ignored --nocapture
 ```
 
 For the desktop app, build the Mac page **before** running the backend tests. The launcher
@@ -81,7 +83,7 @@ for a given OS, Wine build or GPU.
 |---|---|
 | [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes and all 176 texture subresources matched, including BC1 and BC7. |
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. A frame was accepted, but neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
-| Windows software adapter | The runtime parallel and serial shaders each passed the same four-part comparison on WARP. |
+| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. |
 | Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
 
 Earlier checks on arm64 macOS 27.2 covered the following.
@@ -317,6 +319,14 @@ The checks answer different questions.
   draws the remaining 66 columns with a different color pattern. Readback checks both halves.
   The hardware test also verifies that removing the second triangle produces an error.
   This check has no timing output, swap chain or game shaders.
+- `metal-render` checks [indirect indexed draws](../crates/larp-metal/src/indexed.rs).
+  It reads padded CPU-visible records with a count limit, drops unused padding and checks
+  signed base vertices, starting indices and instance ranges before uploading. It draws
+  overlapping rectangles using 16-bit and 32-bit indices, forward and reversed depth,
+  stencil writes and tests, scissor rectangles and alpha blending. It repeats the scene for
+  each supported sample count from 1× through 8×. Every resolved pixel must match the CPU
+  reference to within one RGB level with exact alpha. This covers a fixed scene with known
+  buffer sizes. GPU-generated commands still need a separate path.
 - `metal-check` measures a complete transfer and verifies its result. Only this command
   writes timing CSVs. The launcher runs the draw after the last timed transfer.
 - `metal-textures` tests [typed texture transfers](../crates/larp-metal/src/texture.rs)

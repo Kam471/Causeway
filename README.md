@@ -52,7 +52,7 @@ open launcher/src-tauri/target/release/bundle/macos/Causeway.app
 
 Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one-build-on-two-macs) with the app, native tools and x64 guest.
 
-The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. On **Play**, choose **Check Metal** and open **Results**. This uses a synthetic image, two render passes and texture readback. No game, Rosetta or Wine is needed for these steps.
+The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. On **Play**, choose **Check Metal** and open **Results**. These checks cover texture readback, multiple render passes, indexed draws, depth, stencil, blending and multisampling. No game, Rosetta or Wine is needed for these steps.
 
 ### Test the Windows layer
 

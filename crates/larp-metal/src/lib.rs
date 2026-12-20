@@ -1,6 +1,7 @@
-//! A small, title-independent test of the transfer from tiled memory to a
-//! private Metal texture. The reference layout also runs on hosts without Metal.
+//! Title-independent Metal transfers and draws. Layouts and indirect command
+//! conversion also run on hosts without Metal.
 
+pub mod indexed;
 pub mod texture;
 
 #[cfg(any(test, target_os = "macos"))]

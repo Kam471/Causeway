@@ -42,8 +42,8 @@ comparing runs.
 
 - Check that **Mac setup** matches the OS, chip and memory you expected. A new Apple chip
   may report an older GPU family if the bindings only know that family.
-- Run **Check Metal** and open **Results**. Look for matching transfers, render passes and
-  texture subresources. BC checks depend on device support.
+- Run **Check Metal** and open **Results**. Look for matching transfers, render passes,
+  indexed render cases and texture subresources. BC checks depend on device support.
 - Try **Settings** (⌘,), **Console** (⌘L), dark and light appearance, resizing and **Recheck**
   (⌘R). Change the frame cap, quit with ⌘Q and reopen to confirm the setting persists.
   Restore the previous value.
@@ -105,7 +105,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Observation | M2 Pro | M5 Pro |
 | --- | --- | --- |
 | Commit, OS, RAM, power mode | | |
-| Native signature, draw, textures, transfers | | |
+| Native signature, draw, indexed rendering, textures, transfers | | |
 | Wine build and graphics runtime | | |
 | Paths, runtime and memory | | |
 | Playback endpoint and controller count | | |

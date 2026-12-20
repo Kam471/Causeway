@@ -40,9 +40,10 @@ function fixture(home, wine, change = () => {}, kit) {
         assert.notEqual(env.HOME, home)
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
-      case '--metal-check': result.stdout = 'Offscreen draw\nTexture uploads and sampling'; break
+      case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\nTexture uploads and sampling'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
+      case 'metal-render': result.stdout = '12 indexed render cases matched'; break
       case 'metal-textures': result.stdout = '176 subresources matched'; break
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer': result.stdout = 'Guest test passed.\n'; break
@@ -65,6 +66,8 @@ test('checks four traces with xtask and shares no paths, names or raw logs', t =
   assert.equal(report.hardware.chip, 'M1 (Virtual)')
   assert.equal(report.hardware.rayTracingAPI, false)
   assert.equal(report.hardware.appleGPUFamily, null)
+  assert.deepEqual(report.hardware.sampleCounts, [1, 2, 4])
+  assert.equal(report.indexedCases, 12)
   assert.equal(calls.filter(([tool]) => tool === 'xtask').length, 4)
   assert.equal(calls.filter(args => args.includes('--baseline')).length, 3)
   assert.ok(!calls.flat().includes('--test-layer'))
@@ -82,6 +85,7 @@ test('isolates failed stages, rejects missing results and never invokes Play', t
   let i = 0
   const { report, calls } = fixture(home, true, (result, tool, args) => {
     if (args[0] === 'metal-draw') result.status = 1
+    if (args[0] === 'metal-render') result.stdout = '0 indexed render cases matched'
     if (args[1] === 'memory') result.stdout = ''
     if (args[0] === 'metal-check') {
       ++i
@@ -92,6 +96,7 @@ test('isolates failed stages, rejects missing results and never invokes Play', t
   })
   assert.equal(report.ok, false)
   assert.equal(report.steps.Draw, 'fail')
+  assert.equal(report.steps['Indexed rendering'], 'fail')
   assert.equal(report.steps.Textures, 'pass')
   assert.deepEqual(report.transfer.runs.map(r => r.run), [4])
   assert.equal(report.steps['Wine memory'], 'fail')

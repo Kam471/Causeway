@@ -48,6 +48,7 @@ export function hardware(text) {
     appleGPUFamily: number(/ · Apple GPU family (\d+)/),
     recommendedMiB: number(/Recommended working set (\d+) MiB/),
     maxBufferMiB: number(/Max buffer (\d+) MiB/),
+    sampleCounts: Array.from((/ · Samples (.+)$/m.exec(text)?.[1] ?? '').matchAll(/\b(1|2|4|8|16)×/g), m => Number(m[1])),
     bcTextures: /BC textures available/.test(text),
     rayTracingAPI: /Metal ray tracing API available/.test(text),
   }
@@ -96,7 +97,7 @@ export function verify({ home, wine, kit, call = invoke.bind(null, kit ?? checko
   const source = metadata ?? checkoutInfo(call, clean)
   const report = {
     checkout: source.revision, modified: source.modified, kitGuest: source.guest ?? null,
-    guestRequested: wine, steps: {}, hardware: null,
+    guestRequested: wine, steps: {}, hardware: null, indexedCases: null,
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
   print('Private results in ' + dir)
@@ -125,7 +126,8 @@ export function verify({ home, wine, kit, call = invoke.bind(null, kit ?? checko
       accept: text => text.includes('Test layer unavailable.') && text.includes('Play unavailable.'),
     })
     step('Packaged Metal checks', launcher, ['--metal-check'], {
-      accept: text => text.includes('Offscreen draw') && text.includes('Texture uploads and sampling'),
+      accept: text => text.includes('Offscreen draw') && text.includes('indexed render cases matched') &&
+        text.includes('Texture uploads and sampling'),
     })
   }
   if (armCLI) {
@@ -134,6 +136,13 @@ export function verify({ home, wine, kit, call = invoke.bind(null, kit ?? checko
       return text.includes('Unified memory ') && !text.includes('No default Metal device')
     } })
     step('Draw', cli, ['metal-draw'], { accept: text => text.includes('Both render passes matched') })
+    step('Indexed rendering', cli, ['metal-render'], { accept(text) {
+      const count = /^(4|8|12|16) indexed render cases matched\b/m.exec(text)
+      if (!count) return false
+      report.indexedCases = Number(count[1])
+      print('Matched ' + report.indexedCases + ' indexed render cases')
+      return true
+    } })
     step('Textures', cli, ['metal-textures'], { accept: text => text.includes('subresources matched') })
     let baseline
     for (let run = 1; run <= 4; run++) {

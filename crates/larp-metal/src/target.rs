@@ -1,4 +1,4 @@
-//! Both diagnostics use one private RGBA8Uint texture and a shared readback
+//! The diagnostics use one private RGBA8 texture and a shared readback
 //! with padding. A new command may reuse them only after the last one finished.
 use anyhow::{Context, Result, ensure};
 use objc2::{rc::Retained, runtime::ProtocolObject};
@@ -13,6 +13,22 @@ pub(super) struct Target {
 
 impl Target {
     pub fn new(device: &ProtocolObject<dyn MTLDevice>, usage: MTLTextureUsage) -> Result<Self> {
+        Self::rgba8(device, usage, MTLPixelFormat::RGBA8Uint)
+    }
+
+    pub fn unorm(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self> {
+        Self::rgba8(
+            device,
+            MTLTextureUsage::RenderTarget,
+            MTLPixelFormat::RGBA8Unorm,
+        )
+    }
+
+    fn rgba8(
+        device: &ProtocolObject<dyn MTLDevice>,
+        usage: MTLTextureUsage,
+        format: MTLPixelFormat,
+    ) -> Result<Self> {
         let output = device
             .newBufferWithLength_options(PITCH * HEIGHT, MTLResourceOptions::StorageModeShared)
             .context("Metal readback buffer")?;
@@ -28,10 +44,7 @@ impl Target {
         // SAFETY: Fixed, valid dimensions and format. Only mip zero is used.
         let desc = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                MTLPixelFormat::RGBA8Uint,
-                WIDTH,
-                HEIGHT,
-                false,
+                format, WIDTH, HEIGHT, false,
             )
         };
         desc.setUsage(usage);
@@ -47,6 +60,10 @@ impl Target {
         command: &ProtocolObject<dyn MTLCommandBuffer>,
         expected: &[u8],
     ) -> Result<()> {
+        verify(expected, self.readback(command)?)
+    }
+
+    pub fn readback(&mut self, command: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<&[u8]> {
         let blit = command.blitCommandEncoder().context("Metal blit encoder")?;
         let origin = MTLOrigin { x: 0, y: 0, z: 0 };
         let size = MTLSize {
@@ -68,7 +85,7 @@ impl Target {
         let readback = unsafe {
             std::slice::from_raw_parts(self.output.contents().cast::<u8>().as_ptr(), PITCH * HEIGHT)
         };
-        verify(expected, readback)
+        Ok(readback)
     }
 }
 
