@@ -126,7 +126,8 @@ impl Expectation {
                         && facts["atomicReturns"] == 512
                         && facts["mipViews"] == 4
                         && facts["meshLinked"] == true
-                        && facts["meshPixels"] == 33153,
+                        && facts["meshPixels"] == 33153
+                        && (facts["profile"] != "D3DMetal" || facts["meshReplayPixels"] == 33153),
                     "Incomplete graphics test. Check the guest build, four frames, indirect arguments, writable textures, image atomics and mesh readback."
                 );
             }
@@ -198,6 +199,17 @@ mod tests {
             D3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n\
             Guest checks passed.\n";
         graphics.verify(sample).unwrap();
+        let metal = format!("D3D12: compatibility profile D3DMetal.\n{sample}");
+        assert!(graphics.verify(&metal).is_err());
+        let metal = format!(
+            "D3D12: compute mesh replay, fence and readback matched all 33153 pixels.\n{metal}"
+        );
+        graphics.verify(&metal).unwrap();
+        assert!(
+            graphics
+                .verify(&metal.replace("translated mesh dispatch", "missing"))
+                .is_err()
+        );
         for missing in [
             "83635 pixels.",
             "composition and overlay",

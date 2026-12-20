@@ -19,6 +19,8 @@ use windows::core::{Interface, PCSTR};
 use super::{Shader, Translated};
 use crate::host::host;
 
+pub(crate) mod replay;
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -1443,6 +1445,16 @@ fn graphics_depth_bounds_pipeline(
     }
 }
 
+fn probe_graphics() -> GraphicsState {
+    let mut g = GraphicsState::default();
+    g.depth.DepthEnable = false.into();
+    g.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    g.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+    g.targets.NumRenderTargets = 1;
+    g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    g
+}
+
 /// Reuse the real mesh pipeline stream in the title-free guest test.
 /// The diagnostic device has no on-disk PSO store.
 pub(crate) fn probe_mesh(
@@ -1451,12 +1463,7 @@ pub(crate) fn probe_mesh(
     mesh: &[u8],
     pixel: &[u8],
 ) -> windows::core::Result<ID3D12PipelineState> {
-    let mut g = GraphicsState::default();
-    g.depth.DepthEnable = false.into();
-    g.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    g.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
-    g.targets.NumRenderTargets = 1;
-    g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    let g = probe_graphics();
     let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
         pShaderBytecode: bytes.as_ptr().cast(),
         BytecodeLength: bytes.len(),

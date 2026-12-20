@@ -289,7 +289,7 @@ test('compare sequential transfers and distinguish zero from unavailable without
   a.modified = false
   a.kitGuest = 'debug'
   a.hardware.chip = 'M2 Pro'
-  a.guest = { devices: { controllers: 0, xinput: true }, graphics: { profile: 'D3DMetal', mesh: false } }
+  a.guest = { devices: { controllers: 0, xinput: true }, graphics: { profile: 'D3DMetal', mesh: false, meshReplayPixels: 33153 } }
   const b = structuredClone(a)
   b.hardware.chip = 'M5 Pro'
   b.guest.devices = { xinput: false }
@@ -309,6 +309,7 @@ test('compare sequential transfers and distinguish zero from unavailable without
   assert.ok(output.includes('Connected XInput slots | 0 | — |'))
   assert.ok(output.includes('XInput available | yes | no |'))
   assert.ok(output.includes('Mesh shaders | no | yes |'))
+  assert.ok(output.includes('Compute mesh pixels matched | 33153 |'))
   assert.ok(output.includes('Transfer 1 (ns) | 500 / 950 / 990 / 1000 | 500 / 950 / 990 / 1000 |'))
   for (const n of [2, 4]) assert.ok(output.includes('Transfer ' + n + ' (ns) | 500 / 950 / 990 / 1000 | — |'))
   for (const note of ['Source revisions', 'guest builds', 'Different checks', 'Graphics profiles differ']) {

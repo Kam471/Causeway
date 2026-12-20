@@ -260,12 +260,13 @@ fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature) -> Result<ID3D12P
 enum Geometry {
     Vertex,
     Mesh,
+    Replay(Box<crate::pipeline::host::replay::Probe>),
 }
 
 /// Exercise the actual recompilation, signature linkage and D3D12 mesh
 /// pipeline. Only the small linked version can reach a command queue.
 /// The CPU side runs even on adapters without mesh support.
-fn mesh_probe(device: &ID3D12Device, supported: bool) -> Result<()> {
+fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool) -> Result<()> {
     use crate::d3dmetal::Backend;
     let source = larp_shader::emit::mesh_probe_source();
     let ms = larp_shader::emit::translate(&source).context("translate synthetic mesh")?;
@@ -276,13 +277,6 @@ fn mesh_probe(device: &ID3D12Device, supported: bool) -> Result<()> {
         .linked(&source, &ms, Some(&ps))
         .context("link synthetic mesh")?;
     println!("D3D12: translated and linked the synthetic mesh.");
-    if !supported {
-        println!("D3D12: mesh dispatch skipped, adapter lacks mesh shaders at shader model 6.6.");
-        return Ok(());
-    }
-    let root = host::root_signature_from_params(device, &[])?;
-    let pipeline = crate::pipeline::host::probe_mesh(device, &root, &linked, &ps)
-        .context("create translated mesh pipeline")?;
     // SAFETY: device remains live until the queue and frame are released.
     let queue: ID3D12CommandQueue = unsafe {
         device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -290,6 +284,28 @@ fn mesh_probe(device: &ID3D12Device, supported: bool) -> Result<()> {
             ..Default::default()
         })?
     };
+    if replay && caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
+        let replay = crate::pipeline::host::replay::Probe::new(device, &source, &ms, &ps)?;
+        let root = replay.pipeline.graphics_root.clone();
+        let pipeline = replay.pipeline.draw.clone();
+        draw_frame(
+            device,
+            &queue,
+            &root,
+            &pipeline,
+            Geometry::Replay(Box::new(replay)),
+            None,
+            FIRST,
+        )
+        .context("draw the compute mesh alternative")?;
+    }
+    if !caps.mesh {
+        println!("D3D12: mesh dispatch skipped, adapter lacks mesh shaders at shader model 6.6.");
+        return Ok(());
+    }
+    let root = host::root_signature_from_params(device, &[])?;
+    let pipeline = crate::pipeline::host::probe_mesh(device, &root, &linked, &ps)
+        .context("create translated mesh pipeline")?;
     draw_frame(
         device,
         &queue,
@@ -467,6 +483,7 @@ fn draw_frame(
                 list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 list.DrawInstanced(3, 1, 0, 0);
             }
+            Geometry::Replay(ref replay) => replay.record(&list),
             Geometry::Mesh => list
                 .cast::<ID3D12GraphicsCommandList6>()?
                 .DispatchMesh(1, 1, 1),
@@ -507,7 +524,7 @@ fn draw_frame(
                 D3D12_RESOURCE_STATE_PRESENT,
             )]);
         }
-        let (_, _, _, readback, _, _) = submit(
+        let (_, _, _, readback, _, _, geometry) = submit(
             queue.clone(),
             fence,
             allocator,
@@ -519,6 +536,7 @@ fn draw_frame(
                 readback,
                 heap,
                 swap.cloned(),
+                geometry,
             ),
         )?;
         let mut ptr = std::ptr::null_mut();
@@ -538,6 +556,7 @@ fn draw_frame(
         let stage = match geometry {
             Geometry::Vertex => "draw",
             Geometry::Mesh => "translated mesh dispatch",
+            Geometry::Replay(_) => "compute mesh replay",
         };
         println!(
             "D3D12: {stage}, fence and readback matched all {} pixels.",
@@ -632,7 +651,12 @@ pub fn check(present: bool) -> Result<()> {
     crate::overlay::blend::check_pipeline(&device).context("overlay blend pipeline")?;
     println!("D3D12: composition and overlay pipelines created.");
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
-    mesh_probe(&device, caps.mesh).context("translated mesh check")?;
+    mesh_probe(
+        &device,
+        caps,
+        crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal,
+    )
+    .context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
     ensure!(
         missing.is_empty(),
@@ -725,5 +749,5 @@ fn warp_checks_translated_mesh() -> Result<()> {
             }
         }
     }
-    mesh_probe(&device, caps.mesh)
+    mesh_probe(&device, &caps, true)
 }

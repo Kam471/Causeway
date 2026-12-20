@@ -3475,6 +3475,12 @@ impl<'a> Lower<'a> {
         }
         self.cur = self.s.entry;
         self.find_sections();
+        // larp-fast-key-begin
+        if self.s.mesh.is_some() && super::mesh_replay::requested() {
+            self.s.replay = Some(super::mesh_replay::Writer::begin(&mut self.s)
+                .ok_or_else(|| unsupported(0, "unsupported mesh replay layout"))?);
+        }
+        // larp-fast-key-end
         self.inputs()?;
         if self.s.pixel && QUAD_MASK.get() {
             let position = self.s.inputs.iter().position(|e| e.kind == 3).expect("declared in `Lower::new`");
@@ -3580,6 +3586,12 @@ impl<'a> Lower<'a> {
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
+        // larp-fast-key-begin
+        if let Some(replay) = self.s.replay {
+            replay.finish(&mut self.s)
+                .ok_or_else(|| unsupported(0, "unsupported mesh replay outputs"))?;
+        }
+        // larp-fast-key-end
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
@@ -3688,6 +3700,13 @@ impl<'a> Lower<'a> {
                 let Val::I32(g) = self.compute_id("groupId.i32", 94, 0) else {
                     unreachable!()
                 };
+                // larp-fast-key-begin
+                let g = if self.s.replay.is_some() {
+                    super::mesh_replay::absolute_group(&mut self.s, g)
+                } else {
+                    g
+                };
+                // larp-fast-key-end
                 let n = self.s.m.i32(self.x.mesh_stride);
                 return Val::I32(self.s.m.bin(self.s.entry, Bin::Mul, g, n));
             }

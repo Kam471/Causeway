@@ -82,7 +82,8 @@ const fields = {
     explicitMip: ['Explicit writable texture level', bool],
     mipViews: ['Writable mip sizes matched', oneOf(4)],
     meshLinked: ['Translated mesh linked', bool],
-    meshPixels: ['Mesh pixels matched', oneOf(33153)],
+    meshPixels: ['Native mesh pixels matched', oneOf(33153)],
+    meshReplayPixels: ['Compute mesh pixels matched', oneOf(33153)],
   },
 }
 

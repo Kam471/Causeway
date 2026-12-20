@@ -258,10 +258,17 @@ or frame-time measurement.
 
 Both graphics modes translate and link a synthetic mesh. The original declares 64
 components per vertex and 128 vertices. Its estimated Metal output size falls from
-38 KiB to 4 KiB after linking. Only the smaller version can reach the GPU. If the adapter
+38 KiB to 4 KiB after linking. Only the smaller version can run as a native mesh shader. If the adapter
 reports mesh support with Shader Model 6.6, a separate offscreen dispatch must draw the
 correct green triangle against a blue clear and match all 33,153 pixels. The test
 selects one green output among red ones to catch an incorrect link.
+
+With the D3DMetal profile, Shader Model 6.6 and binding tier 3, the same test
+also runs the original mesh program as compute. A vertex shader reads its
+triangle and passes the original attributes to the pixel stage. This checks
+the same 33,153 pixels even when the driver exposes no native mesh stage.
+The report keeps these results separate. A successful compute test alone
+does not enable mesh draws in Play.
 
 On Shader Model 6.6 with binding tier 3, a compute shader queries four writable
 views into one 515 × 259 texture. The GPU must report 515 × 259, 257 × 129,

@@ -316,6 +316,10 @@ pub(crate) struct Shader {
     pub prims: Vec<SigElement>,
     /// A mesh shader (`threads` is its thread-group size).
     pub mesh: Option<Mesh>,
+    // larp-fast-key-begin
+    // Only for the uncached compute/vertex alternative to a mesh PSO.
+    pub replay: Option<super::mesh_replay::Writer>,
+    // larp-fast-key-end
     /// A geometry shader (the rectangle stage, `rect.rs`); `pixel` is false.
     pub geometry: Option<Geometry>,
     /// Dwords of user data the shader reads (0: no user-data buffer).
@@ -413,6 +417,9 @@ impl Shader {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh: None,
+            // larp-fast-key-begin
+            replay: None,
+            // larp-fast-key-end
             geometry: None,
             user_data: 0,
             samplers: 0,
@@ -478,6 +485,13 @@ impl Shader {
         opcode: u32,
         args: &[V],
     ) -> V {
+        // larp-fast-key-begin
+        if matches!(opcode, 168 | 169 | 171 | 172)
+            && let Some(replay) = self.replay
+        {
+            return replay.write(self, block, opcode, args);
+        }
+        // larp-fast-key-end
         // A buffer offset or element index stays below 2 GiB of bytes.
         // Offsets the title computes from data wrap to near 2^32 (a record
         // before the first, `(x - 1) * stride`); the console reads zeros
@@ -791,7 +805,9 @@ impl Shader {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
         // larp-fast-key-begin
-        self.m.set_fast_fp(super::shader_fast());
+        // Stores to the intermediate version of SV_Position go through
+        // a raw buffer, outside the usual strict-output analysis.
+        self.m.set_fast_fp(self.replay.is_none() && super::shader_fast());
         let strict_outputs: Vec<u32> = self
             .outputs
             .iter()

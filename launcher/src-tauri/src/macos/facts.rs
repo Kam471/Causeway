@@ -192,6 +192,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 r"D3D12: translated mesh dispatch, fence and readback matched all (33153) pixels\.",
                 &["meshPixels"],
             );
+            observe(
+                r"D3D12: compute mesh replay, fence and readback matched all (33153) pixels\.",
+                &["meshReplayPixels"],
+            );
             let frames = log
                 .lines()
                 .filter_map(|line| match line {
@@ -268,12 +272,17 @@ mod tests {
         assert_eq!(result["framePixels"], 233576);
         assert!(result.get("present").is_none());
         assert!(result.get("meshPixels").is_none());
+        assert!(result.get("meshReplayPixels").is_none());
         assert!(result.get("mipViews").is_none());
         assert_eq!(result["explicitMip"], false);
         assert_eq!(result["emulatedAtomics64"], true);
         assert_eq!(result["typedAtomics64"], false);
         assert_eq!(result["heapAtomics64"], true);
         assert!(result.get("atomicTexels").is_none());
+        log.push_str("D3D12: compute mesh replay, fence and readback matched all 33153 pixels.\n");
+        let replay = extract(Action::Graphics, &log);
+        assert_eq!(replay["meshReplayPixels"], 33153);
+        assert!(replay.get("meshPixels").is_none());
         log.push_str("DXGI: Present accepted four frames across two buffer resizes.\nD3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n");
         log.push_str("D3D12: writable texture sizes matched all 4 mip views.\n");
         log.push_str("D3D12: 64-bit image atomics matched 24 texels and 512 return values.\n");
