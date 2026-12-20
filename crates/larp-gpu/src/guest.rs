@@ -714,7 +714,10 @@ fn warp_checks_translated_mesh() -> Result<()> {
         images::dimensions(&device, false)?;
         images::dimensions(&device, true)?;
         if caps.int64 && images::atomic_support(&device) {
-            images::atomics(&device)?;
+            images::atomics(&device, false)?;
+        }
+        if caps.int64 && caps.wave_ops && caps.typed_uav_loads {
+            images::atomics(&device, true)?;
         }
     }
     mesh_probe(&device, caps.mesh)

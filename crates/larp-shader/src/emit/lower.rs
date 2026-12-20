@@ -13323,6 +13323,35 @@ impl<'a> Lower<'a> {
             };
             let width = if wide { 2 } else { 1 };
             let vals = self.vgprs(inst, data, if compare { 2 * width } else { width })?;
+            // larp-fast-key-begin
+            // D3DMetal can accept the native op and leave the image at zero.
+            // This lowering has a distinct tag in shader_cache::build.
+            if wide && super::metal_atomic_locks() {
+                use super::metal::locks::{self, Update};
+                let original = self.join64(vals[0], vals[1]);
+                let value = if op == "sub" {
+                    let ty = self.s.m.int(64);
+                    let zero = self.s.m.int_const(ty, 0);
+                    self.s.m.bin(c, Bin::Sub, zero, original)
+                } else {
+                    original
+                };
+                let compare = compare.then(|| self.join64(vals[2], vals[3]));
+                let image = self.handle(site, src, false, locks::properties(kind))?;
+                let at = self.begin_guarded(guard);
+                let update = Update { image, coords: [cs[0], cs[1], cs[2]], kind, code, value, compare };
+                let r = locks::emulate(&mut self.s, &mut self.cur, locks::metal_lock_slot(), update);
+                if cache.glc {
+                    let old = self.end_guarded(at, &[(r, original)])[0];
+                    let (lo, hi) = self.split64(old);
+                    self.write(inst, Reg::V(reg), lo, None);
+                    self.write(inst, Reg::V(reg + 1), hi, None);
+                } else {
+                    self.end_guarded(at, &[]);
+                }
+                return Ok(());
+            }
+            // larp-fast-key-end
             let (ty, component) = if wide {
                 self.s.flags |= flags::INT64 | flags::ATOMIC_TYPED64 | flags::ATOMIC_HEAP64;
                 (self.s.m.int(64), 0x107) // one uint64_t in an R32G32_UINT view

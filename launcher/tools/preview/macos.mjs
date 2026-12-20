@@ -29,7 +29,7 @@ try {
       },
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null,
-        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyViews: false, legacySize: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyAvx: false, resolution: null, rayTracing: null },
+        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyViews: false, legacySize: false, legacyAtomics: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyAvx: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback
@@ -134,7 +134,7 @@ try {
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40,
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyViews: false, legacySize: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyAvx: false, resolution: null, rayTracing: null })
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyViews: false, legacySize: false, legacyAtomics: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyAvx: false, resolution: null, rayTracing: null })
   await click('#settings-wine')
   assert.equal(await page.locator('#settings-wine').getAttribute('aria-pressed'), 'true')
   assert.equal(await page.locator('#options').isVisible(), false)
@@ -178,6 +178,9 @@ try {
   assert.equal(await page.isChecked('#metal-size'), true)
   await click('#metal-size')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacySize, true)
+  assert.equal(await page.isChecked('#metal-atomics'), true)
+  await click('#metal-atomics')
+  assert.equal((await calls('mac_options')).at(-1).args.options.legacyAtomics, true)
   await click('#open-mac-setup')
   assert.equal(await page.locator('#mac').isVisible(), true)
   await menu('settings')
@@ -191,9 +194,18 @@ try {
   assert.equal(await page.locator('#notice img').count(), 0)
   await click('#dismiss')
   await mock({ fail: null })
+  await click('#settings-folders')
+  assert.equal(await page.locator('#settings-folders').getAttribute('aria-pressed'), 'true')
+  for (const id of ['options', 'metal-options', 'launch-heading', 'saved']) {
+    assert.equal(await page.locator('#' + id).isVisible(), false)
+  }
+  await fits()
   for (const folder of ['data', 'cache', 'logs', 'settings']) await click(`#settings [data-folder="${folder}"]`)
   assert.deepEqual((await calls('mac_finder')).map(c => c.args.folder), ['data', 'cache', 'logs', 'settings'])
 
+  await click('#settings-game')
+  for (const id of ['options', 'launch-heading', 'saved']) assert.equal(await page.locator('#' + id).isVisible(), true)
+  assert.equal(await page.locator('#folder-options').isVisible(), false)
   await click('[data-page=saves]')
   await page.waitForSelector('#reload-saves:enabled')
   assert.equal(await active('#back-up'), false)
@@ -258,7 +270,7 @@ try {
   await click('#baseline')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30,
-      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyViews: true, legacySize: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
+      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyViews: true, legacySize: true, legacyAtomics: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
   assert.equal(await page.inputValue('#console-model'), 's')

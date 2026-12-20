@@ -453,6 +453,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Ask for sizes at the level selected by each writable texture view.',
     detail: 'This sets an explicit mip operand for writable texture queries on D3DMetal. Toggling it switches shader caches. Windows and other Wine profiles keep their existing shaders.',
   },
+  LARP_METAL_ATOMIC_LOCKS: {
+    fps: 'not measured', risk: 'watch', why: 'A driver can report support for 64-bit image atomics and still drop the writes.',
+    speed: 'meh', picture: 'meh', pictureText: 'may restore missing layers',
+    simple: 'Use 32-bit locks to update both halves of a texel.',
+    detail: 'D3DMetal only. This uses a separate shader cache. Contention can slow a draw. At the retry limit an update is dropped and the log reports the count.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

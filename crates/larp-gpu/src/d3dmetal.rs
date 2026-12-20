@@ -2,6 +2,8 @@
 //! vkd3d, so do not infer this backend from an adapter name or CPU model.
 //! Based on the D3DMetal findings in WinMac's docs/macos.md (9f4adbb9).
 
+#[cfg(windows)]
+pub(crate) mod atomics;
 mod mesh;
 mod shaders;
 mod views;

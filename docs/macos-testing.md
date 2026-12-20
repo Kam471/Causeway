@@ -99,7 +99,7 @@ live output.
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 matching vector writes and 12 matching cache-line clears. |
 | Devices | Check the default playback endpoint and controller count. No connected pad or playback endpoint is a valid report. No sound is played. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
-| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, screen pipeline creation, the indirect argument comparison, mesh dispatch, four writable mip size queries and 64-bit image updates succeeded. Missing mesh support, enhanced barriers or shader features can block this stage on an otherwise working Mac. |
+| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, screen pipeline creation, the indirect argument comparison, mesh dispatch, four writable mip size queries and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held. Missing mesh support, enhanced barriers or shader features can block this stage on an otherwise working Mac. |
 
 ## 3. Compare the results
 
@@ -145,7 +145,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | D3D12 requirements, draw and Present | | |
 | Mesh linkage and 33,153-pixel mesh dispatch | | |
 | Writable texture sizes (4 mip views) and explicit level setting | | |
-| 64-bit image updates (24 texels and 512 return values) | | |
+| 64-bit image updates (native or emulated, 24 texels and 512 return values) | | |
 | First failure and whether it repeats | | |
 
 For a change on one machine, compare A, B, A, B with a warm cache. The four default captures

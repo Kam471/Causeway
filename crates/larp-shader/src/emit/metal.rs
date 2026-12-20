@@ -3,7 +3,9 @@ use super::bitcode::{Attr, Term, V};
 use super::shader::Shader;
 
 mod atomic;
+pub(super) mod locks;
 pub use atomic::image_atomic_probe;
+pub use locks::{LOCK_BYTES, metal_lock_slot};
 
 /// A writable view already selects a single mip. D3DMetal can return a
 /// zero size when the nominally unused level operand is undefined.
@@ -24,13 +26,43 @@ pub fn metal_uav_size() -> bool {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    // Exercise both forms of the actual GFX10 lowering without changing
+    // process-wide switches or relying on the host to run Wine.
+    static TEST_LOCKS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+mod translation;
+
+pub fn metal_atomic_locks() -> bool {
+    #[cfg(test)]
+    if let Some(locked) = TEST_LOCKS.get() {
+        return locked;
+    }
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        selected(
+            super::on_wine(),
+            std::env::var("LARP_D3DMETAL").ok().as_deref(),
+            std::env::var("LARP_METAL_ATOMIC_LOCKS").ok().as_deref(),
+        )
+    })
+}
+
 /// Included by shader_cache::build only for the translated Metal variant.
 /// Bump this tag when the corresponding lowering changes.
 pub fn metal_cache_tag() -> &'static [u8] {
-    if metal_uav_size() {
-        b"metal-uav-size-v1\0"
-    } else {
-        b""
+    cache_tag(metal_uav_size(), metal_atomic_locks())
+}
+
+fn cache_tag(size: bool, locked: bool) -> &'static [u8] {
+    match (size, locked) {
+        (false, false) => b"",
+        (true, false) => b"metal-uav-size-v1\0",
+        (false, true) => b"metal-atomic-locks-v1\0",
+        (true, true) => b"metal-uav-size-v1\0metal-atomic-locks-v1\0",
     }
 }
 
@@ -94,7 +126,24 @@ mod tests {
         for value in ["0", "OFF", " off "] {
             assert!(!selected(true, Some("1"), Some(value)));
         }
-        assert_eq!(metal_cache_tag().is_empty(), !metal_uav_size());
+        assert_eq!(
+            metal_cache_tag().is_empty(),
+            !(metal_uav_size() || metal_atomic_locks())
+        );
+        let keys = [
+            cache_tag(false, false),
+            cache_tag(false, true),
+            cache_tag(true, false),
+            cache_tag(true, true),
+        ];
+        assert_eq!(keys[0], b"");
+        assert_eq!(keys[2], b"metal-uav-size-v1\0");
+        assert_eq!(
+            keys.into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4
+        );
     }
 
     #[test]

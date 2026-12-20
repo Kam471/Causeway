@@ -12,6 +12,40 @@ fn key(tid: usize) -> u64 {
     ((0x7fff_ff80 + tid as u64) << 32) | u64::from(!(tid as u32))
 }
 
+/// The last dword counts skipped writes. No lock may still be owned when
+/// the GPU has completed the dispatch. Do not assume mapped alignment.
+pub(super) fn released(words: &[u8]) -> Result<(), String> {
+    let Some((table, count)) = words.split_last_chunk::<4>() else {
+        return Err("missing image lock counter".into());
+    };
+    let abandoned = u32::from_le_bytes(*count);
+    let held = table.chunks_exact(4).filter(|word| *word != [0; 4]).count();
+    if abandoned == 0 && held == 0 && !table.is_empty() && table.len().is_multiple_of(4) {
+        Ok(())
+    } else {
+        Err(format!(
+            "64-bit image update failure, {abandoned} skipped updates and {held} locks still held"
+        ))
+    }
+}
+
+#[test]
+fn abandoned_updates_and_still_locked_words_are_distinct_failures() {
+    assert!(released(&[0; 4]).is_err());
+    assert!(released(&[0; 10]).is_err());
+    released(&[0; 12]).unwrap();
+    let mut words = [0; 12];
+    words[8] = 8;
+    assert!(
+        released(&words)
+            .unwrap_err()
+            .contains("8 skipped updates and 0 locks")
+    );
+    words[1] = 1;
+    words[6] = 2;
+    assert!(released(&words).unwrap_err().contains("2 locks still held"));
+}
+
 pub(super) fn verify(
     image: &[[u64; COLUMNS]; ROWS],
     results: &[[u64; 2]; THREADS],

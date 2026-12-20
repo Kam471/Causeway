@@ -895,7 +895,14 @@ impl HostHeap {
         };
         let slots_end = if sampler { count } else { dynamic_base + SINGLES + STAGED };
         // The dynamic slots that are never handed out.
-        let fixed = if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() { 2 } else { 1 };
+        let lock_images = !sampler && larp_shader::emit::metal_atomic_locks();
+        let fixed = if lock_images {
+            3
+        } else if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() {
+            2
+        } else {
+            1
+        };
         let h = HostHeap {
             heap,
             cpu,
@@ -917,7 +924,8 @@ impl HostHeap {
             buffer_users: Arc::default(),
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
-            // the report's, `crate::loopreport`.)
+            // the report's, `crate::loopreport`. D3DMetal image locks use
+            // the third, reserving the second even without diagnostics.)
             next: Mutex::new((0, (0..dynamic).map(|at| at < fixed).collect())),
             free: std::sync::atomic::AtomicU32::new(dynamic.saturating_sub(fixed)),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
@@ -951,6 +959,10 @@ impl HostHeap {
             tracing::warn!(error = %e, "host descriptor heap: its slots not made null");
         }
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
+        if lock_images {
+            // Never publish a heap whose translated lock slot is unbound.
+            crate::d3dmetal::atomics::bind(&h, dynamic_base)?;
+        }
         if !sampler {
             let shifts = h.shifts.as_ref().map(|s| s.1.clone());
             super::stage::use_region(&h.heap, h.cpu, h.step, dynamic_base + SINGLES, STAGED, shifts);

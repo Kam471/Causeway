@@ -73,6 +73,7 @@ const fields = {
     indirectMode: ['Indirect arguments', oneOf('parallel', 'serial', 'precompiled')],
     indirectParts: ['Indirect parts', oneOf(2, 4)],
     indirectWords: ['Indirect words matched', oneOf(1280)],
+    emulatedAtomics64: ['64-bit image atomic emulation', bool],
     typedAtomics64: ['64-bit atomics on typed resources', bool],
     heapAtomics64: ['64-bit atomics on heap resources', bool],
     atomicTexels: ['Atomic texels matched', oneOf(24)],

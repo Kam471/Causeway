@@ -17,7 +17,7 @@ const _: () = assert!(atomic::COLUMNS * 8 <= PITCH as usize);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Test {
     Size(bool),
-    Atomic,
+    Atomic(bool),
 }
 
 pub(super) fn atomic_support(device: &ID3D12Device) -> bool {
@@ -47,6 +47,8 @@ pub(super) fn atomic_support(device: &ID3D12Device) -> bool {
 pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Result<()> {
     let supported = atomic_support(device);
     let enabled = emit::metal_uav_size();
+    let locked = emit::metal_atomic_locks();
+    println!("D3D12: 64-bit image atomic emulation {locked}.");
     println!("D3D12: explicit writable texture level {enabled}.");
     if caps.shader_model < D3D_SHADER_MODEL_6_6.0 || !caps.binding_tier3 {
         println!(
@@ -59,11 +61,18 @@ pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Resu
         println!("D3D12: image atomics skipped, requires 64-bit shader integers.");
         return Ok(());
     }
-    ensure!(
-        supported,
-        "64-bit atomics unavailable for typed heap images"
-    );
-    atomics(device)
+    if locked {
+        ensure!(
+            caps.wave_ops && caps.typed_uav_loads,
+            "64-bit image emulation needs wave operations and additional typed UAV loads"
+        );
+    } else {
+        ensure!(
+            supported,
+            "64-bit atomics unavailable for typed heap images"
+        );
+    }
+    atomics(device, locked)
 }
 
 fn root(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
@@ -105,8 +114,30 @@ pub(super) fn dimensions(device: &ID3D12Device, level_zero: bool) -> Result<()> 
     run(device, Test::Size(level_zero))
 }
 
-pub(super) fn atomics(device: &ID3D12Device) -> Result<()> {
-    run(device, Test::Atomic)
+pub(super) fn atomics(device: &ID3D12Device, locked: bool) -> Result<()> {
+    if locked {
+        // R32G32_UINT is individually optional even when the device
+        // supports the additional typed load baseline.
+        let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+            Format: FORMAT,
+            ..Default::default()
+        };
+        // SAFETY: matching feature structure and byte count.
+        unsafe {
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_FORMAT_SUPPORT,
+                (&raw mut support).cast(),
+                size_of_val(&support) as u32,
+            )
+        }
+        .context("query R32G32_UINT support for emulated image updates")?;
+        ensure!(
+            support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD.0 != 0
+                && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0 != 0,
+            "64-bit image emulation needs R32G32_UINT UAV loads and stores"
+        );
+    }
+    run(device, Test::Atomic(locked))
 }
 
 /// The atomic upload contains three zero rows. Readback uses the same
@@ -124,8 +155,8 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
             LEVELS as u64 * 8,
             0,
         ),
-        Test::Atomic => (
-            emit::image_atomic_probe(),
+        Test::Atomic(locked) => (
+            emit::image_atomic_probe(locked),
             FORMAT,
             atomic::COLUMNS as u32,
             atomic::ROWS as u32,
@@ -143,14 +174,23 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
     let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
-    let zeros = if test == Test::Atomic {
+    let lock_bytes = if test == Test::Atomic(true) {
+        u64::from(emit::LOCK_BYTES)
+    } else {
+        0
+    };
+    let locks = (lock_bytes > 0)
+        .then(|| buffer(device, D3D12_HEAP_TYPE_DEFAULT, dst, lock_bytes))
+        .transpose()?;
+    let zeros = if matches!(test, Test::Atomic(_)) {
+        let size = PLANE_BYTES.max(lock_bytes);
         let upload = buffer(
             device,
             D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ,
-            PLANE_BYTES,
+            size,
         )?;
-        // SAFETY: the buffer has PLANE_BYTES, all written and unmapped before use.
+        // SAFETY: the buffer holds this many bytes. Initialize the complete mapping.
         unsafe {
             let mut address = std::ptr::null_mut();
             upload.Map(
@@ -159,7 +199,7 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
                 Some(&mut address),
             )?;
             ensure!(!address.is_null(), "missing atomic texture upload");
-            address.cast::<u8>().write_bytes(0, PLANE_BYTES as usize);
+            address.cast::<u8>().write_bytes(0, size as usize);
             upload.Unmap(0, None);
         }
         Some(upload)
@@ -186,7 +226,12 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
         if zeros.is_some() { dst } else { write },
     )?;
     let output = buffer(device, D3D12_HEAP_TYPE_DEFAULT, write, bytes)?;
-    let readback = buffer(device, D3D12_HEAP_TYPE_READBACK, dst, offset + bytes)?;
+    let readback = buffer(
+        device,
+        D3D12_HEAP_TYPE_READBACK,
+        dst,
+        offset + bytes + lock_bytes,
+    )?;
     let direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     // SAFETY: the pipeline borrows program and root only during creation.
@@ -206,7 +251,7 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
         let heap: ID3D12DescriptorHeap =
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
-                NumDescriptors: levels,
+                NumDescriptors: levels + u32::from(locks.is_some()),
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 ..Default::default()
             })?;
@@ -226,6 +271,20 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
             device.CreateUnorderedAccessView(&texture, None, Some(&view), slot);
             slot.ptr += increment;
         }
+        if let Some(words) = &locks {
+            let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_TYPELESS,
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Buffer: D3D12_BUFFER_UAV {
+                        NumElements: emit::LOCK_BYTES / 4,
+                        Flags: D3D12_BUFFER_UAV_FLAG_RAW,
+                        ..Default::default()
+                    },
+                },
+            };
+            device.CreateUnorderedAccessView(words, None, Some(&view), slot);
+        }
         let queue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: direct,
             ..Default::default()
@@ -235,6 +294,10 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
         let list: ID3D12GraphicsCommandList =
             device.CreateCommandList(0, direct, &allocator, &pipeline)?;
         if let Some(upload) = &zeros {
+            if let Some(words) = &locks {
+                list.CopyBufferRegion(words, 0, upload, 0, lock_bytes);
+                list.ResourceBarrier(&[host::transition(words, dst, write)]);
+            }
             list.CopyTextureRegion(&texels(&texture), 0, 0, 0, &rows(upload), None);
             list.ResourceBarrier(&[host::transition(&texture, dst, write)]);
         }
@@ -248,12 +311,18 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
         }
         list.ResourceBarrier(&[host::transition(&output, write, src)]);
         list.CopyBufferRegion(&readback, offset, &output, 0, bytes);
-        let (_, _, _, _, _, _, readback) = submit(
+        if let Some(words) = &locks {
+            list.ResourceBarrier(&[host::transition(words, write, src)]);
+            list.CopyBufferRegion(&readback, offset + bytes, words, 0, lock_bytes);
+        }
+        let (_, _, _, _, _, _, _, readback) = submit(
             queue,
             fence,
             allocator,
             list,
-            (pipeline, root, heap, texture, output, zeros, readback),
+            (
+                pipeline, root, heap, texture, output, zeros, locks, readback,
+            ),
         )?;
         let mut address = std::ptr::null_mut();
         readback.Map(0, None, Some(&mut address))?;
@@ -268,7 +337,14 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
                     println!("D3D12: writable texture sizes matched all {LEVELS} mip views.")
                 })
             }
-            Test::Atomic => {
+            Test::Atomic(locked) => {
+                let released = if locked {
+                    let words =
+                        std::slice::from_raw_parts(values.add(bytes as usize), lock_bytes as usize);
+                    atomic::released(words)
+                } else {
+                    Ok(())
+                };
                 // Copy only the valid texels. Padding need not have been written.
                 let rows = std::array::from_fn(|y| {
                     address
@@ -280,7 +356,8 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
                 let old = values
                     .cast::<[[u64; 2]; atomic::THREADS]>()
                     .read_unaligned();
-                atomic::verify(&rows, &old)
+                released
+                    .and_then(|()| atomic::verify(&rows, &old))
                     .map_err(anyhow::Error::msg)
                     .map(|()| {
                         println!(

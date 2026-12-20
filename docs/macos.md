@@ -120,7 +120,8 @@ present without hardware acceleration. Check DirectX ray tracing and mesh shader
 Wine separately. There is no chip-name allowlist.
 
 **Check Metal** runs the transfer, draw and texture tests on the Mac itself. Open **Results**
-to see each result, including failures. **Settings** (⌘,) controls the next launch and opens folders in Finder.
+to see each result, including failures. **Settings** (⌘,) controls the next launch.
+Choose **Settings → Folders** to open saves, caches, logs or settings in Finder.
 **Console** (⌘L) switches between Metal results and the latest Wine session. The Wine view
 follows up to 64 KiB of combined output. Older log files stay on disk.
 
@@ -272,9 +273,12 @@ A separate 64-bit image test checks both the advertised capabilities and the act
 texels. In each of eight columns, 32 threads add with a carry, take an unsigned
 maximum across the sign bit and compete to replace zero. A copy back to the CPU must
 match all 24 texels and 512 returned values, allowing any correct thread order.
-The test needs 64-bit integer support. The native instruction path also needs atomic
+Both paths require 64-bit shader integers. Native instructions also need atomic
 support on typed and descriptor heap resources. A driver can report one without
-the other.
+the other. With **64-bit image updates** enabled in the D3DMetal profile, the test
+uses wave operations and typed reads and writes on two-channel integer images
+(`R32G32_UINT`). It also checks that the GPU released every lock and skipped no
+writes. The report records the selected path separately from advertised support.
 
 The frame test reports missing layer requirements together. These include feature level 12.0,
 Shader Model 6.6, enhanced barriers, resource binding tier 3, wave operations, 64-bit integers
@@ -461,6 +465,15 @@ The opt-in path implements workarounds based on
   requested level. This changes the translation key for D3DMetal, so shaders
   rebuild once. Turn it off (`LARP_METAL_UAV_SIZE=0`) to use the earlier key
   and queries. Windows and ordinary Wine keep their existing shader caches.
+- **64-bit image updates** works around drivers that accept a native 64-bit
+  atomic instruction but leave the texel unchanged. Contending shader threads
+  take turns updating both 32-bit halves under a shared lock. The table needs
+  about 1 MiB. Busy pixels and unrelated texels that share a lock can run more
+  slowly. A thread that reaches the retry limit skips its write and returns
+  zero. Check the log for `64-bit image updates dropped` if pixels are missing.
+  Turning this off (`LARP_METAL_ATOMIC_LOCKS=0`) restores native instructions.
+  Changing this option rebuilds D3DMetal shaders on demand. Windows and other
+  Wine profiles keep their caches.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for
   this test. Ordinary depth and stencil testing still apply.
 - Keep indirect counters in the existing mapped buffer so CPU zeroing works even when

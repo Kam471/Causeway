@@ -67,6 +67,7 @@ pub struct Options {
     pub legacy_link: bool,
     pub legacy_views: bool,
     pub legacy_size: bool,
+    pub legacy_atomics: bool,
     pub legacy_stores: bool,
     pub legacy_tls: bool,
     pub legacy_zero: bool,
@@ -354,6 +355,9 @@ impl Profile {
             }
             if self.options.legacy_size {
                 command.env("LARP_METAL_UAV_SIZE", "0");
+            }
+            if self.options.legacy_atomics {
+                command.env("LARP_METAL_ATOMIC_LOCKS", "0");
             }
         }
         if self.options.legacy_memory {
