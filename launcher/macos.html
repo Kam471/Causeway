@@ -493,6 +493,10 @@
             <div class="detail"><label for="metal-index">Read shaders on demand</label><p id="metal-index-note">Use less memory for saved shader lists. Slow drives may take longer.</p></div>
             <input type="checkbox" role="switch" id="metal-index" aria-describedby="metal-index-note">
           </div>
+          <div class="row">
+            <div class="detail"><label for="metal-split-unknown">Split wide tile passes</label><p id="metal-split-unknown-note">Split unknown work into smaller commands to cover the last tiles.</p></div>
+            <input type="checkbox" role="switch" id="metal-split-unknown" aria-describedby="metal-split-unknown-note">
+          </div>
         </div>
         <div class="group" id="texture-options" hidden>
           <div class="row">

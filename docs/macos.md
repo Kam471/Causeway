@@ -914,7 +914,9 @@ leave display HDR mode, brightness and actual menu placement to test on the Mac.
 
 The guest then processes synthetic indirect arguments and checks the result of
 every word, including inactive records, padding,
-diagnostics and budget exhaustion. It never executes those draws. The log names the
+diagnostics and budget exhaustion. With [Split wide tile passes](#wide-tile-passes),
+it also executes the verified compute arguments after the comparison. The
+other test records remain data. The log names the
 selected clamp. Wine 10 with Linux software rendering matched the expected readback
 for both two and four parts. D3DMetal verification still needs a Mac. On Windows,
 run the same checks against both pipelines on the software adapter with
@@ -1082,6 +1084,32 @@ These changes require a guest built with the switch. A line in **Console** shows
 selected compatibility profile during **D3D12 frame**. The profile identifies the
 requested workarounds. It cannot identify the installed driver. Verify visuals on a real
 Mac before relying on these changes.
+
+### Wide tile passes
+
+A compute pass covering the screen can exceed Direct3D's limit of 65,535
+groups on one axis. A dispatch of 259,200 groups covers a 3840 × 2160
+picture with 32 pixels per group. Cutting it off at the limit can leave
+part of the previous frame visible.
+
+**Settings → D3DMetal → Buffers and queues → Split wide tile passes**
+also handles programs without a known bound. It applies to a single
+indirect compute command with no counter and a shader that accepts the
+first group number. The host runs consecutive chunks of at most 65,535
+groups and resets the group offset after the last one. Known small
+dispatches take the original path. The command list's work budget still
+applies. The default four chunks cover up to 262,140 groups. A larger
+request or a dispatch in several dimensions keeps the existing clamp.
+
+**D3D12 frame** checks the arguments against a CPU reference before
+letting the GPU run the synthetic dispatch. It verifies every returned
+group, all unused slots and the next dispatch's origin. Expect 259,200
+groups in four parts, or 100,000 in two parts with
+`LARP_INDIRECT_SPLIT4=0`. The comparison report includes
+`indirectGroups` and `groupParts`. More commands may cost time.
+To compare, turn off the Mac switch (`LARP_METAL_SPLIT_UNKNOWN=0`).
+This keeps the previous list of programs to split and skips the extra
+execution check. Other graphics profiles keep their existing behavior.
 
 ### Texture sample offsets
 

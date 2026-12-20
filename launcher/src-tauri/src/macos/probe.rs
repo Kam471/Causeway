@@ -110,6 +110,7 @@ pub(super) enum Expectation {
         triangle: bool,
         legacy_rgb32: bool,
         legacy_offsets: bool,
+        legacy_split_unknown: bool,
         legacy_queue: bool,
         lock_recovery: bool,
         locks: bool,
@@ -194,6 +195,7 @@ impl Expectation {
                 triangle: !disabled("LARP_METAL_TRIANGLE_WEIGHTS"),
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_offsets: disabled("LARP_METAL_SAMPLE_OFFSETS"),
+                legacy_split_unknown: disabled("LARP_METAL_SPLIT_UNKNOWN"),
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
                 lock_recovery: !disabled("LARP_METAL_LOCK_RECOVERY"),
                 locks: !disabled("LARP_METAL_ATOMIC_LOCKS"),
@@ -229,6 +231,7 @@ impl Expectation {
                 triangle,
                 legacy_rgb32,
                 legacy_offsets,
+                legacy_split_unknown,
                 legacy_queue,
                 lock_recovery,
                 locks,
@@ -271,6 +274,19 @@ impl Expectation {
                     "Packed lighting copy failed or incomplete. Check the guest build and graphics runtime."
                 );
                 let forced = *light_copy && metal;
+                ensure!(
+                    !metal
+                        || *legacy_split_unknown
+                        || (facts["indirectParts"] == facts["groupParts"]
+                            && matches!(
+                                (
+                                    facts["indirectGroups"].as_u64(),
+                                    facts["groupParts"].as_u64()
+                                ),
+                                (Some(100000), Some(2)) | (Some(259200), Some(4))
+                            )),
+                    "Incomplete wide dispatch test. Check the guest build, group count and reset to group zero."
+                );
                 ensure!(
                     match facts["lightPath"].as_str() {
                         Some("cast") => !forced && facts["lightCastTexels"] == 24192,
@@ -577,6 +593,7 @@ mod tests {
         let mut legacy = Command::new("unused");
         legacy
             .env("LARP_METAL_SAMPLE_OFFSETS", "0")
+            .env("LARP_METAL_SPLIT_UNKNOWN", "0")
             .env("LARP_METAL_RGB32", "0")
             .env("LARP_METAL_QUEUE_RECOVERY", "0");
         Expectation::new(&legacy, Action::Graphics)
@@ -591,7 +608,24 @@ mod tests {
         );
         assert!(graphics.verify(&metal).is_err());
         let metal = format!("D3D12: sample offsets matched 416 values in 13 programs.\n{metal}");
+        assert!(graphics.verify(&metal).is_err());
+        let metal = format!(
+            "D3D12: verified 259200 indirect groups in 4 parts and restored group zero.\n{metal}"
+        );
         graphics.verify(&metal).unwrap();
+        let two = metal.replace("259200 indirect groups in 4", "100000 indirect groups in 2");
+        assert!(graphics.verify(&two).is_err());
+        graphics
+            .verify(&two.replace("serial, 4 parts", "serial, 2 parts"))
+            .unwrap();
+        for invalid in ["259199", "100000"] {
+            assert!(graphics.verify(&metal.replace("259200", invalid)).is_err());
+        }
+        assert!(
+            graphics
+                .verify(&metal.replace("restored group zero", "missing reset"))
+                .is_err()
+        );
         assert!(
             graphics
                 .verify(&metal.replace("416 values", "415 values"))

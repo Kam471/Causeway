@@ -38,6 +38,8 @@
 
 mod probe;
 mod serial;
+pub(crate) mod wide;
+mod wide_probe;
 pub(crate) use probe::check;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::s;
@@ -225,7 +227,7 @@ pub(crate) const PART_BYTES: u64 = 12;
 
 /// Records, in `list`, the non-destructive clamp of the record at `src` of
 /// one dispatch that a program with a group base runs
-/// (`larp_shader::emit::USER_GROUP_BASE`), one of [`OVER`], into a
+/// (`larp_shader::emit::USER_GROUP_BASE`), including [`OVER`], into a
 /// device-local scratch buffer ([`record_clamp_at`]): [`split`]
 /// records follow each
 /// other in the scratch buffer, of which the first has the first [`PART`]
@@ -316,12 +318,14 @@ pub(crate) enum Bound {
 larp_title::items!("crates-larp-gpu-src-indirect");
 
 /// Whether an indirect dispatch of program `hash` is executed as the title
-/// made it, and why: every program but those of [`OVER`].
+/// made it, and why. A flat program with an unknown bound can opt into
+/// the existing split path on D3DMetal even without a private list.
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
     if OVER.binary_search(&hash).is_ok() {
         return None;
     }
-    Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
+    let reason = BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1);
+    wide::exempt(reason, wide::enabled())
 }
 
 /// Diagnostics: in `list`, before the execution of the record at `src` of a

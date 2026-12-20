@@ -561,6 +561,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep the saved shader list small in memory.',
     detail: 'On D3DMetal, scan the catalog and read a saved shader when a pipeline needs it. Checking every requested record can take longer on slow storage. The cache format stays the same.',
   },
+  LARP_METAL_SPLIT_UNKNOWN: {
+    fps: 'not measured', risk: 'watch', why: 'An indirect dispatch can ask for more than 65,535 groups along one axis.',
+    speed: 'meh', picture: 'meh', pictureText: 'may restore missing tiles',
+    simple: 'Cover the last tiles of a wide render pass.',
+    detail: 'D3DMetal can split an unclassified one-dimensional dispatch when its shader accepts a group offset. Known small dispatches keep the direct path. Extra GPU commands can cost time.',
+  },
   LARP_METAL_LOCK_RECOVERY: {
     fps: 'not measured', risk: 'watch', why: 'An interrupted update can leave an image lock held across later frames.',
     speed: 'meh', picture: 'meh', pictureText: 'may restore image updates',

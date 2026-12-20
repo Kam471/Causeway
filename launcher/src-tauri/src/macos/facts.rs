@@ -271,6 +271,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["indirectWords", "indirectMode", "indirectParts"],
             );
             observe(
+                r"D3D12: verified (100000|259200) indirect groups in (2|4) parts and restored group zero\.",
+                &["indirectGroups", "groupParts"],
+            );
+            observe(
                 r"D3D12: 64-bit atomics on typed resources (true|false), on heap resources (true|false)\.",
                 &["typedAtomics64", "heapAtomics64"],
             );
@@ -598,6 +602,7 @@ mod tests {
         log.push_str("D3D12: writable texture sizes matched all 4 mip views.\n");
         log.push_str(
             "D3D12: simulated queue loss recovered on direct and compute queues, swap chain recreated.\n\
+            D3D12: verified 259200 indirect groups in 4 parts and restored group zero.\n\
             D3D12: sample offsets matched 416 values in 13 programs.\n\
             D3D12: RGB32 buffers matched 4992 words across 13 cases.\n\
             D3D12: volume reads matched all 16384 texels across 4 writes (split true).\n",
@@ -620,6 +625,8 @@ mod tests {
         assert_eq!(completed["queueRecovery"], true);
         assert_eq!(completed["sampleValues"], 416);
         assert_eq!(completed["samplePrograms"], 13);
+        assert_eq!(completed["indirectGroups"], 259200);
+        assert_eq!(completed["groupParts"], 4);
         assert_eq!(completed["rgbWords"], 4992);
         assert_eq!(completed["rgbCases"], 13);
         assert_eq!(completed["volumeTexels"], 16384);

@@ -1,12 +1,13 @@
-//! Synthetic records for the production argument clamp. No indirect
-//! command is executed. Compare all output words including inactive
-//! slots, padding, diagnostics and the accumulated work budget.
+//! Synthetic records for the production argument clamp. Compare all
+//! output words including inactive slots, padding, diagnostics and the
+//! accumulated work budget. Only after verification, execute one checked
+//! dispatch in parts on the affected backend and in the WARP tests.
 
-use super::{Budget, CHECK, IN_PARTS, make_for, record_clamp_at, split};
+use super::{Budget, CHECK, IN_PARTS, make_for, record_clamp_at, split, wide_probe};
+use crate::guest::buffer;
 use crate::{guest, host};
 use anyhow::{Context, Result, ensure};
 use windows::Win32::Graphics::Direct3D12::*;
-use crate::guest::buffer;
 
 const WORDS: usize = 1280;
 const BYTES: u64 = WORDS as u64 * 4;
@@ -99,7 +100,7 @@ fn input() -> [u32; WORDS] {
         9,
         10,
     ]);
-    words[52..55].copy_from_slice(&[100_000, 1, 1]);
+    words[52..55].copy_from_slice(&[wide_probe::groups(split()), 1, 1]);
     words[72..81].copy_from_slice(&[42, 17, 1, u32::MAX, 7, 1, 9, 1, 1]);
     words[88..94].copy_from_slice(&[u32::MAX, u32::MAX, 7, 6, 5, 1]);
     for i in 0..MANY as usize {
@@ -115,13 +116,15 @@ fn expected(parts: u32) -> [u32; WORDS] {
     let mut out = [UNTOUCHED; WORDS];
     // Read back the budget just before saturation, then at the end. Its
     // reserved words stay zero. The diagnostic check carries tag 37.
-    let cost = 11 * 5 + 100_000 * 64 + 51 * 128 + 30 * 64 + 256;
-    out[0..10].copy_from_slice(&[cost, 42, 51, 0, 0, 5, 265, 1, 100_000, 37]);
-    out[10..20].copy_from_slice(&[1 << 27, 42, 51, 0, 0, 8, 268, 1, 100_000, 37]);
+    let groups = wide_probe::groups(parts);
+    let cost = 11 * 5 + groups * 64 + 51 * 128 + 30 * 64 + 256;
+    out[0..10].copy_from_slice(&[cost, 42, 51, 0, 0, 5, 265, 1, groups, 37]);
+    out[10..20].copy_from_slice(&[1 << 27, 42, 51, 0, 0, 8, 268, 1, groups, 37]);
     out[32..44].copy_from_slice(&[11, 5, 7, u32::MAX - 10, 9, 777, 0, 0, 37, 55, 66, 77]);
-    out[52..58].copy_from_slice(&[65535, 1, 1, 34465, 1, 1]);
     if parts == 4 {
-        out[58..64].copy_from_slice(&[0, 1, 1, 0, 1, 1]);
+        out[52..64].copy_from_slice(&[65535, 1, 1, 65535, 1, 1, 65535, 1, 1, 62595, 1, 1]);
+    } else {
+        out[52..58].copy_from_slice(&[65535, 1, 1, 34465, 1, 1]);
     }
     out[72..81].copy_from_slice(&[42, 1, 1, 0, 0, 0, 9, 1, 1]);
     out[88..94].copy_from_slice(&[0, 0, 0, 6, 5, 1]);
@@ -245,7 +248,7 @@ fn exercise(device: &ID3D12Device, clamp: super::Clamp) -> Result<()> {
         list.ResourceBarrier(&[host::transition(&output, write, src)]);
         let start = 2 * COUNTERS;
         list.CopyBufferRegion(&readback, start, &output, start, BYTES - start);
-        let (_, _, _, _, _, readback) = guest::submit(
+        let (_, _, checked, _, _, readback) = guest::submit(
             queue,
             fence,
             alloc,
@@ -261,6 +264,11 @@ fn exercise(device: &ID3D12Device, clamp: super::Clamp) -> Result<()> {
         );
         readback.Unmap(0, Some(&empty));
         result?;
+        if cfg!(test) || super::wide::enabled() {
+            // The entire record region has just matched the CPU reference.
+            wide_probe::check(device, checked, 52 * 4)
+                .context("execute verified split arguments")?;
+        }
     }
     println!(
         "D3D12: indirect clamp matched all {WORDS} words ({mode}, {} parts).",

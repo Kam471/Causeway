@@ -94,6 +94,7 @@ pub struct Options {
     pub legacy_rgb32: bool,
     pub legacy_queue: bool,
     pub legacy_index: bool,
+    pub legacy_split_unknown: bool,
     pub legacy_lock_recovery: bool,
     pub legacy_volume: bool,
     pub legacy_size: bool,
@@ -455,6 +456,9 @@ impl Profile {
             }
             if self.options.legacy_index {
                 command.env("LARP_METAL_SHADER_INDEX", "0");
+            }
+            if self.options.legacy_split_unknown {
+                command.env("LARP_METAL_SPLIT_UNKNOWN", "0");
             }
             if self.options.legacy_lock_recovery {
                 command.env("LARP_METAL_LOCK_RECOVERY", "0");
