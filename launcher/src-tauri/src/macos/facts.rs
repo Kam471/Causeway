@@ -131,6 +131,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
         }
         Action::Devices => {
             observe(
+                r"Input: (30) shortcut cases matched \(Rosetta keys (true|false)\)\.",
+                &["shortcutCases", "rosettaKeys"],
+            );
+            observe(
                 r"Input: (16384) button combinations, focus, reconnect and motor reset matched \(Rosetta focus (true|false)\)\.",
                 &["inputMasks", "rosettaFocus"],
             );
@@ -537,19 +541,27 @@ mod tests {
 
     #[test]
     fn synthetic_input_and_physical_controllers_are_independent() {
-        let line = "Input: 16384 button combinations, focus, reconnect and motor reset matched (Rosetta focus false).";
+        let line = "Input: 30 shortcut cases matched (Rosetta keys true).\nInput: 16384 button combinations, focus, reconnect and motor reset matched (Rosetta focus false).";
         let log = format!("{line}\r\nXInput: 0 connected slots.\r\n");
         assert_eq!(
             extract(Action::Devices, &log),
-            json!({"inputMasks":16384,"rosettaFocus":false,"xinput":true,"controllers":0})
+            json!({"shortcutCases":30,"rosettaKeys":true,"inputMasks":16384,"rosettaFocus":false,"xinput":true,"controllers":0})
         );
+        let (shortcut, buttons) = line.split_once('\n').unwrap();
         for bad in [
             format!("{line}\n{line}"),
-            line.replace("16384", "100"),
-            format!("{line} path"),
+            buttons.replace("16384", "100"),
+            format!("{buttons} path"),
+            shortcut.replace("30", "29"),
+            shortcut.replace("true", "other"),
+            format!("{shortcut} path"),
         ] {
             assert_eq!(extract(Action::Devices, &bad), json!({}));
         }
+        assert_eq!(
+            extract(Action::Devices, &line.replace("16384", "100")),
+            json!({"shortcutCases":30,"rosettaKeys":true})
+        );
     }
 
     #[test]

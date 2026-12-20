@@ -255,7 +255,16 @@ pub(super) fn discard_pending() {
 }
 
 pub(super) fn mouse_captured() -> bool {
-    CAPTURED.load(Ordering::Relaxed)
+    CAPTURED.load(Ordering::Relaxed) && !super::focus::pointer_free()
+}
+
+/// Release on the window thread and cancel an F10 handoff that would
+/// otherwise recapture on the first mouse move after closing settings.
+pub(super) fn release_pointer(hwnd: *mut c_void) {
+    MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
+    if CAPTURED.load(Ordering::Relaxed) {
+        set_capture(hwnd, false);
+    }
 }
 
 /// Raw mouse input for `hwnd`, again each time the focus moves to another
@@ -503,6 +512,22 @@ pub(super) fn handle_window_message(
     false
 }
 
+/// Consume pending movement even while the pointer is free. Nothing from
+/// the released interval should surface on the next capture. The existing
+/// uncaptured wheel and motion rules still apply when F2 is inactive.
+fn pointer_sample(
+    free: bool,
+    buttons: u32,
+    wheel: i32,
+    motion: (i32, i32),
+) -> (u32, i32, (i32, i32)) {
+    if free {
+        (0, 0, (0, 0))
+    } else {
+        (buttons, wheel, motion)
+    }
+}
+
 /// The pad as the keyboard and mouse press it, when `LARP_CONTROLS=mnk` or the
 /// mouse is captured (`fallback`).
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
@@ -521,11 +546,14 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         .filter(|(vk, _)| on(*vk) != 0.0)
         .fold(0u32, |all, (_, bit)| all | bit);
 
+    let free = super::focus::pointer_free();
     let mb = if CAPTURED.load(Ordering::Relaxed) {
         MOUSE_BUTTONS.load(Ordering::Relaxed)
     } else {
         0
     };
+    let (mb, wheel, (pending_dx, pending_dy)) =
+        pointer_sample(free, mb, WHEEL_ACCUM.swap(0, Ordering::Relaxed), RAW.take());
     if mb & MB_MIDDLE != 0 {
         buttons |= RIGHT_STICK;
     }
@@ -536,7 +564,6 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         buttons |= RIGHT_SHOULDER;
     }
 
-    let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
     // (the radial wheel is looked up only when the wheel moved and the switch is on)
     let panels = wheel != 0
         && WHEEL_RADIAL_PANELS.load(Ordering::Relaxed)
@@ -554,7 +581,6 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         on(cfg.right_trigger_vk)
     };
 
-    let (pending_dx, pending_dy) = RAW.take();
     let dx = pending_dx as f32;
     let dy = pending_dy as f32;
     let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)).max(0.05);
@@ -606,6 +632,20 @@ mod tests {
         parse_ini, parse_vk, parse_wheel_radial_panels, wheel_scroll_buttons,
     };
     use super::{LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER};
+
+    #[test]
+    fn free_pointer_blocks_clicks_wheel_and_motion_together() {
+        for buttons in 0..32 {
+            for wheel in [-120, 0, 120] {
+                let motion = (-5, 9);
+                assert_eq!(super::pointer_sample(true, buttons, wheel, motion), (0, 0, (0, 0)));
+                assert_eq!(
+                    super::pointer_sample(false, buttons, wheel, motion),
+                    (buttons, wheel, motion)
+                );
+            }
+        }
+    }
 
     #[test]
     fn wheel_scroll_steps_radial_panels_when_enabled_and_wheel_open() {

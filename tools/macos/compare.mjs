@@ -50,6 +50,8 @@ const fields = {
   devices: {
     inputMasks: ['Synthetic XInput button combinations', oneOf(16384)],
     rosettaFocus: ['Release controls on app switch', bool],
+    shortcutCases: ['Mac keyboard checks', oneOf(30)],
+    rosettaKeys: ['Mac keyboard shortcuts', bool],
     rawInput: ['Raw Input available', bool],
     mice: ['Mice', integer(0, 9999)],
     keyboards: ['Keyboards', integer(0, 9999)],

@@ -24,6 +24,8 @@ mod registry;
 
 // Input packets and console budgets do not need a live Windows host.
 pub use larp_gpu::console;
+#[cfg(any(test, windows))]
+mod apple_keys;
 pub(crate) mod rawmotion;
 #[cfg(not(windows))]
 pub use rawmotion::RawMotion;

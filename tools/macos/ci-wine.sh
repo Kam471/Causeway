@@ -139,7 +139,8 @@ NODE
   fi
   if [[ $test == devices ]]; then
     if [[ $summary == *'"audioOutput":true'* ]]; then endpoint=yes; fi
-    if [[ $summary != *'"inputMasks":16384'* || $summary != *'"rosettaFocus":true'* ]]; then
+    if [[ $summary != *'"inputMasks":16384'* || $summary != *'"rosettaFocus":true'* ||
+          $summary != *'"shortcutCases":30'* || $summary != *'"rosettaKeys":true'* ]]; then
       echo 'Missing synthetic input or Rosetta focus protection.' >&2
       exit 1
     fi
@@ -151,13 +152,15 @@ const { readFileSync, writeFileSync } = require('node:fs')
 const [file, value] = process.argv.slice(2)
 const profile = JSON.parse(readFileSync(file, 'utf8'))
 profile.options.legacyFocus = value === 'true'
+profile.options.legacyKeys = value === 'true'
 writeFileSync(file, JSON.stringify(profile))
 NODE
       expected=true
       if [[ $legacy == true ]]; then expected=false; fi
       checked=$(check_variant devices)
       [[ $checked == *'"inputMasks":16384'* && $checked == *"\"rosettaFocus\":$expected"* ]]
-      echo "Simulated input passed with Rosetta focus $expected."
+      [[ $checked == *'"shortcutCases":30'* && $checked == *"\"rosettaKeys\":$expected"* ]]
+      echo "Simulated input passed with Rosetta focus and keyboard shortcuts $expected."
     done
   fi
 done

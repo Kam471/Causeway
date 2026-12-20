@@ -9,10 +9,16 @@ import './macos.css'
 type Page = 'play' | 'mac' | 'saves' | 'settings' | 'console'
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
+type Controls = {
+  layout: 'auto' | 'controller' | 'standard' | 'pc'
+  throttle: number | null; triggerKeys: boolean; flightMouse: boolean
+  padWake: boolean; deadzone: boolean; hidePointer: boolean; padMenu: boolean
+}
 type Options = {
+  controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -191,6 +197,22 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('rosetta-clwb').checked = !snapshot.options.legacyClwb
   $<HTMLInputElement>('rosetta-wide').checked = snapshot.options.splitWide
   $<HTMLInputElement>('rosetta-focus').checked = !snapshot.options.legacyFocus
+  $<HTMLInputElement>('rosetta-keys').checked = !snapshot.options.legacyKeys
+  const input = snapshot.options.controls
+  select('controls-layout').value = input.layout
+  $('controls-note').textContent = {
+    auto: 'Click for mouse look. Switch to a controller at any time.',
+    controller: 'Keep the pointer free. The controller takes priority.',
+    standard: 'Use standard keyboard bindings. Click to capture the mouse.',
+    pc: 'Direct mouse look with WASD driving and flight keys.',
+  }[input.layout]
+  select('throttle').value = input.throttle?.toString() ?? ''
+  $<HTMLInputElement>('trigger-keys').checked = input.triggerKeys
+  $<HTMLInputElement>('flight-mouse').checked = input.flightMouse
+  $<HTMLInputElement>('pad-wake').checked = input.padWake
+  $<HTMLInputElement>('pad-deadzone').checked = input.deadzone
+  $<HTMLInputElement>('pad-hide').checked = input.hidePointer
+  $<HTMLInputElement>('pad-menu').checked = input.padMenu
   $<HTMLInputElement>('apple-pressure').checked = !snapshot.options.legacyPressure
   $<HTMLInputElement>('follow-output').checked = !snapshot.options.legacyOutput
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
@@ -236,6 +258,9 @@ function controls() {
   button('baseline').disabled = !overview || busy
   for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#rosetta-options,#metal-options,#mac-options) :is(select,input)')) {
     item.disabled = !overview || busy
+  }
+  if (overview?.options.controls.layout !== 'pc') {
+    for (const id of ['trigger-keys', 'flight-mouse', 'throttle']) $<HTMLInputElement | HTMLSelectElement>(id).disabled = true
   }
   if (!overview?.options.applePads) $<HTMLInputElement>('apple-rumble').disabled = true
   if (!overview?.options.stereoMix) $<HTMLInputElement>('follow-output').disabled = true
@@ -429,6 +454,16 @@ function runMetal() {
 
 function saveOptions(baseline = false) {
   const options: Options = {
+    controls: {
+      layout: select('controls-layout').value as Controls['layout'],
+      throttle: Number(select('throttle').value) || null,
+      triggerKeys: $<HTMLInputElement>('trigger-keys').checked,
+      flightMouse: $<HTMLInputElement>('flight-mouse').checked,
+      padWake: $<HTMLInputElement>('pad-wake').checked,
+      deadzone: $<HTMLInputElement>('pad-deadzone').checked,
+      hidePointer: $<HTMLInputElement>('pad-hide').checked,
+      padMenu: $<HTMLInputElement>('pad-menu').checked,
+    },
     backupBeforePlay: overview?.backup_override != null
       ? overview.options.backupBeforePlay : $<HTMLInputElement>('backup-before-play').checked,
     seriesS: select('console-model').value === 's',
@@ -461,6 +496,7 @@ function saveOptions(baseline = false) {
     legacyClwb: !$<HTMLInputElement>('rosetta-clwb').checked,
     splitWide: $<HTMLInputElement>('rosetta-wide').checked,
     legacyFocus: !$<HTMLInputElement>('rosetta-focus').checked,
+    legacyKeys: !$<HTMLInputElement>('rosetta-keys').checked,
     legacyPressure: !$<HTMLInputElement>('apple-pressure').checked,
     legacyOutput: !$<HTMLInputElement>('follow-output').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
@@ -486,7 +522,7 @@ document.addEventListener('click', event => {
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
     case 'open-mac-setup': showPage('mac'); break
-    case 'wine-devices': case 'wine-runtime':
+    case 'wine-devices': case 'wine-keyboard': case 'wine-controller': case 'wine-runtime':
     case 'metal-geometry': case 'metal-buffers': case 'metal-textures':
     case 'settings-game': case 'settings-wine': case 'settings-rosetta': case 'settings-metal':
     case 'settings-folders': {

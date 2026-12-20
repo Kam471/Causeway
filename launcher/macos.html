@@ -239,6 +239,8 @@
       <div id="wine-options" hidden>
         <div class="segments" role="group" aria-label="Wine settings">
           <button id="wine-devices" aria-pressed="true" aria-controls="device-options">Input and audio</button>
+          <button id="wine-keyboard" aria-pressed="false" aria-controls="keyboard-options">Keyboard</button>
+          <button id="wine-controller" aria-pressed="false" aria-controls="controller-options">Controller</button>
           <button id="wine-runtime" aria-pressed="false" aria-controls="runtime-options">Runtime</button>
         </div>
         <div class="group" id="device-options">
@@ -257,6 +259,56 @@
           <div class="row">
             <div class="detail"><label for="follow-output">Follow default output</label><p id="follow-output-note">With stereo mixing, follow the default device in Wine.</p></div>
             <input type="checkbox" role="switch" id="follow-output" aria-describedby="follow-output-note">
+          </div>
+        </div>
+        <div class="group" id="keyboard-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="controls-layout">Controls</label>
+              <p id="controls-note">Automatic follows the last device in use.</p></div>
+            <select id="controls-layout" aria-describedby="controls-note">
+              <option value="auto">Automatic</option>
+              <option value="controller">Controller first</option>
+              <option value="standard">Mouse + keys</option>
+              <option value="pc">PC layout</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="rosetta-keys">Mac keyboard shortcuts</label><p id="rosetta-keys-note">Left ⌥2 toggles the pointer, ⌥9 cycles the panel and ⌥0 opens settings.</p></div>
+            <input type="checkbox" role="switch" id="rosetta-keys" aria-describedby="rosetta-keys-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="throttle">Time to full throttle</label>
+              <p id="throttle-note">PC layout only. Let go of W to cut the throttle immediately.</p></div>
+            <select id="throttle" aria-describedby="throttle-note">
+              <option value="">Instant</option><option value="250">0.25 s</option>
+              <option value="500">0.5 s</option><option value="1000">1 s</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="trigger-keys">Adjustable trigger keys</label><p id="trigger-keys-note">In PC layout, hold Z or X and press − or + to adjust pressure.</p></div>
+            <input type="checkbox" role="switch" id="trigger-keys" aria-describedby="trigger-keys-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="flight-mouse">Fly with the mouse</label><p id="flight-mouse-note">In PC layout, use the mouse to pitch and roll while piloting.</p></div>
+            <input type="checkbox" role="switch" id="flight-mouse" aria-describedby="flight-mouse-note">
+          </div>
+        </div>
+        <div class="group" id="controller-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="pad-wake">Ignore resting controllers</label><p id="pad-wake-note">Keep slight stick movement from interrupting mouse and keyboard play.</p></div>
+            <input type="checkbox" role="switch" id="pad-wake" aria-describedby="pad-wake-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="pad-deadzone">Filter stick and trigger drift</label><p id="pad-deadzone-note">Use the standard XInput dead zones for Wine and Apple gamepads.</p></div>
+            <input type="checkbox" role="switch" id="pad-deadzone" aria-describedby="pad-deadzone-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="pad-hide">Hide pointer when playing</label><p id="pad-hide-note">Hide the cursor during fullscreen controller input.</p></div>
+            <input type="checkbox" role="switch" id="pad-hide" aria-describedby="pad-hide-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="pad-menu">Controller settings shortcut</label><p id="pad-menu-note">Press Menu and View together on one controller to open settings.</p></div>
+            <input type="checkbox" role="switch" id="pad-menu" aria-describedby="pad-menu-note">
           </div>
         </div>
         <div class="group" id="runtime-options" hidden>

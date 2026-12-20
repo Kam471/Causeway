@@ -1328,6 +1328,7 @@ impl Hub {
         // Keep actual slot presence for disconnect handling. Filter the
         // readings before hotkeys, merged inputs and the menu see them.
         focus.poll(&mut pads, &mut keys, &self.rumble);
+        let settings_key = focus.shortcuts(&mut keys);
         let present = pads.iter().any(Option::is_some);
         let kbm_active = mnk::enabled() || mouse::controls_mode() != mouse::ControlsMode::Pad;
         let pads = filter_physical_pads(pads, kbm_active, !keys.is_empty() || take_kbm_activity());
@@ -1344,7 +1345,7 @@ impl Hub {
         // pressing one button each must not accidentally open settings.
         static PAD_MENU: OnceLock<bool> = OnceLock::new();
         let combo = *PAD_MENU.get_or_init(|| std::env::var("LARP_MENU_PAD").as_deref() == Ok("1"));
-        let toggle = combo && keys.is_empty() && pad_menu_chord(&pads);
+        let toggle = settings_key || (combo && keys.is_empty() && pad_menu_chord(&pads));
         let (pad, keys) = held_at_menu(menu_input(merged(&pads), photo_keys(perf_key(keys)), toggle));
         let blocked = mnk::MENU_OPEN.load(Ordering::Relaxed) || larp_gpu::pipeline::holding_input();
         let events = self.state().poll(&self.devices, pad, keys, present, blocked);

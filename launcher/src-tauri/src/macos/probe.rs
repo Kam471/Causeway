@@ -312,9 +312,16 @@ impl Expectation {
                 ensure!(
                     log.lines().any(|s| s == "Guest checks passed.")
                         && facts["inputMasks"] == 16384
-                        && ["rawInput", "xinput", "audioOutput", "rosettaFocus"]
-                            .iter()
-                            .all(|&key| facts[key].is_boolean()),
+                        && facts["shortcutCases"] == 30
+                        && [
+                            "rawInput",
+                            "xinput",
+                            "audioOutput",
+                            "rosettaFocus",
+                            "rosettaKeys"
+                        ]
+                        .iter()
+                        .all(|&key| facts[key].is_boolean()),
                     "Incomplete input test or device report. Use a guest built from this branch."
                 );
             }
@@ -654,8 +661,14 @@ mod tests {
                 .is_err()
         );
         let report = "WASAPI: default output unavailable (test).\nRaw Input: enumeration unavailable.\nXInput: 0 connected slots.\n";
+        let old = format!(
+            "{report}Input: 16384 button combinations, focus, reconnect and motor reset matched (Rosetta focus true).\nGuest checks passed.\n"
+        );
+        assert!(devices.verify(&old).is_err());
         devices
-            .verify(&format!("{report}Input: 16384 button combinations, focus, reconnect and motor reset matched (Rosetta focus true).\nGuest checks passed.\n"))
+            .verify(&format!(
+                "Input: 30 shortcut cases matched (Rosetta keys false).\n{old}"
+            ))
             .unwrap();
     }
 }

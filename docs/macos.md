@@ -648,6 +648,40 @@ support. Leave vibration off if the prefix cannot open a named pipe.
 
 To return to the Wine path, turn off Apple gamepads before restarting.
 
+### Keyboard and mouse
+
+Use **Settings → Wine → Keyboard** before Play. **Automatic** keeps the default
+controller and keyboard fallback. **Controller first** disables mouse capture.
+**Mouse + keys** uses the standard mouse layout. Click inside the picture for
+mouse look. **PC layout** uses the built-in bindings with driving and flight
+controls. It needs no separate file. Only this layout applies the time to full
+throttle, adjustable trigger keys and mouse flight preferences. Those choices
+are kept when you change layouts.
+
+If Wine maps left Option to left Alt, the top number row gives you three
+shortcuts while the game has focus. Hold Option first, then tap the number.
+
+| Mac shortcut | Function key | Action |
+| --- | --- | --- |
+| **Left ⌥2** | **F2** | Free the pointer. Repeat to return it to the window. Click inside again if mouse look needs capture. |
+| **Left ⌥9** | **F9** | Cycle the performance panel. |
+| **Left ⌥0** | **F10** | Open or close in-game settings. |
+
+Try **fn** with a function key if macOS handles it as a media key. **⌥Return**
+toggles fullscreen when Wine delivers Alt+Enter to the picture window.
+Right Option and modified text combinations stay available for keyboard
+layouts. Turn **Mac keyboard shortcuts** off if the number row conflicts with
+your layout. This restores the original pointer handling too. These alternatives
+use the guest's existing foreground polling under Rosetta. They install no
+system shortcut or event monitor.
+
+**Settings → Wine → Controller** offers idle controller suppression, XInput
+dead zones, fullscreen cursor hiding and a **Menu + View** shortcut on one
+controller. These preferences work with Wine or the Apple gamepad bridge.
+The **Audio & input** test checks 30 generated shortcut cases, including key
+repeat and reversed release order. `rosettaKeys` reports whether the shortcuts
+are active. Run a physical test to check what your Wine keyboard layout sends.
+
 ### Switching apps and reconnecting a controller
 
 Under Rosetta, **Settings → Rosetta → Release input on app switch** keeps the

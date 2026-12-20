@@ -10,6 +10,8 @@ use anyhow::{Context, Result, ensure};
 use larp_core::{config::MacDirs, ensure_outside_repo, i18n};
 use serde::{Deserialize, Serialize};
 
+mod controls;
+
 use super::drives::Drives;
 use super::hardware::{Limits, hardware};
 
@@ -98,6 +100,8 @@ pub struct Options {
     pub legacy_clwb: bool,
     pub split_wide: bool,
     pub legacy_focus: bool,
+    pub legacy_keys: bool,
+    pub controls: controls::Controls,
     pub legacy_pressure: bool,
     pub legacy_output: bool,
     pub apple_pads: bool,
@@ -112,6 +116,7 @@ pub struct Options {
 
 impl Options {
     pub fn validate(&self) -> Result<()> {
+        self.controls.validate()?;
         ensure!(
             matches!(self.frame_rate, None | Some(30 | 40 | 60)),
             "Choose 30, 40, 60 or the in-game frame rate."
@@ -454,6 +459,9 @@ impl Profile {
         if self.options.legacy_focus {
             command.env("LARP_ROSETTA_FOCUS", "0");
         }
+        if self.options.legacy_keys {
+            command.env("LARP_ROSETTA_KEYS", "0");
+        }
         if self.options.legacy_pressure {
             command.env("LARP_APPLE_PRESSURE", "0");
         }
@@ -530,6 +538,7 @@ impl Profile {
             return Ok(command);
         }
         command.arg("--execute");
+        self.options.controls.apply(&mut command);
         if self.options.series_s {
             command.args(["--console", "series-s"]);
         }

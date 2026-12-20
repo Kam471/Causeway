@@ -447,6 +447,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Release held controls while using another Mac app.',
     detail: 'Only on Rosetta under Wine. After switching back, release held keys and controller buttons once to use them again.',
   },
+  LARP_ROSETTA_KEYS: {
+    fps: 'not measured', risk: 'watch', why: 'Function keys can control the display or media on a Mac.',
+    speed: 'meh', ...SAME,
+    simple: 'Use left Option with the number row in the Wine window.',
+    detail: 'Left Option with 2 toggles the cursor, 9 cycles the panel and 0 opens settings. Ignore gameplay mouse input while the cursor is free. Only affects Rosetta.',
+  },
   LARP_APPLE_PRESSURE: {
     fps: 'not measured', risk: 'watch', why: 'Recreating caches when memory is tight may add work.',
     speed: 'meh', ...SAME,

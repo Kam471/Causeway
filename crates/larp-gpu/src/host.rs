@@ -16235,6 +16235,13 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     }
     // GIMZZY: F2 frees the mouse pointer and shows it over the picture; F2 again leaves it to the window.
     if hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
+        if CURSOR_REQUEST.get() == Some(&message) && message != 0 {
+            // A focus switch can race the asynchronous request.
+            if unsafe { GetForegroundWindow() } == HWND(hwnd) {
+                toggle_free_cursor();
+            }
+            return true;
+        }
         const VK_F2: usize = 0x71;
         if message == WM_KEYDOWN && wparam == VK_F2 {
             if lparam & (1 << 30) == 0 {
@@ -16302,6 +16309,25 @@ fn send_fullscreen() {
     // SAFETY: posts a number to the picture's window; no pointers.
     if let Err(e) = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), fullscreen_message(), WPARAM(usize::from(on)), LPARAM(0)) } {
         tracing::warn!("fullscreen: the window was not told: {e}");
+    }
+}
+
+// Only initialized by the optional Mac shortcut. ShowCursor changes
+// a thread-local count. The request belongs on the presenting window.
+static CURSOR_REQUEST: OnceLock<u32> = OnceLock::new();
+
+pub fn ask_cursor_toggle() {
+    let hwnd = SHOWN_IN.load(Ordering::Acquire);
+    // SAFETY: plain window query. Deliver no simulated keyboard input.
+    if hwnd == 0 || unsafe { GetForegroundWindow() }.0 as usize != hwnd {
+        return;
+    }
+    // SAFETY: a process-independent name and no pointer payload.
+    let message = *CURSOR_REQUEST.get_or_init(|| unsafe { RegisterWindowMessageW(w!("larp.apple.cursor")) });
+    if message != 0 && let Err(e) = unsafe {
+        PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0))
+    } {
+        tracing::warn!("mouse pointer: could not ask the picture window to toggle ({e})");
     }
 }
 

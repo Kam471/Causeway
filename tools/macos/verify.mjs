@@ -244,6 +244,11 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
             if (s.stereoMix && (s.maxFrames !== 256 || s.frames !== 12288 ||
                 s.written !== s.frames)) return false
           }
+          if (name === 'devices') {
+            const d = report.guest.devices
+            if (d?.shortcutCases !== 30 || d.inputMasks !== 16384 ||
+                typeof d.rosettaFocus !== 'boolean' || typeof d.rosettaKeys !== 'boolean') return false
+          }
           if (name === 'gamepads') {
             const p = report.guest.gamepads
             if (!p?.snapshot || p.slots !== 4 || p.packets !== 32 || p.nativePads == null ||

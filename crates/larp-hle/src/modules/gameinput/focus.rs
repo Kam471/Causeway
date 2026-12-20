@@ -16,6 +16,15 @@ fn enabled() -> bool {
     *ON.get_or_init(|| larp_loader::rosetta_wine() && larp_core::switch_on("LARP_ROSETTA_FOCUS"))
 }
 
+fn shortcuts_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_loader::rosetta_wine() && larp_core::switch_on("LARP_ROSETTA_KEYS"))
+}
+
+pub(super) fn pointer_free() -> bool {
+    larp_gpu::cursor_free() && shortcuts_enabled()
+}
+
 #[derive(Default)]
 struct Held {
     buttons: u32,
@@ -66,9 +75,38 @@ pub(super) struct Guard {
     away: bool,
     pads: [Held; PADS],
     held_keys: [u64; 4],
+    shortcuts: crate::apple_keys::Shortcuts,
+    free: bool,
 }
 
 impl Guard {
+    /// Poll only GameInput's foreground state, after the app-switch filter.
+    /// Keep F9's asynchronous fallback independent of this separate chord.
+    pub(super) fn shortcuts(&mut self, keys: &mut Vec<KeyState>) -> bool {
+        use crate::apple_keys::Command;
+        if !shortcuts_enabled() {
+            return false;
+        }
+        let free = larp_gpu::cursor_free();
+        if self.free != free {
+            mnk::discard_pending();
+            mouse::discard_pending();
+            menumouse::discard_pending();
+            self.free = free;
+        }
+        let pressed = self
+            .shortcuts
+            .update(keys.iter().map(|key| key.virtual_key));
+        keys.retain(|key| !self.shortcuts.consumed(key.virtual_key));
+        match pressed {
+            Some(Command::Pointer) => larp_gpu::ask_cursor_toggle(),
+            Some(Command::Performance) => larp_gpu::overlay::perf::toggle(),
+            Some(Command::Settings) => return true,
+            None => {}
+        }
+        false
+    }
+
     fn update(
         &mut self,
         focused: bool,
@@ -168,6 +206,11 @@ pub(crate) fn verify_input() -> std::io::Result<()> {
     use std::io::Error;
     use windows_sys::Win32::UI::Input::XboxController::XINPUT_GAMEPAD;
 
+    let shortcuts = crate::apple_keys::verify()?;
+    println!(
+        "Input: {shortcuts} shortcut cases matched (Rosetta keys {}).",
+        shortcuts_enabled()
+    );
     // Four face buttons and ten navigation, shoulder and stick buttons.
     // Bits 10 and 11 are reserved.
     for bits in 0..16384u16 {

@@ -222,7 +222,14 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             }
             if action == Action::Devices {
                 assert_eq!(facts["inputMasks"], 16384);
-                for key in ["audioOutput", "rawInput", "xinput", "rosettaFocus"] {
+                assert_eq!(facts["shortcutCases"], 30);
+                for key in [
+                    "audioOutput",
+                    "rawInput",
+                    "xinput",
+                    "rosettaFocus",
+                    "rosettaKeys",
+                ] {
                     assert!(facts[key].is_boolean(), "missing {key}");
                 }
                 for kind in ["WASAPI:", "Raw Input:", "XInput:"] {
@@ -359,6 +366,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_clwb
             && !old.split_wide
             && !old.legacy_focus
+            && !old.legacy_keys
             && !old.legacy_pressure
             && !old.legacy_output
             && !old.apple_pads
@@ -375,6 +383,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_ROSETTA_CLWB"
         || k == "LARP_ROSETTA_WIDE"
         || k == "LARP_ROSETTA_FOCUS"
+        || k == "LARP_ROSETTA_KEYS"
         || k == "LARP_APPLE_PRESSURE"
         || k == "LARP_WINE_PCM_FOLLOW"
         || k == "LARP_ROSETTA_AVX"
@@ -436,6 +445,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_clwb: true,
         split_wide: true,
         legacy_focus: true,
+        legacy_keys: true,
         legacy_pressure: true,
         legacy_output: true,
         apple_pads: true,
@@ -501,6 +511,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_ROSETTA_CLWB"], "0");
         assert_eq!(env["LARP_ROSETTA_WIDE"], "1");
         assert_eq!(env["LARP_ROSETTA_FOCUS"], "0");
+        assert_eq!(env["LARP_ROSETTA_KEYS"], "0");
         assert_eq!(env["LARP_APPLE_PRESSURE"], "0");
         assert_eq!(env["LARP_WINE_PCM_FOLLOW"], "0");
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");
@@ -1190,4 +1201,42 @@ fn opt_in_backup_precedes_play_and_never_blocks_the_game_free_checks() {
         assert_eq!(records.copies.len(), 1);
         assert!(records.copies[0].automatic);
     }
+}
+
+#[test]
+fn keyboard_and_controller_choices_only_reach_play() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    profile.options =
+        serde_json::from_str(r#"{"controls":{"layout":"pc","throttle":250,"padWake":true}}"#)
+            .unwrap();
+    profile.save(&dirs).unwrap();
+    let saved = Profile::load(&dirs).unwrap();
+    assert_eq!(saved.options, profile.options);
+    for action in [
+        Action::Preflight,
+        Action::Check,
+        Action::Devices,
+        Action::Gamepads,
+        Action::Play,
+    ] {
+        let cmd = saved.command(&dirs, action).unwrap();
+        let env: std::collections::BTreeMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
+            .collect();
+        for (key, value) in [
+            ("LARP_KEYBOARD", "1"),
+            ("LARP_GAS_RISE_MS", "250"),
+            ("LARP_PAD_WAKE", "1"),
+        ] {
+            assert_eq!(
+                env.get(key).copied(),
+                (action == Action::Play).then_some(value)
+            );
+        }
+    }
+    profile.options.controls.throttle = Some(4000);
+    assert!(profile.command(&dirs, Action::Play).is_err());
 }

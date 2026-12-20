@@ -105,7 +105,7 @@ live output.
 | File access | Check that the selected Wine prefix maps **both** folders and can write to them. Try a local writable volume. Check the console for the first failed file operation. |
 | Image loader | Use a guest built by `build-guest.sh`. Make sure Wine can create and remove a test file under its temporary directory. Look for four matching workers, a new host thread after unload and 256 complete synthetic reports (`reportPairs`). |
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 masked and half-precision stores, 99 split stores, 12 cache-line clears, 20 write-back loop cases and 8 [simulated pressure changes](macos.md#when-the-mac-runs-low-on-memory). |
-| Devices | Check the endpoint and controller count. Zero controllers is a valid result. Confirm `inputMasks` is 16384 and `rosettaFocus` matches the [app switch setting](macos.md#switching-apps-and-reconnecting-a-controller) under Rosetta. No physical controls or playback are needed. |
+| Devices | Check the endpoint and controller count. Zero controllers is a valid result. Confirm `shortcutCases` is 30, `rosettaKeys` matches [Mac keyboard shortcuts](macos.md#keyboard-and-mouse), `inputMasks` is 16384 and `rosettaFocus` matches the [app switch setting](macos.md#switching-apps-and-reconnecting-a-controller) under Rosetta. No physical controls or playback are needed. |
 | Apple controllers | Check the native snapshot, 32 packets and 32 verified `motorReplies`. Zero `hapticPads` is valid. Compare `nativePads` with `controllers` from the devices test. The bridge works without a paired controller for this check. For physical input, open [**Mac setup → Test controllers…**](macos.md#apple-gamepads) and check both sticks, triggers, buttons and reconnection. Try **Test vibration** once and note whether you felt the pulse on the selected controller only. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
 | Spatial audio | Expect two static objects and 48 silent updates at 48 kHz. A native Wine stream can defer up to eight full-buffer events without counting them as updates. If it stops, check `stopStage` and `completedBeforeStop`. If this fails, try [stereo mixing](macos.md#stereo-for-spatial-audio) and compare both reports. With stereo enabled, check for 256 frames per packet and 12,288 frames written. With **Follow default output** enabled, require `outputRecovery` on the simulated disconnect. |
@@ -159,6 +159,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Playback endpoint and controller count | | |
 | Static object test, stock stream and optional stereo | | |
 | Input masks and release on app switch | | |
+| Left ⌥2 / ⌥9 / ⌥0 vs F2 / F9 / F10 in Play, pointer capture and app switching | | |
 | Apple gamepads, controller pipe and motor replies | | |
 | Physical controls, reconnect and manual pulse | | |
 | Physical controls, disconnect and reconnect (if available) | | |

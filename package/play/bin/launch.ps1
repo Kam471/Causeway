@@ -145,6 +145,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_APPLE_PADS = "1"  # Optional controller pipe from the Mac launcher.
 # $env:LARP_APPLE_RUMBLE = "1"  # Optional handle vibration with Apple gamepads in the Mac launcher.
 # $env:LARP_ROSETTA_FOCUS = "0"  # 0 keeps controller input while another Mac app is in front
+# $env:LARP_ROSETTA_KEYS = "0"  # Mac Wine: F2, F9 and F10 alone. Use the old pointer handling.
 # $env:LARP_APPLE_PRESSURE = "0"  # ignore macOS memory warnings and use existing GPU limits alone
 # $env:LARP_CROSSOVER_BOTTLE = "0"  # Mac launcher only. Use WINEPREFIX alone for a custom CrossOver wrapper.
 # $env:LARP_APPLE_BACKUP = "1"  # Mac launcher only. Protect save folders before Play. Off to keep backups manual.
