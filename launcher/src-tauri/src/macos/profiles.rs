@@ -15,8 +15,10 @@ use super::{Desktop, Overview, session};
 const FILE: &str = "macos-profiles.json";
 const MAX_BYTES: u64 = 128 * 1024;
 const MAX_ENTRIES: usize = 24;
+const BUNDLE_FORMAT: &str = "causeway-macos-profiles";
+const BUNDLE_VERSION: u32 = 1;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     name: String,
@@ -28,6 +30,27 @@ pub(super) struct Catalog {
     revision: String,
     entries: Vec<Entry>,
     overview: Overview,
+}
+
+#[derive(Serialize)]
+pub(super) struct Exported {
+    pub saved: bool,
+    pub count: usize,
+}
+
+#[derive(Serialize)]
+pub(super) struct Imported {
+    pub catalog: Catalog,
+    pub added: usize,
+    pub skipped: usize,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Bundle {
+    format: String,
+    version: u32,
+    profiles: Vec<Entry>,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +155,143 @@ fn store(dirs: &MacDirs, entries: &[Entry]) -> Result<()> {
     file.as_file().sync_all()?;
     file.persist(dirs.support.join(FILE))?;
     Ok(())
+}
+
+pub(super) fn export_file_name() -> String {
+    format!(
+        "causeway-profiles-{}.json",
+        chrono::Utc::now().format("%Y%m%d-%H%M%S")
+    )
+}
+
+fn bundle(entries: &[Entry]) -> Result<Vec<u8>> {
+    validate(entries)?;
+    ensure!(
+        !entries.is_empty(),
+        "Save at least one profile before exporting."
+    );
+    let mut bytes = serde_json::to_vec_pretty(&Bundle {
+        format: BUNDLE_FORMAT.to_owned(),
+        version: BUNDLE_VERSION,
+        profiles: entries.to_vec(),
+    })?;
+    bytes.push(b'\n');
+    ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "This profile export would exceed 128 KiB."
+    );
+    Ok(bytes)
+}
+
+fn parse_bundle(bytes: &[u8]) -> Result<Vec<Entry>> {
+    ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "Profile exports must be 128 KiB or smaller."
+    );
+    let bundle: Bundle = serde_json::from_slice(bytes)
+        .context("This file is not a Causeway profile export.")?;
+    ensure!(
+        bundle.format == BUNDLE_FORMAT,
+        "This file is not a Causeway profile export."
+    );
+    ensure!(
+        bundle.version == BUNDLE_VERSION,
+        "This profile export needs a different Causeway version."
+    );
+    ensure!(
+        !bundle.profiles.is_empty(),
+        "This profile export has no profiles."
+    );
+    validate(&bundle.profiles)?;
+    Ok(bundle.profiles)
+}
+
+fn merge(existing: &[Entry], incoming: Vec<Entry>) -> Result<(Vec<Entry>, usize, usize)> {
+    validate(&incoming)?;
+    let mut entries = existing.to_vec();
+    let mut added = 0;
+    let mut skipped = 0;
+    for entry in incoming {
+        let found = entries
+            .iter()
+            .position(|known| known.name.to_lowercase() == entry.name.to_lowercase());
+        match found {
+            Some(i) if entries[i].name == entry.name && entries[i].options == entry.options => {
+                skipped += 1;
+            }
+            Some(_) => anyhow::bail!(
+                "A profile named \"{}\" already exists. Rename or delete it first, or remove it from the export.",
+                entry.name
+            ),
+            None => {
+                entries.push(entry);
+                added += 1;
+            }
+        }
+    }
+    ensure!(
+        entries.len() <= MAX_ENTRIES,
+        "Keep up to {MAX_ENTRIES} profiles on this Mac. Delete some before importing."
+    );
+    validate(&entries)?;
+    Ok((entries, added, skipped))
+}
+
+pub(super) fn read_export(path: &std::path::Path) -> Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .context("Cannot open the selected profile export.")?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "Choose a regular profile export file."
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "Profile exports must be 128 KiB or smaller."
+    );
+    Ok(bytes)
+}
+
+impl Desktop {
+    pub(super) fn export_profiles(&self) -> Result<(String, usize)> {
+        ensure!(enabled(), "Named profiles are turned off.");
+        let entries = load(&self.dirs)?;
+        let count = entries.len();
+        let bytes = bundle(&entries)?;
+        let text = String::from_utf8(bytes).context("Could not encode the profile export.")?;
+        Ok((text, count))
+    }
+
+    pub(super) fn import_profiles(&self, expected: &str, bytes: &[u8]) -> Result<Imported> {
+        ensure!(enabled(), "Named profiles are turned off.");
+        let _session = self.idle()?;
+        let dirs = &self.dirs;
+        let _guard = session::profile_lock(dirs)?;
+        let profile = Profile::load(dirs)?;
+        let entries = load(dirs)?;
+        ensure!(
+            expected == revision(&profile, &entries)?,
+            "The setup or profiles changed. Reload Profiles and review the changes again."
+        );
+        let incoming = parse_bundle(bytes)?;
+        let (merged, added, skipped) = merge(&entries, incoming)?;
+        if added > 0 {
+            store(dirs, &merged)?;
+        }
+        Ok(Imported {
+            catalog: Catalog {
+                revision: revision(&profile, &merged)?,
+                entries: merged,
+                overview: self.overview()?,
+            },
+            added,
+            skipped,
+        })
+    }
 }
 
 pub(super) fn matching(dirs: &MacDirs, options: &Options) -> Option<String> {

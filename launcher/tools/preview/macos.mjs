@@ -8,6 +8,9 @@ import { checkRunHistory } from './macos-history.mjs'
 import { checkHome } from './macos-home.mjs'
 import { checkSearch } from './macos-search.mjs'
 import { checkAppearance } from './macos-appearance.mjs'
+import { checkConsole } from './macos-console.mjs'
+import { checkAbout } from './macos-about.mjs'
+import { checkCache } from './macos-cache.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const server = await preview({ mode: 'macos', preview: { host: '127.0.0.1', port: 0, open: false } })
@@ -48,6 +51,7 @@ try {
       pads: [null, null, null, null],
       calls: [], fail: null, cancel: false, invalid: false,
       saves: { slots: [], copies: [], incomplete: 0, message: '' },
+      cache: { label: 'D3DMetal', bytes: 2621440, files: 12, special: 0 },
       menu: payload => callback({ event: 'mac-action', payload }),
       finish: () => { session = { ...session, running: false, exit: 'Exited with code 7.', output: 'last line' } },
     }
@@ -130,6 +134,15 @@ try {
           case 'mac_test_vibration': return true
           case 'mac_rosetta': return { passed: true, summary: 'Synthetic arithmetic passed.' }
           case 'mac_finder': return
+          case 'mac_cache_info': return structuredClone(window.mock.cache)
+          case 'mac_cache_clear': {
+            if (window.mock.clearFail) throw new Error('Shader cache contains a link or special file. Remove it in Finder instead.')
+            window.mock.cache = { ...window.mock.cache, bytes: 0, files: 0, special: 0 }
+            return { info: structuredClone(window.mock.cache), message: 'Cleared the shader cache. The next run compiles shaders again.' }
+          }
+          case 'mac_support_report':
+            return 'Causeway support report\nMade: synthetic\nLauncher: Causeway test (aarch64)\nReadiness:\n  game folder: ready\nLast log (synthetic.log):\n  INFO path=~/Library/Logs/Causeway/synthetic.log\n'
+          case 'mac_support_save': return !window.mock.cancelReportSave
           case 'mac_f10': {
             const { kind, slot } = args.request
             if (kind === 'list') return { slots: window.mock.f10Slots ?? [] }
@@ -151,8 +164,9 @@ try {
           case 'mac_saves': {
             if (session.running) throw new Error('Access during a session')
             const catalog = window.mock.saves
-            const { kind, slot } = args.request
+            const { kind, slot, id } = args.request
             if (kind === 'backup') catalog.copies.unshift({ id: 'selected', slot, previous: false, time: Date.now(), files: 4, bytes: 1152 })
+            if (kind === 'delete') catalog.copies = catalog.copies.filter(copy => copy.id !== id)
             catalog.message = kind === 'list' ? '' : kind + ' done'
             return structuredClone(catalog)
           }
@@ -171,6 +185,8 @@ try {
               const at = new Date(Date.now() - 1000).toISOString()
               session.output = 'Private session text <img src=x>\n' + at +
                 '  INFO larp_gpu::window: v1 output=2560x1440 client=1280x720\r\n' + at +
+                '  WARN larp_gpu::pacing: v1 synthetic pacing warning\r\n' + at +
+                '  ERROR larp_gpu::present: v1 synthetic present failure\r\n' + at +
                 '  INFO larp_gpu::pacing: v1 path=FSR target=2 us=' + Array(25).fill('10500').join(',') + '\r\n' + at +
                 '  INFO larp_gpu::monitor: v1 render=50.00 output=85.00 path=FSR target=2 focus=1 gpu=-1 vram=2500/4096 us=' +
                 Array(100).fill('20000').join(',') + '\r\n'
@@ -184,6 +200,8 @@ try {
             session = { ...session, running: false, exit: 'Test stopped.' }
             return structuredClone(session)
           case 'mac_profiles': return window.mockProfiles(overview, args.request)
+          case 'mac_profiles_export': return window.mockExportProfiles()
+          case 'mac_profiles_import': return window.mockImportProfiles(overview, args.expected)
           case 'mac_options':
             overview.options = args.options
             overview.active_profile = window.profileName(overview.options)
@@ -219,11 +237,22 @@ try {
   const mock = patch => page.evaluate(patch => Object.assign(window.mock, patch), patch)
   const calls = command => page.evaluate(cmd => window.mock.calls.filter(call => call.name === cmd), command)
   async function fits() {
-    const overflow = await page.evaluate(() => ['body', 'main', 'aside', 'section:not([hidden])'].filter(selector => {
-      const el = document.querySelector(selector)
-      return el.scrollWidth > el.clientWidth + 1 || (selector !== 'main' && el.scrollHeight > el.clientHeight + 1)
-    }))
-    assert.deepEqual(overflow, [])
+    const { overflow, detail } = await page.evaluate(() => {
+      const selectors = ['body', 'main', 'aside', 'section:not([hidden])']
+      const sizes = Object.fromEntries(selectors.map(selector => {
+        const el = document.querySelector(selector)
+        return [selector, { sw: el.scrollWidth, cw: el.clientWidth, sh: el.scrollHeight, ch: el.clientHeight }]
+      }))
+      const overflow = selectors.filter(selector => {
+        const el = document.querySelector(selector)
+        return el.scrollWidth > el.clientWidth + 1 || (selector !== 'main' && el.scrollHeight > el.clientHeight + 1)
+      })
+      const main = document.querySelector('main').getBoundingClientRect()
+      const wide = [...document.querySelectorAll('main *')].filter(el => el.getBoundingClientRect().right > main.right + 1 && getComputedStyle(el).display !== 'none')
+        .slice(0, 8).map(el => `${el.tagName.toLowerCase()}#${el.id}.${el.className} right=${Math.round(el.getBoundingClientRect().right)} mainRight=${Math.round(main.right)}`)
+      return { overflow, detail: { sizes, wide } }
+    })
+    assert.deepEqual(overflow, [], JSON.stringify(detail))
   }
 
   await page.goto(url + 'macos.html')
@@ -235,6 +264,10 @@ try {
   assert.equal((await calls('mac_start')).length, 0)
   assert.equal(await page.locator('[data-tauri-drag-region]').count(), 0)
   await page.waitForFunction(() => document.querySelector('#coast').naturalWidth > 0)
+  assert.ok(await page.isVisible('#setup-checklist'))
+  assert.match(await text('#checklist-progress'), /0 of 4 steps ready/)
+  assert.equal(await page.locator('#checklist-steps [data-done=false]').count(), 4)
+  assert.equal(await page.locator('#checklist-steps [data-open-setup]').count(), 4)
   await fits()
   await page.setViewportSize({ width: 820, height: 560 })
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -701,8 +734,10 @@ try {
     assert.equal(await page.locator('#' + id).isVisible(), false)
   }
   await fits()
+  await checkCache({ page, click, text, mock, calls, fits })
   for (const folder of ['data', 'cache', 'logs', 'settings']) await click(`#settings [data-folder="${folder}"]`)
   assert.deepEqual((await calls('mac_finder')).map(c => c.args.folder), ['data', 'cache', 'logs', 'settings'])
+  await checkAbout({ page, click, text, mock, calls, fits })
 
   await click('#settings-game')
   for (const id of ['options', 'launch-heading', 'saved']) assert.equal(await page.locator('#' + id).isVisible(), true)
@@ -749,6 +784,24 @@ try {
   await mock({ saves: { slots: ['second'], copies: [{ id: 'sample', slot: 'second', automatic: true, previous: false, time: Date.now(), files: 3, bytes: 234 }], incomplete: 0, message: '' } })
   await click('#reload-saves')
   await page.waitForFunction(() => document.querySelector('#backup-list').textContent.includes('Before Play'))
+  await fits()
+  await click('[data-action=Delete]')
+  await page.waitForSelector('#delete-dialog[open]')
+  assert.match(await text('#delete-detail'), /second/)
+  assert.match(await text('#delete-note'), /live saves are not changed/)
+  await page.keyboard.press('Escape')
+  assert.notEqual((await calls('mac_saves')).at(-1).args.request.kind, 'delete')
+  await click('[data-action=Delete]')
+  await click('#delete-cancel')
+  assert.notEqual((await calls('mac_saves')).at(-1).args.request.kind, 'delete')
+  await click('[data-action=Delete]')
+  await click('#delete-confirm')
+  assert.deepEqual((await calls('mac_saves')).at(-1).args.request, { kind: 'delete', id: 'sample' })
+  await page.waitForFunction(() => /No backups/.test(document.querySelector('#backup-list').textContent))
+  await fits()
+  await mock({ saves: { slots: ['second'], copies: [{ id: 'sample', slot: 'second', automatic: true, previous: false, time: Date.now(), files: 3, bytes: 234 }], incomplete: 0, message: '' } })
+  await click('#reload-saves')
+  await page.waitForSelector('[data-action=Restore]')
   await fits()
   await click('[data-folder=backups]')
   assert.equal((await calls('mac_finder')).at(-1).args.folder, 'backups')
@@ -1107,6 +1160,10 @@ try {
   assert.equal(await page.locator('#check-imports').count(), 0)
   assert.equal(await active('#prepare-open'), false)
   await click('[data-select=game]')
+  assert.match(await text('#checklist-progress'), /All 4 steps ready/)
+  assert.equal(await page.locator('#checklist-steps [data-done=true]').count(), 4)
+  assert.equal(await page.locator('#checklist-steps [data-open-setup]').count(), 0)
+  assert.equal(await page.locator('#about-ready').textContent(), 'All setup steps are ready.')
   await fits()
   await click('#manage-paths')
   await fits()
@@ -1188,6 +1245,7 @@ try {
   assert.ok(await page.isHidden('#follow'))
   await click('#wine-output')
   assert.match(await text('#output'), /Private session/)
+  await checkConsole({ page, click, text, fits })
   assert.ok(await page.isHidden('#frames'))
   await click('#frames-output-tab')
   assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'loader', 'files', 'memory', 'devices', 'gamepads', 'audio', 'spatial', 'graphics', 'preflight', 'translate', 'prepareUsed', 'prepareAll', 'play'])

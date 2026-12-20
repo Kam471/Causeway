@@ -305,6 +305,54 @@ fn play_reuses_only_verified_copies_and_handles_all_live_folders() {
 }
 
 #[test]
+fn deleting_a_backup_removes_only_that_copy_and_keeps_live_saves() {
+    let h = Home::new();
+    h.put("one", b"live");
+    let first = h.snapshot();
+    h.put("two", b"more");
+    let second = h.snapshot();
+    assert_ne!(first, second);
+    let result = manage(&h.dirs, Delete { id: first.clone() }).unwrap();
+    assert_eq!(result.copies.len(), 1);
+    assert_eq!(result.copies[0].id, second);
+    assert!(result.message.contains("Deleted the backup copy"));
+    assert!(!h.copy_dir(&first).exists());
+    assert!(h.copy_dir(&second).exists());
+    assert_eq!(contents(&h.live, "one"), b"live");
+    assert_eq!(contents(&h.live, "two"), b"more");
+    assert!(h.verify(&first).is_err());
+    h.verify(&second).unwrap();
+}
+
+#[test]
+fn delete_refuses_unknown_ids_pending_directories_and_symlinks() {
+    let h = Home::new();
+    h.put("one", b"live");
+    let id = h.snapshot();
+    for path in ["", "..", "../other", ".pending-crash", "not-a-backup"] {
+        assert!(manage(&h.dirs, Delete { id: path.into() }).is_err());
+    }
+    let pending = h.copy_dir(".pending-crash");
+    fs::create_dir(&pending).unwrap();
+    assert!(manage(&h.dirs, Delete { id: ".pending-crash".into() }).is_err());
+    let outside = h.home.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"safe").unwrap();
+    symlink(&outside, h.copy_dir(&id).join(SAVES).join("link")).unwrap();
+    assert!(manage(&h.dirs, Delete { id: id.clone() }).is_err());
+    assert!(outside.join("keep").exists());
+    assert!(h.copy_dir(&id).join(RECORD).exists());
+    fs::remove_file(h.copy_dir(&id).join(SAVES).join("link")).unwrap();
+    let listed = manage(&h.dirs, List).unwrap();
+    assert_eq!((listed.copies.len(), listed.incomplete), (1, 1));
+    let removed = manage(&h.dirs, Delete { id: id.clone() }).unwrap();
+    assert_eq!((removed.copies.len(), removed.incomplete), (0, 1));
+    assert!(!h.copy_dir(&id).exists());
+    assert!(pending.exists());
+    assert_eq!(contents(&h.live, "one"), b"live");
+}
+
+#[test]
 fn an_unsafe_live_folder_stops_protection_and_keeps_the_last_copy() {
     let h = Home::new();
     h.put("entry", b"good");

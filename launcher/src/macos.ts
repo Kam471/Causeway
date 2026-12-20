@@ -9,6 +9,9 @@ import { setupHome } from './macos-home'
 import { setupAppearance } from './macos-appearance'
 import { icons } from './icons'
 import { setupChecks } from './macos-checks'
+import { setupConsole } from './macos-console'
+import { setupAbout } from './macos-about'
+import { setupCache } from './macos-cache'
 import { setupSaves } from './macos-saves'
 import { setupF10 } from './macos-f10'
 import { setupGamepads } from './macos-gamepads'
@@ -20,6 +23,7 @@ import './macos.css'
 import './archivo.css'
 import './play-choices.css'
 import './macos-home.css'
+import './macos-accessibility.css'
 
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
@@ -83,6 +87,7 @@ const select = (id: string) => $<HTMLSelectElement>(id)
 const pages: Page[] = ['play', 'mac', 'checks', 'saves', 'settings', 'profiles', 'console']
 const checks = setupChecks(task, controls, notice, updateSession, () => overview?.launch_revision ?? '')
 const saves = setupSaves(task)
+const cachePanel = setupCache()
 const f10 = setupF10(task)
 const display = setupDisplay(select('resolution'), $('resolution-note'))
 const padViewer = setupGamepads({
@@ -117,6 +122,8 @@ let poll: number | undefined
 let request = 0
 
 const appearance = setupAppearance()
+const consoleView = setupConsole()
+const about = setupAbout(() => showPage('mac'))
 const search = setupSearch(showPage)
 const home = setupHome(search.jump, frameCap)
 const runs = setupRunHistory()
@@ -140,6 +147,7 @@ function showPage(next: Page) {
   if (page === 'profiles') profiles.refresh()
   if (page === 'saves') saves.refresh()
   if (page === 'mac') void display.refresh()
+  if (page === 'settings') cachePanel.refresh()
   renderConsole()
 }
 
@@ -211,6 +219,7 @@ function render(snapshot: Overview) {
   if (!snapshot.profiles_enabled && page === 'profiles') showPage('play')
   $('version').textContent = snapshot.version + ' · ' + snapshot.architecture
   $('hardware').textContent = snapshot.hardware.report
+  about.update(snapshot)
   $('rosetta').hidden = !snapshot.rosetta
   const { limits } = snapshot.hardware
   $('limits-note').textContent = limits
@@ -334,6 +343,7 @@ function render(snapshot: Overview) {
 function controls() {
   const busy = !!pending || session.running || checks.running
   saves.controls(busy, session.running)
+  cachePanel.controls(busy)
   profiles.controls(busy, overview)
   $<HTMLInputElement>('backup-before-play').disabled = busy || !overview || overview.backup_override != null
   const problems = overview?.locations.filter(row => row.problem) ?? []
@@ -454,18 +464,16 @@ function renderConsole() {
   const progress = preparation.status(session.action, !isMetal && session.running, session.progress)
   $('session').textContent = isMetal ? 'Synthetic Metal checks'
     : progress || (session.running ? job + ' running' : session.exit ? job + ' · ' + session.exit : 'No Wine session yet')
+  $('console-find').hidden = showFrames
   if (showFrames) {
     renderFrames(frames, session.running)
     $('console-hint').textContent = 'Accepted presents include generated frames. Screen refresh is separate. The graph uses up to 60 seconds of focused play. Lows and P99 need 100 frames.'
     return
   }
-  const output = $('output')
+  const placeholder = isMetal ? !metal : !session.output
   const text = isMetal ? metal || 'Choose Check Metal on Play to run a synthetic test.'
     : session.output || (session.running ? 'Waiting for output…' : 'Choose Test layer or Play to see the session log here.')
-  if (output.textContent !== text) {
-    output.textContent = text
-    if (isMetal || follow.checked) output.scrollTop = isMetal ? 0 : output.scrollHeight
-  }
+  consoleView.show(text, isMetal ? 'metal' : 'wine', placeholder)
   $('console-hint').textContent = isMetal ? 'Times include submission, readback and the CPU comparison. They do not measure game FPS.'
     : session.action === 'preflight' || session.action === 'translate' || session.action === 'prepareUsed' || session.action === 'prepareAll'
       ? 'Showing the last 64 KiB. This log contains local paths and installation details. Keep it private.'
@@ -736,6 +744,7 @@ document.addEventListener('click', event => {
         item.setAttribute('aria-pressed', String(active))
         $(item.getAttribute('aria-controls')!).hidden = !active
       }
+      if (el.id === 'settings-folders') cachePanel.refresh()
       break
     }
     case 'refresh': case 'retry':
@@ -789,7 +798,7 @@ $('follow').addEventListener('change', () => {
 // Command key combinations in the webview would open two pickers.
 window.addEventListener('focus', () => { if (page === 'mac') display.moved() })
 void listen<string>('mac-action', ({ payload }) => {
-  if (runs.open || profiles.open || search.open || f10.open || checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
+  if (runs.open || profiles.open || search.open || f10.open || checks.comparison.open || saves.confirming() || cachePanel.open || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open || about.open) return
   if (payload === 'search') search.show()
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'screen' && page === 'mac') display.moved()

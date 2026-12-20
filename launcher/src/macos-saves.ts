@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 type Backup = { id: string; slot: string; time: number; previous: boolean; automatic: boolean; files: number; bytes: number }
 type Catalog = { slots: string[]; copies: Backup[]; message: string; incomplete: number }
-type Operation = { kind: 'list' } | { kind: 'backup'; slot: string } | { kind: 'verify' | 'restore'; id: string }
+type Operation = { kind: 'list' } | { kind: 'backup'; slot: string } | { kind: 'verify' | 'restore' | 'delete'; id: string }
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 function describe(copy: Backup) {
@@ -26,9 +26,9 @@ function row(copy?: Backup) {
   label.textContent = describe(copy)
   description.textContent = copy.files.toLocaleString() + (copy.files === 1 ? ' file' : ' files') +
     ' · ' + copy.bytes.toLocaleString() + ' bytes'
-  for (const action of ['Verify', 'Restore']) {
+  for (const action of ['Verify', 'Restore', 'Delete']) {
     const button = document.createElement('button')
-    button.textContent = action === 'Verify' ? action : 'Restore…'
+    button.textContent = action === 'Verify' ? action : action === 'Restore' ? 'Restore…' : 'Delete…'
     button.setAttribute('aria-label', action + ' ' + label.textContent)
     button.dataset.action = action
     button.dataset.id = copy.id
@@ -44,8 +44,10 @@ export function setupSaves(task: (name: string, run: () => Promise<void>) => Pro
   const list = el('backup-list')
   const status = el('save-status')
   const dialog = el('restore-dialog') as HTMLDialogElement
+  const deleteDialog = el('delete-dialog') as HTMLDialogElement
   let copies: Backup[] = []
   let selected: Backup | undefined
+  let deleting: Backup | undefined
   let busy = true
   let message = ''
 
@@ -59,10 +61,10 @@ export function setupSaves(task: (name: string, run: () => Promise<void>) => Pro
   }
 
   function update(request: Operation) {
-    if (busy || dialog.open) return
+    if (busy || dialog.open || deleteDialog.open) return
     void task('saves', async () => {
       status.textContent = { list: 'Checking folders…', backup: 'Copying and verifying…',
-        verify: 'Verifying backup…', restore: 'Checking and restoring…' }[request.kind]
+        verify: 'Verifying backup…', restore: 'Checking and restoring…', delete: 'Deleting backup copy…' }[request.kind]
       message = 'Refresh the list before trying again.'
       const data = await invoke<Catalog>('mac_saves', { request })
       const keep = slot.value
@@ -88,6 +90,12 @@ export function setupSaves(task: (name: string, run: () => Promise<void>) => Pro
     const item = copies.find(c => c.id === button.dataset.id)
     if (!item) return
     if (button.dataset.action === 'Verify') return update({ kind: 'verify', id: item.id })
+    if (button.dataset.action === 'Delete') {
+      deleting = item
+      el('delete-detail').textContent = describe(item)
+      deleteDialog.showModal()
+      return
+    }
     selected = item
     el('restore-detail').textContent = describe(item)
     dialog.showModal()
@@ -99,5 +107,16 @@ export function setupSaves(task: (name: string, run: () => Promise<void>) => Pro
     dialog.close()
     if (copy) update({ kind: 'restore', id: copy.id })
   }
-  return { controls, refresh, close: () => dialog.close(), confirming: () => dialog.open }
+  el('delete-cancel').onclick = () => deleteDialog.close()
+  deleteDialog.onclose = () => { deleting = undefined }
+  el('delete-confirm').onclick = () => {
+    const copy = deleting
+    deleteDialog.close()
+    if (copy) update({ kind: 'delete', id: copy.id })
+  }
+  return {
+    controls, refresh,
+    close: () => { dialog.close(); deleteDialog.close() },
+    confirming: () => dialog.open || deleteDialog.open,
+  }
 }

@@ -145,6 +145,26 @@ on this Mac. They never edit the Windows launch script, game settings or Wine
 prefix. Set `LARP_APPLE_HOME=0` before starting the app executable to go back to
 the original Mac layout without clearing your preferences.
 
+On the first run, **Play** shows a short **Getting started** checklist for the game
+folder, Causeway folder, Wine or CrossOver executable and prefix. Each unfinished
+step opens **Mac setup**. **Dismiss** hides the checklist until **About Causeway**
+uses **Show getting started** to bring it back. **About Causeway** in the sidebar
+also shows the launcher version, architecture, hardware report, memory budget and
+setup readiness. **Copy report** and **Save report** create a plain-text support
+report with those facts, capability flags, readiness, chosen launch settings and
+the newest log tail: at most 64 KiB and the last 80 lines. The header leaves
+configured paths out. In the log tail your home folder is replaced by `~` and
+other `/Users/<name>` folders by `/Users/<user>`. Review the text before sharing it.
+
+In the same Appearance section, **Accessibility** offers **Interface size**
+(Standard, Large, Extra large), **Spacing** (Comfortable, Compact) and **Motion**
+(Follow macOS, Reduce motion). They scale launcher text, tighten rows and turn off
+interface transitions and smooth scrolling with CSS only. Choices stay in this
+webview's local storage. They never reach Wine, the game or Windows settings.
+**Restore defaults** returns colors, play screen, size, spacing and motion to the
+standard look. With `LARP_APPLE_HOME=0` the appearance and accessibility overrides
+are removed until that layout is enabled again.
+
 Click **Search** on **Play** or press **⌘K** from any page. Type a setting,
 a page, or a switch name such as `LARP_METAL_GRADIENTS`. Move with the arrow
 keys and press Return to reveal the control. A greyed-out result takes you
@@ -169,6 +189,15 @@ external FSR library. Select that in Settings after checking your package.
 Profiles do not contain saves or the in-game F10 file. If another window
 changes the setup before you apply a profile, reload and review it again.
 Set `LARP_APPLE_PROFILES=0` to hide Profiles without removing any copies.
+
+**Export** writes a versioned JSON file with profile names and their snapshot
+settings. Paths, the upscaler, automatic backup choices, saves and the F10 file
+are never included. **Import** reads only a Causeway profile export up to 128 KiB
+and keeps at most 24 profiles. A profile with the same name and identical settings
+is skipped; a name already in use with different settings stops the whole import
+without changing the catalog. The import is idle-only and checks the reviewed
+catalog revision under the same lock as other profile edits, so a stale window
+must reload before importing. Your active settings, paths and saves stay in place.
 
 **Try once** starts Play with the selected profile after confirmation.
 The launcher keeps the overrides in memory for that run only. The next
@@ -205,6 +234,23 @@ to see each result, including failures. **Settings** (⌘,) controls the next la
 Choose **Settings → Folders** to open saves, caches, logs or settings in Finder.
 **Console** (⌘L) switches between Metal results and the latest Wine session. The Wine view
 follows up to 64 KiB of combined output. Older log files stay on disk.
+
+In **Console**, the level buttons count and filter **All**, **Info**, **Warn**
+and **Error** lines. Levels come only from log tokens: Wine-style `err:` and
+`warn:` prefixes or whole words such as `ERROR` and `WARN`, so ordinary text does
+not match. Search highlights matches in the shown lines; previous and next jump
+between matching error rows first, then warning rows. **Copy shown lines** copies
+only the filtered view. Shortcuts are `Cmd+F` for search, `Escape` to clear it,
+and `F8` / `Shift+F8` to jump. Follow is turned off for a filtered or searched
+view so the position cannot move under you.
+
+**Settings › Folders** shows the selected profile's shader cache folder size,
+file count and backend (Wine or D3DMetal). **Clear…** asks for confirmation, then
+removes only that backend's compiled shader cache while leaving the other
+backend's cache, game saves and settings alone. The next run compiles shaders
+again. Clearing is refused while Wine or a layer test is running. Links and
+special files are counted but never followed or removed; if they are present,
+use Finder instead. **Check again** refreshes the size after another run.
 
 | Contents | Mac location |
 | --- | --- |
@@ -737,8 +783,14 @@ outside Causeway cannot see that lock.
 before starting Wine. For each folder the launcher verifies and reuses the most recent
 matching copy, or makes a new **Before Play** backup. Console shows the counts of new
 and reused copies. If a folder cannot be protected, Play stops. Fix the problem and
-try again. Backups stay on this Mac until you remove them in Finder. Each changed folder
-takes space for one full copy. Layer tests and **Check imports…** skip this step.
+try again. Each changed folder takes space for one full copy. Backups stay on this Mac
+until you delete them in Saves or remove them in Finder.
+
+**Delete…** on a listed backup asks for confirmation and removes only that verified
+copy. Live saves, other backups and incomplete hidden `.pending-` folders are left in
+place. Unknown or stale backup ids, links and special files are refused before anything
+is removed; an unsupported entry keeps that backup intact for Finder. Incomplete copies
+stay in Finder for recovery. Layer tests and **Check imports…** skip this step.
 
 For a one-time override, start the app executable with `LARP_APPLE_BACKUP=1` or
 `LARP_APPLE_BACKUP=0`. The switch shows the override until you quit. Your saved
@@ -1841,7 +1893,7 @@ of x86-64 game code on Arm are separate projects.
 | --- | --- | --- |
 | Build and CLI | Native arm64 CLI, launcher and portable kit build and pass policy, Clippy, Rust, Node and Chromium suites on macOS 15 and 26 CI. [Cargo flags](../.cargo/config.toml) and [the build script](../apps/larp/build.rs) still add MSVC/Windows symbols only for Windows hosts. Native `inspect`, `lib-exports`, `shader-info`, `translate` and 67 `shader-check` programs work offline; a synthetic PE parser fixture covers headers, sections, flags, TLS and truncation. | Compare the synthetic PE and shader corpus output on both hosts and with [native validation](#check-shader-translation-offline) where a trusted validator is supplied. Pipeline creation, replacements and view-heap overrides still need Windows or D3D12. |
 | Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable and the x64 guest builds with Zig or LLVM. The [Windows loader](../crates/larp-loader/src/windows.rs) still relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. `guest-check --loader` maps a synthetic x64 program, binds its import, restores and releases static TLS on four workers, starts a host thread after unload and appends 256 verified reports. Hosted CI has run that guest under Rosetta and Wine 11 on virtual M1s, and Wine 10 on Linux has run the same loader probe. | Repeat `guest-check --loader`, a purpose-built x64 program and `larp.exe config` through a real Wine/CPU translator on a physical Mac. Probe CPU features, TLS and exceptions before any title test; larger modules and the title's own import graph remain unverified. |
-| Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file, memory, controller, HID and WASAPI APIs. Synthetic checks cover paths, runtime detection, Unicode file names and shared writes, memory aliases/partial commits/write-watch, silent playback, spatial audio retries, XInput masks, controller reconnects, Apple gamepad packets, focus release and Rosetta memory writes. The launcher has reviewed settings, launch profiles, save backup/restore, import checks and the F10 editor. | Test physical keyboards, Fn/Option shortcuts, hotkeys, controllers, vibration and audible output on a physical Mac. Exercise live co-op, save compatibility, recovery with a real installation and longer sessions. Raw mouse accounting and co-op log parsing already have portable tests. |
+| Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file, memory, controller, HID and WASAPI APIs. Synthetic checks cover paths, runtime detection, Unicode file names and shared writes, memory aliases/partial commits/write-watch, silent playback, spatial audio retries, XInput masks, controller reconnects, Apple gamepad packets, focus release and Rosetta memory writes. The launcher has reviewed settings, launch profiles, save backup/restore, import checks, the F10 editor, console level filters, a shader cache panel, profile export/import, accessibility preferences and redacted support reports. | Test physical keyboards, Fn/Option shortcuts, hotkeys, controllers, vibration and audible output on a physical Mac. Exercise live co-op, save compatibility, recovery with a real installation and longer sessions. Raw mouse accounting and co-op log parsing already have portable tests. |
 | Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. Synthetic checks cover draw/fence/readback/Present and swap-chain resizes, interface scaling, indirect arguments, mesh replay and weights, depth copies and reads, packed lighting, RGB32 buffers, mip/volume reads, image atomics, sample offsets, gradients and exact gather positions. Wine 10 on Linux (vkd3d/vkd3d-proton) and Windows WARP run the software checks, including the translated gather shader (512 values across 4 programs); those adapters lack the required 12.0 device, SM 6.6 or enhanced barriers. Native Metal checks cover separate transfer, draw, indexed, composition and texture paths. | Run **D3D12 frame** and **Check Metal** on a physical Mac with a configured D3DMetal runtime and record the reported capabilities, loaded libraries, depth results, `gatherValues`/`gatherPrograms` and queue/Present results separately. Verify real presentation, resizing, HDR and display switching on a display; no physical-Mac D3DMetal result is recorded yet. |
 | Shaders | [Translator](../crates/larp-shader/src/emit/mod.rs) emits DXIL and keeps Windows/ordinary-Wine translation keys and lowering unchanged. D3DMetal options have separate cache tags; exact gather positions uses a 32-bit exact-product/1/512-rounding footprint, and signed sample offsets and independent A16/G16 gradients are covered. `shader-check` covers 67 programs; WARP executes the translated offset, gradient and gather programs. A native Metal pipeline still needs resource layouts, root arguments, wave operations, format mapping and a cache separate from D3D12. | Test original synthetic DXIL with Apple's [Metal shader converter](https://developer.apple.com/metal/shader-converter/), compare outputs against CPU references, and key any future archives by backend, device, compiler and binding layout while preserving the Windows key. |
 | Distribution | [Windows release](../.github/workflows/release.yml) packages NSIS, PowerShell scripts, PE files and Windows runtimes. The [Mac overlay](../launcher/src-tauri/tauri.macos.conf.json) and kit tooling make and verify a local ad hoc signed app; the held-back portable ZIP guide packaging patch remains on `backup/macos-port-wip-with-workflow` and `.git/release-workflow-holdback.patch`. | Validate fresh-profile launch, save backup and recovery, path migration and signed updates on a physical Mac. Review redistribution terms, sign and notarize before offering a Mac download; public Mac distribution and update channels are not set up. |

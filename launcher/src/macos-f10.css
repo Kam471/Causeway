@@ -11,6 +11,6 @@ dialog.f10-editor {
 .f10-editor footer { margin: 0; color: var(--ink); }
 #f10-actions { display: flex; gap: 9px; align-items: center; }
 #settings:has(#options[hidden]) #f10-actions { display: none; }
-#f10-result { color: var(--muted); font-size: 12px; }
+#f10-result { color: var(--muted); font-size: calc(12px * var(--ui-scale, 1)); }
 #f10-slot { width: 100%; margin-top: 10px; }
 #f10-prompt p { margin: 9px 0; line-height: 1.45; }

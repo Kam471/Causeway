@@ -211,6 +211,16 @@ pub struct Location {
     problem: Option<String>,
 }
 
+impl Location {
+    pub(super) fn kind(&self) -> Selection {
+        self.selection
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.path.is_some() && self.problem.is_none()
+    }
+}
+
 impl Profile {
     pub(super) fn review(&self) -> Result<Option<String>> {
         use sha2::{Digest, Sha256};

@@ -51,6 +51,8 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
     if (undo && overview && undo.applied !== identity(overview)) undo = undefined
     button('profiles-reload').disabled = !enabled
     button('profiles-new').disabled = !enabled || !catalog || catalog.entries.length >= 24
+    button('profiles-export').disabled = !enabled || !catalog || !catalog.entries.length
+    button('profiles-import').disabled = !enabled || !catalog
     button('profile-undo').hidden = !undo
     button('profile-undo').disabled = !enabled
     picker.disabled = !enabled || !catalog
@@ -87,23 +89,9 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
     controls(busy, catalog.overview)
   }
 
-  async function load(edit?: Edit, message = '') {
-    const previous = catalog
-    const keep = edit?.to ?? edit?.name ?? picker.value
-    const request = edit ? { kind: 'change', expected: previous?.revision, operation: edit } : { kind: 'list' }
-    catalog = undefined
-    status.textContent = edit ? 'Saving…' : 'Loading profiles…'
-    try {
-      catalog = await invoke<Catalog>('mac_profiles', { request })
-    } catch (error) {
-      review.hidden = el('profiles-empty').hidden = true
-      status.textContent = 'Reload profiles to continue.'
-      throw error
-    }
-    const { entries, overview } = catalog
-    if (edit?.kind === 'apply' && previous) {
-      undo = { previous: previous.overview.options, applied: identity(overview) }
-    }
+  function show(next: Catalog, keep: string, message = '') {
+    catalog = next
+    const { entries, overview } = next
     render(overview)
     picker.replaceChildren(...entries.map(p => new Option(p.name, p.name)))
     picker.value = entries.find(p => p.name === keep)?.name ?? overview.active_profile ?? entries[0]?.name ?? ''
@@ -111,6 +99,53 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
     el('profiles-empty').hidden = !!entries.length
     compare()
     status.textContent = message || (entries.length === 24 ? 'All 24 profiles are in use.' : '')
+  }
+
+  async function load(edit?: Edit, message = '') {
+    const previous = catalog
+    const keep = edit?.to ?? edit?.name ?? picker.value
+    const request = edit ? { kind: 'change', expected: previous?.revision, operation: edit } : { kind: 'list' }
+    catalog = undefined
+    status.textContent = edit ? 'Saving…' : 'Loading profiles…'
+    let next: Catalog
+    try {
+      next = await invoke<Catalog>('mac_profiles', { request })
+    } catch (error) {
+      review.hidden = el('profiles-empty').hidden = true
+      status.textContent = 'Reload profiles to continue.'
+      throw error
+    }
+    if (edit?.kind === 'apply' && previous) {
+      undo = { previous: previous.overview.options, applied: identity(next.overview) }
+    }
+    show(next, keep, message)
+  }
+
+  function transfer(kind: 'export' | 'import') {
+    if (busy || !catalog || dialog.open) return
+    if (kind === 'export' && !catalog.entries.length) return
+    void task('profiles', async () => {
+      status.textContent = kind === 'export' ? 'Opening the export dialog…' : 'Choose a profile export to import…'
+      try {
+        if (kind === 'export') {
+          const result = await invoke<{ saved: boolean; count: number }>('mac_profiles_export')
+          status.textContent = !result.saved ? 'Export cancelled.'
+            : result.count === 1 ? 'Exported 1 profile.' : `Exported ${result.count} profiles.`
+          return
+        }
+        const expected = catalog!.revision
+        const outcome = await invoke<{ catalog: Catalog; added: number; skipped: number } | null>('mac_profiles_import', { expected })
+        if (!outcome) { status.textContent = 'Import cancelled.'; return }
+        const added = outcome.added === 1 ? 'Imported 1 profile.'
+          : outcome.added ? `Imported ${outcome.added} profiles.` : 'No new profiles.'
+        const skipped = outcome.skipped === 0 ? ''
+          : outcome.skipped === 1 ? ' 1 already matched.' : ` ${outcome.skipped} already matched.`
+        show(outcome.catalog, picker.value, added + skipped)
+      } catch (error) {
+        status.textContent = kind === 'export' ? 'Export failed.' : 'Import failed.'
+        throw error
+      }
+    })
   }
 
   function refresh() {
@@ -171,6 +206,8 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
 
   picker.onchange = () => { status.textContent = ''; compare() }
   button('profiles-reload').onclick = refresh
+  button('profiles-export').onclick = () => transfer('export')
+  button('profiles-import').onclick = () => transfer('import')
   button('profile-try').onclick = () => ask('trial')
   button('profiles-new').onclick = () => ask('save')
   for (const kind of ['rename', 'duplicate', 'replace', 'delete'] as const) {

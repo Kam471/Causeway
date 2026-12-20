@@ -3,7 +3,7 @@
   color: var(--fg);
   border: 1px solid var(--border);
   border-radius: 11px;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale, 1));
   font-weight: 620;
   background: var(--surface);
   cursor: pointer;

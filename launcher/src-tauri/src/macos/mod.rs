@@ -1,4 +1,5 @@
 //! Mac desktop entry point and the native operations available to macos.html.
+mod cache;
 mod checks;
 mod config;
 mod crossover;
@@ -19,6 +20,7 @@ mod profiles;
 mod rosetta;
 mod saves;
 mod session;
+mod support;
 #[cfg(test)]
 mod tests;
 
@@ -86,6 +88,18 @@ impl Desktop {
     fn saves(&self, request: saves::Request) -> Result<saves::Catalog> {
         let _session = self.idle()?;
         saves::manage(&self.dirs, request)
+    }
+
+    fn cache_info(&self) -> Result<cache::Info> {
+        let profile = Profile::load(&self.dirs)?;
+        cache::info(&self.dirs, &profile)
+    }
+
+    fn cache_clear(&self) -> Result<cache::Cleared> {
+        let _session = self.idle()?;
+        let _lock = session::profile_lock(&self.dirs)?;
+        let profile = Profile::load(&self.dirs)?;
+        cache::clear(&self.dirs, &profile)
     }
 
     fn f10(&self, request: saves::settings::Request) -> Result<saves::settings::Reply> {

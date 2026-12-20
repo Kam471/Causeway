@@ -1,8 +1,12 @@
 import { coastArt } from './coast.ts'
 import { PALETTE_PRESETS, THEME_TOKENS, type PalettePreset } from './palette.ts'
 import { artFor, LOOK_KEY, lookPicker, playLook } from './play-look.ts'
+import { uiDensity, uiMotion, uiScale } from './macos-accessibility.ts'
 
 const THEME_KEY = 'causeway.macTheme'
+const SCALE_KEY = 'causeway.macUiScale'
+const DENSITY_KEY = 'causeway.macUiDensity'
+const MOTION_KEY = 'causeway.macUiMotion'
 
 export function macTheme(raw: string | null): PalettePreset | null {
   if (raw === 'system') return null
@@ -23,16 +27,35 @@ export function setupAppearance() {
   const image = document.getElementById('coast') as HTMLImageElement
   const mark = document.getElementById('brand-mark')!
   const status = document.getElementById('appearance-result')!
+  const scale = document.getElementById('ui-scale') as HTMLSelectElement
+  const density = document.getElementById('ui-density') as HTMLSelectElement
+  const motion = document.getElementById('ui-motion') as HTMLSelectElement
   let enabled: boolean | undefined
   let theme = macTheme(read(THEME_KEY))
   let look = playLook(read(LOOK_KEY))
+  let uiSize = uiScale(read(SCALE_KEY))
+  let uiSpacing = uiDensity(read(DENSITY_KEY))
+  let uiMotionMode = uiMotion(read(MOTION_KEY))
 
   function render() {
     const current = enabled ? theme : null
     const design = enabled ? look : 'classic'
     root.toggleAttribute('data-home', !!enabled)
-    if (enabled) root.dataset.look = design
-    else delete root.dataset.look
+    if (enabled) {
+      root.dataset.look = design
+      root.dataset.uiScale = uiSize
+      root.dataset.density = uiSpacing
+      if (uiMotionMode === 'reduce') root.dataset.motion = 'reduce'
+      else delete root.dataset.motion
+      scale.value = uiSize
+      density.value = uiSpacing
+      motion.value = uiMotionMode
+    } else {
+      delete root.dataset.look
+      delete root.dataset.uiScale
+      delete root.dataset.density
+      delete root.dataset.motion
+    }
     if (current) root.dataset.theme = current.id
     else delete root.dataset.theme
     root.style.colorScheme = current?.scheme ?? ''
@@ -63,6 +86,9 @@ export function setupAppearance() {
     try {
       localStorage.setItem(THEME_KEY, theme?.id ?? 'system')
       localStorage.setItem(LOOK_KEY, look)
+      localStorage.setItem(SCALE_KEY, uiSize)
+      localStorage.setItem(DENSITY_KEY, uiSpacing)
+      localStorage.setItem(MOTION_KEY, uiMotionMode)
       status.textContent = 'Saved for this launcher.'
     } catch {
       status.textContent = 'Local storage unavailable. These choices may reset when you quit.'
@@ -91,9 +117,15 @@ export function setupAppearance() {
       look = playLook(button.dataset.lookChoice ?? null)
       save()
     })
+    scale.addEventListener('change', () => { uiSize = uiScale(scale.value); save() })
+    density.addEventListener('change', () => { uiSpacing = uiDensity(density.value); save() })
+    motion.addEventListener('change', () => { uiMotionMode = uiMotion(motion.value); save() })
     document.getElementById('appearance-reset')!.addEventListener('click', () => {
       theme = macTheme(null)
       look = playLook(null)
+      uiSize = 'default'
+      uiSpacing = 'comfortable'
+      uiMotionMode = 'system'
       save()
     })
   }

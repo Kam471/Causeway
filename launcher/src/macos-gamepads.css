@@ -14,7 +14,7 @@
 }
 #pads-face[data-active=false] { opacity: .55; }
 .pads-pair, .pads-middle { display: grid; grid-template-columns: repeat(2, 1fr); }
-.pads-pair { column-gap: 34px; font-size: 12px; font-weight: 570; }
+.pads-pair { column-gap: 34px; font-size: calc(12px * var(--ui-scale, 1)); font-weight: 570; }
 #pads-triggers > div > div { justify-content: space-between; }
 #pads-triggers span { color: var(--muted); font-weight: 480; }
 #pads-triggers progress {
@@ -47,8 +47,8 @@
   line-height: 1;
   box-shadow: 0 2px 0 var(--line);
 }
-#pads-directions .pad-signal { font-size: 16px; }
-.pads-middle .pad-signal { min-width: 48px; min-height: 25px; font-size: 11px; }
+#pads-directions .pad-signal { font-size: calc(16px * var(--ui-scale, 1)); }
+.pads-middle .pad-signal { min-width: 48px; min-height: 25px; font-size: calc(11px * var(--ui-scale, 1)); }
 #pads-buttons .pad-signal { border-radius: 50%; }
 .pad-signal.pressed {
   transform: translateY(2px);
@@ -58,7 +58,7 @@
   color: var(--group);
 }
 #pads-sticks > div { justify-content: center; gap: 13px; }
-#pads-sticks span { display: block; color: var(--muted); font-size: 11px; margin-top: 5px; white-space: pre; font-weight: 450; min-width: 74px; }
+#pads-sticks span { display: block; color: var(--muted); font-size: calc(11px * var(--ui-scale, 1)); margin-top: 5px; white-space: pre; font-weight: 450; min-width: 74px; }
 .pad-disk {
   width: 64px;
   height: 64px;

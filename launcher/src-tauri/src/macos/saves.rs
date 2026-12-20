@@ -29,6 +29,7 @@ pub(super) enum Request {
     Backup { slot: String },
     Verify { id: String },
     Restore { id: String },
+    Delete { id: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -302,6 +303,12 @@ pub(super) fn manage(dirs: &MacDirs, request: Request) -> Result<Catalog> {
             },
         )?,
         Request::Restore { id } => change(dirs, &support, Change::Restore { id: &id })?,
+        Request::Delete { id } => {
+            let copies = require(&support, COPIES)?;
+            let _ = load(&copies, &id)?;
+            tree::remove_all(&copies, std::ffi::OsStr::new(&id))?;
+            "Deleted the backup copy. Your live saves are unchanged."
+        }
     };
     catalog(&support, message)
 }

@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, mkdirat, open, openat, statat};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -63,6 +63,53 @@ pub(super) fn names(parent: &File) -> Result<Vec<OsString>> {
 fn kind(parent: &File, name: &OsStr) -> Result<FileType> {
     let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
     Ok(FileType::from_raw_mode(stat.st_mode))
+}
+
+/// Delete one backup tree without following links or removing sockets,
+/// pipes or device nodes. A partly deleted tree stays in place for Finder.
+pub(super) fn remove_all(parent: &File, name: &OsStr) -> Result<()> {
+    // Check the whole tree before unlinking anything so an unsupported entry
+    // leaves the backup intact for Finder.
+    fn inspect(folder: &File, depth: usize) -> Result<()> {
+        ensure!(depth <= 64, "Backup folders are nested too deeply.");
+        for name in names(folder)? {
+            let entry = kind(folder, &name)?;
+            if entry.is_dir() {
+                let child = directory(folder, &name)?.context("Backup folder disappeared")?;
+                inspect(&child, depth + 1)?;
+            } else if !entry.is_file() {
+                anyhow::bail!("Backup contains a link or special file. Remove it in Finder instead.");
+            }
+        }
+        Ok(())
+    }
+    fn clear(folder: &File, depth: usize) -> Result<()> {
+        ensure!(depth <= 64, "Backup folders are nested too deeply.");
+        for name in names(folder)? {
+            let entry = kind(folder, &name)?;
+            if entry.is_dir() {
+                let child = directory(folder, &name)?.context("Backup folder disappeared")?;
+                clear(&child, depth + 1)?;
+                drop(child);
+                unlinkat(folder, name.as_os_str(), AtFlags::REMOVEDIR)?;
+            } else {
+                unlinkat(folder, name.as_os_str(), AtFlags::empty())?;
+            }
+        }
+        Ok(())
+    }
+    ensure!(
+        kind(parent, name)?.is_dir(),
+        "Expected a real backup folder without links."
+    );
+    let folder = directory(parent, name)?.context("Backup folder disappeared. Refresh the list.")?;
+    inspect(&folder, 0)?;
+    clear(&folder, 0)?;
+    folder.sync_all()?;
+    drop(folder);
+    unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+    parent.sync_all()?;
+    Ok(())
 }
 
 pub(super) fn read_file(parent: &File, name: &OsStr) -> Result<File> {

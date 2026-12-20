@@ -7,21 +7,21 @@
 .compare-title, .compare-tools { justify-content: space-between; }
 .compare-files { gap: 4px; }
 .compare-files > div { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; flex: 1; min-width: 0; }
-.compare-files span { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.compare-files span { font-size: calc(12px * var(--ui-scale, 1)); color: var(--muted); white-space: nowrap; }
 .compare-files strong { flex: 1; overflow-wrap: anywhere; font-weight: 590; }
 .compare-files button:not(.plain) { background: var(--group); }
 .compare-files button:not(.plain):hover { background: var(--hover); }
-#compare-swap { font-size: 18px; }
+#compare-swap { font-size: calc(18px * var(--ui-scale, 1)); }
 #compare-error, .compare-table [data-result=fail] { color: var(--problem); }
 #compare-empty { display: grid; place-items: center; flex: 1; background: var(--surface); color: var(--muted); border: 1px dashed var(--rim); border-radius: 10px; text-align: center; padding: 12px; }
 #compare-panel { flex: 1; min-height: 0; }
 #compare-search { border: 1px solid var(--rim); border-radius: 7px; background: var(--surface); padding: 5px 9px; font: inherit; min-width: 140px; width: 32%; }
-#compare-notes { flex: none; font-size: 12px; }
+#compare-notes { flex: none; font-size: calc(12px * var(--ui-scale, 1)); }
 #compare-notes summary { color: var(--accent); cursor: pointer; width: fit-content; }
 #compare-warnings { max-height: 13vh; overflow-y: auto; }
 #compare-warnings p { margin-top: 5px; }
 .compare-table { border: 1px solid var(--line); border-radius: 9px; flex: 1; min-height: 78px; overflow: auto; }
-.compare-table table { width: 100%; font-size: 12px; border-spacing: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.compare-table table { width: 100%; font-size: calc(12px * var(--ui-scale, 1)); border-spacing: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
 .compare-table :is(th, td) { text-align: left; padding: 7px 12px; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
 .compare-table th { font-weight: 490; }
 .compare-table thead th { background: var(--surface); position: sticky; top: 0; font-weight: 600; }

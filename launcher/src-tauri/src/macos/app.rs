@@ -1,6 +1,6 @@
 //! The native shell. Keep platform APIs out of the portable launch path.
 use super::{
-    Desktop, Overview, checks,
+    Desktop, Overview, cache, checks,
     config::{Action, Options, Profile, Selection},
     gamepads, prefix, profiles, rosetta, saves,
     session::Status,
@@ -186,6 +186,123 @@ async fn mac_profiles(app: tauri::AppHandle, request: profiles::Request) -> Rpc<
         .await
         .map_err(|e| e.to_string())?
         .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_profiles_export(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Rpc<profiles::Exported> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (data, count) = app.state::<Desktop>().export_profiles()?;
+        let picked = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Export Causeway profiles")
+            .set_file_name(profiles::export_file_name())
+            .add_filter("Causeway profile export", &["json"])
+            .blocking_save_file();
+        let Some(file) = picked else {
+            return Ok(profiles::Exported {
+                saved: false,
+                count,
+            });
+        };
+        let path = file
+            .into_path()
+            .map_err(|_| anyhow::anyhow!("Choose a JSON filename."))?;
+        std::fs::write(&path, data).context("Could not save the profile export.")?;
+        Ok(profiles::Exported {
+            saved: true,
+            count,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_profiles_import(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    expected: String,
+) -> Rpc<Option<profiles::Imported>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Import Causeway profiles")
+            .add_filter("Causeway profile export", &["json"])
+            .blocking_pick_file();
+        let Some(file) = picked else {
+            return Ok(None);
+        };
+        let path = file
+            .into_path()
+            .map_err(|_| anyhow::anyhow!("Choose a profile export file."))?;
+        let bytes = profiles::read_export(&path)?;
+        app.state::<Desktop>()
+            .import_profiles(&expected, &bytes)
+            .map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_cache_info(app: tauri::AppHandle) -> Rpc<cache::Info> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Desktop>().cache_info())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_cache_clear(app: tauri::AppHandle) -> Rpc<cache::Cleared> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Desktop>().cache_clear())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_support_report(app: tauri::AppHandle) -> Rpc<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        super::support::report(&app.state::<Desktop>())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_support_save(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Rpc<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = super::support::report(&app.state::<Desktop>())?;
+        let picked = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Save Causeway support report")
+            .set_file_name(super::support::file_name())
+            .add_filter("Text report", &["txt"])
+            .blocking_save_file();
+        let Some(file) = picked else {
+            return Ok(false);
+        };
+        let path = file
+            .into_path()
+            .map_err(|_| anyhow::anyhow!("Choose a report filename."))?;
+        std::fs::write(&path, report).context("Could not save the support report.")?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -508,9 +625,15 @@ pub fn run() -> Result<()> {
             mac_forget,
             mac_options,
             mac_finder,
+            mac_cache_info,
+            mac_cache_clear,
+            mac_support_report,
+            mac_support_save,
             mac_saves,
             mac_f10,
             mac_profiles,
+            mac_profiles_export,
+            mac_profiles_import,
             mac_rosetta,
             mac_start,
             mac_status,

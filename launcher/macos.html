@@ -27,8 +27,23 @@
       <button data-page="console"><i data-icon="console"></i>Console<kbd>⌘L</kbd></button>
       <button id="fps-monitor" disabled hidden><i data-icon="monitor"></i>FPS monitor</button>
     </nav>
-    <footer><span>macOS preview</span><span id="version"></span></footer>
+    <footer><span>macOS preview</span><span id="version"></span><button id="about-open" class="plain">About Causeway…</button></footer>
   </aside>
+  <dialog id="about-dialog" aria-labelledby="about-title">
+    <h2 id="about-title">About Causeway</h2>
+    <p id="about-version" class="about-strong"></p>
+    <p id="about-ready"></p>
+    <pre id="about-hardware"></pre>
+    <p id="about-limits"></p>
+    <p id="about-report-note">Support reports include these details, capability flags and the newest log tail with your home folder replaced by ~. Configured paths are left out of the header.</p>
+    <p id="about-report-status" role="status"></p>
+    <div class="below about-actions">
+      <button id="about-show-checklist">Show getting started</button>
+      <button id="about-close" autofocus>Close</button>
+      <button id="about-copy"><i data-icon="copy"></i>Copy report</button>
+      <button id="about-save" class="suggested">Save report…</button>
+    </div>
+  </dialog>
   <dialog id="search-panel" aria-label="Search Causeway">
     <div class="heading">
       <i data-icon="search"></i>
@@ -56,6 +71,15 @@
         <div><div class="eyebrow">GTA VI</div><h1 id="play-title" tabindex="-1">Play</h1></div>
         <button class="primary" id="launch" aria-describedby="readiness" disabled><i data-icon="play"></i><span>Play</span></button>
       </header>
+      <div id="setup-checklist" aria-labelledby="checklist-title">
+        <div class="heading">
+          <h2 id="checklist-title">Getting started</h2>
+          <p id="checklist-progress" role="status"></p>
+          <button id="checklist-open" class="plain">Open Mac setup</button>
+          <button id="checklist-dismiss" class="plain">Dismiss</button>
+        </div>
+        <div class="group" id="checklist-steps"></div>
+      </div>
       <div id="play-home" hidden>
         <div class="home-status">
           <strong id="path-status">Paths checked</strong>
@@ -397,7 +421,7 @@
       </div>
       <div class="group" id="backup-list"></div>
       <p class="hint" id="save-warning" role="alert" hidden></p>
-      <p class="hint">Backups stay on this Mac until you remove them in Finder. Each copy includes only save files. Your settings and caches stay separate.</p>
+      <p class="hint">Backups stay on this Mac until you delete them here or in Finder. Each copy includes only save files. Your settings and caches stay separate.</p>
       <dialog id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-note">
         <h2 id="restore-title">Restore this backup?</h2>
         <p id="restore-detail"></p>
@@ -405,6 +429,15 @@
         <div class="below">
           <button id="restore-cancel" autofocus>Cancel</button>
           <button id="restore-confirm" class="suggested">Restore saves</button>
+        </div>
+      </dialog>
+      <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-note">
+        <h2 id="delete-title">Delete this backup?</h2>
+        <p id="delete-detail"></p>
+        <p id="delete-note">This removes only the backup copy on this Mac. Your live saves are not changed. Copies that cannot be removed safely stay in Finder.</p>
+        <div class="below">
+          <button id="delete-cancel" autofocus>Cancel</button>
+          <button id="delete-confirm" class="suggested">Delete backup</button>
         </div>
       </dialog>
     </section>
@@ -437,6 +470,15 @@
           <button value="cancel" autofocus>Cancel</button>
           <button value="continue" class="primary">Open</button>
         </form>
+      </dialog>
+      <dialog id="cache-dialog" aria-labelledby="cache-dialog-title" aria-describedby="cache-dialog-note">
+        <h2 id="cache-dialog-title">Clear shader cache?</h2>
+        <p id="cache-dialog-note"></p>
+        <p id="cache-dialog-status" role="status"></p>
+        <div class="below">
+          <button id="cache-cancel" autofocus>Cancel</button>
+          <button id="cache-confirm" class="suggested">Clear cache</button>
+        </div>
       </dialog>
       <div class="group" id="options">
         <div class="row">
@@ -814,12 +856,50 @@
         <div id="palettes" role="group" aria-label="Color theme"></div>
         <h2>Play screen</h2>
         <div id="play-looks"></div>
+        <h2>Accessibility</h2>
+        <div class="group" id="accessibility-options">
+          <div class="row">
+            <div class="detail"><label for="ui-scale">Interface size</label><p id="ui-scale-note">Scale text and controls across the launcher.</p></div>
+            <select id="ui-scale" aria-describedby="ui-scale-note">
+              <option value="default">Standard</option>
+              <option value="large">Large</option>
+              <option value="larger">Extra large</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="ui-density">Spacing</label><p id="ui-density-note">Compact fits more rows on screen.</p></div>
+            <select id="ui-density" aria-describedby="ui-density-note">
+              <option value="comfortable">Comfortable</option>
+              <option value="compact">Compact</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="ui-motion">Motion</label><p id="ui-motion-note">Reduce turns off interface transitions and smooth scrolling.</p></div>
+            <select id="ui-motion" aria-describedby="ui-motion-note">
+              <option value="system">Follow macOS</option>
+              <option value="reduce">Reduce motion</option>
+            </select>
+          </div>
+        </div>
         <div class="below">
           <p id="appearance-result" role="status">Saved in this launcher. Game and Wine settings stay separate.</p>
           <button id="appearance-reset">Restore defaults</button>
         </div>
       </div>
       <div id="folder-options" hidden>
+        <h2>Shader cache</h2>
+        <div class="group" id="cache-panel">
+          <div class="row">
+            <i data-icon="stack"></i>
+            <div class="detail">
+              <strong id="cache-title">Shader cache</strong>
+              <p id="cache-detail" role="status">Checking the selected profile…</p>
+            </div>
+            <button id="cache-refresh">Check again</button>
+            <button id="cache-clear" aria-haspopup="dialog" disabled>Clear…</button>
+          </div>
+        </div>
+        <p class="hint" id="cache-message" role="status"></p>
         <h2>Show in Finder</h2>
         <div class="group folders">
           <button data-folder="data"><i data-icon="folder"></i>Game saves and settings<i data-icon="chevron"></i></button>
@@ -834,6 +914,8 @@
       <div class="heading">
         <h1 id="profiles-title" tabindex="-1">Profiles</h1>
         <button class="plain" id="profiles-reload"><i data-icon="refresh"></i>Reload</button>
+        <button id="profiles-import">Import…</button>
+        <button id="profiles-export">Export…</button>
         <button class="suggested" id="profiles-new" aria-haspopup="dialog"><i data-icon="plus"></i>Save current…</button>
       </div>
       <p class="hint" id="profiles-help">Compare launch settings on this Mac. Folders, the upscaler and automatic backups always keep their current values.</p>
@@ -897,6 +979,23 @@
         </div>
         <button id="stop-test" hidden>Stop test</button>
         <label><input id="follow" type="checkbox" checked>Follow</label>
+      </div>
+      <div class="console-tools console-find" id="console-find">
+        <div class="segments console-levels" id="console-levels" role="group" aria-label="Show lines">
+          <button type="button" data-console-filter="all" aria-pressed="true">All<span class="pill-count" id="console-count-all"></span></button>
+          <button type="button" data-console-filter="info" aria-pressed="false">Info<span class="pill-count" id="console-count-info"></span></button>
+          <button type="button" data-console-filter="warn" aria-pressed="false">Warnings<span class="pill-count" id="console-count-warn"></span></button>
+          <button type="button" data-console-filter="error" aria-pressed="false">Errors<span class="pill-count" id="console-count-error"></span></button>
+        </div>
+        <div class="console-search">
+          <i data-icon="search"></i>
+          <input id="console-search" type="search" maxlength="120" autocomplete="off" spellcheck="false"
+            placeholder="Search log (⌘F)" aria-label="Search the log">
+        </div>
+        <button type="button" id="console-prev-error" class="icon-only" title="Previous error (Shift+F8)" aria-label="Previous error"><i data-icon="up"></i></button>
+        <button type="button" id="console-next-error" title="Next error or warning (F8)"><i data-icon="down"></i>Errors</button>
+        <button type="button" id="console-copy" title="Copy the lines shown"><i data-icon="copy"></i>Copy</button>
+        <span id="console-count" role="status" aria-live="polite"></span>
       </div>
       <p id="session" role="status"></p>
       <progress id="prepare-progress" aria-labelledby="session" hidden></progress>

@@ -138,6 +138,128 @@ fn edits_are_reviewed_against_the_catalog_and_active_settings_under_lock() {
 }
 
 #[test]
+fn profile_exports_round_trip_without_paths_and_import_merges_safely() {
+    let sandbox = Sandbox::new();
+    let desktop = sandbox.desktop();
+    let mut profile = sandbox.profile();
+    profile.options.frame_rate = Some(40);
+    profile.save(&desktop.dirs).unwrap();
+    let first = desktop
+        .profiles(Request::List)
+        .unwrap()
+        .edit(&desktop, save("Daily"))
+        .unwrap();
+    let mut updated = Profile::load(&desktop.dirs).unwrap();
+    updated.options.frame_rate = Some(60);
+    updated.save(&desktop.dirs).unwrap();
+    let second = desktop
+        .profiles(Request::List)
+        .unwrap()
+        .edit(&desktop, save("Fast"))
+        .unwrap();
+    assert_eq!(first.entries[0].name, second.entries[0].name);
+    let active_before = fs::read(desktop.dirs.support.join("macos.json")).unwrap();
+    let (text, count) = desktop.export_profiles().unwrap();
+    assert_eq!(count, 2);
+    assert!(text.starts_with("{\n  \"format\": \"causeway-macos-profiles\",\n  \"version\": 1,"));
+    for private in ["Windows install", "wine64", "prefix", "macos.json"] {
+        assert!(!text.contains(private));
+    }
+    assert_eq!(fs::read(desktop.dirs.support.join("macos.json")).unwrap(), active_before);
+
+    let fresh = Sandbox::new();
+    let other = fresh.desktop();
+    let mut other_profile = Profile::default();
+    other_profile.options.frame_rate = Some(40);
+    other_profile.save(&other.dirs).unwrap();
+    let base = other.profiles(Request::List).unwrap();
+    assert!(other.export_profiles().is_err());
+    let base = base.edit(&other, save("Daily")).unwrap();
+    let imported = other.import_profiles(&base.revision, text.as_bytes()).unwrap();
+    assert_eq!((imported.added, imported.skipped), (1, 1));
+    let names: Vec<_> = imported
+        .catalog
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, ["Daily", "Fast"]);
+    assert_eq!(imported.catalog.entries[0].options.frame_rate, Some(40));
+    assert_eq!(imported.catalog.entries[1].options.frame_rate, Some(60));
+    assert_eq!(Profile::load(&other.dirs).unwrap(), other_profile);
+    assert_eq!(
+        imported.catalog.overview.active_profile.as_deref(),
+        Some("Daily")
+    );
+    assert_eq!(
+        fs::read(other.dirs.support.join(FILE)).unwrap(),
+        fs::read(desktop.dirs.support.join(FILE)).unwrap()
+    );
+    let again = other
+        .import_profiles(&imported.catalog.revision, text.as_bytes())
+        .unwrap();
+    assert_eq!((again.added, again.skipped), (0, 2));
+    assert_eq!(again.catalog.revision, imported.catalog.revision);
+    assert!(other.import_profiles(&base.revision, text.as_bytes()).is_err());
+
+    let stored = fs::read(other.dirs.support.join(FILE)).unwrap();
+    let conflict = bundle(&[Entry {
+        name: "fast".into(),
+        options: Options::default(),
+    }])
+    .unwrap();
+    assert!(
+        other
+            .import_profiles(&again.catalog.revision, &conflict)
+            .is_err()
+    );
+    assert_eq!(fs::read(other.dirs.support.join(FILE)).unwrap(), stored);
+
+    for bad in [
+        b"not json".as_slice(),
+        &br#"{"format":"other","version":1,"profiles":[]}"#[..],
+        &br#"{"format":"causeway-macos-profiles","version":2,"profiles":[]}"#[..],
+        &br#"{"format":"causeway-macos-profiles","version":1,"profiles":[]}"#[..],
+        &br#"{"format":"causeway-macos-profiles","version":1,"profiles":[{"name":"Bad","options":{"backupBeforePlay":true}}]}"#[..],
+        &br#"{"format":"causeway-macos-profiles","version":1,"profiles":[{"name":"Bad","options":{"upscaler":"fsrNative"}}]}"#[..],
+        &br#"{"format":"causeway-macos-profiles","version":1,"profiles":[{"name":"Bad","options":{},"path":"/tmp"}]}"#[..],
+        &br#"{"format":"causeway-macos-profiles","version":1,"profiles":[{"name":"Bad","options":{"unknown":true}}]}"#[..],
+    ] {
+        assert!(
+            other
+                .import_profiles(&again.catalog.revision, bad)
+                .is_err()
+        );
+    }
+    assert!(
+        other
+            .import_profiles(&again.catalog.revision, &vec![b' '; MAX_BYTES as usize + 1])
+            .is_err()
+    );
+    assert_eq!(fs::read(other.dirs.support.join(FILE)).unwrap(), stored);
+    assert_eq!(Profile::load(&other.dirs).unwrap(), other_profile);
+
+    let existing: Vec<Entry> = (0..MAX_ENTRIES - 1)
+        .map(|i| Entry {
+            name: format!("Slot {i}"),
+            options: Options::default(),
+        })
+        .collect();
+    let extra = vec![
+        Entry {
+            name: "Extra".into(),
+            options: Options::default(),
+        },
+        Entry {
+            name: "One more".into(),
+            options: Options::default(),
+        },
+    ];
+    assert!(merge(&existing, extra).is_err());
+    assert_eq!(merge(&existing, existing[..1].to_vec()).unwrap().2, 1);
+}
+
+#[test]
 fn malformed_or_redirected_catalog_cannot_break_startup_or_be_clobbered() {
     let sandbox = Sandbox::new();
     let desktop = sandbox.desktop();

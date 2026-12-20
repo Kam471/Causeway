@@ -11,9 +11,9 @@
   user-select: text;
 }
 .frames-head, .frames-axis { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.frames-head span, .frames-axis, .frames-metrics dt { color: var(--muted); font-size: 12px; }
+.frames-head span, .frames-axis, .frames-metrics dt { color: var(--muted); font-size: calc(12px * var(--ui-scale, 1)); }
 .frames-metrics { display: grid; grid-template-columns: 1fr 1fr 1fr 1.55fr; gap: 8px; margin: 12px 0 0; }
-.frames-metrics dd { margin: 3px 0 0; font-size: 18px; font-weight: 560; }
+.frames-metrics dd { margin: 3px 0 0; font-size: calc(18px * var(--ui-scale, 1)); font-weight: 560; }
 #frames-render { color: var(--accent); }
 #frames-window, #frames-gaps { margin-top: 5px; }
 #frames-window.scaled { color: var(--accent); }
@@ -26,6 +26,6 @@
   #console:has(#frames:not([hidden])) .console-tools { margin: 12px 0 8px; }
   #frames { padding: 10px 14px; }
   .frames-metrics { margin-top: 8px; }
-  .frames-metrics dd { font-size: 16px; }
+  .frames-metrics dd { font-size: calc(16px * var(--ui-scale, 1)); }
   #frames-power { padding: 6px 0 9px; margin-bottom: 9px; }
 }
