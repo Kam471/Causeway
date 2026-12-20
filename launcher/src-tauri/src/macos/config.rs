@@ -138,6 +138,25 @@ pub struct Options {
 }
 
 impl Options {
+    /// The choices that can override a saved menu row. Share this exact
+    /// translation with Play even before Wine or a package is selected.
+    pub(super) fn play_choices(&self, command: &mut Command) -> bool {
+        self.controls.apply(command);
+        if let Some(fps) = self.frame_rate {
+            command.env("LARP_FRAME_RATE", fps.to_string());
+        }
+        if let Some(borderless) = self.borderless {
+            command.env("LARP_FULLSCREEN", if borderless { "on" } else { "off" });
+        }
+        if let Some(resolution) = &self.resolution {
+            command.env("LARP_RESOLUTION", resolution);
+        }
+        if let Some(ray_tracing) = &self.ray_tracing {
+            command.env("LARP_RAY_TRACING", ray_tracing);
+        }
+        self.upscaler.choices(command, self.series_s)
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.controls.validate()?;
         ensure!(
@@ -632,29 +651,16 @@ impl Profile {
         if self.options.legacy_monitor {
             command.env("LARP_FPS_MONITOR", "0");
         }
-        self.options.controls.apply(&mut command);
-        self.options
-            .upscaler
-            .apply(&mut command, &drives, package, self.options.series_s)?;
+        if self.options.play_choices(&mut command) {
+            upscaler::map_runtime(&mut command, &drives, package)?;
+        }
         if self.options.series_s {
             command.args(["--console", "series-s"]);
-        }
-        if let Some(fps) = self.options.frame_rate {
-            command.env("LARP_FRAME_RATE", fps.to_string());
         }
         if self.options.d3d_metal
             && let Some(max) = self.options.present_max
         {
             command.env("LARP_METAL_PRESENT_MAX", max.to_string());
-        }
-        if let Some(borderless) = self.options.borderless {
-            command.env("LARP_FULLSCREEN", if borderless { "on" } else { "off" });
-        }
-        if let Some(resolution) = &self.options.resolution {
-            command.env("LARP_RESOLUTION", resolution);
-        }
-        if let Some(ray_tracing) = &self.options.ray_tracing {
-            command.env("LARP_RAY_TRACING", ray_tracing);
         }
         if self.options.shared_limits {
             let limits = limits.context(

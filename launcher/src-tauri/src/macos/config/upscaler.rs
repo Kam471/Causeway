@@ -62,18 +62,14 @@ impl Upscaler {
         }
     }
 
-    pub(super) fn apply(
-        self,
-        command: &mut Command,
-        drives: &Drives,
-        package: &Path,
-        series_s: bool,
-    ) -> Result<()> {
+    /// Return whether Play needs an explicitly selected runtime. The
+    /// settings preview can inspect the choices without accessing any DLL.
+    pub(super) fn choices(self, command: &mut Command, series_s: bool) -> bool {
         let scale = match self {
-            Self::Layer => return Ok(()),
+            Self::Layer => return false,
             Self::Game => {
                 command.env("LARP_UPSCALER", "off");
-                return Ok(());
+                return false;
             }
             Self::FsrUltraPerformance => "ultra performance",
             Self::FsrPerformance => "performance",
@@ -84,16 +80,22 @@ impl Upscaler {
             Self::FsrNative if series_s => "quality",
             Self::FsrNative => "native",
         };
-        let path = folder(package).context("Check the two FSR libraries in play/bin/fsr or select Layer default in Settings → Game.")?;
-        let mapped = drives
-            .path(&path)
-            .context("Cannot map the selected FSR folder into Wine.")?;
         command
             .env("LARP_UPSCALER", "fsr")
-            .env("LARP_FSR_PATH", mapped)
             .env("LARP_UPSCALER_SCALE", scale);
-        Ok(())
+        true
     }
+}
+
+pub(super) fn map_runtime(command: &mut Command, drives: &Drives, package: &Path) -> Result<()> {
+    let path = folder(package).context(
+        "Check the two FSR libraries in play/bin/fsr or select Layer default in Settings → Game.",
+    )?;
+    let mapped = drives
+        .path(&path)
+        .context("Cannot map the selected FSR folder into Wine.")?;
+    command.env("LARP_FSR_PATH", mapped);
+    Ok(())
 }
 
 #[cfg(test)]
