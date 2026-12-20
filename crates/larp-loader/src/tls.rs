@@ -36,13 +36,36 @@ pub fn title_tls_index() -> Option<u32> {
     (index != u32::MAX).then_some(index)
 }
 
+/// Wine uses the *current* value of AddressOfIndex to free the module's
+/// slot (ntdll/loader.c, free_tls_slot). Returning zero there discards
+/// the host's TLS template. The next new thread can then crash before
+/// reaching user code. Keep the original per image, independent of the
+/// diagnostic TITLE_INDEX and of any later change to the image header.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Redirect {
+    cell: usize,
+    index: u32,
+}
+
+impl Redirect {
+    /// # Safety
+    /// The original image and its writable TLS index are still mapped,
+    /// all of its threads have stopped and its callbacks have detached.
+    pub(crate) unsafe fn restore(self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        // SAFETY: the same writable cell that redirect changed to zero.
+        unsafe { (self.cell as *mut u32).write(self.index) };
+        let _ = TITLE_INDEX.compare_exchange(self.index, u32::MAX, Relaxed, Relaxed);
+    }
+}
+
 /// Redirects the image's TLS-array loads if the OS gave it an index other
-/// than 0. Returns the number of loads patched.
+/// than 0. Return the slot to restore when unmapping this executable.
 ///
 /// # Safety
 /// `base` is the image `info` describes, mapped and not yet running.
-pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
-    let Some(tls) = &info.tls else { return Ok(0) };
+pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<Option<Redirect>> {
+    let Some(tls) = &info.tls else { return Ok(None) };
     // SAFETY: the TLS directory and the index it points to are in the image;
     // the OS relocated the pointer and wrote the index.
     let index_at = unsafe {
@@ -52,7 +75,7 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     let index = unsafe { index_at.read() };
     TITLE_INDEX.store(index, std::sync::atomic::Ordering::Relaxed);
     if index == 0 {
-        return Ok(0);
+        return Ok(None);
     }
     let thunks = thunks(near(base, info.size_of_image as usize)?, index)?;
     let mut patched = 0;
@@ -83,7 +106,7 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     // SAFETY: see `index_at`; `.data` is writable.
     unsafe { index_at.write(0) };
     tracing::debug!(index, patched, "static TLS: redirected");
-    Ok(patched)
+    Ok(Some(Redirect { cell: index_at as usize, index }))
 }
 
 /// Rewrites each `mov r64, gs:[0x58]` in `code` (at address `at`) as
@@ -213,4 +236,23 @@ pub(crate) fn near_block(base: usize, size: usize, len: usize) -> Result<*mut u8
         }
     }
     bail!("no free page near the image")
+}
+
+#[cfg(test)]
+mod unload_tests {
+    use super::*;
+
+    #[test]
+    fn restore_the_assigned_slot_of_each_mapping_separately() {
+        let mut a = 0u32;
+        let mut b = 0u32;
+        let first = Redirect { cell: (&raw mut a) as usize, index: 7 };
+        let second = Redirect { cell: (&raw mut b) as usize, index: 9 };
+        // SAFETY: distinct live, writable cells on the calling thread.
+        unsafe { second.restore() };
+        assert_eq!((a, b), (0, 9));
+        // SAFETY: as above.
+        unsafe { first.restore() };
+        assert_eq!((a, b), (7, 9));
+    }
 }

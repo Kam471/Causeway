@@ -11,7 +11,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyStores: boolean; legacyZero: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
 }
 type Overview = {
@@ -23,14 +23,15 @@ type Overview = {
   locations: Location[]
   options: Options
 }
-type Action = 'check' | 'runtime' | 'memory' | 'devices' | 'audio' | 'graphics' | 'play'
+type Action = 'check' | 'runtime' | 'loader' | 'memory' | 'devices' | 'audio' | 'graphics' | 'play'
 type Status = { id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
-  check: 'Layer test', runtime: 'CPU and threads', memory: 'Memory', devices: 'Audio and input', audio: 'Silent playback',
+  check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', memory: 'Memory', devices: 'Audio and input', audio: 'Silent playback',
   graphics: 'D3D12 frame', play: 'Game',
 }
 const testNotes = new Map([
   ['runtime', 'Checks x64 arithmetic, the clock, threads and exceptions.'],
+  ['loader', 'Loads a built-in test program and checks imports and worker threads.'],
   ['memory', 'Tests dirty pages, remapping, partial commits and translated writes and clears.'],
   ['devices', 'Reports playback format and input counts. No sound or recording.'],
   ['audio', 'Streams silence and checks that the playback clock advances after restart.'],
@@ -136,6 +137,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-mesh').checked = !snapshot.options.legacyMesh
   $<HTMLInputElement>('mesh-link').checked = !snapshot.options.legacyLink
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
+  $<HTMLInputElement>('wine-tls').checked = !snapshot.options.legacyTls
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   select('resolution').value = snapshot.options.resolution ?? ''
@@ -170,7 +172,7 @@ function controls() {
   button('refresh').disabled = !!pending
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
   button('baseline').disabled = !overview || busy
-  for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#metal-options,#mac-options) :is(select,input)')) {
+  for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#rosetta-options,#metal-options,#mac-options) :is(select,input)')) {
     item.disabled = !overview || busy
   }
   if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
@@ -254,6 +256,10 @@ async function updateSession() {
   }
 }
 
+function isTest(kind: string): kind is Exclude<Action, 'play'> {
+  return kind === 'check' || testNotes.has(kind)
+}
+
 function start(action: Action) {
   void task(action, async () => {
     applyStatus(await invoke<Status>('mac_start', { action }))
@@ -312,6 +318,7 @@ function saveOptions(baseline = false) {
     legacyMesh: !$<HTMLInputElement>('metal-mesh').checked,
     legacyLink: !$<HTMLInputElement>('mesh-link').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
+    legacyTls: !$<HTMLInputElement>('wine-tls').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,
@@ -335,7 +342,7 @@ document.addEventListener('click', event => {
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
     case 'open-mac-setup': showPage('mac'); break
-    case 'settings-game': case 'settings-wine': case 'settings-metal': {
+    case 'settings-game': case 'settings-wine': case 'settings-rosetta': case 'settings-metal': {
       for (const item of document.querySelectorAll<HTMLButtonElement>('#settings .segments button')) {
         const active = item === el
         item.setAttribute('aria-pressed', String(active))
@@ -352,7 +359,7 @@ document.addEventListener('click', event => {
     case 'baseline': saveOptions(true); break
     case 'check': {
       const kind = select('test-kind').value
-      if (kind === 'check' || kind === 'runtime' || kind === 'memory' || kind === 'devices' || kind === 'audio' || kind === 'graphics') start(kind)
+      if (isTest(kind)) start(kind)
       break
     }
     case 'stop-test':
@@ -369,6 +376,7 @@ document.addEventListener('click', event => {
 })
 $('options').addEventListener('change', () => saveOptions())
 $('wine-options').addEventListener('change', () => saveOptions())
+$('rosetta-options').addEventListener('change', () => saveOptions())
 $('metal-options').addEventListener('change', () => saveOptions())
 $('mac-options').addEventListener('change', () => saveOptions())
 $('test-kind').addEventListener('change', controls)

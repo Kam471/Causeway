@@ -300,22 +300,6 @@ fn outside_from(value: Option<&str>) -> bool {
     }
 }
 
-/// Whether this process runs under Wine (ntdll exports
-/// `wine_get_version`): there the dump stays in the process, as
-/// `MiniDumpWriteDump` of another process is not known to work under Wine.
-fn on_wine() -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    static WINE: OnceLock<bool> = OnceLock::new();
-    *WINE.get_or_init(|| {
-        // SAFETY: a NUL-terminated module name; a null handle means no ntdll loaded.
-        let name: Vec<u16> = std::ffi::OsStr::new("ntdll").encode_wide().chain([0]).collect();
-        let ntdll = unsafe { GetModuleHandleW(name.as_ptr()) };
-        // SAFETY: `ntdll` is a live module handle here; the name is NUL-terminated.
-        !ntdll.is_null()
-            && unsafe { GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()) }.is_some()
-    })
-}
 /// How the dump thread starts the helper: what is known before a crash.
 struct Helper {
     /// The program, NUL-terminated (`lpApplicationName`).
@@ -329,7 +313,7 @@ impl Helper {
     /// This program, unless the out-of-process switch is off or Wine keeps the
     /// dump inside the process (see the module's documentation).
     fn choose() -> Option<Helper> {
-        if !outside_from(std::env::var("LARP_CRASH_DUMP_OUT_OF_PROCESS").ok().as_deref()) || on_wine() {
+        if !outside_from(std::env::var("LARP_CRASH_DUMP_OUT_OF_PROCESS").ok().as_deref()) || crate::on_wine() {
             return None;
         }
         let exe = std::env::current_exe().ok()?;

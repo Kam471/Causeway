@@ -72,6 +72,14 @@ mod detour;
 #[cfg(windows)]
 mod hooks;
 pub mod prepare;
+#[cfg(causeway_loader_probe)]
+mod probe;
+#[cfg(causeway_loader_probe)]
+pub use probe::check_loader;
+#[cfg(all(windows, not(causeway_loader_probe)))]
+pub fn check_loader() -> anyhow::Result<()> {
+    anyhow::bail!("No embedded loader test. Use a guest built by tools/macos/build-guest.sh.")
+}
 #[cfg(windows)]
 pub mod ps5_rumble;
 #[cfg(windows)]
@@ -129,6 +137,21 @@ pub use windows::{
     BindReport, LoadedImage, MissingImport, SlotError, WithTitleDlls, load, load_title_dll,
     load_title_dlls,
 };
+
+/// Wine exposes its version through ntdll. Used for the in-process dump
+/// fallback and when returning an executable's static TLS slot on unload.
+#[cfg(windows)]
+fn on_wine() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINE.get_or_init(|| {
+        // SAFETY: a NUL-terminated module name; a null handle means no ntdll loaded.
+        let ntdll = unsafe { GetModuleHandleW(windows_sys::w!("ntdll.dll")) };
+        // SAFETY: `ntdll` is a live module handle here; the name is NUL-terminated.
+        !ntdll.is_null()
+            && unsafe { GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()) }.is_some()
+    })
+}
 
 /// `DLL_PROCESS_ATTACH`, for TLS callbacks.
 pub const DLL_PROCESS_ATTACH: u32 = 1;

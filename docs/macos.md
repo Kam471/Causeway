@@ -89,8 +89,9 @@ for a given OS, Wine build or GPU.
 
 On a hosted Apple Silicon runner with working Rosetta, CI also downloads the
 [Wine Stable 11.0_1 x64 archive](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.0_1),
-checks its SHA-256 and runs the packaged launcher's path, runtime, memory and device
-checks with an empty home and private prefix. The runner discards this installation.
+checks its SHA-256 and runs the packaged launcher's path, runtime, loader, memory and device
+checks with an empty home and private prefix. A reported playback endpoint also enables
+the silent playback check. The runner discards this installation.
 No Wine binaries, prefix, game files or personal logs enter the kit. The standard Wine
 build cannot verify D3DMetal or actual gameplay.
 
@@ -201,7 +202,7 @@ It launches the same executable with `--vector-probe`, without game arguments. A
 timeout, missing result or incorrect calculation keeps the CPU check closed. A missing
 instruction or an explicitly disabled XCR0 state cannot take this path.
 
-Turn off **Settings → Wine → Verify Rosetta AVX** for the guest, or set
+Turn off **Settings → Rosetta → Verify Rosetta AVX** for the guest, or set
 `LARP_ROSETTA_AVX=0` for a direct command, to compare ordinary x86 state detection.
 The standalone helper uses its own process settings. Starting the arm64 app alone
 never runs the helper.
@@ -214,6 +215,7 @@ The executable must come from this branch. Older Windows releases can still run 
 ```sh
 cd "$HOME/Causeway guest/play"
 "$WINE" bin/larp.exe guest-check
+"$WINE" bin/larp.exe guest-check --loader
 "$WINE" bin/larp.exe guest-check --memory
 "$WINE" bin/larp.exe guest-check --devices
 "$WINE" bin/larp.exe guest-check --audio
@@ -229,11 +231,29 @@ one failure from hiding another.
 
 | Flag | What to look for |
 |---|---|
+| `--loader` | Map a built-in x64 executable, bind its single test import, run its entry and check independent static TLS with callbacks on four workers. Available with the [guest build](#build-a-test-guest). |
 | `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes) and 12 cache-line clears on small anonymous allocations. |
 | `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
 | `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. An accepted Present does not prove the compositor displayed it. |
+
+The loader check uses the regular preparation, mapping, import binding, static TLS
+redirection and thread notifications with a [small C++ program](../crates/larp-loader/probe/threads.cpp).
+Only that program can run. The guest creates a fresh directory under the Wine or Windows
+temporary folder, verifies the prepared file, unloads it and removes the file and directory.
+A forced stop may leave this temporary copy behind. A fifth worker verifies the host's own thread-local storage after unload. The probe
+does not use the game exit handler.
+On Windows CI, `CAUSEWAY_LOADER_PROBE=1` asks Clang and LLD to build the fixture.
+The Mac guest script sets this variable and uses Zig. Normal Windows builds omit it.
+
+**Settings → Wine → Restore Wine thread storage** restores each executable's original
+static TLS index after the last callback. Wine 10 and 11 use that index when releasing
+the slot. Leaving it at zero can discard the guest executable's own TLS template.
+On Wine 10 on Linux, four alternating pairs of `guest-check --loader --memory --devices`
+passed with restoration enabled and failed during device discovery with
+`LARP_WINE_TLS_UNLOAD=0`. This finding concerns image unload. It gives no gameplay
+or frame-time measurement.
 
 Both graphics modes translate and link a synthetic mesh. The original declares 64
 components per vertex and 128 vertices. Its estimated Metal output size falls from
@@ -268,7 +288,7 @@ or patch either one. A file header check cannot establish authenticity or game c
    or separate drives for just those folders. It never creates drive mappings. **Recheck**
    (⌘R) validates them again.
 4. Choose **Startup & paths**, then **Test layer**. This runs `config`. Run **CPU & threads**,
-   **Memory**, **Audio & input** and **D3D12 frame** using the [test guest](#build-a-test-guest).
+   **Image loader**, **Memory**, **Audio & input** and **D3D12 frame** using the [test guest](#build-a-test-guest).
    Optionally select **Silent playback** to exercise the default output.
    These checks need no game. They create the Mac data, cache and log directories and Wine
    can update the prefix. **Stop test** in Console stops only the test child launched by
@@ -322,7 +342,7 @@ can stall when a masked vector store crosses into a tracked page or a half conve
 writes to one. A symptom reported by the [vodka-macos project](https://github.com/mathiash98/vodka-macos)
 is an `EmulateForward` error during loading.
 
-**Settings → Wine → Rosetta memory writes** is enabled for Wine on macOS. Before running a
+**Settings → Rosetta → Rosetta memory writes** is enabled for Wine on macOS. Before running a
 mapped module, the loader follows declared functions and direct branches, and replaces
 supported stores in memory. Only selected lanes are written. A half conversion keeps its
 rounding mode and copies the result with ordinary stores. Unknown indirect targets,
@@ -335,7 +355,7 @@ the bytes, untouched lanes, dirty pages, scratch registers and flags for all ten
 forms. Wine 10 on Linux passed all 34 cases. A passing test there does not confirm that a
 particular Rosetta build resumes writes or that a full game loads.
 
-**Settings → Wine → Rosetta memory clearing** translates complete AMD `CLZERO` loops
+**Settings → Rosetta → Rosetta memory clearing** translates complete AMD `CLZERO` loops
 before startup. It follows the same 64-byte alignment and unsigned comparison as the
 existing exception handler. A loop with another known entry point, a different stride,
 or an unknown limit stays with that handler. Single clears are unchanged. Set
@@ -537,7 +557,7 @@ of x86-64 game code on Arm are separate projects.
 | Boundary | Current code and blocker | Next acceptance test |
 | --- | --- | --- |
 | Build and CLI | [Cargo flags](../.cargo/config.toml) target MSVC. [The build script](../apps/larp/build.rs) exports Agility symbols, delay-loads Windows DLLs and runs DXC for Windows only. Native `inspect`, `lib-exports`, `shader-info` and `translate` work offline. | Exercise a synthetic PE and shader corpus on both hosts. Compare decoded structures and DXIL emission. Pipeline validation, replacements and view-heap overrides still need Windows. |
-| Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable. The [loader](../crates/larp-loader/src/windows.rs) relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. | Exercise a synthetic image with the real loader under Rosetta. Thread-local storage and exception checks in the guest process alone do not exercise a mapped image. |
+| Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable. The [loader](../crates/larp-loader/src/windows.rs) relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. | Compare `guest-check --loader` on each Mac. The small program exercises the loader separately from game startup, which can also involve imports from other modules and larger memory allocations. |
 | Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file and memory APIs, controller input, HID and WASAPI. Raw mouse packet accounting and co-op log parsing have portable tests. | Probe path, file, clock, allocation and thread semantics. Test keyboard focus, Fn keys, hotkeys, controller reconnects and audio with synthetic events. |
 | Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. The software driver under Wine 10 on Linux passed the synthetic draw, fence, readback, Present and swap chain resizing checks at feature level 11.0. It lacks the required 12.0 device, SM 6.6 and enhanced barriers. | Run the same check through D3DMetal and record the capabilities separately on each Mac. Verify real presentation and resizing on a display. |
 | Shaders | [Translator](../crates/larp-shader/src/emit/mod.rs) emits DXIL. A native Metal pipeline still needs resource layouts, root arguments, wave operations, format mapping and a cache separate from D3D12. | Test original, synthetic DXIL with Apple's [Metal shader converter](https://developer.apple.com/metal/shader-converter/). Compare outputs against CPU references. Key future archives by backend, device, compiler and binding layout. Preserve the Windows shader cache key. |

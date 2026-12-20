@@ -10,7 +10,7 @@ const oneOf = (...valid) => v => valid.includes(v)
 const matches = pattern => v => typeof v === 'string' && pattern.test(v)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 const frequency = integer(1000, 999999)
-const reported = ['paths', 'runtime', 'memory', 'devices', 'audio', 'graphics']
+const reported = ['paths', 'runtime', 'loader', 'memory', 'devices', 'audio', 'graphics']
 
 const fields = {
   runtime: {
@@ -18,6 +18,10 @@ const fields = {
     vectorCheck: ['Isolated Rosetta check', bool],
     exception: ['Exception resumed', bool],
     clockHz: ['Clock frequency (Hz)', integer(1, 99999999999)],
+  },
+  loader: {
+    workers: ['Mapped image TLS workers', oneOf(4)],
+    afterUnload: ['Host thread after unload', bool],
   },
   memory: {
     pageBytes: ['Write-watch page (bytes)', oneOf(4096, 8192, 16384, 32768, 65536)],
@@ -117,7 +121,7 @@ export function compare(a, b) {
   if (a.kitGuest !== b.kitGuest || reports.some(r => r.guestRequested && !guest(r.kitGuest))) {
     lines.push('Check the guest builds before comparing Wine results.', '')
   }
-  if (['guestRequested', 'rosettaRequested', 'audioRequested'].some(k => a[k] !== b[k])) {
+  if (['guestRequested', 'rosettaRequested', 'loaderRequested', 'audioRequested'].some(k => a[k] !== b[k])) {
     lines.push('Different checks were requested on these Macs.', '')
   }
   const [left, right] = reports.map(r => Object.fromEntries(reported.map(name =>

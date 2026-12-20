@@ -16,11 +16,12 @@ pub(super) fn parse(args: &[OsString]) -> Result<Action> {
     match args {
         [name] if name == "paths" => Ok(Action::Check),
         [name] if name == "runtime" => Ok(Action::Runtime),
+        [name] if name == "loader" => Ok(Action::Loader),
         [name] if name == "memory" => Ok(Action::Memory),
         [name] if name == "devices" => Ok(Action::Devices),
         [name] if name == "audio" => Ok(Action::Audio),
         [name] if name == "graphics" => Ok(Action::Graphics),
-        _ => bail!("Expected --test-layer paths|runtime|memory|devices|audio|graphics"),
+        _ => bail!("Expected --test-layer paths|runtime|loader|memory|devices|audio|graphics"),
     }
 }
 
@@ -73,6 +74,10 @@ impl Expectation {
                 "CPU: x86-64-v3 arithmetic matched.",
                 "Threads:",
                 "Exceptions:",
+            ]),
+            Action::Loader => Self::Check(&[
+                "Loader: mapped image, import, entry and static TLS matched on 4 workers.",
+                "Loader: host worker kept independent storage after unload.",
             ]),
             Action::Memory => Self::Check(&[
                 "Memory: dirty pages",
@@ -141,7 +146,9 @@ mod tests {
 
     #[test]
     fn no_test_maps_to_play_or_allows_extra_arguments() {
-        for name in ["paths", "runtime", "memory", "devices", "audio", "graphics"] {
+        for name in [
+            "paths", "runtime", "loader", "memory", "devices", "audio", "graphics",
+        ] {
             assert_ne!(parse(&[name.into()]).unwrap(), Action::Play);
             assert!(parse(&[name.into(), "--execute".into()]).is_err());
         }

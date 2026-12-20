@@ -42,21 +42,29 @@ const [pkg, wine] = process.argv.slice(2)
 writeFileSync(process.env.HOME + '/Library/Application Support/Causeway/macos.json',
   JSON.stringify({ package: pkg, wine, prefix: process.env.WINEPREFIX }), { flag: 'wx', mode: 0o600 })
 NODE
-for test in paths runtime memory devices; do
+endpoint=no
+for test in paths runtime loader memory devices audio; do
+  if [[ $test == audio && $endpoint != yes ]]; then
+    echo 'No default playback endpoint reported. Silent playback still needs testing on a Mac.'
+    continue
+  fi
   echo "Testing the packaged launcher under Rosetta and Wine ($test)"
-  if ! "$app" --test-layer "$test"; then
+  if ! summary=$("$app" --test-layer "$test"); then
+    printf '%s\n' "$summary"
     # Only fixed diagnostic strings can leave the disposable home.
     logs="$HOME/Library/Logs/Causeway"
     if [[ -d $logs ]]; then
       for item in 'x86-64-v3 features missing' 'isolated vector check did not pass' \
         'isolated vector check passed' 'arithmetic matched' 'Threads:' 'Exceptions:' \
-        'Memory: dirty pages' 'Memory: 64 KiB aliases' 'Memory: partial commit' \
+        'Loader: mapped image' 'Worker TLS' 'Memory: dirty pages' 'Memory: 64 KiB aliases' 'Memory: partial commit' \
         '34 write-watch cases' '12 write-watch cases' 'WASAPI:' 'Raw Input:' 'XInput:'; do
         if grep -qF "$item" "$logs"/*.log; then echo "Observed $item"; fi
       done
     fi
     exit 1
   fi
+  printf '%s\n' "$summary"
+  if [[ $test == devices && $summary == *'"audioOutput":true'* ]]; then endpoint=yes; fi
 done
 "$bin/wineserver" -w
 echo 'The packaged app, prefix mapping and translated x64 guest passed.'

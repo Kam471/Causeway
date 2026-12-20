@@ -340,6 +340,7 @@ export const META: Record<string, Meta> = {
   LARP_ROSETTA_ZERO: ['Rosetta memory clearing', 'performance', 'Translate AMD clearing loops at load time in Wine on a Mac', INV],
   LARP_ROSETTA_AVX: ['Verify Rosetta AVX', 'performance', 'Check advertised vector instructions on Apple Silicon without OSXSAVE', INV],
   LARP_ROSETTA_STORES: ['Rosetta memory writes', 'performance', 'Use simpler writes on tracked pages to avoid Rosetta stalls', INV],
+  LARP_WINE_TLS_UNLOAD: ['Restore Wine thread storage', 'performance', 'Keep new threads working after the loader releases an executable', INV],
   LARP_METAL_MESH_GUARD: ['D3DMetal mesh limit', 'display', 'Prevent a GPU stall when mesh outputs exceed the Metal limit', INV],
   LARP_METAL_MESH_LINK: ['Link mesh outputs', 'display', 'Fit more mesh draws within the D3DMetal limit', INV],
   LARP_WINE_HLSL: ['Wine shader helpers', 'display', 'Use compatible screen and compute shaders with Wine compilers', INV],

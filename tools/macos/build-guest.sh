@@ -42,6 +42,7 @@ export PATH="$(dirname "$compiler"):$PATH"
 rustup target add "$target"
 unset LARP_TITLE_DATA LARP_SHADERS_DIR LARP_SHADERS_610_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export CARGO_TARGET_DIR="$PWD/target/guest"
+export CAUSEWAY_LOADER_PROBE=1
 bin=$CARGO_TARGET_DIR/bin
 mkdir -p "$bin"
 if [[ -n ${CAUSEWAY_DXC_LIBRARY:-} ]]; then

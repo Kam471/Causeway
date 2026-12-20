@@ -360,6 +360,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Use simpler writes on tracked pages in Wine on Mac.',
     detail: 'Replaces supported masked stores and half conversions in the mapped image before starting. File contents stay unchanged. Turn off to compare the original instructions. No change on native Windows.',
   },
+  LARP_WINE_TLS_UNLOAD: {
+    fps: 'not measured', risk: 'watch', why: 'An incorrect slot on unload can stop the next worker before it starts.',
+    speed: 'meh', ...SAME,
+    simple: 'Preserve thread storage when Wine unloads a mapped executable.',
+    detail: 'Returns the original static TLS index to Wine after the last callback and before the executable is released. Ordinary DLLs keep their own index.',
+  },
   LARP_METAL_MESH_GUARD: {
     fps: 'not measured', risk: 'watch', why: 'Oversized mesh outputs can leave D3DMetal waiting indefinitely.',
     speed: 'meh', picture: 'meh', pictureText: 'may lose geometry',

@@ -134,6 +134,7 @@ impl Session {
         let kind = match action {
             Action::Check => "check",
             Action::Runtime => "runtime",
+            Action::Loader => "loader",
             Action::Memory => "memory",
             Action::Devices => "devices",
             Action::Audio => "audio",
@@ -175,6 +176,7 @@ impl Session {
                 Some(
                     Action::Check
                         | Action::Runtime
+                        | Action::Loader
                         | Action::Memory
                         | Action::Devices
                         | Action::Audio

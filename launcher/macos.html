@@ -59,6 +59,7 @@
         <select id="test-kind" aria-label="Layer test" aria-describedby="readiness" disabled>
           <option value="check">Startup &amp; paths</option>
           <option value="runtime">CPU &amp; threads</option>
+          <option value="loader">Image loader</option>
           <option value="memory">Memory</option>
           <option value="devices">Audio &amp; input</option>
           <option value="audio">Silent playback</option>
@@ -157,6 +158,7 @@
         <div class="segments" role="group" aria-label="Launch settings">
           <button id="settings-game" aria-pressed="true" aria-controls="options">Game</button>
           <button id="settings-wine" aria-pressed="false" aria-controls="wine-options">Wine</button>
+          <button id="settings-rosetta" aria-pressed="false" aria-controls="rosetta-options">Rosetta</button>
           <button id="settings-metal" aria-pressed="false" aria-controls="metal-options">D3DMetal</button>
         </div>
       </div>
@@ -183,6 +185,16 @@
           <input type="checkbox" role="switch" id="wine-memory" aria-describedby="memory-note">
         </div>
         <div class="row">
+          <div class="detail"><label for="wine-tls">Restore Wine thread storage</label><p id="wine-tls-note">Protect new workers after unloading a test program.</p></div>
+          <input type="checkbox" role="switch" id="wine-tls" aria-describedby="wine-tls-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="wine-shaders">Wine shader helpers</label><p id="shaders-note">Use compatible screen and compute shaders. Turn off to compare the Windows path.</p></div>
+          <input type="checkbox" role="switch" id="wine-shaders" aria-describedby="shaders-note">
+        </div>
+      </div>
+      <div class="group" id="rosetta-options" hidden>
+        <div class="row">
           <div class="detail"><label for="rosetta-stores">Rosetta memory writes</label><p id="stores-note">Use simpler writes on tracked pages to prevent stalls during loading.</p></div>
           <input type="checkbox" role="switch" id="rosetta-stores" aria-describedby="stores-note">
         </div>
@@ -193,10 +205,6 @@
         <div class="row">
           <div class="detail"><label for="rosetta-avx">Verify Rosetta AVX</label><p id="avx-note">Test advertised instructions in a separate guest process if Rosetta omits OSXSAVE.</p></div>
           <input type="checkbox" role="switch" id="rosetta-avx" aria-describedby="avx-note">
-        </div>
-        <div class="row">
-          <div class="detail"><label for="wine-shaders">Wine shader helpers</label><p id="shaders-note">Use compatible screen and compute shaders. Turn off to compare the Windows path.</p></div>
-          <input type="checkbox" role="switch" id="wine-shaders" aria-describedby="shaders-note">
         </div>
       </div>
       <div class="group" id="metal-options" hidden>

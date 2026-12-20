@@ -45,13 +45,17 @@ pub(crate) fn mapped(image: &LoadedImage) {
 
 /// Its `DLL_PROCESS_ATTACH` is done. The list keeps attach order, which is
 /// the Windows loader's initialisation order.
-pub(crate) fn attached(base: usize) {
+pub(crate) fn forward_thread_notices(base: usize) {
     let mut images = images();
     if let Some(i) = images.iter().position(|m| m.image.base() == base) {
         let mut m = images.remove(i);
         m.attached = true;
         images.push(m);
     }
+}
+
+pub(crate) fn attached(base: usize) {
+    forward_thread_notices(base);
     static AT_EXIT: std::sync::Once = std::sync::Once::new();
     // Registered before the title's own exit functions, so it runs after
     // them, as `ExitProcess` follows `exit`'s functions on Windows.

@@ -44,6 +44,7 @@ impl Selection {
 pub enum Action {
     Check,
     Runtime,
+    Loader,
     Memory,
     Devices,
     Audio,
@@ -65,6 +66,7 @@ pub struct Options {
     pub legacy_mesh: bool,
     pub legacy_link: bool,
     pub legacy_stores: bool,
+    pub legacy_tls: bool,
     pub legacy_zero: bool,
     pub legacy_avx: bool,
     pub shared_limits: bool,
@@ -358,6 +360,9 @@ impl Profile {
         if self.options.legacy_stores {
             command.env("LARP_ROSETTA_STORES", "0");
         }
+        if self.options.legacy_tls {
+            command.env("LARP_WINE_TLS_UNLOAD", "0");
+        }
         if self.options.legacy_shaders {
             command.env("LARP_WINE_HLSL", "0");
         }
@@ -366,6 +371,7 @@ impl Profile {
             match action {
                 Action::Check => command.arg("config"),
                 Action::Runtime => command.arg("guest-check"),
+                Action::Loader => command.args(["guest-check", "--loader"]),
                 Action::Memory => command.args(["guest-check", "--memory"]),
                 Action::Devices => command.args(["guest-check", "--devices"]),
                 Action::Audio => command.args(["guest-check", "--audio"]),

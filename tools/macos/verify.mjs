@@ -84,7 +84,8 @@ function checkoutInfo(call, env) {
   }
 }
 
-export function verify({ home, wine, rosetta = false, audio = false, kit, call = invoke.bind(null, kit ?? checkout), print = console.log }) {
+export function verify({ home, wine, rosetta = false, audio = false, loader = false, kit, call = invoke.bind(null, kit ?? checkout), print = console.log }) {
+  if (loader && !wine) throw new Error('Use --loader with --wine and a saved guest profile.')
   if (audio && !wine) throw new Error('Use --audio with --wine and a saved guest profile.')
   const metadata = kit ? checkKit(kit) : null
   const dir = newFolder(home)
@@ -99,6 +100,7 @@ export function verify({ home, wine, rosetta = false, audio = false, kit, call =
   const source = metadata ?? checkoutInfo(call, clean)
   const report = {
     checkout: source.revision, modified: source.modified, kitGuest: source.guest ?? null,
+    loaderRequested: Boolean(wine && (kit || loader)),
     guestRequested: wine, rosettaRequested: rosetta, audioRequested: audio, steps: {}, hardware: null, indexedCases: null, guest: {},
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
@@ -180,7 +182,9 @@ export function verify({ home, wine, rosetta = false, audio = false, kit, call =
     }
   }
   if (signature && armApp && wine) {
-    const actions = ['paths', 'runtime', 'memory', 'devices']
+    const actions = ['paths', 'runtime']
+    if (report.loaderRequested) actions.push('loader')
+    actions.push('memory', 'devices')
     if (audio) actions.push('audio')
     actions.push('graphics')
     for (const name of actions) {
@@ -196,6 +200,7 @@ export function verify({ home, wine, rosetta = false, audio = false, kit, call =
             const facts = filterFacts(name, JSON.parse(line.slice('Guest facts: '.length)))
             if (Object.keys(facts).length) report.guest[name] = facts
           }
+          if (name === 'loader' && (report.guest.loader?.workers !== 4 || !report.guest.loader.afterUnload)) return false
           return lines.length === 1 && lines[0] === 'Guest test passed.'
         },
       })
@@ -209,9 +214,9 @@ export function verify({ home, wine, rosetta = false, audio = false, kit, call =
 
 if (process.argv[1] && realpathSync(process.argv[1]) === here) {
   const args = process.argv.slice(2)
-  if (new Set(args).size !== args.length || args.some(arg => !['--kit', '--wine', '--rosetta', '--audio'].includes(arg))) {
-    console.log('Usage: node tools/macos/verify.mjs [--rosetta] [--wine [--audio]] or node Tools/verify.mjs --kit [--rosetta] [--wine [--audio]]')
-    console.log('Tests an Apple Silicon build. --rosetta checks x64 translation. --wine runs five tests with the saved profile. Add --audio to check silent playback.')
+  if (new Set(args).size !== args.length || args.some(arg => !['--kit', '--wine', '--rosetta', '--audio', '--loader'].includes(arg))) {
+    console.log('Usage: node tools/macos/verify.mjs [--rosetta] [--wine [--loader] [--audio]] or node Tools/verify.mjs --kit [--rosetta] [--wine [--audio]]')
+    console.log('Tests an Apple Silicon build. --rosetta checks x64 translation. --wine uses the saved guest profile. --loader adds the image test (included with --kit --wine). --audio checks silent playback.')
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 2
   } else if (process.platform !== 'darwin' || process.arch !== 'arm64') {
     console.error('Use native arm64 Node on an Apple Silicon Mac.')
@@ -220,7 +225,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === here) {
     try {
       const kit = args.includes('--kit') ? resolve(dirname(here), '..') : undefined
       const result = verify({ home: homedir(), wine: args.includes('--wine'),
-        rosetta: args.includes('--rosetta'), audio: args.includes('--audio'), kit })
+        loader: args.includes('--loader'), rosetta: args.includes('--rosetta'), audio: args.includes('--audio'), kit })
       process.exitCode = result.ok ? 0 : 1
     } catch (error) {
       console.error(error.message)

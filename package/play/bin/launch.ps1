@@ -141,6 +141,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_ROSETTA_ZERO = "0"  # on for Apple Wine. Translate AMD cache-line clearing loops at load time.
 # $env:LARP_ROSETTA_AVX = "0"  # on for Rosetta. Verify advertised AVX2, FMA and F16C in an isolated process if OSXSAVE is absent.
 # $env:LARP_ROSETTA_STORES = "0"  # on for Apple Wine. Use resumable writes on tracked pages. Set 0 for original stores.
+# $env:LARP_WINE_TLS_UNLOAD = "0"  # Do not restore the original static TLS index on Wine before unloading
 # $env:LARP_METAL_MESH_GUARD = "0"  # on with D3DMetal. Skip oversized meshes to avoid a GPU stall (WinMac 9f4adbb9).
 # $env:LARP_METAL_MESH_LINK = "0"  # on with the D3DMetal mesh limit. Keep only needed outputs on oversized meshes (WinMac 9f4adbb9).
 # $env:LARP_WINE_HLSL = "0"  # on by default under Wine. Compile screen, overlay and compute helpers with Wine-compatible features.

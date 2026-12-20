@@ -20,7 +20,7 @@ fn apple_wine() -> bool {
         // exported functions are Wine's, and host strings are static.
         unsafe {
             let dll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-            if dll.is_null() || GetProcAddress(dll, c"wine_get_version".as_ptr().cast()).is_none() {
+            if dll.is_null() || !crate::on_wine() {
                 return false;
             }
             if let Some(host) = GetProcAddress(dll, c"wine_get_host_version".as_ptr().cast()) {

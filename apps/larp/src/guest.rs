@@ -1,5 +1,5 @@
-//! A small guest-side test in the actual layer executable. No loader, game
-//! files, save paths, driver settings, title imports or hooks are involved.
+//! Test the guest without game files or save paths. The optional loader
+//! check only accepts a built-in program compiled from our test source.
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,6 +14,9 @@ mod isa;
 
 #[derive(clap::Args, Debug, Default, PartialEq, Eq)]
 pub(super) struct Checks {
+    /// Map the embedded test program, bind its import and check static TLS.
+    #[arg(long)]
+    loader: bool,
     /// Test write-watch, physical page aliases, remapping and partial commits.
     #[arg(long)]
     memory: bool,
@@ -125,6 +128,9 @@ pub(super) fn run(checks: Checks) -> Result<()> {
     );
     exceptions().context("Windows exception check")?;
     println!("Exceptions: a Windows handler received and resumed a test exception.");
+    if checks.loader {
+        larp_loader::check_loader().context("Synthetic image loader test")?;
+    }
     if checks.devices {
         larp_hle::guest::devices();
     }
@@ -167,6 +173,7 @@ mod tests {
                 .unwrap()
                 .command,
             Command::GuestCheck(Checks {
+                loader: false,
                 memory: true,
                 devices: true,
                 audio: false,
@@ -185,6 +192,8 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["larp", "guest-check", "--present"]).is_ok());
+        assert!(Cli::try_parse_from(["larp", "guest-check", "--loader"]).is_ok());
+        assert!(Cli::try_parse_from(["larp", "guest-check", "--loader", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "guest-check", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "guest-check", "--execute"]).is_err());
     }

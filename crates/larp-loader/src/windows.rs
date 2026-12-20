@@ -27,6 +27,7 @@ pub struct LoadedImage {
     module: HMODULE,
     path: PathBuf,
     info: ImageInfo,
+    redirected_tls: Option<crate::tls::Redirect>,
 }
 
 // SAFETY: HMODULE is a process-wide handle (the base address); using it from
@@ -75,15 +76,16 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
             }
         );
     }
-    let loaded = LoadedImage {
+    let mut loaded = LoadedImage {
         module,
         path,
         info: prepared.info.clone(),
+        redirected_tls: None,
     };
     // A DLL indexes its TLS properly; only an exe assumes index 0.
     if !loaded.info.is_dll() {
         // SAFETY: just mapped, and no title code has run.
-        unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
+        loaded.redirected_tls = unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
     // SAFETY: this is the same prepared image and its code has not run.
     unsafe { crate::apple::translate(loaded.base(), prepared) }?;
@@ -557,9 +559,17 @@ impl LoadedImage {
     ///
     /// # Safety
     /// No title code may be running or run later, and no pointer into the
-    /// image may be used afterwards.
+    /// image may be used afterwards. For a redirected executable the
+    /// original writable TLS index must remain valid until this point.
     pub unsafe fn unload(self) {
         crate::threads::unmapped(self.base());
+        if let Some(redirect) = self.redirected_tls
+            && crate::on_wine()
+            && larp_core::switch_on("LARP_WINE_TLS_UNLOAD")
+        {
+            // SAFETY: the caller has stopped all users of this still-mapped image.
+            unsafe { redirect.restore() };
+        }
         // SAFETY: guaranteed by the caller.
         unsafe { FreeLibrary(self.module) };
     }

@@ -19,6 +19,9 @@ jobs:
   # The layer, built with the stubs in crates/larp-title (no title data on CI).
   layer:
     runs-on: windows-latest
+    env:
+      # Use the hosted LLVM to build the same freestanding loader test as Zig.
+      CAUSEWAY_LOADER_PROBE: '1'
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -31,8 +34,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked
       - name: Tests
         run: cargo test --workspace --locked --no-fail-fast
-      - name: Exercise guest CPU, threads, memory and device reporting without a title
-        run: cargo run --locked -p larp -- guest-check --memory --devices
+      - name: Exercise guest CPU, threads, image loading, memory and devices without a title
+        run: cargo run --locked -p larp -- guest-check --loader --memory --devices
       - name: Compare runtime and precompiled indirect shaders on WARP
         shell: pwsh
         run: |

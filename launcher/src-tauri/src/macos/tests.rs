@@ -112,6 +112,9 @@ fn wine_guest_receives_the_mapped_mac_profile() {
         Action::Memory,
         Action::Devices,
     ];
+    if std::env::var("CAUSEWAY_TEST_LOADER").as_deref() == Ok("1") {
+        actions.push(Action::Loader);
+    }
     if std::env::var("CAUSEWAY_TEST_AUDIO").as_deref() == Ok("1") {
         actions.push(Action::Audio);
     }
@@ -158,6 +161,10 @@ fn wine_guest_receives_the_mapped_mac_profile() {
                 assert_eq!(facts["cpuV3"], true);
                 assert_eq!(facts["exception"], true);
                 assert!(facts["clockHz"].as_u64().is_some());
+            }
+            if action == Action::Loader {
+                assert_eq!(facts["workers"], 4);
+                assert_eq!(facts["afterUnload"], true);
             }
             if action == Action::Memory {
                 assert_eq!(facts["stores"], 34);
@@ -294,6 +301,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_mesh
             && !old.legacy_link
             && !old.legacy_stores
+            && !old.legacy_tls
             && !old.legacy_zero
             && !old.legacy_avx
     );
@@ -305,6 +313,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_ROSETTA_ZERO"
         || k == "LARP_ROSETTA_AVX"
         || k == "LARP_ROSETTA_STORES"
+        || k == "LARP_WINE_TLS_UNLOAD"
         || k == "LARP_METAL_MESH_GUARD"
         || k == "LARP_METAL_MESH_LINK"
         || k == "LARP_WINE_HLSL"
@@ -330,6 +339,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_mesh: true,
         legacy_link: true,
         legacy_stores: true,
+        legacy_tls: true,
         legacy_zero: true,
         legacy_avx: true,
         shared_limits: true,
@@ -368,6 +378,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_MESH_GUARD"], "0");
         assert_eq!(env["LARP_METAL_MESH_LINK"], "0");
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
+        assert_eq!(env["LARP_WINE_TLS_UNLOAD"], "0");
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
@@ -556,6 +567,7 @@ fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test()
     let mut session = Session::default();
     for (action, flags) in [
         (Action::Runtime, vec!["guest-check"]),
+        (Action::Loader, vec!["guest-check", "--loader"]),
         (Action::Memory, vec!["guest-check", "--memory"]),
         (Action::Devices, vec!["guest-check", "--devices"]),
         (Action::Audio, vec!["guest-check", "--audio"]),

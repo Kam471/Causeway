@@ -62,6 +62,8 @@ and guest checks from Terminal after saving those choices, run
 node Tools/verify.mjs --kit --wine
 ```
 
+The kit also checks the image loader. The guest maps a small built-in test program
+in a fresh temporary folder, checks one import and four worker threads, then removes it.
 Add `--audio` for a silent playback clock and buffer test on the default output.
 The Wine checks can update the test prefix and open a temporary window. They never start
 a game. Failure on a driver requirement can follow a successful drawing test. Record the

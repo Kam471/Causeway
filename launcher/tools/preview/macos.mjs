@@ -29,7 +29,7 @@ try {
       },
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null,
-        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyStores: false, legacyZero: false, legacyAvx: false, resolution: null, rayTracing: null },
+        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyAvx: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback
@@ -134,7 +134,7 @@ try {
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40,
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyStores: false, legacyZero: false, legacyAvx: false, resolution: null, rayTracing: null })
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyAvx: false, resolution: null, rayTracing: null })
   await click('#settings-wine')
   assert.equal(await page.locator('#settings-wine').getAttribute('aria-pressed'), 'true')
   assert.equal(await page.locator('#options').isVisible(), false)
@@ -143,6 +143,15 @@ try {
   await click('#wine-memory')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyMemory, true)
   assert.equal(await page.isChecked('#wine-shaders'), true)
+  assert.equal(await page.isChecked('#wine-tls'), true)
+  await click('#wine-tls')
+  assert.equal((await calls('mac_options')).at(-1).args.options.legacyTls, true)
+  await click('#wine-shaders')
+  assert.equal((await calls('mac_options')).at(-1).args.options.legacyShaders, true)
+  await click('#settings-rosetta')
+  assert.equal(await page.locator('#settings-rosetta').getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.locator('#wine-options').isVisible(), false)
+  await fits()
   assert.equal(await page.isChecked('#rosetta-stores'), true)
   await click('#rosetta-stores')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyStores, true)
@@ -152,8 +161,6 @@ try {
   assert.equal(await page.isChecked('#rosetta-avx'), true)
   await click('#rosetta-avx')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyAvx, true)
-  await click('#wine-shaders')
-  assert.equal((await calls('mac_options')).at(-1).args.options.legacyShaders, true)
   await click('#settings-metal')
   await fits()
   assert.equal(await page.locator('#settings-metal').getAttribute('aria-pressed'), 'true')
@@ -245,7 +252,7 @@ try {
   await click('#baseline')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30,
-      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyStores: true, legacyZero: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
+      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
   assert.equal(await page.inputValue('#console-model'), 's')
@@ -282,7 +289,7 @@ try {
   await click('#stop-test')
   assert.match(await text('#session'), /Test stopped/)
   assert.equal((await calls('mac_stop_test'))[0].args.id, 2)
-  for (const [kind, note] of [['memory', /remapping/], ['devices', /recording/], ['audio', /silence/]]) {
+  for (const [kind, note] of [['loader', /built-in/], ['memory', /remapping/], ['devices', /recording/], ['audio', /silence/]]) {
     await click('[data-page=play]')
     await page.selectOption('#test-kind', kind)
     assert.match(await text('#readiness'), note)
@@ -310,7 +317,7 @@ try {
   assert.equal(await active('#launch'), false)
   await click('[data-select=game]')
   await click('#launch')
-  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'memory', 'devices', 'audio', 'graphics', 'play'])
+  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'loader', 'memory', 'devices', 'audio', 'graphics', 'play'])
   assert.equal(await page.locator('#stop-test').isVisible(), false)
   await menu('busy')
   assert.match(await text('#notice'), /Quit the game/)

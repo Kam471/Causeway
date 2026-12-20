@@ -57,6 +57,15 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 }
             }
         }
+        Action::Loader => {
+            observe(
+                r"Loader: mapped image, import, entry and static TLS matched on (4) workers\.",
+                &["workers"],
+            );
+            if has("Loader: host worker kept independent storage after unload.") {
+                facts.insert("afterUnload".into(), true.into());
+            }
+        }
         Action::Memory => {
             observe(
                 r"Memory: dirty pages and reset matched \((4096|8192|16384|32768|65536) bytes per write-watch page\)\.",
@@ -274,6 +283,14 @@ mod tests {
         assert_eq!(
             extract(Action::Memory, log),
             json!({"aliases":true,"partialCommit":true,"stores":34,"clears":12,"pageBytes":4096})
+        );
+        assert_eq!(extract(Action::Loader, log), json!({}));
+        assert_eq!(
+            extract(
+                Action::Loader,
+                "Loader: mapped image, import, entry and static TLS matched on 4 workers."
+            ),
+            json!({"workers":4})
         );
         assert_eq!(extract(Action::Check, log), json!({}));
         assert_eq!(extract(Action::Play, log), json!({}));

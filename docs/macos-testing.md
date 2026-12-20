@@ -77,11 +77,13 @@ Use **As configured** or, for an existing D3DMetal setup, select **D3DMetal + Ro
 Do not start a second launcher session during these tests.
 
 ```sh
-node tools/macos/verify.mjs --wine
+node tools/macos/verify.mjs --wine --loader
 ```
 
-This repeats the native checks, then uses the saved launcher profile for five guest tests.
-Add `--audio` for a sixth, silent playback test if a default output is available.
+This repeats the native checks, then uses the saved launcher profile for six guest tests.
+The Mac guest build includes a tiny program for the loader check. Omit `--loader` when
+checking another build that lacks this program. A kit includes this test with `--wine`.
+Add `--audio` for silent playback if a default output is available.
 Wine can initialize services and update its own prefix. One temporary graphics window is
 expected. Each test times out after 150 seconds. The command exits nonzero if any required
 check fails. Review the first failure and repeat that test from **Play → Test layer** for
@@ -93,6 +95,7 @@ live output.
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
+| Image loader | Use a guest built by `build-guest.sh`. Make sure Wine can create and remove a test file under its temporary directory. Look for four matching workers and a new host thread after unload. |
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 matching vector writes and 12 matching cache-line clears. |
 | Devices | Check the default playback endpoint and controller count. No connected pad or playback endpoint is a valid report. No sound is played. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
@@ -137,7 +140,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Commit, OS, RAM, power mode | | |
 | Native signature, draw, indexed rendering, textures, transfers | | |
 | Rosetta arithmetic, Wine build and graphics runtime | | |
-| Paths, runtime and memory | | |
+| Paths, runtime, image loader and memory | | |
 | Playback endpoint and controller count | | |
 | D3D12 requirements, draw and Present | | |
 | Mesh linkage and 33,153-pixel mesh dispatch | | |

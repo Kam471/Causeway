@@ -27,7 +27,7 @@ function trace(warmup = 32) {
   return rows.join('\n') + '\n'
 }
 
-function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = false) {
+function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = false, loader = false) {
   const calls = []
   const call = (file, args, env) => {
     const tool = basename(file)
@@ -51,13 +51,16 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-render': result.stdout = '12 indexed render cases matched'; break
       case 'metal-textures': result.stdout = '176 subresources matched'; break
       case 'metal-check': result.stdout = trace(); break
-      case '--test-layer': result.stdout = 'Guest test passed.\n'; break
+      case '--test-layer':
+        result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true}\n' : ''
+        result.stdout += 'Guest test passed.\n'
+        break
       default: assert.ok(['codesign', 'lipo'].includes(tool))
     }
     change(result, tool, args)
     return result
   }
-  const report = verify({ home, wine, rosetta, audio, kit, call, print() {} })
+  const report = verify({ home, wine, rosetta, audio, loader, kit, call, print() {} })
   return { report, calls }
 }
 
@@ -175,6 +178,9 @@ test('a moved kit reports its build, uses no git and checks the guest before run
   assert.equal(report.checkout, revision)
   assert.equal(report.modified, false)
   assert.equal(report.kitGuest, 'debug')
+  assert.equal(report.loaderRequested, true)
+  assert.equal(report.steps['Wine loader'], 'pass')
+  assert.equal(report.guest.loader.workers, 4)
   assert.ok(!calls.some(([tool]) => tool === 'git'))
   assert.ok(!JSON.stringify(report).includes(kit))
   writeFileSync(join(kit, 'Guest/play/bin/larp.exe'), 'different')
@@ -330,4 +336,14 @@ test('comparison CLI reads regular summaries only and never prints filenames or 
     assert.match(result.stderr, /Could not compare/)
     assert.ok(!result.stderr.includes(home))
   }
+})
+
+test('only a complete image test proves the guest loader is available', t => {
+  assert.throws(() => verify({ home: sandbox(t), loader: true }), /--wine/)
+  const { report } = fixture(sandbox(t), true, (result, tool, [, name]) => {
+    if (name === 'loader') result.stdout = 'Guest facts: {"workers":4}\nGuest test passed.'
+  }, undefined, false, false, true)
+  assert.equal(report.steps['Wine loader'], 'fail')
+  assert.equal(report.steps['Wine memory'], 'pass')
+  assert.equal(report.ok, false)
 })
