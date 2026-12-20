@@ -149,6 +149,32 @@ pub fn parse(text: &str) -> Detected {
     d
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Screen {
+    width: u32,
+    height: u32,
+    refresh: u32,
+}
+
+/// Query just the primary desktop's current physical mode. This stays cheap
+/// on focus changes and never pairs one adapter's Hz with another screen.
+#[tauri::command]
+pub fn primary_screen() -> Option<Screen> {
+    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    let mut d = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: Windows fills a correctly sized, live structure. A null name
+    // selects the primary display. This call does not change any setting.
+    let ok = unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut d) }.as_bool();
+    (ok && d.dmPelsWidth > 0 && d.dmPelsHeight > 0).then_some(Screen {
+        width: d.dmPelsWidth,
+        height: d.dmPelsHeight,
+        refresh: match d.dmDisplayFrequency { 2..=2000 => d.dmDisplayFrequency, _ => 0 },
+    })
+}
+
 #[tauri::command(async)]
 pub fn autoset_detect() -> Result<Detected, String> {
     let out = Command::new("powershell.exe")
@@ -156,7 +182,12 @@ pub fn autoset_detect() -> Result<Detected, String> {
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Starting PowerShell: {e}"))?;
-    let d = parse(&String::from_utf8_lossy(&out.stdout));
+    let mut d = parse(&String::from_utf8_lossy(&out.stdout));
+    if let Some(screen) = primary_screen() {
+        d.width = screen.width;
+        d.height = screen.height;
+        d.refresh = screen.refresh;
+    }
     if d.gpu.name.is_empty() && d.cores == 0 {
         return Err("Windows did not say what this PC has".to_owned());
     }

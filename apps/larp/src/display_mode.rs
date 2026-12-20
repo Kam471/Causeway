@@ -89,6 +89,8 @@ mod tests {
             assert_eq!(display_mode(output), None);
         }
         assert_eq!(display_mode((3440, 1440)), Some((3440, 1440)));
+        assert_eq!(display_mode((3840, 1080)), Some((3840, 1080)));
+        assert_eq!(display_mode((2560, 1080)), Some((2560, 1080)));
         assert_eq!(display_mode((5120, 1440)), Some((5120, 1440)));
         assert_eq!(display_mode((7680, 2160)), Some((7680, 2160)));
         assert_eq!(display_mode((5120, 2160)), Some((5120, 2160)));

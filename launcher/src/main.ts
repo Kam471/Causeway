@@ -97,6 +97,7 @@ import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, 
 import type { CoopRecap } from './coop-recap.ts'
 import type { RecapFix, SessionRecap } from './recap.ts'
 import { currentHealth, healthCsv, runHealth, scrubHealth, spanText } from './run-health.ts'
+import { availableModes, frameBudget, framePairs, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
@@ -842,8 +843,13 @@ function tidySnap(): void {
   }
 }
 
+let primaryScreen: ScreenMode | null = null
 async function reload(): Promise<void> {
-  snap = await invoke<Snapshot>('load')
+  const [state, screen] = await Promise.all([
+    invoke<Snapshot>('load'), invoke<ScreenMode | null>('primary_screen').catch(() => null),
+  ])
+  snap = state
+  primaryScreen = screen
   tidySnap()
   setBundledPending(snap?.layerPending ?? null)
   if (snap.error) setNotice(snap.error, true)
@@ -915,7 +921,7 @@ function apply(call: string, args: Record<string, unknown>, saved?: () => void):
       snap = await invoke<Snapshot>(call, args)
       if (previous) {
         const capOnly = call === 'set_frame_rate'
-        const capChanged = (capOnly || call === 'apply_profile') && previous.capBefore !== snap.frameRate
+        const capChanged = (capOnly || call === 'apply_profile' || args.frameCap != null) && previous.capBefore !== snap.frameRate
         const restoreCap = capChanged && validProfileCap(previous.capBefore)
           ? { expected: snap.frameRate, fps: Number(previous.capBefore) } : undefined
         if (!capOnly || capChanged) undoState = capChanged && !restoreCap ? null : { ...previous, expected: snap.reviewKey, restoreCap, capOnly }
@@ -1523,7 +1529,7 @@ function valueRow(name: string, label: string, hint: string, pills: [string, str
 
 /** Common graphics options. Results depend on GPU, resolution and scene. */
 const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, string][]; unset: [string, string] }[] = [
-  { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Choose how many frames to show per rendered frame, or use F10', pills: [['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
+  { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Off forces base frames only. In game leaves control to F10.', pills: [['0', 'Off'], ['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
   { name: 'LARP_ANISOTROPY', label: 'Texture filtering', hint: 'Minimum anisotropy for surfaces viewed at an angle', pills: [['2', '2x'], ['4', '4x'], ['8', '8x'], ['16', '16x']], unset: ['original', 'Original'] },
   { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast trades some ray tracing detail for speed', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
   { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Skipping the wait may increase input latency', pills: [['0', 'Skip']], unset: ['on', 'On'] },
@@ -1616,11 +1622,57 @@ function seriesRow(): string {
   )
 }
 
+function selectedValue(name: string) {
+  const inGame = snap?.iniShadows?.rows.find(row => row.var === name)
+  if (inGame) return inGame.iniValue.toLowerCase().trim()
+  const s = sw(name)
+  return s?.eff.on ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : ''
+}
+
+function displayModes() {
+  return availableModes(supportsWide1080(snap?.build, !!sw('LARP_CARD_COPY_INDEX')))
+}
+
+function displayRow() {
+  const name = 'LARP_RESOLUTION'
+  const s = sw(name)
+  if (!s) return ''
+  const chosen = s.eff.on ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : ''
+  const inGame = snap?.iniShadows?.rows.find(r => r.var === name)
+  const list = displayModes()
+  const desktop = primaryScreen && primaryScreen.width + 'x' + primaryScreen.height
+  const option = (v: string, label: string, readOnly = false) =>
+    `<option value="${esc(v)}"${v === chosen ? ' selected' : ''}${readOnly ? ' disabled' : ''}>${esc(label)}</option>`
+  const options = option('', 'Game / F10') +
+    (chosen && !list.includes(chosen) ? option(chosen, 'Custom · ' + chosen, true) : '') +
+    list.map(v => option(v, v.replace('x', ' × ') + (v === desktop ? ' · Desktop' : ''))).join('')
+  const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Output size" data-display-mode${running() || starting ? ' disabled' : ''}>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
+  const hint = inGame ? 'The F10 value ' + inGame.iniValue + ' takes priority. Set it to Default to use this choice.' : screenInfo(primaryScreen, chosen)
+  return quickRow('Output size', hint, control, { info: name, mod: !!s.overridden, warn: !!inGame })
+}
+
+function currentPairs() {
+  if (!snap || !sw('LARP_FRAME_GENERATION') || !validProfileCap(snap.frameRate)) return []
+  if (snap.iniShadows?.rows.some(r => r.var === 'LARP_FRAME_GENERATION' || r.var === 'LARP_FRAME_RATE')) return []
+  return framePairs(selectedValue('LARP_UPSCALER'), selectedValue('LARP_FRAME_GENERATOR'))
+}
+
+function framePairRow() {
+  const pairs = currentPairs()
+  if (!pairs.length) return ''
+  const key = snap?.frameRate + 'x' + selectedValue('LARP_FRAME_GENERATION')
+  const options = pairs.map(p => `<option value="${p.id}"${p.id === key ? ' selected' : ''}>${p.base} × ${p.mult} → ${p.target} FPS</option>`).join('')
+  const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Cap and multiplier" data-frame-pair${running() || starting ? ' disabled' : ''}><option value="" disabled${pairs.some(p => p.id === key) ? '' : ' selected'}>Choose a pair</option>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
+  return quickRow('Cap and multiplier', 'Change both together. Targets depend on GPU support and scene load.', control)
+}
+
 function capRow(): string {
   const fps = snap?.frameRate ?? ''
   return quickRow(
     'Frame cap',
-    ['30', '40', '60'].includes(fps) ? 'Frames a second the game aims for' : `options.ini says ${fps}`,
+    snap?.iniShadows?.rows.some(r => r.var === 'LARP_FRAME_RATE')
+      ? 'The F10 cap takes priority. Set it to Default to use this choice.'
+      : frameBudget(fps, selectedValue('LARP_FRAME_GENERATION'), primaryScreen),
     segmented('fps', fps, [['30', '30'], ['40', '40'], ['60', '60']], running()),
   )
 }
@@ -2915,7 +2967,7 @@ function renderAdjustments(plain: boolean): string {
       case 'graphics': {
         const picture = plain ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING') : QUICK.picture
         return [
-          speedRow(), seriesRow(), fgRowHtml(plain), valueRowsHtml(true), frameWarpRowHtml(),
+          speedRow(), seriesRow(), displayRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
           pillRow('Picture', 'Right-click an option for details', picture, plain),
           valueRowsHtml(false), shaderRow(plain),
           plain ? '' : extrasRow(),
@@ -7602,6 +7654,21 @@ function wireEvents(): void {
     const t = event.target as HTMLInputElement | HTMLSelectElement
     const d = t.dataset
     const checked = (t as HTMLInputElement).checked
+    if (t.hasAttribute('data-frame-pair')) {
+      const pair = currentPairs().find(p => p.id === t.value)
+      if (!snap || !pair || running() || starting || busy) return
+      void apply('set_switches', {
+        expected: snap.reviewKey, frameCap: { expected: snap.frameRate, fps: pair.base },
+        ops: [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"' + pair.mult + '"' }],
+      }, () => setNotice(`Set a ${pair.base} FPS base cap and ${pair.mult}× generation for the next run. Undo restores both.`))
+      return
+    }
+    if (t.hasAttribute('data-display-mode')) {
+      const val = t.value
+      if (!sw('LARP_RESOLUTION') || running() || starting || (val && !displayModes().includes(val))) return
+      void setSwitches([val ? { name: 'LARP_RESOLUTION', on: true, val: '"' + val + '"' } : { name: 'LARP_RESOLUTION', on: false }])
+      return
+    }
     if (d.compare === 'baseline' || d.compare === 'candidate') {
       changeComparison(d.compare, t.value)
       return
@@ -8246,14 +8313,15 @@ async function main(): Promise<void> {
     },
   })
   initAutoset({
+    build: () => snap?.build,
     switches: () => snap?.switches ?? [],
     running: () => running() || starting || busy,
     frameRate: () => snap?.frameRate ?? '',
     reviewKey: () => snap?.reviewKey ?? '',
     openReview: () => selectTab('setup'),
-    setSwitches: async (ops, expected) => {
+    setSwitches: async (ops, expected, frameCap) => {
       let saved = false
-      await apply('set_switches', { ops: ops.map(o => ({ ...o, val: o.val ?? null })), expected }, () => { saved = true })
+      await apply('set_switches', { ops: ops.map(o => ({ ...o, val: o.val ?? null })), expected, frameCap }, () => { saved = true })
       return saved
     },
     setFrameRate: async (fps, expected) => {

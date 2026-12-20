@@ -127,7 +127,7 @@ export const META: Record<string, Meta> = {
   LARP_PRESSURE_RELIEF: ['Release VRAM under pressure', 'performance', 'At the VRAM limit, let texture drops through and release spare RT pages.', INV],
   LARP_DESCRIPTOR_FAST: ['Faster descriptor copies', 'performance', 'Keep small graphics copies off the heap and reuse texture lookups.', INV],
   // display
-  LARP_RESOLUTION: ['Resolution', 'display', 'The display mode the game asks for, like 5120x1440', { kind: 'text' }],
+  LARP_RESOLUTION: ['Resolution', 'display', 'Use Game settings → Graphics for supported sizes. Applies on restart.', { kind: 'text' }],
   LARP_FULLSCREEN: ['Window', 'display', 'Borderless covers the whole monitor', pick(is('Borderless', 'on'), unset('Window'))],
   LARP_MONITOR: ['Monitor', 'display', 'A number or a device name. Empty = the primary monitor', { kind: 'text', unset: 'Primary' }],
   LARP_ULTRAWIDE_HUD: ['Ultrawide HUD', 'display', 'HUD in the corners of a 32:9 screen. Turn off if it looks stretched', B],
@@ -496,7 +496,7 @@ export const META: Record<string, Meta> = {
   LARP_CRASH_DUMP_OUT_OF_PROCESS: ['Crash dump outside the game', 'diagnostics', 'On by default. A second copy writes the dump; 0 = inside, as before', INV],
   LARP_COMMIT_LIMIT_SURVIVE: ['Survive a full commit limit', 'diagnostics', 'On by default; 0 = old behaviour at the commit limit', INV],
   LARP_HEAP: ['Memory allocator', 'performance', 'Default is mimalloc. System = the OS heap', { kind: 'text', unset: 'mimalloc' }],
-  LARP_FRAME_GENERATION: ['Frame multiplier', 'frames', 'Choose 2×, 3×, 4× or use the F10 menu', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
+  LARP_FRAME_GENERATION: ['Frame multiplier', 'frames', 'Off forces base frames only. In game lets F10 decide.', pick(is('Off', '0'), is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
   LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline/DLSS on RTX; FSR/MVFG any card; DLSS FG gives FSR on AMD', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],
   LARP_FRAME_WARP: ['Reflex 2 Frame Warp', 'frames', 'RTX only; your nvngx_latewarp.dll. Warps with Streamline FG (whole frames)', pick(is('On', 'on'), unset('Off'))],
   LARP_FRAME_WARP_WITH_FG: ['Frame Warp with frame generation', 'frames', 'On by default: warp runs with Streamline FG. 0 rolls back to FG off', pick(unset('On'), is('Off', '0'))],

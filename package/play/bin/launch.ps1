@@ -44,7 +44,7 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 
 # Only these switches: none taken over from the shell this is started in.
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
-# $env:LARP_RESOLUTION = "5120x1440"  # the display mode the game asks for; unset = your monitor's own mode
+# $env:LARP_RESOLUTION = "5120x1440"  # v52 Output size on restart. Includes 3840x1080 and 2560x1080. Unset uses the game or F10.
 $env:LARP_CARD_WAIT_WATCH = "1"  # log long card waits (logging only)
 $env:LARP_CARD_RESERVE_MB = "0"  # a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
 $env:LARP_ALIAS_SHARE = "0"  # OFF 12-14 (CNF v1.0.10: water surfaces on small cards): alias share default off now; 1 opts in
@@ -307,7 +307,7 @@ $env:LARP_PAGER_BACKOFF = "1"  # ab-1218 (VODKA/larpcity): a refused memory hand
 $env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back pages committed, fewer VirtualAlloc stalls while streaming (remove the line to turn off)
 # $env:LARP_ALIAS_DIRECT = "1"  # ab-1218 (VODKA): copy aliased textures in one GPU copy instead of two; off until a visual A/B
 # --- ab-1219 in-game QoL (12-10). ON by default; the commented ones are off on purpose, see their notes. ---
-# $env:LARP_FRAME_GENERATION = "4"  # 4x frame generation (RTX 50 only; "3" = 3x, "2" = 2x). Unset = the F10 row. Measured on an RTX 5070 Ti: base fps 34.5 at 4x vs 35.9 at 2x
+# $env:LARP_FRAME_GENERATION = "4"  # Frame multiplier. 0 forces it off. 2, 3 or 4 for supported hardware. Unset leaves control to F10.
 # $env:LARP_FRAME_WARP = "on"  # experimental NVIDIA Reflex 2 Frame Warp (needs a user-supplied nvngx_latewarp.dll in bin\dlss or bin\streamline, or LARP_FRAME_WARP_DLL; also alongside Streamline frame generation by default, see LARP_FRAME_WARP_WITH_FG below; off by default)
 # $env:LARP_FRAME_WARP_WITH_FG = "0"  # roll back the FG combo: Frame Warp runs only with frame generation off (unset = runs alongside Streamline DLSS-G; "0"/"off"/"false"/"no" = off; read at launch, restart to change; menus/exposure/non-whole frames stay unwarped)
 # $env:LARP_FRAME_WARP_FG_FIELD = "0"  # on by default (tomk134 build 5): tag the warped HUD-less picture plus a rotation distortion field for DLSS-G; "0"/"off"/"false"/"no" = the old un-fielded warp (also set 0 if you raise LARP_FRAME_WARP_ORBIT above 0 under FG; direct path unaffected); read at launch, restart to change

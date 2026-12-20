@@ -1793,7 +1793,7 @@ export const IMPACT: Record<string, Impact> = {
 /** switches with no measurement: a plain sentence, and a fix where reading the comment alone
  * would grade them wrong. no numbers here. */
 export const PLAIN: Record<string, Partial<Impact>> = {
-  LARP_RESOLUTION: { simple: 'The screen size the game draws at, here the full ultrawide monitor.' },
+  LARP_RESOLUTION: { simple: 'The output size used on the next launch. A smaller size with the same shape can reduce GPU work.' },
   LARP_CARD_WAIT_WATCH: { simple: 'Writes a log line when the graphics card makes the game wait long. Logging only.' },
   LARP_ALIAS_SHARE: { simple: 'Packs some texture copies together to save video memory.' },
   LARP_KEPT_MIPS_MB: { simple: 'Caps how much texture detail is kept in video memory, so the card does not run out.' },

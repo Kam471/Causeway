@@ -108,6 +108,7 @@
     launch_solo: () => null,
     startup: () => ({ mode: null, tab: null, run: null }),
     load: snapshot,
+    primary_screen: () => ({ width: 5120, height: 1440, refresh: 144 }),
     status: () => ({ running: false, build: 'ab-1230', srcStamp: '1' }),
     runs: () => [
       { name: 'play.log', label: 'latest', latest: true, bytes: 1000, summary: { started: '2026-12-13T09:10:00', ended: '2026-12-13T09:31:00', seconds: 1260, fps: 34.2, fpsLow: 28, freezes: 2, longestMs: 300, warns: 3, errors: 1, cleanEnd: false, firstError: 'device removed', lines: 900, gpu: 'NVIDIA GeForce RTX 5070 Ti · driver 591.44 · 16 gb', cause: 'the graphics driver reset (a gpu crash)' } },

@@ -42,6 +42,17 @@ const pc = (name: string, vendor: Vendor, series: Series, gb: number, w: number,
 })
 
 const ALL = [...AUTO_SWITCHES, 'LARP_REFLEX_SLEEP']
+
+test('unsupported desktop modes leave output size and HUD alone, including in remote sessions', () => {
+  const select = (w: number, h: number, wide: boolean) => pickProfile(
+    pc('RTX 5070 Ti', 'nvidia', 'rtx50', 16, w, h), wide ? [...ALL, 'LARP_CARD_COPY_INDEX'] : ALL,
+  ).filter(o => o.name === 'LARP_RESOLUTION' || o.name === 'LARP_ULTRAWIDE_HUD')
+  assert.deepEqual(select(1024, 768, true), [])
+  assert.deepEqual(select(3840, 1080, false), [])
+  assert.deepEqual(select(1366, 768, false), [])
+  assert.equal(select(3840, 1080, true)[0].val, '"3840x1080"')
+  assert.equal(select(2560, 1080, true).length, 2)
+})
 const byName = (ops: ReturnType<typeof pickProfile>) => Object.fromEntries(ops.map(o => [o.name, o.on ? o.val : 'off']))
 
 test('every switch the pick sets is a known feature', () => {

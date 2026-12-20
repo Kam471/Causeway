@@ -318,9 +318,22 @@ try {
     window.shaderEdits = []
     window.frameEdits = []
     window.padEdits = []
+    window.pairEdits = []
     api.invoke = async (cmd, args) => {
+      if (cmd === 'apply_settings_code' && args.restoreCap) {
+        window.pairUndo = args
+        return { snapshot: structuredClone(await invoke('load')), skipped: 0 }
+      }
       if (cmd !== 'set_switches' && cmd !== 'reset_switch') return invoke(cmd, args)
-      if (args.ops?.[0]?.name === 'LARP_KEYBOARD') {
+      if (args.ops?.[0]?.name === 'LARP_FRAME_GENERATION') {
+        window.pairEdits.push(args)
+        const state = structuredClone(await invoke('load'))
+        state.switches.find(s => s.name === 'LARP_FRAME_GENERATION').eff = { on: true, val: args.ops[0].val }
+        if (args.frameCap) state.frameRate = String(args.frameCap.fps)
+        state.reviewKey = 'pair-revision'
+        return state
+      }
+      if (args.ops?.[0]?.name === 'LARP_KEYBOARD' || args.ops?.[0]?.name === 'LARP_RESOLUTION') {
         for (const op of args.ops) {
           const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
           row.eff = { on: op.on, val: op.val ?? row.def.val }
@@ -377,6 +390,30 @@ try {
   ])
   assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
   await full.click('#game-graphics')
+  const outputSize = full.locator('[data-display-mode]')
+  assert.ok(await outputSize.locator('option[value="5120x1440"]').innerText().then(x => x.includes('Desktop')))
+  await outputSize.selectOption('3840x1080')
+  await full.waitForSelector('.quick-hint:has-text("56%")')
+  await outputSize.selectOption('')
+  await full.waitForSelector('.quick-hint:has-text("Using the game")')
+  assert.equal(await outputSize.inputValue(), '')
+  const pair = full.locator('[data-frame-pair]')
+  await pair.selectOption('40x3')
+  await full.waitForSelector('#notice:has-text("40 FPS base cap")')
+  assert.deepEqual(await full.evaluate(() => window.pairEdits[0]), {
+    expected: 'test-revision', frameCap: { expected: '30', fps: 40 },
+    ops: [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"3"' }],
+  })
+  assert.equal(await pair.inputValue(), '40x3')
+  await full.locator('[data-action="undo-last"]').first().click()
+  await full.waitForSelector('[data-action="undo-last"]', { state: 'hidden' })
+  const pairUndo = await full.evaluate(() => window.pairUndo)
+  assert.deepEqual(pairUndo.restoreCap, { expected: '40', fps: 30 })
+  assert.equal(pairUndo.expected, 'pair-revision')
+  await full.locator('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"]').click()
+  await full.waitForSelector('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"][aria-pressed="true"]')
+  assert.deepEqual(await full.evaluate(() => window.pairEdits.at(-1).ops), [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"0"' }])
+  assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
   const frames = full.locator('[data-seg="fg"]')
   assert.deepEqual(await frames.allTextContents(), ['Streamline', 'NGX'])
   assert.equal(await frames.first().getAttribute('aria-pressed'), 'true')
@@ -525,6 +562,7 @@ try {
   await saveAuto.click()
   await auto.locator('.cw-auto-err').waitFor()
   assert.deepEqual(await full.evaluate(() => window.autoWrites.map(w => w.cmd)), ['set_switches'])
+  assert.deepEqual(await full.evaluate(() => window.autoWrites[0].args.frameCap), { fps: 60, expected: '30' })
   await full.evaluate(() => { window.failAuto = false })
   await capChoice.uncheck()
   await saveAuto.click()
@@ -532,6 +570,7 @@ try {
   const writes = await full.evaluate(() => window.autoWrites)
   assert.deepEqual(writes.map(w => w.cmd), ['set_switches', 'set_switches'])
   assert.equal(writes[1].args.expected, 'test-revision')
+  assert.equal(writes[1].args.frameCap, undefined)
   assert.deepEqual(writes[1].args.ops.map(o => o.name), [chosen])
   await auto.locator('[data-cw-auto="show"]').click()
   await capChoice.check()

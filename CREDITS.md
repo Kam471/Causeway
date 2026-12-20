@@ -210,6 +210,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 
 - [VODKA #4539](https://github.com/skuza-oss/vodka/pull/4539) inspired the small descriptor batches and shared texture lookup. Causeway implements both in its own descriptor path.
 - [dodolereporter's VODKA #4566](https://github.com/skuza-oss/vodka/pull/4566) and [1tsethan's #4567](https://github.com/skuza-oss/vodka/pull/4567) inspired the indexed copy planner and independent Ray Reconstruction selector (GPL-3.0-or-later). Causeway validates the whole copy before recording any destination and offers D, E and F on its existing RR path.
+- [VODKA #4568](https://github.com/skuza-oss/vodka/pull/4568) prompted the two 1080-high ultrawide choices. Causeway uses its existing display path, checks the choices against the layer and leaves unsupported remote desktop sizes out of Auto Settings.
 - [VODKA 0.8.1](https://github.com/skuza-oss/vodka/releases/tag/v0.8.1) and [VCRR](https://github.com/sh4rron/vcrr) inspired isolating launcher system DLL loads from game mods.
 - PengVIn's open patches `024df15d` and `b916d615` prompted reversible session cleanup and separate build notes. Causeway keeps the log and stores private labels and hidden selections locally.
 - [Leonida Test Lab](https://github.com/SuperPlasmaPanda/Leonida-Test-Lab/releases/tag/v2.0.9) and [VODKA #4509](https://github.com/skuza-oss/vodka/pull/4509) inspired the focus on comparable runs and active intervals. The launcher uses the Causeway monitor and a local streaming summary.

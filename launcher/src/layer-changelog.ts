@@ -31,12 +31,14 @@ export const LAYER_RELEASES: LayerRelease[] = [
     summary: "F9 explains drops to 1×. Press F10 for live mouse and aim speed.",
     groups: [
       { title: "Playing", items: [
-        "Shift + F9 hides or restores your last meter. The large view adds p95 frame time and available video memory.",
+        "Shift + F9 hides or restores the last meter. Ctrl + F9 resets the graph and lows without changing views.",
+        "The monitor shows p95 frame time, available video memory and a recent Reflex PC median when enabled.",
         "F10 fits the current display. Larger labels and a dot mark the active choice. Turn off High-contrast F10 to use the plum colors.",
         "In F10, Backspace or X on a pad resets the current setting. Press it again to undo. Enable View + Menu to open it from a pad.",
         "Mouse + keys has a built-in layout. The launcher shows bindings for driving, flying and puzzle controls.",
       ] },
       { title: "Rendering", items: [
+        "Choose 3840×1080 or 2560×1080 in Graphics for a lighter ultrawide output. Set the Ray Reconstruction model separately.",
         "Streamline retries after a pause request fails. It still waits between memory retries.",
         "At the Windows memory limit, idle ray tracing pages can be released and old textures can drop sooner.",
         "Small graphics updates avoid a temporary allocation. Repeated buffer requests count once toward the preparation budget.",

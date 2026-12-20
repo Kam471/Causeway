@@ -345,8 +345,7 @@ pub const SETTINGS: &[Setting] = &[
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size. 7680x2160 and 5120x1440 (32:9)
-        // and 5120x2160 and 3440x1440 (21:9) and 3840x2400, 2880x1800 and 2560x1600 (16:10) are not in
+        // buffers again for a changed size. The 32:9, 21:9 and 16:10 sizes are not in
         // the title's list: `apps/larp` `display_mode`
         // lists the one asked for in place of the list's last mode for that
         // run (ported from Darner's `native_1440p::display_mode`).
@@ -357,7 +356,9 @@ pub const SETTINGS: &[Setting] = &[
             c("7680x2160", size(7680, 2160)),
             c("5120x2160", size(5120, 2160)),
             c("5120x1440", size(5120, 1440)),
+            c("3840x1080", size(3840, 1080)),
             c("3440x1440", size(3440, 1440)),
+            c("2560x1080", size(2560, 1080)),
             c("2880x1800", size(2880, 1800)),
             c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
@@ -900,6 +901,17 @@ pub const SETTINGS: &[Setting] = &[
 #[cfg(test)]
 mod when_tests {
     use super::{SETTINGS, When};
+
+    #[test]
+    fn wide_1080_modes_round_trip_and_still_require_restart() {
+        let res = SETTINGS.iter().find(|s| s.env == Some("LARP_RESOLUTION")).unwrap();
+        assert!(matches!(res.when, When::Start(_)));
+        for (width, height) in [(3840, 1080), (2560, 1080)] {
+            let name = format!("{width}x{height}");
+            let choice = res.choices.iter().find(|c| c.text == name).unwrap();
+            assert_eq!(super::size_of(choice.value), (width, height));
+        }
+    }
 
     #[test]
     fn ray_traced_local_shadows_do_not_claim_to_take_effect_at_once() {

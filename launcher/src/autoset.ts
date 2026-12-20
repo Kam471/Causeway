@@ -18,13 +18,14 @@ import type { SwitchValue, SwitchView } from './types'
 import './autoset.css'
 
 export interface AutosetHost {
+  build(): string | undefined
   switches(): SwitchView[]
   running(): boolean
   /** options.ini's frame_rate as the snapshot has it */
   frameRate(): string
   reviewKey(): string
   openReview(): void
-  setSwitches(ops: Op[], expected: string): Promise<boolean>
+  setSwitches(ops: Op[], expected: string, frameCap?: { fps: number; expected: string }): Promise<boolean>
   setFrameRate(fps: number, expected: string): Promise<boolean>
 }
 
@@ -60,7 +61,7 @@ function plan(): Plan | null {
   const byName = new Map(list.map(s => [s.name, s]))
   const now: Record<string, SwitchValue> = {}
   for (const s of list) now[s.name] = s.eff
-  const ops = changesOnly(pickProfile(found, byName.keys()), now)
+  const ops = changesOnly(pickProfile(found, byName.keys(), host.build()), now)
   const rows = ops.map(o => {
     const s = byName.get(o.name)!
     const f = featureOf(s)
@@ -68,8 +69,8 @@ function plan(): Plan | null {
   })
   const cap = pickFrameCap(found)
   const currentCap = host.frameRate()
-  const fps = currentCap === String(cap) ? null : cap
-  if (fps !== null) rows.push({ key: CAP_KEY, label: 'Frame cap', from: currentCap || 'Not set', to: `${cap} FPS`, why: 'Saved in options.ini. Undo and Back to usual leave this cap in place.' })
+  const fps = currentCap === String(cap) || !['30', '40', '60'].includes(currentCap) ? null : cap
+  if (fps !== null) rows.push({ key: CAP_KEY, label: 'Frame cap', from: currentCap, to: `${cap} FPS`, why: 'Saved in options.ini. Undo restores it together with selected switches.' })
   const revision = host.reviewKey()
   const picked = reviewedChanges(ops, fps, new Set(rows.filter(r => !skipped.has(r.key)).map(r => r.key)))
   return { ops, fps, rows, revision, currentCap, picked, mark: JSON.stringify([revision, currentCap, picked]) }
@@ -175,6 +176,7 @@ async function detect(): Promise<void> {
   try {
     const [d, m] = await Promise.all([invoke<Detected>('autoset_detect'), monitor()])
     if (m && m.width > 0 && m.height > 0) {
+      if (d.width !== m.width || d.height !== m.height) d.refresh = 0
       d.width = m.width
       d.height = m.height
     }
@@ -199,17 +201,14 @@ async function applyPlan(mark: string | undefined): Promise<void> {
   result = ''
   redraw()
   const { ops, fps } = p.picked
-  let wroteSwitches = false
   try {
     if (ops.length) {
-      if (!await host.setSwitches(ops, p.revision)) {
-        result = 'Run settings were not saved. Review the choices and try again.'
+      if (!await host.setSwitches(ops, p.revision, fps === null ? undefined : { fps, expected: p.currentCap })) {
+        result = 'Settings could not be saved. Review the current choices and try again.'
         return
       }
-      wroteSwitches = true
-    }
-    if (fps !== null && !await host.setFrameRate(fps, p.currentCap)) {
-      result = (wroteSwitches ? 'Run settings saved. ' : '') + 'Frame cap was not saved. Check the current value and try again.'
+    } else if (fps !== null && !await host.setFrameRate(fps, p.currentCap)) {
+      result = 'Frame cap was not saved. Check the current value and try again.'
       return
     }
     appliedCap = fps ?? 0
@@ -217,7 +216,7 @@ async function applyPlan(mark: string | undefined): Promise<void> {
     phase = 'applied'
     closeReoffer()
   } catch (e) {
-    result = (wroteSwitches ? 'Run settings saved. ' : '') + String(e)
+    result = String(e)
   } finally {
     applying = false
     redraw()
@@ -277,7 +276,7 @@ export async function checkReoffer(version: string, build: string): Promise<void
   if (!found) found = d
   if (phase === 'idle') phase = 'ready'
   const names = host.switches().map(s => s.name)
-  const now: PickSeen = { version, build, sig: pickSig(pickProfile(d, names), pickFrameCap(d)) }
+  const now: PickSeen = { version, build, sig: pickSig(pickProfile(d, names, build), pickFrameCap(d)) }
   const changes = plan()?.rows.length ?? 0
   if (shouldReoffer(prev, now, changes)) {
     reofferNow = now

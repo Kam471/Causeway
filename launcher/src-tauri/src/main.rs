@@ -409,16 +409,24 @@ struct Op {
 }
 
 #[tauri::command(async)]
-fn set_switches(app: State<'_, App>, ops: Vec<Op>, expected: Option<String>) -> Reply<Snapshot> {
+fn set_switches(
+    app: State<'_, App>,
+    ops: Vec<Op>,
+    expected: Option<String>,
+    frame_cap: Option<profiles::CapChange>,
+) -> Reply<Snapshot> {
     // Read and validate against the same script we edit. Until every op
     // has succeeded, the only copy we change is this local state.
     {
         let _lock = app.io.lock().unwrap();
         let daily = reply(app.paths.read_daily())?;
         let mut state = reply(app.paths.load_state_for_edit(&daily))?;
+        if frame_cap.is_some() && expected.is_none() {
+            return Err("Review the current switches before changing the frame cap.".into());
+        }
         if let Some(key) = expected {
             if rig::game_running() {
-                return Err("Close the game before applying recommendations.".into());
+                return Err("Close the game before changing these settings.".into());
             }
             state.check_review(&daily, &key)?;
         }
@@ -429,7 +437,7 @@ fn set_switches(app: State<'_, App>, ops: Vec<Op>, expected: Option<String>) -> 
                 return Err(format!("That value can't go in the script: {}", op.name));
             }
         }
-        reply(app.paths.save_state(&state))?;
+        reply(profiles::save_pair(&app.paths, &state, frame_cap))?;
     }
     Ok(snapshot(&app))
 }
@@ -1643,6 +1651,7 @@ fn main() {
             sixm_options,
             set_sixm_option,
             autoset::autoset_detect,
+            autoset::primary_screen,
             // friends (src/online.rs)
             online::online_state,
             online::online_enable,
