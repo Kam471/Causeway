@@ -8,7 +8,20 @@ export async function verifyQuietGame(browser, url, mock) {
   page.on('pageerror', e => errors.push(e.message))
   try {
     await page.route('**/*', r => r.request().url().startsWith(url) ? r.continue() : r.abort())
-    await page.addInitScript(mock.replaceAll('running: false', 'running: true'))
+    // Finish the delayed PC check while observing the monitor. On a fast
+    // machine it could otherwise land just outside the observation window.
+    await page.addInitScript(mock.replaceAll('running: false', 'running: true') + `
+      ;(() => {
+        const api = window.__TAURI_INTERNALS__
+        const call = api.invoke
+        const wait = new Promise(resolve => { window.finishPcCheck = resolve })
+        api.invoke = async (cmd, args) => {
+          const result = await call(cmd, args)
+          if (cmd === 'pc_checks') await wait
+          return result
+        }
+      })()
+    `)
     await page.addInitScript(() => {
       localStorage.setItem('causeway.mode', 'advanced')
       localStorage.setItem('causeway.onboarded', '1')
@@ -55,6 +68,8 @@ export async function verifyQuietGame(browser, url, mock) {
       }
     })
     await page.waitForFunction(() => document.querySelector('#monitor-metrics')?.textContent.includes('116.0'))
+    await page.waitForFunction(() => window.__MOCK_CALLS.includes('pc_checks'))
+    await page.evaluate(() => window.finishPcCheck())
     assert.match(await page.innerText('#rail-status-text'), /29 FPS/)
     assert.equal(await page.evaluate(() => window.navChanges), 0)
     const gaps = page.locator('[data-monitor="gaps"]')
