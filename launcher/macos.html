@@ -131,10 +131,15 @@
           <button id="rosetta-run" class="suggested">Run check</button>
         </div>
       </dialog>
-      <h2>Hardware</h2>
+      <div class="heading">
+        <h2>Hardware</h2>
+        <p>Use the D3D12 frame test to check what Wine exposes.</p>
+      </div>
       <div class="group"><div class="row"><p id="hardware" role="status">Reading this Mac…</p></div></div>
-      <p class="hint">Metal features describe this Mac. Use the D3D12 frame test to check what Wine exposes.</p>
-      <h2>Compatibility</h2>
+      <div class="heading">
+        <h2>Compatibility</h2>
+        <p id="mac-saved" role="status"></p>
+      </div>
       <div class="group" id="mac-options">
         <div class="row">
           <div class="detail"><label for="backend">Wine profile</label>
@@ -148,10 +153,22 @@
           <input type="checkbox" role="switch" id="limits" aria-describedby="limits-note">
         </div>
         <div class="row">
-          <label for="resolution">Display resolution</label>
-          <select id="resolution"><option value="">Display default</option>
-            <option value="1280x720">1280 × 720</option><option value="1600x900">1600 × 900</option>
-            <option value="1920x1080">1920 × 1080</option><option value="2560x1440">2560 × 1440</option>
+          <div class="detail">
+            <label for="resolution">Display resolution</label>
+            <p id="resolution-note">Choose the output size for the next launch.</p>
+          </div>
+          <select id="resolution" aria-describedby="resolution-note" disabled>
+            <option value="">In-game setting</option>
+          </select>
+        </div>
+        <div class="row">
+          <div class="detail">
+            <label for="window-mode">Game window</label>
+            <p id="window-note">Borderless fills the Wine display.</p>
+          </div>
+          <select id="window-mode" aria-describedby="window-note" disabled>
+            <option value="">In-game setting</option>
+            <option value="window">Windowed</option><option value="borderless">Borderless</option>
           </select>
         </div>
         <div class="row">
@@ -164,7 +181,6 @@
         <p id="preset-note">Try Series S at 720p and 30 FPS with ray tracing off. Keeps your Wine profile.</p>
         <button id="baseline" aria-describedby="preset-note" disabled>Apply test settings</button>
       </div>
-      <p id="mac-saved" class="hint" role="status"></p>
     </section>
 
     <section id="checks" aria-labelledby="checks-title" hidden>

@@ -2,6 +2,7 @@
 mod checks;
 mod config;
 mod crossover;
+mod display;
 mod drives;
 mod facts;
 mod feedback;
@@ -45,6 +46,7 @@ struct Overview {
     rosetta: bool,
     crossover: bool,
     backup_override: Option<bool>,
+    resolutions: Vec<&'static str>,
     languages: Vec<(&'static str, &'static str)>,
     locations: Vec<Location>,
     options: Options,
@@ -92,6 +94,10 @@ impl Desktop {
             rosetta: rosetta::available(),
             crossover: profile.crossover(),
             backup_override: saves::backup_override(),
+            resolutions: larp_core::display::OUTPUTS
+                .iter()
+                .map(|mode| mode.name)
+                .collect(),
             languages: i18n::languages().collect(),
             locations: profile.locations(&self.dirs),
             options: profile.options,

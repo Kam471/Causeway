@@ -294,6 +294,71 @@ fn an_oversize_profile_cannot_be_truncated_or_overwritten() {
 }
 
 #[test]
+fn previously_ignored_size_keeps_the_game_choice_without_editing_the_profile() {
+    let home = Sandbox::new();
+    let desktop = home.desktop();
+    fs::create_dir_all(&desktop.dirs.support).unwrap();
+    let file = desktop.dirs.support.join("macos.json");
+    let old = br#"{"options":{"resolution":"1600x900","frameRate":40}}"#;
+    fs::write(&file, old).unwrap();
+    let profile = Profile::load(&desktop.dirs).unwrap();
+    assert_eq!(profile.options.resolution, None);
+    assert_eq!(profile.options.frame_rate, Some(40));
+    assert_eq!(profile.options.borderless, None);
+    assert_eq!(fs::read(&file).unwrap(), old);
+    for invalid in ["1600x900", "2880x1801", "1920x1080 ", ""] {
+        let options = Options {
+            resolution: Some(invalid.to_owned()),
+            ..Options::default()
+        };
+        assert!(options.validate().is_err());
+    }
+    fs::write(&file, br#"{"options":{"resolution":"2560x1601"}}"#).unwrap();
+    assert!(Profile::load(&desktop.dirs).is_err());
+}
+
+#[test]
+fn supported_display_sizes_and_window_styles_only_reach_play() {
+    let home = Sandbox::new();
+    let desktop = home.desktop();
+    let mut profile = home.profile();
+    let launch = |p: &Profile, action| {
+        p.command(&desktop.dirs, action)
+            .unwrap()
+            .get_envs()
+            .filter_map(|(name, value)| {
+                Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let overview = desktop.overview().unwrap();
+    assert_eq!(
+        overview.resolutions.len(),
+        larp_core::display::OUTPUTS.len()
+    );
+    let original = launch(&profile, Action::Play);
+    assert!(!original.contains_key("LARP_FULLSCREEN"));
+    assert!(!original.contains_key("LARP_RESOLUTION"));
+    for mode in overview.resolutions {
+        profile.options.resolution = Some(mode.to_owned());
+        for borderless in [false, true] {
+            profile.options.borderless = Some(borderless);
+            let play = launch(&profile, Action::Play);
+            assert_eq!(play["LARP_RESOLUTION"], mode);
+            assert_eq!(
+                play["LARP_FULLSCREEN"],
+                if borderless { "on" } else { "off" }
+            );
+        }
+    }
+    for action in [Action::Graphics, Action::Check, Action::Preflight] {
+        let probe = launch(&profile, action);
+        assert!(!probe.contains_key("LARP_RESOLUTION"));
+        assert!(!probe.contains_key("LARP_FULLSCREEN"));
+    }
+}
+
+#[test]
 fn guest_config_needs_no_game_and_play_keeps_paths_literal() {
     let home = Sandbox::new();
     let dirs = home.desktop().dirs;

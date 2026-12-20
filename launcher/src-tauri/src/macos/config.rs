@@ -115,6 +115,7 @@ pub struct Options {
     pub legacy_avx: bool,
     pub shared_limits: bool,
     pub resolution: Option<String>,
+    pub borderless: Option<bool>,
     pub ray_tracing: Option<String>,
 }
 
@@ -132,11 +133,12 @@ impl Options {
             );
         }
         ensure!(
-            matches!(
-                self.resolution.as_deref(),
-                None | Some("1280x720" | "1600x900" | "1920x1080" | "2560x1440")
-            ),
-            "Choose a listed resolution or the display default."
+            self.resolution
+                .as_deref()
+                .is_none_or(|value| larp_core::display::OUTPUTS
+                    .iter()
+                    .any(|mode| mode.name == value)),
+            "Choose a listed resolution or the in-game setting."
         );
         ensure!(
             matches!(
@@ -191,8 +193,13 @@ impl Profile {
             bytes.len() <= MAX_PROFILE_BYTES,
             "macos.json exceeds 64 KiB."
         );
-        let profile: Self = serde_json::from_slice(&bytes)
+        let mut profile: Self = serde_json::from_slice(&bytes)
             .context("Cannot read macos.json. Move it out of the settings folder and try again.")?;
+        // The original Mac page offered this text but the guest ignored
+        // it. Keep the effective setting. Do not write during a read.
+        if profile.options.resolution.as_deref() == Some("1600x900") {
+            profile.options.resolution = None;
+        }
         profile.options.validate()?;
         Ok(profile)
     }
@@ -557,6 +564,9 @@ impl Profile {
         }
         if let Some(fps) = self.options.frame_rate {
             command.env("LARP_FRAME_RATE", fps.to_string());
+        }
+        if let Some(borderless) = self.options.borderless {
+            command.env("LARP_FULLSCREEN", if borderless { "on" } else { "off" });
         }
         if let Some(resolution) = &self.options.resolution {
             command.env("LARP_RESOLUTION", resolution);

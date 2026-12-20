@@ -21,8 +21,8 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 
 | Switch | Name | What it does | In launch.ps1 |
 |---|---|---|---|
-| `LARP_RESOLUTION` | Output size | Under Game settings → Graphics, pick a supported size or leave the choice to F10. Layer v52 adds 3840x1080 (32∶9) and 2560x1080 (ultrawide). Restart to apply. | off |
-| `LARP_FULLSCREEN` | window | borderless covers the whole monitor | on: on |
+| `LARP_RESOLUTION` | Output size | Under Game settings → Graphics (Windows) or [Mac setup → Display resolution](macos.md#match-the-display), pick a supported size or leave the choice to F10. Layer v52 adds 3840x1080 (32∶9) and 2560x1080 (ultrawide). Restart to apply. | off |
+| `LARP_FULLSCREEN` | window | Borderless covers the whole monitor. Mac setup → Game window sets `on` for Borderless, `off` for Windowed and leaves the override unset for In-game setting. | on: on |
 | `LARP_MONITOR` | monitor | a number or a device name. empty = the primary monitor | off |
 | `LARP_ULTRAWIDE_HUD` | ultrawide hud | hud in the corners of a 32:9 screen. turn off if it looks stretched | off |
 | `LARP_BORDERLESS_EXACT` | borderless covers the monitor | the borderless window always covers the whole monitor | on: 1 |

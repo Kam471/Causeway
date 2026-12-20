@@ -98,7 +98,7 @@ p { color: var(--muted); line-height: 1.45; font-size: 12px; overflow-wrap: anyw
 .hint { margin: 9px 2px; }
 #hardware { white-space: pre-line; color: var(--ink); }
 #mac-options select { min-width: 174px; }
-#mac-saved:empty { display: none; }
+#mac .heading p { text-align: right; margin: 0 2px 0 10px; }
 #save-warning { color: var(--problem); }
 #save-status { min-height: 1.45em; }
 dialog { padding: 22px; width: min(410px, 80%); border: 1px solid var(--rim); border-radius: 14px; color: var(--ink); background: var(--group); box-shadow: 0 14px 54px #0003; }
@@ -147,7 +147,7 @@ pre { background: var(--group); border: 1px solid var(--line); padding: 16px; fl
   .below { margin-top: 9px; }
   #settings:has(#metal-options:not([hidden])) #launch-heading { display: none; }
   #metal-options { margin-top: 12px; }
-  #metal-options .row { padding-block: 6px; }
+  #metal-options .row, #mac .row { padding-block: 6px; }
 }
 
 #checks { display: flex; flex-direction: column; height: 100%; min-height: 380px; }

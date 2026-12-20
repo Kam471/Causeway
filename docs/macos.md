@@ -1013,11 +1013,32 @@ test again. Leave it off when both tests pass. It costs another texture, a
 buffer and extra copies. Other formats and explicit cast lists keep their usual
 handling. This switch needs no shader rebuild.
 
+### Match the display
+
+In **Mac setup → Display resolution**, choose **In-game setting** to leave the
+output size alone or pick one of the layer's 14 sizes. These include 1664 × 936,
+three 16∶10 sizes and ultrawide options. Earlier Mac builds offered 1600 × 900.
+The layer ignored that size. Old profiles now show **In-game setting** until
+you choose a supported value.
+
+**Fit** marks the largest listed size that fits inside the current desktop in
+backing pixels, preferring a shape within 5% of the desktop's aspect ratio.
+On a 3024 × 1964 desktop, for example, it suggests 2880 × 1800. Moving the
+launcher between screens updates the hint and keeps your selection. macOS
+scaling and Wine's virtual desktop can change the space available to the game.
+Fit gives no indication of frame rate or the modes offered by Wine.
+
+Use **Game window → Windowed** to keep other windows in view or **Borderless**
+to fill the Wine display. Choose **In-game setting** to leave window mode alone.
+These options take effect on the next Play. They leave the fixed test sizes in
+**D3D12 frame** alone.
+
 ### Start with a smaller workload
 
 **Apply test settings** chooses Series S, a 1280 × 720 display, 30 FPS and ray tracing off.
-It preserves your Wine profile, intro, language and memory choice. Restore **Display
-default** and **In-game setting** on Mac setup, then set the console and frame rate in
+It preserves your Wine profile, window mode, intro, language and memory choice.
+Restore **In-game setting** for display resolution and ray tracing in Mac setup,
+then set the console and frame rate in
 Settings. Turning ray tracing off can change lighting. Mesh handling is separate. These settings are test inputs, with no measured speedup.
 
 **Limit memory and shader workers** is a separate experiment for unified memory.

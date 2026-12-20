@@ -5,6 +5,7 @@ import { icons } from './icons'
 import { setupChecks } from './macos-checks'
 import { setupSaves } from './macos-saves'
 import { setupGamepads } from './macos-gamepads'
+import { setupDisplay } from './macos-display'
 import './macos.css'
 
 type Page = 'play' | 'mac' | 'checks' | 'saves' | 'settings' | 'console'
@@ -20,7 +21,7 @@ type Options = {
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
   legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
-  resolution: string | null; rayTracing: string | null
+  resolution: string | null; borderless: boolean | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
 type Overview = {
@@ -30,6 +31,7 @@ type Overview = {
   crossover: boolean
   backup_override: boolean | null
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
+  resolutions: string[]
   languages: [string, string][]
   locations: Location[]
   options: Options
@@ -58,6 +60,7 @@ const select = (id: string) => $<HTMLSelectElement>(id)
 const pages: Page[] = ['play', 'mac', 'checks', 'saves', 'settings', 'console']
 const checks = setupChecks(task, controls, notice, updateSession)
 const saves = setupSaves(task)
+const display = setupDisplay(select('resolution'), $('resolution-note'))
 const padViewer = setupGamepads()
 const preflightDialog = $<HTMLDialogElement>('preflight-dialog')
 const prefixDialog = $<HTMLDialogElement>('prefix-dialog')
@@ -95,6 +98,7 @@ function showPage(next: Page) {
   document.querySelector('main')!.scrollTop = 0
   $(page + '-title').focus({ preventScroll: true })
   if (page === 'saves') saves.refresh()
+  if (page === 'mac') void display.refresh()
   renderConsole()
 }
 
@@ -168,7 +172,7 @@ function render(snapshot: Overview) {
   select('backend').value = snapshot.options.d3dMetal ? 'metal' : 'configured'
   $('metal-profile-status').textContent = snapshot.options.d3dMetal ? 'D3DMetal profile selected' : 'D3DMetal profile off'
   $('backend-note').textContent = snapshot.options.d3dMetal
-    ? 'Requires configured D3DMetal. Requests AVX and uses a separate cache.'
+    ? 'Set up D3DMetal first. Requests AVX and a separate cache.'
     : 'Uses your existing Wine configuration.'
   $<HTMLInputElement>('limits').checked = snapshot.options.sharedLimits
   $<HTMLInputElement>('wine-memory').checked = !snapshot.options.legacyMemory
@@ -222,7 +226,8 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('apple-budget').checked = !snapshot.options.legacyBudget
   $<HTMLInputElement>('follow-output').checked = !snapshot.options.legacyOutput
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
-  select('resolution').value = snapshot.options.resolution ?? ''
+  display.render(snapshot.resolutions, snapshot.options.resolution)
+  select('window-mode').value = snapshot.options.borderless == null ? '' : snapshot.options.borderless ? 'borderless' : 'window'
   select('ray-walks').value = snapshot.options.rayWalks
   select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
@@ -513,6 +518,7 @@ function saveOptions(baseline = false) {
     legacyOutput: !$<HTMLInputElement>('follow-output').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,
+    borderless: select('window-mode').value ? select('window-mode').value === 'borderless' : null,
     rayTracing: select('rays').value || null,
     rayWalks: select('ray-walks').value as Options['rayWalks'],
   }
@@ -520,7 +526,7 @@ function saveOptions(baseline = false) {
   void task('options', async () => {
     render(await invoke<Overview>('mac_options', { options }))
     $('saved').textContent = $('mac-saved').textContent = baseline
-      ? 'Saved Series S, 720p, 30 FPS and ray tracing off. Change the console and frame rate in Settings.'
+      ? 'Saved Series S, 720p, 30 FPS and ray tracing off.'
       : 'Saved on this Mac for the next launch.'
   })
 }
@@ -591,9 +597,11 @@ $('follow').addEventListener('change', () => {
 
 // These events also cover the native menu accelerators. Handling the same
 // Command key combinations in the webview would open two pickers.
+window.addEventListener('focus', () => { if (page === 'mac') display.moved() })
 void listen<string>('mac-action', ({ payload }) => {
   if (saves.confirming() || padViewer.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
+  if (payload === 'screen' && page === 'mac') display.moved()
   if (payload === 'refresh') {
     if (page === 'saves' && !session.running) saves.refresh()
     else void refresh()

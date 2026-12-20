@@ -294,6 +294,18 @@ const fn c(text: &'static str, value: f64) -> Choice {
     Choice { text, value }
 }
 
+const RESOLUTIONS: [Choice; larp_core::display::OUTPUTS.len()] = {
+    use larp_core::display::OUTPUTS;
+    let mut choices = [c("", 0.0); OUTPUTS.len()];
+    let mut i = 0;
+    while i < OUTPUTS.len() {
+        let output = OUTPUTS[i];
+        choices[i] = c(output.name, size(output.width, output.height));
+        i += 1;
+    }
+    choices
+};
+
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 
 const MOUSE_SPEED: &[Choice] = &[
@@ -350,22 +362,7 @@ pub const SETTINGS: &[Setting] = &[
         // lists the one asked for in place of the list's last mode for that
         // run (ported from Darner's `native_1440p::display_mode`).
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
-        choices: &[
-            c("3840x2400", size(3840, 2400)),
-            c("3840x2160", size(3840, 2160)),
-            c("7680x2160", size(7680, 2160)),
-            c("5120x2160", size(5120, 2160)),
-            c("5120x1440", size(5120, 1440)),
-            c("3840x1080", size(3840, 1080)),
-            c("3440x1440", size(3440, 1440)),
-            c("2560x1080", size(2560, 1080)),
-            c("2880x1800", size(2880, 1800)),
-            c("2560x1600", size(2560, 1600)),
-            c("2560x1440", size(2560, 1440)),
-            c("1920x1080", size(1920, 1080)),
-            c("1664x936", size(1664, 936)),
-            c("1280x720", size(1280, 720)),
-        ],
+        choices: &RESOLUTIONS,
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
         env: Some("LARP_RESOLUTION"),
     },
@@ -901,6 +898,17 @@ pub const SETTINGS: &[Setting] = &[
 #[cfg(test)]
 mod when_tests {
     use super::{SETTINGS, When};
+
+    #[test]
+    fn every_launcher_size_is_a_real_guest_choice() {
+        let res = SETTINGS.iter().find(|s| s.env == Some("LARP_RESOLUTION")).unwrap();
+        let modes = larp_core::display::OUTPUTS;
+        assert_eq!(res.choices.len(), modes.len());
+        for (c, mode) in res.choices.iter().zip(modes) {
+            assert_eq!(c.text, mode.name);
+            assert_eq!(super::size_of(c.value), (mode.width, mode.height));
+        }
+    }
 
     #[test]
     fn wide_1080_modes_round_trip_and_still_require_restart() {

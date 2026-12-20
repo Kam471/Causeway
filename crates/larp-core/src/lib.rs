@@ -13,6 +13,7 @@ pub mod apple_pad;
 pub mod apple_pressure;
 pub mod commit;
 pub mod config;
+pub mod display;
 pub mod file_probe;
 pub mod i18n;
 pub mod logging;

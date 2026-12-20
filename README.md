@@ -94,6 +94,8 @@ To repeat one test, use **Play → Test layer**. Open **Console** with **⌘L** 
 
 If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 
+In [**Mac setup → Display resolution**](docs/macos.md#match-the-display), **Fit** marks a size for the current screen. Start at 1280 × 720 to reduce the workload. Choose **Windowed** or **Borderless** separately under **Game window**.
+
 Use **Mac setup → Test controllers…** to check buttons, sticks, triggers and an optional vibration pulse before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Input and audio → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Enable **Controller vibration** alongside it for short pulses on supported gamepads. Both options start off.
 
 Choose [**Settings → Wine → Keyboard**](docs/macos.md#keyboard-and-mouse) for mouse and keyboard, controller or PC controls. In the game under Rosetta, try **left ⌥2** to free the pointer, **left ⌥9** for performance and **left ⌥0** for settings. **F2**, **F9** and **F10** still work when sent through Wine.

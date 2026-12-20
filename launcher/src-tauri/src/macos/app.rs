@@ -29,6 +29,13 @@ async fn mac_overview(desktop: State<'_, Desktop>) -> Rpc<Overview> {
 }
 
 #[tauri::command]
+async fn mac_screen(window: tauri::WebviewWindow) -> Option<super::display::Screen> {
+    let monitor = window.current_monitor().ok()??;
+    let size = monitor.size();
+    super::display::Screen::new(size.width, size.height, monitor.scale_factor())
+}
+
+#[tauri::command]
 async fn mac_choose(
     window: tauri::WebviewWindow,
     desktop: State<'_, Desktop>,
@@ -399,6 +406,12 @@ pub fn run() -> Result<()> {
             }
         })
         .on_window_event(|window, event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                let _ = window.emit("mac-action", "screen");
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<Desktop>();
                 if state.busy() {
@@ -409,6 +422,7 @@ pub fn run() -> Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             mac_overview,
+            mac_screen,
             mac_run_checks,
             mac_check_status,
             mac_cancel_checks,

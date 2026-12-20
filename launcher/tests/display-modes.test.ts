@@ -19,9 +19,14 @@ test('pairing changes the cap and multiplier and respects fixed FSR and disabled
 test('every listed size maps to the corresponding pair in the layer', () => {
   const table = readFileSync(new URL('../../crates/larp-game/src/settings.rs', import.meta.url), 'utf8')
     .split('key: "resolution",')[1].split('env: Some("LARP_RESOLUTION")')[0]
-  const rows = [...table.matchAll(/c\("(\d+x\d+)",\s*size\((\d+),\s*(\d+)\)/g)]
-  assert.deepEqual(modes, rows.map(r => r[1]))
-  for (const [, key, w, h] of rows) assert.equal(key, w + 'x' + h)
+  assert.match(table, /choices:\s*&RESOLUTIONS,/)
+  // The Mac launcher and the guest share this list. Rust tests check the
+  // generated names and the packed values actually consumed by the layer.
+  const outputs = readFileSync(new URL('../../crates/larp-core/src/display.rs', import.meta.url), 'utf8')
+    .split('= outputs![')[1].split('];')[0]
+  const rows = [...outputs.matchAll(/\((\d+),\s*(\d+)\)/g)]
+  assert.equal(rows.length, 14)
+  assert.deepEqual(modes, rows.map(([, w, h]) => w + 'x' + h))
   assert.deepEqual(availableModes(true).filter(k => !availableModes(false).includes(k)), ['3840x1080', '2560x1080'])
   assert.equal(supportsWide1080('v51', true), false)
   assert.equal(supportsWide1080('v52', false), true)
