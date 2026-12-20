@@ -416,6 +416,7 @@ export const META: Record<string, Meta> = {
   LARP_APPLE_BACKUP: ['Back up before Play on Mac', 'performance', 'Verify a local backup of changed saves before starting Wine', B],
   LARP_APPLE_HOME: ['Shared Mac launcher', 'display', 'Use the common Play screen and appearance controls on macOS', INV],
   LARP_APPLE_PROFILES: ['Mac launch profiles', 'game', 'Save and compare named Mac configurations without moving local files', INV],
+  LARP_APPLE_REVIEW: ['Check Mac launch choices', 'game', 'Refresh before launch if another window changed the Mac setup', INV],
   LARP_WINE_PCM_FOLLOW: ['Follow default output', 'audio', 'Reopen the Wine stereo stream when the default output changes', INV],
   LARP_WINE_SPATIAL_WAIT: ['Wait for spatial audio', 'audio', 'Give the Wine spatial check time to free a full audio packet.', INV],
   LARP_WINE_PCM_BUFFER: ['Extra audio buffer', 'audio', 'Hold up to four more packets and refill after gaps in Wine stereo', B],

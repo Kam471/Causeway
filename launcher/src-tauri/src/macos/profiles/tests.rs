@@ -193,3 +193,93 @@ fn names_capacity_and_unknown_fields_are_bounded() {
     );
     assert!(serde_json::from_str::<Edit>(r#"{"kind":"save","name":"bad","options":{}}"#).is_err());
 }
+
+#[test]
+fn a_trial_launch_checks_both_revisions_and_never_changes_saved_choices() {
+    use crate::macos::config::Action;
+    use std::time::{Duration, Instant};
+
+    let sandbox = Sandbox::new();
+    let desktop = sandbox.desktop();
+    let dirs = &desktop.dirs;
+    let mut profile = sandbox.profile();
+    profile.options.series_s = true;
+    profile.options.legacy_monitor = true;
+    profile.save(dirs).unwrap();
+    let list = desktop.profiles(Request::List).unwrap();
+    let saved = list.edit(&desktop, save("Small")).unwrap();
+    let stale = profile.review().unwrap();
+    profile.options.series_s = false;
+    profile.options.legacy_monitor = false;
+    profile.save(dirs).unwrap();
+
+    let current = desktop.profiles(Request::List).unwrap();
+    let expected = current.overview.launch_revision.as_deref();
+    let trial = |catalog: &Catalog| {
+        Some(Trial {
+            name: "Small".into(),
+            expected: catalog.revision.clone(),
+        })
+    };
+    let mut session = desktop.session.lock().unwrap();
+    for action in [
+        Action::Play,
+        Action::Check,
+        Action::Preflight,
+        Action::Translate,
+    ] {
+        assert!(
+            session
+                .start_reviewed(dirs, action, None, stale.as_deref(), None)
+                .is_err()
+        );
+    }
+    assert!(
+        session
+            .start_reviewed(dirs, Action::Play, None, None, None)
+            .is_err()
+    );
+    assert!(
+        session
+            .start_reviewed(dirs, Action::Play, None, expected, trial(&saved))
+            .is_err()
+    );
+    assert!(
+        session
+            .start_reviewed(dirs, Action::Check, None, expected, trial(&current))
+            .is_err()
+    );
+    assert!(!dirs.logs.is_dir());
+
+    let active = dirs.support.join("macos.json");
+    let catalog = dirs.support.join(FILE);
+    let original = (fs::read(&active).unwrap(), fs::read(&catalog).unwrap());
+    session
+        .start_reviewed(dirs, Action::Play, None, expected, trial(&current))
+        .unwrap();
+    assert!(session::profile_lock(dirs).is_err());
+    fs::write(sandbox.0.join("prefix/done"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for once in [true, false] {
+        if !once {
+            session
+                .start_reviewed(dirs, Action::Play, None, expected, None)
+                .unwrap();
+        }
+        let report = loop {
+            let status = session.status().unwrap();
+            if !status.running {
+                break status;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(report.trial, once);
+        assert_eq!(report.monitoring, !once);
+        assert_eq!(report.output.lines().any(|line| line == "series-s"), once);
+        assert_eq!(
+            (fs::read(&active).unwrap(), fs::read(&catalog).unwrap()),
+            original
+        );
+    }
+}

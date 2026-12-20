@@ -204,6 +204,8 @@ async fn mac_start(
     app: tauri::AppHandle,
     action: Action,
     confirmed: Option<Vec<String>>,
+    expected: Option<String>,
+    trial: Option<profiles::Trial>,
 ) -> Rpc<Status> {
     // An optional backup can involve many files. Keep both the window
     // event loop and the async command dispatcher free throughout.
@@ -213,14 +215,14 @@ async fn mac_start(
             .session
             .try_lock()
             .map_err(|_| "Wait for the current operation to finish.".to_owned())?;
-        let profile = Profile::load(&desktop.dirs).map_err(message)?;
-        if (action == Action::Preflight || action.preparation())
-            && !super::preflight::still_selected(&profile, confirmed.as_deref())
-        {
-            return Err("A selection changed. Recheck the paths before reading game files.".into());
-        }
         session
-            .start(&desktop.dirs, &profile, action)
+            .start_reviewed(
+                &desktop.dirs,
+                action,
+                confirmed.as_deref(),
+                expected.as_deref(),
+                trial,
+            )
             .map_err(message)?;
         session.status().map_err(message)
     })

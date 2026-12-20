@@ -41,6 +41,12 @@ Look for the **sunset bridge** icon in Windows and the tray. Keep your existing 
 
 The native app targets **M1 and newer**, including base, Pro, Max and Ultra chips. It reads GPU features and memory limits from macOS. The native deployment target is macOS 13. The optional Wine, Rosetta and graphics runtime combination can require a newer OS. Chip names alone cannot predict support.
 
+### Find your way around
+
+Mac and Windows share the Play artwork, color presets, search, and in-game settings editor. On Mac, choose **Settings → Appearance** to follow macOS or switch between Lagoon, Classic and Compact. Use **⌘K** to find a control by name or by its `LARP_` key.
+
+When all four paths are ready, **Play** shows quick frame caps and direct links to graphics, controls and the in-game editor. Save configurations under [**Profiles**](docs/macos.md#save-different-launch-settings). **Try once** uses the reviewed choices for one launch. **Apply profile** keeps them for later sessions. Paths, upscaler and backup preferences stay on the current setup.
+
 ### Build and check this Mac
 
 From an arm64 terminal, install the Xcode Command Line Tools, [rustup](https://rustup.rs/) and Node 22.18 or later. Until the preview merges, use the [macOS branch](https://github.com/Kam471/Causeway/pull/19). From a fresh folder run
@@ -77,7 +83,7 @@ Use **D3DMetal + Rosetta** only if that runtime is already configured. Causeway 
 
 In **Checks**, turn on **Wine**. Include **Image loader** with the kit guest. Select **Silent and spatial audio** to test the current output. Add **D3D12 frame** when the graphics bridge is ready. **Run checks** saves a [local summary](docs/macos-testing.md#run-checks-in-the-app) even if a step fails.
 
-To repeat one test, use **Play → Test layer**. Open **Console** with **⌘L** for details.
+To repeat one test, use **Play → Test layer**. If setup is complete, open **Paths and tests** on Play first. Open **Console** with **⌘L** for details.
 
 | Check | What it verifies |
 | --- | --- |

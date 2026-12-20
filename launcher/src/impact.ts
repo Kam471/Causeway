@@ -495,6 +495,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep several configurations and review the differences before applying one.',
     detail: 'Named profiles omit paths, the external upscaler choice and automatic backups. Set LARP_APPLE_PROFILES=0 before opening Causeway on Mac to hide this editor.',
   },
+  LARP_APPLE_REVIEW: {
+    fps: 'not measured', risk: 'watch', why: 'A stale setup can change the settings used by Wine.',
+    speed: 'meh', ...SAME,
+    simple: 'Stop before starting Wine when another window changed your setup.',
+    detail: 'Protects Play, test and preparation commands from stale selections. Set LARP_APPLE_REVIEW=0 before opening the Mac launcher to use the current saved defaults.',
+  },
   LARP_WINE_PCM_FOLLOW: {
     fps: 'not measured', risk: 'watch', why: 'Requires Stereo for spatial audio. Switching endpoints can interrupt playback briefly.',
     speed: 'meh', ...SAME,

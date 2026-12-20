@@ -27,7 +27,7 @@ try {
   await page.addInitScript(mockProfiles)
   await page.addInitScript(() => {
     const overview = {
-      version: 'test', architecture: 'aarch64', rosetta: true,
+      version: 'test', architecture: 'aarch64', rosetta: true, launch_revision: 'shown',
       hardware: {
         report: 'macOS test · Synthetic CPU · 10 logical CPUs · 16384 MiB RAM\nTest GPU · Apple GPU family 8\nUnified memory yes · Recommended working set 10000 MiB · Max buffer 8000 MiB\nBC textures available · Metal ray tracing API available · Samples 1×, 2×, 4×',
         limits: { cardMib: 6400, streamMib: 3072, workers: 5 },
@@ -154,7 +154,8 @@ try {
             return structuredClone(catalog)
           }
           case 'mac_start':
-            session = { id: session.id + 1, running: true, action: args.action, exit: null, output: 'loading <b>literal</b>' }
+            if (args.expected !== overview.launch_revision) throw new Error('Stale launch')
+            session = { trial: !!args.trial, id: session.id + 1, running: true, action: args.action, exit: null, output: 'loading <b>literal</b>' }
             if (args.action === 'play') {
               session.monitoring = !overview.options.legacyMonitor
               session.power = { thermal: 'fair', lowPower: true }
@@ -1127,7 +1128,7 @@ try {
     await click('#prepare-start')
     await page.waitForSelector('#prepare-progress')
     const request = (await calls('mac_start')).at(-1).args
-    assert.deepEqual(request, { action, confirmed: preflight.confirmed })
+    assert.deepEqual(request, { action, confirmed: preflight.confirmed, expected: 'shown' })
     assert.match(await text('#session'), phase)
     assert.equal(await page.locator('#prepare-progress').getAttribute('value'), done)
     assert.equal(await text('#stop-test'), 'Stop preparation')

@@ -48,6 +48,7 @@ export type Overview = {
   shared_home: boolean
   profiles_enabled: boolean
   active_profile: string | null
+  launch_revision: string | null
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   resolutions: string[]
   languages: [string, string][]
@@ -55,7 +56,7 @@ export type Overview = {
   options: Options
 }
 type Action = Preparation | 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'preflight' | 'play'
-export type Status = { monitoring?: boolean; power?: Power | null; progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
+export type Status = { trial?: boolean; monitoring?: boolean; power?: Power | null; progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
   check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', gamepads: 'Apple controllers', audio: 'Silent playback', spatial: 'Spatial audio',
   graphics: 'D3D12 frame', preflight: 'Import check', play: 'Game',
@@ -115,7 +116,7 @@ let request = 0
 const appearance = setupAppearance()
 const search = setupSearch(showPage)
 const home = setupHome(search.jump, frameCap)
-const profiles = setupProfiles(task, render, saveProfile)
+const profiles = setupProfiles(task, render, saveProfile, trial => start('play', undefined, trial))
 for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
   // The Mac title bar handles dragging. The shared mark lives in the sidebar here.
   node.innerHTML = icons[node.dataset.icon as keyof typeof icons].replace(' data-tauri-drag-region', '')
@@ -429,7 +430,7 @@ function renderConsole() {
   button('wine-output').setAttribute('aria-pressed', String(source === 'wine'))
   const follow = $<HTMLInputElement>('follow')
   follow.parentElement!.hidden = source !== 'wine'
-  const job = session.action ? jobs[session.action] : ''
+  const job = session.trial ? 'One-time profile' : session.action ? jobs[session.action] : ''
   button('stop-test').hidden = isMetal || !session.running || session.action === 'play'
   const progress = preparation.status(session.action, !isMetal && session.running, session.progress)
   $('session').textContent = isMetal ? 'Synthetic Metal checks'
@@ -480,9 +481,10 @@ function isTest(kind: string): kind is Exclude<Action, 'play' | 'preflight' | Pr
   return kind === 'check' || testNotes.has(kind)
 }
 
-function start(action: Action, confirmed?: string[]) {
+function start(action: Action, confirmed?: string[], trial?: { name: string; expected: string }) {
+  const expected = overview?.launch_revision ?? null
   void task(action, async () => {
-    applyStatus(await invoke<Status>('mac_start', { action, confirmed }))
+    applyStatus(await invoke<Status>('mac_start', { action, confirmed, expected, ...(trial && { trial }) }))
     source = 'wine'
     showPage('console')
   })

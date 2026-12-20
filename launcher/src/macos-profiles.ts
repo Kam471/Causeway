@@ -30,7 +30,8 @@ function identity(overview: Overview) {
   return JSON.stringify([overview.locations.map(row => row.path), overview.options])
 }
 
-export function setupProfiles(task: Task, render: (s: Overview) => void, save: (o: Options) => Promise<Overview>) {
+export function setupProfiles(task: Task, render: (s: Overview) => void, save: (o: Options) => Promise<Overview>,
+  trial: (choice: { name: string; expected: string }) => void) {
   const dialog = el('profile-dialog') as HTMLDialogElement
   const picker = el('profile-picker') as HTMLSelectElement
   const name = el('profile-name') as HTMLInputElement
@@ -56,6 +57,9 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
     button('profile-duplicate').disabled = button('profiles-new').disabled
     button('profile-delete').disabled = button('profile-rename').disabled = picker.disabled
     button('profile-apply').disabled = button('profile-replace').disabled = picker.disabled || !rows.childElementCount
+    const ready = overview?.locations.length === 4 && overview.locations.every(row => row.path && !row.problem)
+    button('profile-try').disabled = !ready || button('profile-apply').disabled
+    button('profile-try').title = ready ? 'Play once with the saved settings' : 'Finish the setup on Play first'
   }
 
   function compare() {
@@ -118,7 +122,7 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
     void task('profiles', () => load())
   }
 
-  function ask(kind: Exclude<Edit['kind'], 'apply'>) {
+  function ask(kind: Exclude<Edit['kind'], 'apply'> | 'trial') {
     if (!catalog || busy || dialog.open) return
     const entry = selected()
     if (kind !== 'save' && !entry) return
@@ -128,6 +132,7 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
       save: ['Save current settings', 'Give this configuration a name for this Mac.', 'Save', 'Profile saved.'],
       duplicate: ['Duplicate profile', 'Name your copy of ' + quoted + '.', 'Duplicate', 'Profile duplicated.'],
       rename: ['Rename profile', 'Choose a new name for ' + quoted + '.', 'Rename', 'Profile renamed.'],
+      trial: ['Play once?', 'Start Wine with ' + quoted + ' for this launch only? Your current launcher settings and backup choice stay in place. The game can still change saves and its own settings.', 'Play once'],
       delete: ['Delete profile?', 'Remove ' + quoted + ' from this Mac? Your current settings and saves will stay in place.', 'Delete', 'Profile deleted.'],
       replace: ['Replace profile?', 'Overwrite ' + quoted + ' with the current settings? This replaces the saved choices shown in the review.', 'Replace', 'Profile replaced.'],
     }[kind]
@@ -135,7 +140,8 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
     el('profile-dialog-title').textContent = data[0]
     el('profile-question').textContent = data[1]
     confirm.textContent = data[2]
-    name.hidden = kind === 'delete' || kind === 'replace'
+    const expected = catalog.revision
+    name.hidden = kind === 'delete' || kind === 'replace' || kind === 'trial'
     name.value = kind === 'rename' ? old : kind === 'duplicate' ? copyName(old, entries) : ''
     function validate() {
       const text = name.value.trim()
@@ -149,6 +155,10 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
     dialog.returnValue = ''
     dialog.onclose = () => {
       if (dialog.returnValue !== 'confirm' || confirm.disabled || busy) return
+      if (kind === 'trial') {
+        if (!button('profile-try').disabled) trial({ name: old, expected })
+        return
+      }
       const next = name.value.trim()
       const edit: Edit = { kind, name: kind === 'save' ? next : old }
       if (kind === 'duplicate' || kind === 'rename') edit.to = next
@@ -161,6 +171,7 @@ export function setupProfiles(task: Task, render: (s: Overview) => void, save: (
 
   picker.onchange = () => { status.textContent = ''; compare() }
   button('profiles-reload').onclick = refresh
+  button('profile-try').onclick = () => ask('trial')
   button('profiles-new').onclick = () => ask('save')
   for (const kind of ['rename', 'duplicate', 'replace', 'delete'] as const) {
     button('profile-' + kind).onclick = () => ask(kind)

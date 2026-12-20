@@ -210,6 +210,15 @@ pub struct Location {
 }
 
 impl Profile {
+    pub(super) fn review(&self) -> Result<Option<String>> {
+        use sha2::{Digest, Sha256};
+        if !larp_core::switch_on("LARP_APPLE_REVIEW") {
+            return Ok(None);
+        }
+        let bytes = serde_json::to_vec(self)?;
+        Ok(Some(format!("{:x}", Sha256::digest(bytes))))
+    }
+
     pub fn cache_dir(&self, dirs: &MacDirs) -> PathBuf {
         if self.options.d3d_metal {
             dirs.cache.join("d3dmetal")

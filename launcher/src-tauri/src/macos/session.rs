@@ -72,6 +72,7 @@ pub struct Session {
     gamepads: Option<Feed>,
     pub(super) passed: bool,
     monitoring: bool,
+    trial: bool,
 }
 
 #[derive(Serialize)]
@@ -82,6 +83,7 @@ pub struct Status {
     pub exit: Option<String>,
     pub output: String,
     pub(super) monitoring: bool,
+    pub(super) trial: bool,
     pub(super) power: Option<super::power::Power>,
     pub(super) progress: Option<super::preparation::Progress>,
 }
@@ -170,6 +172,7 @@ impl Session {
             exit: self.exit.clone(),
             output,
             monitoring: self.monitoring,
+            trial: self.trial,
             power: if running && self.monitoring {
                 super::power::read()
             } else {
@@ -179,14 +182,60 @@ impl Session {
         })
     }
 
+    /// Load the current profile only after we hold the lock. Keep it
+    /// through validation, backups, spawn and the lifetime of the child.
+    pub(super) fn start_reviewed(
+        &mut self,
+        dirs: &MacDirs,
+        action: Action,
+        confirmed: Option<&[String]>,
+        expected: Option<&str>,
+        trial: Option<super::profiles::Trial>,
+    ) -> Result<()> {
+        ensure!(!self.active()?, "Wine is already running in Causeway.");
+        let guard = profile_lock(dirs)?;
+        let mut profile = Profile::load(dirs)?;
+        if let Some(current) = profile.review()? {
+            ensure!(
+                expected == Some(current.as_str()),
+                "The setup changed in another window. Refresh before starting Wine."
+            );
+        }
+        if action == Action::Preflight || action.preparation() {
+            ensure!(
+                super::preflight::still_selected(&profile, confirmed),
+                "A selection changed. Recheck the paths before reading game files."
+            );
+        }
+        let once = trial.is_some();
+        if let Some(trial) = trial {
+            ensure!(
+                action == Action::Play,
+                "A one-time profile is only available for Play."
+            );
+            trial.prepare(dirs, &mut profile)?;
+        }
+        self.start_locked(dirs, &profile, action, guard, once)
+    }
+
     pub fn start(&mut self, dirs: &MacDirs, profile: &Profile, action: Action) -> Result<()> {
         ensure!(!self.active()?, "Wine is already running in Causeway.");
+        self.start_locked(dirs, profile, action, profile_lock(dirs)?, false)
+    }
+
+    fn start_locked(
+        &mut self,
+        dirs: &MacDirs,
+        profile: &Profile,
+        action: Action,
+        guard: ProfileLock,
+        trial: bool,
+    ) -> Result<()> {
         let scratch = (action == Action::Preflight)
             .then(|| super::preflight::Scratch::new(&profile.cache_dir(dirs), dirs))
             .transpose()?;
         let dirs = scratch.as_ref().map_or(dirs, |scope| &scope.dirs);
         let mut command = profile.command(dirs, action)?;
-        let guard = profile_lock(dirs)?;
         for dir in [&dirs.logs, &dirs.data] {
             fs::create_dir_all(dir)?;
         }
@@ -279,6 +328,7 @@ impl Session {
         self.child = Some((child, guard));
         self.id = self.id.wrapping_add(1);
         self.action = Some(action);
+        self.trial = trial;
         self.monitoring = action == Action::Play && !profile.options.legacy_monitor;
         self.log = Some(path);
         self.exit = None;

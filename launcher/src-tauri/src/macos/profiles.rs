@@ -160,6 +160,35 @@ fn find(entries: &[Entry], name: &str) -> Result<usize> {
         .context("The profile is no longer available.")
 }
 
+fn select(profile: &mut Profile, entries: &[Entry], name: &str) -> Result<()> {
+    let i = find(entries, name)?;
+    profile.options = Options {
+        upscaler: profile.options.upscaler,
+        backup_before_play: profile.options.backup_before_play,
+        ..entries[i].options.clone()
+    };
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Trial {
+    name: String,
+    expected: String,
+}
+
+impl Trial {
+    pub(super) fn prepare(self, dirs: &MacDirs, profile: &mut Profile) -> Result<()> {
+        ensure!(enabled(), "Named profiles are turned off.");
+        let entries = load(dirs)?;
+        ensure!(
+            self.expected == revision(profile, &entries)?,
+            "The setup or profiles changed. Reload Profiles before trying this configuration."
+        );
+        select(profile, &entries, &self.name)
+    }
+}
+
 impl Desktop {
     pub(super) fn profiles(&self, request: Request) -> Result<Catalog> {
         ensure!(enabled(), "Named profiles are turned off.");
@@ -183,14 +212,7 @@ impl Desktop {
                     name,
                     options: snapshot(&profile.options),
                 }),
-                Edit::Apply { name } => {
-                    let i = find(&entries, &name)?;
-                    profile.options = Options {
-                        upscaler: profile.options.upscaler,
-                        backup_before_play: profile.options.backup_before_play,
-                        ..entries[i].options.clone()
-                    };
-                }
+                Edit::Apply { name } => select(&mut profile, &entries, &name)?,
                 Edit::Replace { name } => {
                     let i = find(&entries, &name)?;
                     entries[i].options = snapshot(&profile.options);

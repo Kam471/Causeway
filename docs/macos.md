@@ -170,6 +170,19 @@ Profiles do not contain saves or the in-game F10 file. If another window
 changes the setup before you apply a profile, reload and review it again.
 Set `LARP_APPLE_PROFILES=0` to hide Profiles without removing any copies.
 
+**Try once** starts Play with the selected profile after confirmation.
+The launcher keeps the overrides in memory for that run only. The next
+normal launch uses your previous settings. The game can still change saves
+and its own settings. Automatic save protection follows the current setup.
+A profile or path change after review stops the launch before Wine starts.
+
+For regular launches, layer tests, import checks and shader preparation,
+Causeway verifies the displayed setup while holding the same lock used for
+the Wine session. If another window changed the choices, press **⌘R** and
+review the refreshed setup. `LARP_APPLE_REVIEW=0` restores the earlier
+behavior of using the latest saved choices. One-time trials still require
+a current review and the file checks still require the confirmed paths.
+
 ### Set up the Mac
 
 **Mac setup** reports the OS, CPU, memory, the highest Apple GPU family recognized by

@@ -28,6 +28,7 @@ export function mockProfiles() {
       revision++
     }
     overview.active_profile = window.profileName(overview.options)
+    window.mock.profileRevision = String(revision)
     return structuredClone({ overview, revision: String(revision), entries })
   }
 }
@@ -70,6 +71,11 @@ export async function checkProfiles({ page, click, text, menu, mock, calls, fits
   assert.match(review, /60 FPS40 FPS/)
   assert.match(review, /OffOn/)
   await fits()
+  await click('#profile-try')
+  await menu('game')
+  assert.equal((await calls('mac_start')).length, 0)
+  assert.ok(await page.isVisible('#profile-dialog'))
+  await click('#profile-cancel')
   await click('#profile-apply')
   await page.waitForSelector('#profile-undo:visible')
   assert.equal(await page.inputValue('#rate'), '40')
@@ -112,6 +118,18 @@ export async function checkProfiles({ page, click, text, menu, mock, calls, fits
   await click('#retry')
   await page.waitForSelector('#profile-apply:enabled')
   assert.equal((await calls('mac_start')).length, 0)
+  await click('#profile-try')
+  await confirm()
+  await page.waitForSelector('#console')
+  const launches = await calls('mac_start')
+  assert.equal(launches.length, 1)
+  const expected = await page.evaluate(() => window.mock.profileRevision)
+  assert.deepEqual(launches[0].args.trial, { name: title, expected })
+  assert.equal(launches[0].args.action, 'play')
+  assert.match(await text('#session'), /One-time profile/)
+  assert.equal(await page.inputValue('#rate'), '30')
+  await page.evaluate(() => window.mock.finish())
+  await page.waitForSelector('#launch:enabled', { state: 'attached' })
   await click(play)
   await mock({ profilesDisabled: true })
   await menu('refresh')

@@ -54,6 +54,7 @@ struct Overview {
     shared_home: bool,
     profiles_enabled: bool,
     active_profile: Option<String>,
+    launch_revision: Option<String>,
     resolutions: Vec<&'static str>,
     languages: Vec<(&'static str, &'static str)>,
     locations: Vec<Location>,
@@ -108,6 +109,7 @@ impl Desktop {
             f10_enabled: larp_core::switch_on("LARP_F10_ORDER"),
             shared_home: larp_core::switch_on("LARP_APPLE_HOME"),
             profiles_enabled: profiles::enabled(),
+            launch_revision: profile.review()?,
             active_profile: profiles::matching(&self.dirs, &profile.options),
             resolutions: larp_core::display::OUTPUTS
                 .iter()
