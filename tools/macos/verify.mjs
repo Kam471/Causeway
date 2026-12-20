@@ -1,0 +1,179 @@
+// No package install or build here. Measure a previously built native app,
+// keep raw logs private, and use the same guest actions as the launcher.
+import { spawnSync } from 'node:child_process'
+import {
+  appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync,
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = fileURLToPath(import.meta.url)
+const checkout = resolve(dirname(here), '../..')
+const warmup = 32
+const samples = 1000
+const write = (file, data) => writeFileSync(file, data, { flag: 'wx', mode: 0o600 })
+
+function outsideSource(dir) {
+  for (let path = dir; ; path = dirname(path)) {
+    if (existsSync(join(path, '.larp-root'))) throw new Error('Keep test results outside the source tree.')
+    if (path === dirname(path)) return
+  }
+}
+
+export function newFolder(home) {
+  if (!isAbsolute(home)) throw new Error('Expected an absolute home folder.')
+  let dir = realpathSync(home)
+  outsideSource(dir)
+  for (const component of ['Library', 'Logs', 'Causeway']) {
+    dir = join(dir, component)
+    const entry = lstatSync(dir, { throwIfNoEntry: false })
+    if (!entry) mkdirSync(dir, { mode: 0o700 })
+    else if (!entry.isDirectory()) throw new Error('A log folder is a link or a non-directory.')
+    outsideSource(dir)
+  }
+  return mkdtempSync(join(dir, 'check-'))
+}
+
+// Extract known fields only. Never put command lines, paths, log excerpts
+// or arbitrary system strings in the shareable part of the report.
+export function hardware(text) {
+  const number = expression => Number(expression.exec(text)?.[1]) || null
+  return {
+    macOS: /^macOS (\d+(?:\.\d+){0,2}) ·/m.exec(text)?.[1] ?? null,
+    chip: / · Apple (M\d+(?: Pro| Max| Ultra)?(?: \(Virtual\))?) ·/.exec(text)?.[1] ?? null,
+    logicalCPUs: number(/ · (\d+) logical CPUs/),
+    memoryMiB: number(/ · (\d+) MiB RAM/),
+    appleGPUFamily: number(/ · Apple GPU family (\d+)/),
+    recommendedMiB: number(/Recommended working set (\d+) MiB/),
+    maxBufferMiB: number(/Max buffer (\d+) MiB/),
+    bcTextures: /BC textures available/.test(text),
+    rayTracingAPI: /Metal ray tracing API available/.test(text),
+  }
+}
+
+// Call only after xtask has validated the CSV order, patterns, count and units.
+export function summarize(csv) {
+  const rows = csv.trimEnd().split(/\r?\n/).slice(1)
+  if (rows.length !== 1 + warmup + samples) throw new Error('Wrong warmup count')
+  const values = rows.slice(1 + warmup).map(row => Number(row.split(',')[3]))
+  if (!values.every(v => Number.isSafeInteger(v) && v > 0)) throw new Error('Invalid duration')
+  values.sort((a, b) => a - b)
+  const rank = p => values[Math.ceil(values.length * p / 100) - 1]
+  return { p50: rank(50), p95: rank(95), p99: rank(99), max: values.at(-1) }
+}
+
+function invoke(file, args, env) {
+  // The launcher enforces a shorter timeout on the Wine child by process ID.
+  return spawnSync(file, args, {
+    cwd: checkout, encoding: 'utf8', timeout: 180_000, maxBuffer: 2 ** 20,
+    stdio: ['ignore', 'pipe', 'pipe'], env,
+  })
+}
+
+export function verify({ home, wine, call = invoke, print = console.log }) {
+  const dir = newFolder(home)
+  const app = join(checkout, 'launcher/src-tauri/target/release/bundle/macos/Causeway.app')
+  const launcher = join(app, 'Contents/MacOS/causeway')
+  const cli = join(checkout, 'target/release/larp')
+  const validator = join(checkout, 'target/debug/xtask')
+  const clean = { ...process.env }
+  for (const key of Object.keys(clean)) {
+    if (/^(LARP_|RUST_LOG$|CFFIXED_USER_HOME$)/i.test(key)) delete clean[key]
+  }
+  const revision = call('/usr/bin/git', ['rev-parse', '--verify', 'HEAD'], clean)
+  const head = revision.stdout?.trim()
+  const state = call('/usr/bin/git', ['status', '--porcelain'], clean)
+  const report = {
+    checkout: revision.status === 0 && /^[a-f0-9]{40}$/.test(head) ? head : null,
+    modified: state.status === 0 ? Boolean(state.stdout) : null,
+    guestRequested: wine, steps: {}, hardware: null,
+    transfer: { warmup, samples, unit: 'ns', runs: [] },
+  }
+  print('Private results in ' + dir)
+  const local = data => appendFileSync(join(dir, 'diagnostics.log'), data, { mode: 0o600 })
+  function step(label, file, args, { env = clean, trace = false, accept = () => true } = {}) {
+    const result = call(file, args, env)
+    const { stdout = '', stderr = '', error, status } = result
+    local(`\n[${label}] exit ${status}\n` + (trace ? '' : stdout) + (stderr || '') + (error?.message || ''))
+    let ok = !error && status === 0
+    if (ok) {
+      try { ok = accept(stdout) } catch (e) { ok = false; local('\n' + e.message + '\n') }
+    }
+    report.steps[label] = ok ? 'pass' : 'fail'
+    print(`${ok ? 'PASS' : 'FAIL'}  ${label}`)
+    return ok
+  }
+
+  const signature = step('App signature', '/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
+  const armApp = step('App architecture', '/usr/bin/lipo', [launcher, '-verify_arch', 'arm64'])
+  const armCLI = step('CLI architecture', '/usr/bin/lipo', [cli, '-verify_arch', 'arm64'])
+  if (signature && armApp) {
+    const empty = join(dir, 'empty-home')
+    mkdirSync(empty, { mode: 0o700 })
+    step('Empty profile', launcher, ['--dry-run'], {
+      env: { ...clean, HOME: empty },
+      accept: text => text.includes('Test layer unavailable.') && text.includes('Play unavailable.'),
+    })
+    step('Packaged Metal checks', launcher, ['--metal-check'], {
+      accept: text => text.includes('Offscreen draw') && text.includes('Texture uploads and sampling'),
+    })
+  }
+  if (armCLI) {
+    step('Hardware', cli, ['metal-info'], { accept(text) {
+      report.hardware = hardware(text)
+      return text.includes('Unified memory ') && !text.includes('No default Metal device')
+    } })
+    step('Draw', cli, ['metal-draw'], { accept: text => text.includes('Both render passes matched') })
+    step('Textures', cli, ['metal-textures'], { accept: text => text.includes('subresources matched') })
+    let baseline
+    for (let run = 1; run <= 4; run++) {
+      const csv = join(dir, `transfer-${run}.csv`)
+      step(`Transfer ${run}`, cli, ['metal-check', '--warmup', String(warmup), '--samples', String(samples), '--csv'], {
+        trace: true,
+        accept(output) {
+          write(csv, output)
+          const args = ['metal-csv', csv, '--samples', String(samples)]
+          if (baseline) args.push('--baseline', baseline)
+          const check = call(validator, args, clean)
+          local((check.stdout || '') + (check.stderr || '') + (check.error?.message || ''))
+          if (check.error || check.status !== 0) return false
+          report.transfer.runs.push({ run, ...summarize(output) })
+          baseline ??= csv
+          return true
+        },
+      })
+    }
+  }
+  if (signature && armApp && wine) {
+    for (const name of ['paths', 'runtime', 'memory', 'devices', 'graphics']) {
+      step('Wine ' + name, launcher, ['--test-layer', name], {
+        accept: text => text.trim() === 'Guest test passed.',
+      })
+    }
+  }
+  report.ok = Object.values(report.steps).every(status => status === 'pass')
+  write(join(dir, 'summary.json'), JSON.stringify(report, null, 2) + '\n')
+  print('Review summary.json before sharing. Keep diagnostics.log and Wine logs private.')
+  return report
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === here) {
+  const args = process.argv.slice(2)
+  if (args.length && (args.length !== 1 || args[0] !== '--wine')) {
+    console.log('Usage: node tools/macos/verify.mjs [--wine]')
+    console.log('Tests an existing Apple Silicon build. --wine also runs five tests with the saved Wine profile.')
+    process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 2
+  } else if (process.platform !== 'darwin' || process.arch !== 'arm64') {
+    console.error('Use native arm64 Node on an Apple Silicon Mac.')
+    process.exitCode = 1
+  } else {
+    try {
+      const result = verify({ home: homedir(), wine: args.length === 1 })
+      process.exitCode = result.ok ? 0 : 1
+    } catch (error) {
+      console.error(error.message)
+      process.exitCode = 1
+    }
+  }
+}

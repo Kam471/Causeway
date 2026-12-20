@@ -50,7 +50,7 @@ bash tools/macos/build.sh --hardware
 open launcher/src-tauri/target/release/bundle/macos/Causeway.app
 ```
 
-The build signs the local app ad hoc and checks its signature. **Mac setup** reports memory and Metal capabilities. On **Play**, choose **Check Metal** and open **Results**. This uses a synthetic image, two render passes and texture readback. No game, Rosetta or Wine is needed for these steps.
+The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. On **Play**, choose **Check Metal** and open **Results**. This uses a synthetic image, two render passes and texture readback. No game, Rosetta or Wine is needed for these steps.
 
 ### Test the Windows layer
 
@@ -72,7 +72,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
 | **D3D12 frame** | Device requirements, pixel readback and presentation in a temporary window. A simple draw can succeed on a driver missing features the layer needs. |
 
-Keep an independent copy of saves before trying **Play**. The guest built above uses public stubs and omits private fixes and replacement shaders. A passing Metal test covers the native renderer checks. Wine uses its own D3D12 implementation.
+After setting up Wine, `node tools/macos/verify.mjs --wine` runs all five checks alongside the native tests. See the [first-session checklist](docs/macos-testing.md) to compare Macs. Keep an independent copy of saves before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
 
 [Mac file locations](docs/macos.md#use-the-launcher) · [Lower settings for a first test](docs/macos.md#start-with-a-smaller-workload) · [Port status](docs/macos.md#what-still-needs-porting) · [Reference projects](docs/macos.md#reference-projects)
 

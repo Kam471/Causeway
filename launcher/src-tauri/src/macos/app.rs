@@ -221,6 +221,12 @@ pub fn run() -> Result<()> {
         dirs: MacDirs::new(&home),
         session: Mutex::default(),
     };
+    if args.first().is_some_and(|a| a == "--test-layer") {
+        let action = super::probe::parse(&args[1..])?;
+        super::probe::run(&desktop.dirs, action, std::time::Duration::from_secs(150))?;
+        println!("Guest test passed.");
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--dry-run") {
         let overview = desktop.overview()?;
         println!("Causeway {} ({})", overview.version, overview.architecture);

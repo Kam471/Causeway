@@ -2,6 +2,7 @@
 mod config;
 mod drives;
 mod hardware;
+mod probe;
 mod session;
 #[cfg(test)]
 mod tests;

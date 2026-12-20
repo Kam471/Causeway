@@ -1,0 +1,162 @@
+//! The command-line test runs exactly one of the launcher's non-game
+//! actions. Raw Wine output stays in the session log, outside the report.
+use std::ffi::OsString;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use larp_core::config::MacDirs;
+
+use super::{
+    config::{Action, Profile},
+    session::Session,
+};
+
+pub(super) fn parse(args: &[OsString]) -> Result<Action> {
+    match args {
+        [name] if name == "paths" => Ok(Action::Check),
+        [name] if name == "runtime" => Ok(Action::Runtime),
+        [name] if name == "memory" => Ok(Action::Memory),
+        [name] if name == "devices" => Ok(Action::Devices),
+        [name] if name == "graphics" => Ok(Action::Graphics),
+        _ => bail!("Expected --test-layer paths|runtime|memory|devices|graphics"),
+    }
+}
+
+pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<()> {
+    ensure!(action != Action::Play, "Choose a guest test.");
+    let mut session = Session::default();
+    let profile = Profile::load(dirs)?;
+    session.start(dirs, &profile, action)?;
+    let started = Instant::now();
+    while session.active()? {
+        if started.elapsed() >= timeout {
+            let id = session.status()?.id;
+            session.stop_test(id)?;
+            bail!("Guest test timed out. Inspect its log in the Causeway logs folder.");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ensure!(
+        session.passed,
+        "Guest test failed. Inspect its log in the Causeway logs folder."
+    );
+    Ok(())
+}
+
+pub(super) enum Expectation {
+    Paths { cache: String, data: String },
+    Check(&'static [&'static str]),
+}
+
+impl Expectation {
+    pub(super) fn new(command: &Command, action: Action) -> Result<Option<Self>> {
+        let folder = |key: &str| {
+            command
+                .get_envs()
+                .find(|(name, _)| *name == key)
+                .and_then(|(_, value)| value?.to_str())
+                .map(String::from)
+                .context("Missing Wine drive mapping")
+        };
+        Ok(Some(match action {
+            Action::Play => return Ok(None),
+            Action::Check => Self::Paths {
+                cache: folder("LARP_CACHE_DIR")?,
+                data: folder("LARP_DATA_DIR")?,
+            },
+            Action::Runtime => Self::Check(&["CPU:", "Threads:", "Exceptions:"]),
+            Action::Memory => Self::Check(&[
+                "Memory: dirty pages",
+                "Memory: 64 KiB aliases",
+                "Memory: partial commit",
+            ]),
+            Action::Devices => Self::Check(&["WASAPI:", "Raw Input:", "XInput:"]),
+            Action::Graphics => Self::Check(&[
+                "D3D12: draw, fence and readback matched",
+                "DXGI: Present accepted",
+            ]),
+        }))
+    }
+
+    pub(super) fn verify(&self, log: &str) -> Result<()> {
+        match self {
+            Self::Paths { cache, data } => {
+                ensure!(
+                    !log.contains("POLICY VIOLATION"),
+                    "The guest rejected a folder."
+                );
+                for (label, expected) in [("data_dir", data), ("cache_dir", cache)] {
+                    let mut values = log.lines().filter_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        (name.trim() == label).then_some(value.trim())
+                    });
+                    ensure!(
+                        values.next() == Some(expected.as_str()) && values.next().is_none(),
+                        "Guest {label} missing or different. Check the prefix drive mappings."
+                    );
+                }
+            }
+            Self::Check(expected) => {
+                ensure!(
+                    log.lines().any(|s| s == "Guest checks passed.")
+                        && expected
+                            .iter()
+                            .all(|prefix| log.lines().any(|line| line.starts_with(prefix))),
+                    "Incomplete result. Check the Wine executable and use a guest built from this branch."
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_test_maps_to_play_or_allows_extra_arguments() {
+        for name in ["paths", "runtime", "memory", "devices", "graphics"] {
+            assert_ne!(parse(&[name.into()]).unwrap(), Action::Play);
+            assert!(parse(&[name.into(), "--execute".into()]).is_err());
+        }
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["play".into()]).is_err());
+    }
+
+    #[test]
+    fn check_requires_both_exact_paths_and_no_rejected_folders() {
+        let mut command = Command::new("unused");
+        assert!(Expectation::new(&command, Action::Check).is_err());
+        command
+            .env("LARP_CACHE_DIR", "S:\\a b")
+            .env("LARP_DATA_DIR", "R:\\test");
+        let expected = Expectation::new(&command, Action::Check).unwrap().unwrap();
+        let log = "game_dir    : (not set)\r\ncache_dir  : S:\\a b\r\ndata_dir : R:\\test\r\n";
+        expected.verify(log).unwrap();
+        for bad in [
+            log.replace("R:", "S:"),
+            log.replace("test", "testing"),
+            log.repeat(2),
+            format!("{log}POLICY VIOLATION: folder"),
+        ] {
+            assert!(expected.verify(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn zero_exit_without_the_requested_probe_is_inconclusive() {
+        let command = Command::new("unused");
+        assert!(Expectation::new(&command, Action::Play).unwrap().is_none());
+        let devices = Expectation::new(&command, Action::Devices)
+            .unwrap()
+            .unwrap();
+        assert!(devices.verify("Guest checks passed.").is_err());
+        let partial = "WASAPI: unavailable.\nRaw Input: mice 0\nXInput: 0 connected slots.\n";
+        assert!(devices.verify(partial).is_err());
+        devices
+            .verify(&format!("{partial}Guest checks passed.\n"))
+            .unwrap();
+    }
+}

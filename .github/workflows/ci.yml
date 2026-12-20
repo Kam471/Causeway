@@ -96,7 +96,7 @@ jobs:
           if [[ "$info" == *"No default Metal device."* ]]; then
             echo "No GPU on this runner. Hardware verification still required."
           else
-            launcher/src-tauri/target/release/bundle/macos/Causeway.app/Contents/MacOS/causeway --metal-check
+            node tools/macos/verify.mjs
           fi
       - name: Cross-build the x64 Windows guest on Apple Silicon
         run: |

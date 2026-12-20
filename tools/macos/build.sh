@@ -43,6 +43,7 @@ echo "Building with $(rustc --version) on $host"
 [[ $host == aarch64-apple-darwin ]] || fail "Use the arm64 Apple rustup toolchain."
 cargo xtask policy
 if [[ $tests == yes ]]; then
+  node --test tools/macos/verify.test.mjs
   # The command-line tools alone may lack Apple's offline Metal compiler.
   # Where available, check the same MSL we embed even on headless builders.
   if xcrun --sdk macosx metal --version >/dev/null 2>&1; then
@@ -87,6 +88,6 @@ if [[ $hardware == yes ]]; then
   cargo test --locked -p larp-metal gpu_matches_reference -- --ignored --nocapture
   cargo test --locked -p larp-metal gpu_mip_arrays_and_volumes -- --ignored --nocapture
   cargo test --locked -p larp-gpu gpu_draw_checks_both_triangles -- --ignored --nocapture
-  "$exe" --metal-check
+  node tools/macos/verify.mjs
 fi
 printf '\nVerified local app. Open it with\n  open "%s"\n' "$app"

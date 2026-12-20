@@ -469,6 +469,31 @@ fn fake_runner_records_stderr_duplicate_launch_and_exit() {
 }
 
 #[test]
+fn command_line_guest_check_requires_a_result_and_releases_the_session_lock() {
+    let home = Sandbox::new();
+    let profile = home.profile();
+    let dirs = home.desktop().dirs;
+    profile.save(&dirs).unwrap();
+    let run = |action| probe::run(&dirs, action, Duration::from_secs(5));
+    assert!(run(Action::Play).is_err());
+    assert!(!dirs.logs.exists());
+    let timeout = probe::run(&dirs, Action::Runtime, Duration::ZERO).unwrap_err();
+    assert!(timeout.to_string().contains("timed out"));
+    let wine = home.0.join("wine64");
+    fs::write(&wine, "#!/bin/sh\nexit 0\n").unwrap();
+    assert!(run(Action::Runtime).is_err());
+    fs::write(
+        &wine,
+        r#"#!/bin/sh
+printf 'CPU: ok\nThreads: ok\nExceptions: ok\nGuest checks passed.\n'
+"#,
+    )
+    .unwrap();
+    run(Action::Runtime).unwrap();
+    assert!(run(Action::Devices).is_err());
+}
+
+#[test]
 fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test() {
     let home = Sandbox::new();
     let dirs = home.desktop().dirs;

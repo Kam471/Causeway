@@ -1,0 +1,97 @@
+# First session on Apple Silicon
+
+Use the same commit on each Mac. Start with the native app, then test the x64 guest if you
+have Wine set up. **No step here starts a game.** A pass means the named check succeeded.
+Keep gameplay, audio quality, input latency and save compatibility as separate observations.
+
+## 1. Build and check the native app
+
+Use an arm64 terminal, the Xcode Command Line Tools, rustup and arm64 Node 22.18 or newer.
+From the [macOS branch checkout](../README.md#build-and-check-this-mac) run
+
+```sh
+git rev-parse HEAD
+bash tools/macos/build.sh --hardware
+open launcher/src-tauri/target/release/bundle/macos/Causeway.app
+```
+
+If the build fails, record the first failed command. If it succeeds, keep the results
+folder printed by the script. To repeat the checks on the same binaries without rebuilding,
+run `node tools/macos/verify.mjs`. Close other builds and keep the same power mode when
+comparing runs.
+
+- Check that **Mac setup** matches the OS, chip and memory you expected. A new Apple chip
+  may report an older GPU family if the bindings only know that family.
+- Run **Check Metal** and open **Results**. Look for matching transfers, render passes and
+  texture subresources. BC checks depend on device support.
+- Try **Settings** (⌘,), **Console** (⌘L), dark and light appearance, resizing and **Recheck**
+  (⌘R). Change the frame cap, quit with ⌘Q and reopen to confirm the setting persists.
+  Restore the previous value.
+
+## 2. Check the guest
+
+This step needs Zig 0.15.2, a trusted Wine installation, an initialized test prefix and x64
+translation capable of x86-64-v3. The [guest build](macos.md#build-a-test-guest) uses
+public stubs. Keep it separate from Windows and existing play folders.
+
+```sh
+bash tools/macos/build-guest.sh "$HOME/Causeway guest"
+```
+
+In **Play**, set **Causeway folder**, **Wine executable** and **Wine prefix**. See the
+[drive mapping instructions](macos.md#optional-wine-handoff). Leave the game folder empty.
+Use **As configured** or, for an existing D3DMetal setup, select **D3DMetal + Rosetta**.
+Do not start a second launcher session during these tests.
+
+```sh
+node tools/macos/verify.mjs --wine
+```
+
+This repeats the native checks, then uses the saved launcher profile for five guest tests.
+Wine can initialize services and update its own prefix. One temporary graphics window is
+expected. Each test times out after 150 seconds. The command exits nonzero if any required
+check fails. Review the first failure and repeat that test from **Play → Test layer** for
+live output.
+
+| Stage | What to check if it fails |
+| --- | --- |
+| Signature or architecture | Rebuild from a native terminal. The local app must be signed and contain an arm64 slice. |
+| Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
+| Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
+| Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
+| Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases or partial commits. |
+| Devices | Check the default playback endpoint and controller count. No connected pad or playback endpoint is a valid report. No sound is played. |
+| Graphics | Record the guest's capability lines and whether drawing, readback and Present succeeded. Missing mesh support, enhanced barriers or shader features can block this stage on an otherwise working Mac. |
+
+## 3. Compare the results
+
+Each run creates a new `~/Library/Logs/Causeway/check-…/` folder. Nothing is uploaded.
+
+| File | Contents |
+| --- | --- |
+| `summary.json` | Checkout revision and modification flag at test time, selected hardware fields, each stage's status and transfer percentiles in nanoseconds. Review before sharing. |
+| `transfer-1.csv` through `transfer-4.csv` | One first transfer, 32 warmups and 1,000 timed transfers per successful capture. Only traces accepted by the Rust validator enter the summary. |
+| `diagnostics.log` | Private command output and errors. Wine logs are separate files one level up. These can contain personal paths. |
+
+Rebuild after changing branches. The checkout revision describes the source at test time,
+so stale binaries could give a misleading comparison. The script never runs a build while
+measuring. Times include command submission, waiting and CPU verification. They do not
+measure game FPS or predict the speed of a different Mac.
+
+For a two-machine check, fill in the first two columns below. The same sequence applies to
+any Apple Silicon model. Keep the Wine version and graphics runtime together with the
+results, since the native Metal and guest D3D12 feature sets can differ.
+
+| Observation | M2 Pro | M5 Pro |
+| --- | --- | --- |
+| Commit, OS, RAM, power mode | | |
+| Native signature, draw, textures, transfers | | |
+| Wine build and graphics runtime | | |
+| Paths, runtime and memory | | |
+| Playback endpoint and controller count | | |
+| D3D12 requirements, draw and Present | | |
+| First failure and whether it repeats | | |
+
+For a change on one machine, compare A, B, A, B with a warm cache. The four default captures
+repeat a single configuration. See the [measurement guide](macos.md#measure-a-synthetic-transfer).
+Share only the minimum relevant information. Never attach game data, saves or unreviewed logs.

@@ -4,7 +4,7 @@
 Playing still requires the Windows layer. The real x64 guest can check its CPU, runtime and
 graphics path without a game. There is no verified Mac game build or Mac FPS figure.
 
-[Build](#build-on-a-mac) · [Launcher](#use-the-launcher) · [Metal checks](#measure-a-synthetic-transfer) · [Port plan](#what-still-needs-porting) · [References](#reference-projects)
+[Build](#build-on-a-mac) · [First session](macos-testing.md) · [Launcher](#use-the-launcher) · [Metal checks](#measure-a-synthetic-transfer) · [Port plan](#what-still-needs-porting) · [References](#reference-projects)
 
 ## Build on a Mac
 
@@ -19,8 +19,9 @@ open launcher/src-tauri/target/release/bundle/macos/Causeway.app
 For a shorter build, omit both flags. The script builds the CLI and app, verifies the arm64
 slice and the ad hoc signature, then checks the launcher with an empty profile. `--test`
 adds Clippy, Rust, Node and Chromium tests (install Chrome or set `PW_CHROME`).
-`--hardware` runs the opt-in Metal tests and the packaged app's GPU check. Leave it off
-on headless builders. A successful build alone says nothing about Metal or Wine support.
+`--hardware` runs the opt-in Metal tests and [writes a local report](macos-testing.md) with
+the packaged app checks and four synthetic transfer captures. Use a native arm64 build of Node.
+Leave the flag off on headless builders. A successful build alone says nothing about Metal or Wine support.
 
 ### Individual commands
 
@@ -192,7 +193,9 @@ or patch either one. A file header check cannot establish authenticity or game c
    **Memory**, **Audio & input** and **D3D12 frame** using the [test guest](#build-a-test-guest).
    These checks need no game. They create the Mac data, cache and log directories and Wine
    can update the prefix. **Stop test** in Console stops only the test child launched by
-   Causeway. For a read-only path check use `--dry-run` on the Mac launcher.
+   Causeway. For a read-only path check use `--dry-run` on the Mac launcher. Startup also
+   verifies that the guest printed both exact mapped paths. A successful exit without the
+   requested test output is reported as inconclusive.
 5. **Play** also requires your own **Game folder** (⌘O) with `MicrosoftGame.Config` and the
    x64 executable named in the [Windows install guide](install.md). It requests execution
    through Wine. This path still needs CPU, graphics, input, audio and save verification.

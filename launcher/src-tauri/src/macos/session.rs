@@ -11,6 +11,7 @@ use larp_core::{config::MacDirs, ensure_outside_repo};
 use serde::Serialize;
 
 use super::config::{Action, Profile};
+use super::probe::Expectation;
 
 const LOG_LIMIT: u64 = 64 * 1024;
 
@@ -21,6 +22,8 @@ pub struct Session {
     log: Option<PathBuf>,
     action: Option<Action>,
     exit: Option<String>,
+    expected: Option<Expectation>,
+    pub(super) passed: bool,
 }
 
 #[derive(Serialize)]
@@ -38,7 +41,19 @@ impl Session {
             && let Some(status) = child.try_wait()?
         {
             self.exit = Some(match status.code() {
-                Some(0) => "Finished successfully.".to_string(),
+                Some(0) => {
+                    // A wrapper can exit successfully without starting the
+                    // requested guest. Verify output only on title-free checks.
+                    let verified = self.expected.as_ref().map_or(Ok(()), |expected| {
+                        let path = self.log.as_deref().context("Missing test log")?;
+                        expected.verify(&tail(path)?)
+                    });
+                    self.passed = verified.is_ok();
+                    match verified {
+                        Ok(()) => "Finished successfully.".to_string(),
+                        Err(e) => format!("Could not verify the guest test. {e}"),
+                    }
+                }
                 Some(code) => format!("Exited with code {code}. Check the log below."),
                 None => "Wine stopped before returning an exit code.".to_string(),
             });
@@ -68,6 +83,7 @@ impl Session {
     pub fn start(&mut self, dirs: &MacDirs, profile: &Profile, action: Action) -> Result<()> {
         ensure!(!self.active()?, "Wine is already running in Causeway.");
         let mut command = profile.command(dirs, action)?;
+        let expected = Expectation::new(&command, action)?;
         ensure_outside_repo(&dirs.support)?;
         fs::create_dir_all(&dirs.support)?;
         let lock = dirs.support.join("session.lock");
@@ -112,6 +128,8 @@ impl Session {
         self.action = Some(action);
         self.log = Some(path);
         self.exit = None;
+        self.passed = false;
+        self.expected = expected;
         Ok(())
     }
 

@@ -115,6 +115,8 @@ open "$app"
 
 The [Tauri overlay](src-tauri/tauri.macos.conf.json) selects the Mac frontend. The app writes `~/Library/Application Support/Causeway/macos.json` atomically and keeps [data, logs and caches separate](../docs/macos.md#use-the-launcher). It does not read Windows `launcher.json` or execute `launch.ps1`. The guest command starts with inherited `LARP_*` values removed. It uses the selected prefix's existing drive mappings.
 
+With a saved Wine profile, `"$app/Contents/MacOS/causeway" --test-layer memory` runs one test without a window. The other accepted tests are `paths`, `runtime`, `devices` and `graphics`. Graphics opens a temporary DXGI window. A check needs both a successful exit and its expected output. A timeout stops only the test child. Use the [first-session guide](../docs/macos-testing.md) to run them together.
+
 ### Checking the Mac launcher on Linux
 
 Run `cargo test --locked` in `launcher/src-tauri`. Linux runs the shared model and the Mac profile,
