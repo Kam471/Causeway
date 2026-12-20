@@ -574,17 +574,29 @@ impl State {
 
     /// Makes a profile the choices. A switch the daily script does not have (any more) is left
     /// out; the rest of the profile still applies. Returns how many were left out, or None when
-    /// there is no such profile. The stored profile is not changed.
+    /// the profile is missing, invalid or entirely unavailable. The stored profile stays intact.
     pub fn apply_profile(&mut self, daily: &Daily, name: &str) -> Option<usize> {
         let p = self.profiles.get(name)?.clone();
-        self.overrides.clear();
+        let previous = std::mem::take(&mut self.overrides);
         let mut skipped = 0;
         for (k, v) in &p.overrides {
             if daily.contains(k) || is_optional_switch(k) {
-                self.set(daily, k, v.on, Some(v.val.clone()));
+                if !self.set(daily, k, v.on, Some(v.val.clone())) {
+                    self.overrides = previous;
+                    return None;
+                }
+                // Preserve a hand-pinned choice shared with this profile
+                // even if the script has since adopted the same default.
+                if previous.get(k) == Some(v) {
+                    self.retain_pin(daily, k, v);
+                }
             } else {
                 skipped += 1;
             }
+        }
+        if skipped > 0 && skipped == p.overrides.len() {
+            self.overrides = previous;
+            return None;
         }
         self.series_s = p.series_s;
         self.intro = p.intro;
@@ -648,6 +660,14 @@ impl State {
         }
         *self = next;
         Ok(skipped)
+    }
+
+    // Called after set or apply_code validates a choice. Only an exact
+    // existing script default can be restored this way.
+    pub fn retain_pin(&mut self, daily: &Daily, name: &str, value: &Value) {
+        if !self.overrides.contains_key(name) && daily.default_of(name).as_ref() == Some(value) {
+            self.overrides.insert(name.to_owned(), value.clone());
+        }
     }
 
     /// The choices are what applying this profile gives.
@@ -1621,6 +1641,36 @@ $env:LARP_C = \"1\"
         st.apply_profile(&d, "kept").unwrap();
         assert_eq!(st.backup_keep, Some(7));
         assert_eq!(State::from_json(&st.to_json()).backup_keep, Some(7));
+    }
+
+    #[test]
+    fn profiles_keep_matching_pins_and_reject_unusable_entries_atomically() {
+        let d = daily();
+        let mut st = State::default();
+        let pin = d.default_of("LARP_ALPHA").unwrap();
+        st.overrides.insert("LARP_ALPHA".into(), pin.clone());
+        st.save_profile("original");
+        assert!(st.profile_active(&d, "original"));
+        set(&mut st, &d, "LARP_GAMMA", true, None);
+        assert_eq!(st.apply_profile(&d, "original"), Some(0));
+        assert_eq!(st.overrides.get("LARP_ALPHA"), Some(&pin));
+        st.intro = true;
+        let kept = st.overrides.clone();
+        for (key, val) in [("LARP_GONE", "\"1\""), ("LARP_BETA", "\"$unsafe\"")] {
+            let p = st.profiles.get_mut("original").unwrap();
+            p.overrides.clear();
+            p.overrides.insert(key.into(), Value { on: true, val: val.into() });
+            assert_eq!(st.apply_profile(&d, "original"), None);
+            assert_eq!(st.overrides, kept);
+            assert!(st.intro);
+        }
+        st.back_to_daily();
+        st.apply_code(&d, &kept, None, None).unwrap();
+        assert!(st.overrides.is_empty());
+        st.retain_pin(&d, "LARP_ALPHA", &pin);
+        st.retain_pin(&d, "LARP_BETA", &Value { on: true, val: "\"$unsafe\"".into() });
+        st.retain_pin(&d, "LARP_GONE", &pin);
+        assert_eq!(st.overrides, kept);
     }
 
     #[test]

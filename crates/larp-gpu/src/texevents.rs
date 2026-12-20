@@ -621,6 +621,7 @@ impl<T> HostedCell<T> {
     fn reserve_when_free(&self) -> HostedMakingGuard<'_, T> {
         let mut making = self.making.lock().unwrap_or_else(|error| error.into_inner());
         while *making {
+            let _waiting = crate::paging::preparing();
             making = self.freed.wait(making).unwrap_or_else(|error| error.into_inner());
         }
         *making = true;
@@ -1199,6 +1200,7 @@ fn read_late(late: &Late, by_drain: bool) {
     {
         let mut state = late.state();
         while by_drain && matches!(*state, Bytes::Reading) {
+            let _waiting = crate::paging::preparing();
             state = late.settled.wait(state).unwrap_or_else(|e| e.into_inner());
         }
         if !matches!(*state, Bytes::Waiting) {

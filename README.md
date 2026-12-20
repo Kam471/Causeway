@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2.2
+# Causeway 2.2.1
 
 **A launcher and compatibility layer for the Xbox Series build**
 
@@ -91,6 +91,9 @@ After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alo
 | Find a setting quickly | Press **Ctrl+K** and type a name, such as `NGX` or `frame cap`. |
 | Keep a few settings on Play | Star a row in **Switches**. Open **Play → Game settings → Favorites**. |
 | Try a recommendation | Open **PC setup** and review the changes. Check only the ones you want. |
+| Choose between an F10 setting and a launcher value | Close the game. On **Play**, choose **Review**, check the settings you want the launcher to manage and apply. You can undo the last edit. |
+| Drive with a keyboard | Under **Controls → Mouse + keys**, try **Progressive throttle**. **Adjustable trigger keys** gives Z and X separate pressure levels. |
+| Find a video memory spike | In **Graphics**, choose **Inspect run** to check a measured session. Use **Find in chart** to jump to its smallest memory margin. |
 | See a hitch as it happens | Open **More → FPS monitor**, or click the live FPS value on Play. Freeze the graph to inspect a spike. |
 | Move the in-game panel | Under **FPS monitor → Design the F9 panel**, drag the preview or use arrow keys. Choose a tint, size and layout, then save for the next run. |
 | Compare two runs | In **Play → Session history**, label each run. Select two to compare pacing, generation, latency and settings. Hide false starts without deleting logs. |

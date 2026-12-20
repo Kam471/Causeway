@@ -25,6 +25,22 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 53,
+    addedSwitches: ['LARP_PAGING_SHED', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS'],
+    name: 'Driving controls and memory pressure',
+    summary: 'Tune how W accelerates and how hard Z and X press the triggers. Both options start off.',
+    groups: [
+      { title: 'Mouse + keys', items: [
+        'In Controls, turn on adjustable triggers. Hold Z for LT or X for RT, then use − or +. The bars show each level. Shoulder swap moves to B.',
+        'With keyboard driving on, choose how long W takes to reach full gas. Release W or brake with S to cut it instantly.',
+        'Bottom notices now follow the shape of the game window, including on remote displays.',
+      ] },
+      { title: 'Video memory', items: [
+        'After a long texture wait near the Windows memory budget, the layer can release idle cached memory sooner.',
+      ] },
+    ],
+  },
+  {
     version: 52,
     addedSwitches: ["LARP_SL_FRESH_OPTIONS", "LARP_PRESSURE_RELIEF", "LARP_DESCRIPTOR_FAST", "LARP_VISE", "LARP_F9_GUIDE", "LARP_WARM", "LARP_BUFFER_GUARD", "LARP_MENU", "LARP_LIVE_MOUSE", "LARP_BUILTIN_BINDINGS", "LARP_CONTROLS", "LARP_NS_XML", "LARP_NS_LIVE", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE", "LARP_CARD_COPY_INDEX", "LARP_DLSS_RR_PRESET", "LARP_GYRO_AIM", "LARP_PANEL_CORNER", "LARP_PANEL_COLOR", "LARP_PANEL_SCALE", "LARP_PANEL_OPACITY", "LARP_PANEL_SMALL_DETAIL", "LARP_PANEL_ROWS"],
     name: "Frame pacing and in-game controls",

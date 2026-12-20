@@ -48,6 +48,16 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '2.2.1',
+    lines: [
+      'Under Graphics, see how much video memory was left in the last measured run. Jump to the tightest point in the session chart.',
+      'Choose Review on Play to hand individual in-game settings back to the launcher. Undo restores the exact previous file while it is unchanged.',
+      'The latest session loads once when Play and history open together.',
+      'Profiles keep pinned shader choices, including when you undo a profile change.',
+      'Recognized custom layers can now launch a solo session with managed weather and the other selected add-ons.',
+    ],
+  },
+  {
     version: '2.2.0',
     lines: [
       'Name and compare sessions, hide failed starts and export the performance timeline as CSV.',

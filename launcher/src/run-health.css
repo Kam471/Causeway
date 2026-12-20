@@ -71,3 +71,34 @@
   .rh-stats { grid-template-columns: 1fr 1fr; }
   .rh-stats strong { font-size: 20px; }
 }
+
+[data-graphics-memory]:empty { display: none }
+[data-graphics-memory] { container-type: inline-size }
+.rh-memory {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 12px 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+  --bar: var(--ok);
+}
+[data-graphics-memory] .rh-memory {
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-elevated));
+  padding: 14px 18px;
+  border-block: 1px solid var(--border);
+  margin: 0;
+}
+.rh-memory.exceeded { --bar: var(--warn) }
+.rh-mem-read { flex: 1; min-width: 0 }
+.rh-mem-read > div { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 14px; flex-wrap: wrap }
+.rh-mem-read strong { color: var(--fg); font-size: 14px; font-weight: 650 }
+.exceeded .rh-mem-read strong { color: var(--warn) }
+.rh-mem-track { height: 5px; margin: 6px 0; background: var(--border); border-radius: 4px; overflow: hidden }
+.rh-mem-track i { display: block; height: 100%; background: var(--bar); border-radius: inherit }
+.rh-memory .rh-mem-read p { margin: 4px 0 0; color: var(--fg-muted); font-size: 12px; overflow-wrap: anywhere }
+@container (max-width: 500px) {
+  .rh-memory { flex-direction: column; gap: 7px; align-items: flex-start }
+  .rh-mem-read { width: 100% }
+}

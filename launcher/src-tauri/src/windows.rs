@@ -9,6 +9,7 @@ mod coop_recap;
 mod deps;
 mod discord;
 mod gamefiles;
+mod ini_edit;
 mod net;
 mod online;
 mod payload;
@@ -53,6 +54,7 @@ struct App {
     /// summaries of the run logs, read again only when a log changes
     runs: Mutex<rig::RunCache>,
     history: Mutex<recap::HistoryCache>,
+    in_game: Mutex<ini_edit::History>,
     /// the last quick check of the game files, for build_id
     game_check: Mutex<Option<gamefiles::Report>>,
     /// one line when the bundled game files were installed or updated this session
@@ -291,7 +293,8 @@ fn snapshot(app: &App) -> Snapshot {
                 }
             }
             let profiles = profile_views(&daily, &state, &frame_rate);
-            let ini_shadows = rig::ini_shadows(p, &daily, &state);
+            let mut ini_shadows = rig::ini_shadows(p, &daily, &state);
+            ini_shadows.can_undo = app.in_game.lock().unwrap_or_else(|e| e.into_inner()).can_undo(&ini_shadows.stamp);
             let review_key = state.review_key(&daily);
             (views, state, profiles, ini_shadows, None, state_note, review_key)
         }
@@ -463,6 +466,7 @@ fn apply_settings_code(
     series_s: Option<bool>,
     intro: Option<bool>,
     restore_cap: Option<profiles::CapChange>,
+    restore_pins: Option<bool>,
 ) -> Reply<AppliedSettings> {
     let map: std::collections::BTreeMap<String, model::Value> = switches
         .into_iter()
@@ -477,10 +481,15 @@ fn apply_settings_code(
             Ok(n) => n,
             Err(e) => anyhow::bail!("{e}"),
         };
-        let kept = state.overrides.len();
-        if restore_cap.is_some() && rig::game_running() {
-            anyhow::bail!("Close the game first to restore a frame cap.");
+        if (restore_pins == Some(true) || restore_cap.is_some()) && rig::game_running() {
+            anyhow::bail!("Close the game first to restore the previous settings.");
         }
+        if restore_pins == Some(true) {
+            for (name, value) in &map {
+                state.retain_pin(&daily, name, value);
+            }
+        }
+        let kept = state.overrides.len();
         profiles::save_pair(&app.paths, &state, restore_cap)?;
         Ok(AppliedSettings { snapshot: snapshot(&app), kept, skipped })
     })();
@@ -591,15 +600,15 @@ fn export_logs(
 
 /// the last session's recap for the Play page card: read-only over the newest play log
 #[tauri::command(async)]
-fn last_session(app: State<'_, App>) -> recap::SessionRecap {
-    recap::last_session(&app.paths)
+fn last_session(app: State<'_, App>, request: u32) -> recap::SessionRecap {
+    app.history.lock().unwrap_or_else(|e| e.into_inner()).latest(&app.paths, request)
 }
 
 /// recent sessions for the Play page history card: read-only over the newest play logs,
 /// bounded (see recap::HistoryCache); a missing logs folder is an empty history
 #[tauri::command(async)]
-fn session_history(app: State<'_, App>) -> recap::SessionHistory {
-    app.history.lock().unwrap_or_else(|e| e.into_inner()).read(&app.paths)
+fn session_history(app: State<'_, App>, request: Option<u32>) -> recap::SessionHistory {
+    app.history.lock().unwrap_or_else(|e| e.into_inner()).read(&app.paths, request)
 }
 
 #[tauri::command(async)]
@@ -782,15 +791,25 @@ fn set_frame_rate(app: State<'_, App>, fps: u32, expected: Option<String>) -> Re
     Ok(snapshot(&app))
 }
 
-/// one-click reconcile of settings.ini rows that override the launcher (Play banner)
+/// Return selected F10 settings to the launcher, or restore the last exact file.
 #[tauri::command(async)]
-fn reset_ini_rows(app: State<'_, App>, stamp: String) -> Reply<Snapshot> {
+fn reset_ini_rows(
+    app: State<'_, App>,
+    stamp: String,
+    expected: String,
+    expected_frame_rate: String,
+    change: ini_edit::Change,
+) -> Reply<Snapshot> {
     {
         let _lock = app.io.lock().unwrap();
-        if rig::game_running() {
-            return Err("Close the game first: it holds settings.ini".into());
+        let daily = reply(app.paths.read_daily())?;
+        let state = reply(app.paths.load_state_for_edit(&daily))?;
+        state.check_review(&daily, &expected)?;
+        if app.paths.frame_rate() != expected_frame_rate {
+            return Err("The frame cap changed. Refresh and review the settings again.".into());
         }
-        reply(rig::reset_ini_rows(&app.paths, &stamp))?;
+        let mut edits = app.in_game.lock().unwrap_or_else(|e| e.into_inner());
+        reply(edits.edit(&app.paths, &stamp, change))?;
     }
     Ok(snapshot(&app))
 }
@@ -1551,7 +1570,7 @@ fn main() {
             // the bounded hardware probe runs in the background from the start, so the
             // launch-time system log and the PC setup rows read a cache, never a wait
             pcsetup::warm_system_probe();
-            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), history: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
+            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), history: Mutex::new(Default::default()), in_game: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
             Ok(())

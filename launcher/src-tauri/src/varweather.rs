@@ -2,12 +2,13 @@
 //! https://github.com/Adstar123/VarIable-Weather-Everywhere), one DLL plus its ini in
 //! `play\mods-weather`, installed as an add-on (deps.rs).
 //!
-//! How the layer loads it: larp loads every `*.dll` of one mods folder (`LARP_MODS`, else
-//! `LARP_MODS_DIR`, else `bin\mods`) only when `LARP_NATIVE_MODS=1`. The play script runs
-//! `multiplayer.ps1` first, and that script treats `LARP_NATIVE_MODS=1` as "multiplayer on": it
+//! The layer loads one mods folder. Numbered Causeway builds support
+//! `LARP_MODS_ONLY=1`, so solo weather leaves multiplayer controls alone.
+//! Older builds can require the original `LARP_NATIVE_MODS=1` path.
+//! The play script runs `multiplayer.ps1` first. It treats that legacy flag as multiplayer and
 //! would fetch sixm into the very folder `LARP_MODS` names. So the run copy never touches the
 //! switches above the multiplayer step. One line right after it, only when that step left
-//! multiplayer off, points `LARP_MODS` at `play\mods-weather`, sets `LARP_NATIVE_MODS=1` (the
+//! multiplayer off, points `LARP_MODS` at `play\mods-weather`, sets the appropriate load flag (the
 //! layer loads only the weather DLL), keeps first person on F8, and turns the layer's own weather
 //! progression off (`LARP_WEATHER_FIX=0`), which the mod's readme says fights it. For that run
 //! only: launcher.json and the daily script are not changed.
@@ -111,9 +112,9 @@ if (-not $env:LARP_FIRST_PERSON_KEY) {{ $env:LARP_FIRST_PERSON_KEY = 'F8' }}; Wr
     ))
 }
 
-/// Whether these bytes name this switch as a token (switch names sit in the exe as plain text;
+/// Best effort for older, unnumbered builds. Switch names may sit in the exe as plain text, but
 /// a longer identifier containing the name does not count). exe_knows reads the exe fresh on
-/// each call and is only called when a run copy is written.
+/// each call and is only needed for unknown or older builds.
 fn has_token(b: &[u8], n: &[u8]) -> bool {
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     !n.is_empty()
@@ -126,6 +127,14 @@ fn has_token(b: &[u8], n: &[u8]) -> bool {
 
 pub fn exe_knows(exe: &Path, name: &[u8]) -> bool {
     fs::read(exe).map(|b| has_token(&b, name)).unwrap_or(false)
+}
+
+// Support predates the first numbered layer marker (v29). Optimized Rust
+// binaries can place adjacent strings together with no NUL between them.
+// A token scan then misses a real capability. Prefer the same version check
+// used for other controls and avoid reading a known executable a second time.
+fn supports_solo_mods(layer: u32, exe: &Path) -> bool {
+    layer >= 29 || exe_knows(exe, b"LARP_MODS_ONLY")
 }
 
 /// Where the line goes: right after the script's multiplayer step. A script that marks the step
@@ -160,7 +169,7 @@ pub fn apply(paths: &Paths, daily: &Daily, state: &State, lines: &mut Vec<String
     if folder.display().to_string().len() > 400 {
         return Ok(None);
     }
-    let line = run_line(&folder, exe_knows(&paths.exe, b"LARP_MODS_ONLY"))?;
+    let line = run_line(&folder, supports_solo_mods(daily.layer, &paths.exe))?;
     insert(lines, line.clone())?;
     Ok(Some(line))
 }
@@ -486,6 +495,27 @@ $p = Start-Process -FilePath (Join-Path $bin 'larp-200-fix.exe') -ArgumentList $
         assert!(run_line(Path::new(""), false).is_err());
         assert!(run_line(Path::new("C:\\a\u{7}b"), false).is_err());
         assert!(run_line(Path::new("C:\\GTA6\\play\\mods-weather"), false).is_ok());
+    }
+
+    #[test]
+    fn numbered_builds_use_the_solo_flag_even_when_literals_are_adjacent() {
+        let dir = std::env::temp_dir().join(format!("causeway-solo-capability-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fixture.bin");
+        std::fs::write(&exe, b"Hook.dllLARP_MODS_ONLYLARP_MODS").unwrap();
+        assert!(!has_token(b"EXT_LARP_MODS_ONLY_EXTRA", b"LARP_MODS_ONLY"));
+        assert!(!exe_knows(&exe, b"LARP_MODS_ONLY"));
+        for layer in [29, 51, 52] {
+            let line = run_line(&dir, supports_solo_mods(layer, &exe)).unwrap();
+            assert!(line.contains("LARP_MODS_ONLY = '1'"));
+            assert!(!line.contains("LARP_NATIVE_MODS = '1'"));
+            assert!(!line.contains("LARP_FIRST_PERSON_KEY"));
+        }
+        assert!(!supports_solo_mods(0, &exe));
+        std::fs::write(&exe, b"\0LARP_MODS_ONLY\0").unwrap();
+        assert!(supports_solo_mods(0, &exe));
+        std::fs::remove_file(exe).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

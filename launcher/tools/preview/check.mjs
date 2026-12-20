@@ -9,6 +9,7 @@ import { verifyUpdateFlow } from './updates.mjs'
 import { verifyWelcome } from './welcome.mjs'
 import { verifyCoop } from './coop.mjs'
 import { verifyPanel } from './panel.mjs'
+import { verifyIniReview } from './ini.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const mock = readFileSync(new URL('./mock.js', import.meta.url), 'utf8')
@@ -41,6 +42,16 @@ try {
       resolution: '1920x1080', upscaler: 'DLSS', upscalerScale: '0.5', hdr: 'off', rayTracing: 'full',
       fgPresentedEachLast: 2, fgResult39Episodes: 0, fgResult39Lines: 0, rrFallbacks: 0, frameWarpWarped: 0,
     }))
+    runs[0].perf = {
+      busyMs: 60000, generatingTargetMs: 60000, singleMs: 3000, longestSingleMs: 3000, overMs: 18000,
+      singleOverMs: 2000, lowestMarginMib: -256, baseFps: 54, reportedFps: 101, p95Ms: 24, p99Ms: 32,
+      frames: 3240, startOffset: 60, binWidth: 30,
+      bands: [
+        { busyMs: 30000, singleMs: 3000, overMs: 3000, memoryMs: 30000, tightest: { usedMib: 13150, budgetMib: 13000, second: 88 } },
+        { busyMs: 30000, singleMs: 0, overMs: 15000, memoryMs: 30000, tightest: { usedMib: 12256, budgetMib: 12000, second: 102 } },
+      ],
+    }
+    window.sessionRequests = []
     window.writes = []
     let ultrawide = 'installed'
     const uwOriginal = { revision: '1', fields: { safezone_min_x: '0.5625', loading_art: 'fit' }, canUndo: false }
@@ -68,6 +79,7 @@ try {
         else throw Error('Unexpected command for VI-Ultrawide')
         return 'VI-Ultrawide ' + ultrawide
       }
+      if (command === 'last_session' || command === 'session_history') window.sessionRequests.push([command, args.request])
       if (command === 'last_session') return runs[0]
       if (command === 'session_history') return { sessions: runs, scanned: 3, skipped: 0 }
       if (command === 'apply_settings_code') {
@@ -256,8 +268,20 @@ try {
   assert.equal(undo.expected, 'city-active')
   assert.deepEqual(undo.restoreCap, { expected: '40', fps: 30 })
   await tab('play')
-  await action('sessions').click()
+  if (!await page.locator('#game-graphics').count()) await action('home-more').click()
+  await page.click('#game-graphics')
+  await page.waitForSelector('[data-graphics-memory] .rh-memory')
+  assert.match(await page.innerText('[data-graphics-memory]'), /256 MiB over/)
+  await action('memory-history').click()
   await page.waitForSelector('#run-comparison svg')
+  const calls = await page.evaluate(() => window.sessionRequests.slice(-2))
+  assert.deepEqual(calls.map(c => c[0]), ['last_session', 'session_history'])
+  assert.equal(calls[0][1], calls[1][1])
+  assert.ok(calls[0][1] > 0)
+  await page.locator('[data-recap] .rh-memory button').click()
+  assert.equal(await page.inputValue('[data-recap] [data-health-range]'), '1')
+  assert.match(await page.innerText('[data-recap] .run-health output'), /256 MiB over at 01:42/)
+  await fits()
   assert.match(await page.innerText('.run-metrics'), /\+8\.0/)
   await action('swap-runs').click()
   assert.match(await page.innerText('.run-metrics'), /-8\.0/)
@@ -272,6 +296,7 @@ try {
   assert.equal(await page.locator('.cw-session-name b').count(), 0)
   assert.match(await page.innerText('#compare-baseline'), /City 30×4/)
   await action('session-hide').click()
+  assert.equal(await page.locator('[data-graphics-memory] .rh-memory').count(), 0)
   assert.equal(await page.locator('.cw-history-row').count(), 2)
   assert.doesNotMatch(await page.innerText('#compare-baseline'), /City 30×4/)
   await action('history-refresh').click()
@@ -357,7 +382,7 @@ try {
         }
         return structuredClone(await invoke('load'))
       }
-      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM'].includes(args.ops?.[0]?.name)) {
+      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS'].includes(args.ops?.[0]?.name)) {
         if (args.ops[0].name === 'LARP_DS_BT_HAPTICS') window.padEdits.push(args.ops)
         const op = args.ops[0]
         const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
@@ -388,10 +413,22 @@ try {
   await full.click('[data-seg="input"][data-val="kbm"]')
   await full.waitForSelector('[data-seg="input"][data-val="kbm"][aria-pressed="true"]')
   assert.ok(await full.locator('#game-keys').evaluate(el => el.open && el.innerText.includes('Mouse 4')))
+  const triggerKeys = full.locator('[data-feat="LARP_TRIGGER_KEYS"]')
+  const gas = '[data-feat-pick="LARP_GAS_RISE_MS"]'
+  await full.click(gas + '[data-val="2"]')
+  await full.waitForSelector(gas + '[data-val="2"][aria-pressed="true"]')
+  assert.match(await full.innerText('#game-keys'), /500 ms/)
+  assert.ok(!await triggerKeys.isChecked())
+  await triggerKeys.locator('..').click()
+  await full.waitForSelector('[data-feat="LARP_TRIGGER_KEYS"]:checked', { state: 'attached' })
+  assert.match(await full.innerText('#game-keys'), /Z \/ X/)
+  assert.match(await full.innerText('#game-keys'), /5% steps/)
   assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
   await full.click('[data-seg="input"][data-val="pad"]')
   await full.waitForSelector('[data-seg="input"][data-val="pad"][aria-pressed="true"]')
   assert.ok(!(await full.innerText('#game-keys')).includes('Mouse 4'))
+  assert.equal(await triggerKeys.count(), 0)
+  assert.equal(await full.locator(gas).count(), 0)
   await full.click('[data-seg="input"][data-val="auto"]')
   await full.waitForSelector('[data-seg="input"][data-val="auto"][aria-pressed="true"]')
   await full.click('#game-keys summary')
@@ -433,6 +470,7 @@ try {
   const pairUndo = await full.evaluate(() => window.pairUndo)
   assert.deepEqual(pairUndo.restoreCap, { expected: '40', fps: 30 })
   assert.equal(pairUndo.expected, 'pair-revision')
+  assert.equal(pairUndo.restorePins, true)
   await full.locator('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"]').click()
   await full.waitForSelector('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"][aria-pressed="true"]')
   assert.deepEqual(await full.evaluate(() => window.pairEdits.at(-1).ops), [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"0"' }])
@@ -707,6 +745,7 @@ try {
   await full.waitForFunction(() => window.imported.length === 1)
   assert.deepEqual(await full.evaluate(() => window.imported), [{ dir: 'fixtures', selection: 'a' }])
   assert.deepEqual(errors, [])
+  await verifyIniReview(browser, url, mock)
   console.log('Launcher interaction checks passed with ' + shipped.length + ' shipped switches.')
   await verifyUpdateFlow(browser, url, mock)
   await verifyWelcome(browser, url, mock)

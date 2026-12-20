@@ -409,9 +409,13 @@ fn solo_script(lines: &[String]) -> Result<Vec<String>> {
 /// The game's settings.ini: the newest play\data\<title>\settings.ini.
 pub fn game_settings_ini(paths: &Paths) -> Option<PathBuf> {
     let mut best: Option<(SystemTime, PathBuf)> = None;
-    for e in fs::read_dir(paths.play.join("data")).ok()?.flatten() {
+    let data = paths.play.join("data");
+    if !crate::ini_edit::plain(&data)?.is_dir() { return None; }
+    for e in fs::read_dir(data).ok()?.flatten() {
+        if !crate::ini_edit::plain(&e.path()).is_some_and(|m| m.is_dir()) { continue; }
         let ini = e.path().join("settings.ini");
-        let Ok(t) = fs::metadata(&ini).and_then(|m| m.modified()) else { continue };
+        let Some(meta) = crate::ini_edit::plain(&ini).filter(|m| m.is_file()) else { continue };
+        let Ok(t) = meta.modified() else { continue };
         if best.as_ref().is_none_or(|(b, _)| t > *b) {
             best = Some((t, ini));
         }
@@ -485,9 +489,10 @@ pub struct IniShadow {
 pub struct IniShadows {
     /// the settings.ini file name only ("" when there is none)
     pub path: String,
-    /// "<mtime_nanos>:<len>" of the file the rows were read from
+    /// A revision covering the selected file and all of its contents.
     pub stamp: String,
     pub rows: Vec<IniShadow>,
+    pub can_undo: bool,
     /// keys this launcher does not know (read-only audit, see IniAudit)
     pub unknown_keys: Vec<String>,
     /// non-default risky [untested] texture/VRAM keys, canonical (new) spelling
@@ -791,12 +796,10 @@ fn ini_stamp(meta: &fs::Metadata) -> String {
 /// The newest settings.ini's rows that override the launcher's switches, with what the launcher
 /// would set for each. No file or unreadable: empty rows, no banner.
 pub fn ini_shadows(paths: &Paths, daily: &Daily, state: &State) -> IniShadows {
-    let Some(ini) = game_settings_ini(paths) else { return IniShadows::default() };
-    let path = ini.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let stamp = fs::metadata(&ini).map(|m| ini_stamp(&m)).unwrap_or_default();
-    let Ok(text) = fs::read_to_string(&ini) else {
-        return IniShadows { path, stamp, rows: Vec::new(), unknown_keys: Vec::new(), risky_untested: Vec::new(), untested_count: 0 };
-    };
+    let Ok(doc) = crate::ini_edit::current(paths) else { return IniShadows::default() };
+    let path = "settings.ini".to_owned();
+    let stamp = doc.stamp;
+    let text = doc.text;
     let audit = ini_audit_in(&text);
     let rows = ini_shadows_in(&text)
         .into_iter()
@@ -806,67 +809,9 @@ pub fn ini_shadows(paths: &Paths, daily: &Daily, state: &State) -> IniShadows {
             Some(IniShadow { row, var, ini_value, launcher_val })
         })
         .collect();
-    IniShadows { path, stamp, rows, unknown_keys: audit.unknown_keys, risky_untested: audit.risky_untested, untested_count: audit.untested_count }
+    IniShadows { path, stamp, rows, can_undo: false, unknown_keys: audit.unknown_keys, risky_untested: audit.risky_untested, untested_count: audit.untested_count }
 }
 
-/// One-click reconcile: every row of settings.ini that overrides a launcher switch goes back to
-/// "default". Refuses while the game runs, when there is no settings.ini, when it can not be read,
-/// or when it changed since the banner was shown (stale stamp). The original is copied beside it
-/// as settings.ini.causeway-bak-YYYYMMDD-HHMMSS first; the new text is written .tmp and renamed
-/// over. Returns the backup path (empty when there was nothing to reset; no copy is made then).
-pub fn reset_ini_rows(paths: &Paths, stamp: &str) -> Result<PathBuf> {
-    if game_running() {
-        bail!("Close the game first: it holds settings.ini");
-    }
-    let Some(ini) = game_settings_ini(paths) else { bail!("No settings.ini yet") };
-    let text = fs::read_to_string(&ini).with_context(|| format!("Reading {}, so it was not changed", ini.display()))?;
-    let meta = fs::metadata(&ini).with_context(|| format!("Reading {}", ini.display()))?;
-    if ini_stamp(&meta) != stamp {
-        bail!("settings.ini changed since this was shown. Open the page again and check the rows");
-    }
-    let found = ini_shadows_in(&text);
-    let rows: Vec<&str> = found.iter().map(|(r, _)| r.as_str()).collect();
-    let new = with_rows_default(&text, &rows);
-    if new == text {
-        return Ok(PathBuf::new());
-    }
-    let base = format!("settings.ini.causeway-bak-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-    let mut backup = ini.with_file_name(&base);
-    let mut n = 1;
-    while backup.exists() {
-        n += 1;
-        backup = ini.with_file_name(format!("{base}-{n}"));
-    }
-    // byte-verified, synced backup first: settings.ini is never overwritten on an unverified copy
-    if let Err(e) = copy_verified(&ini, &backup) {
-        let _ = fs::remove_file(&backup);
-        if format!("{e:#}").contains("does not match its copy") {
-            bail!("Saving a copy of settings.ini did not match the original, so settings.ini was not changed");
-        }
-        return Err(e).context("Saving a copy of settings.ini");
-    }
-    let tmp = state_sibling(&ini, ".tmp");
-    {
-        use std::io::Write;
-        let mut f = fs::File::create(&tmp).with_context(|| format!("Writing {}", tmp.display()))?;
-        f.write_all(new.as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
-        f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
-    }
-    // the replacement is re-read and must equal exactly what was prepared, before it can be renamed over
-    let prepared = fs::read_to_string(&tmp).with_context(|| format!("Reading {}", tmp.display()))?;
-    if prepared != new {
-        let _ = fs::remove_file(&tmp);
-        bail!("Writing the new settings.ini did not match what was prepared, so settings.ini was not changed");
-    }
-    // one last stamp check immediately before the rename: the file must still be the one that was shown
-    let meta = fs::metadata(&ini).with_context(|| format!("Reading {}", ini.display()))?;
-    if ini_stamp(&meta) != stamp {
-        let _ = fs::remove_file(&tmp);
-        bail!("settings.ini changed since this was shown. Open the page again and check the rows");
-    }
-    fs::rename(&tmp, &ini).with_context(|| format!("Writing {}", ini.display()))?;
-    Ok(backup)
-}
 
 pub fn next_start(paths: &Paths) -> Option<String> {
     let ini = game_settings_ini(paths)?;
@@ -3055,7 +3000,9 @@ mod tests {
         let state = State::default();
         let shown = ini_shadows(&paths, &daily, &state);
         assert_eq!(shown.rows.len(), 2);
-        let backup = reset_ini_rows(&paths, &shown.stamp).unwrap();
+        let mut edits = crate::ini_edit::History::default();
+        let all = || crate::ini_edit::Change::Reset { rows: shown.rows.iter().map(|r| r.row.clone()).collect() };
+        let backup = edits.edit(&paths, &shown.stamp, all()).unwrap();
         assert_eq!(fs::read_to_string(&backup).unwrap(), original, "the copy holds the original bytes");
         let name = backup.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with("settings.ini.causeway-bak-"), "{name}");
@@ -3068,7 +3015,7 @@ mod tests {
         // a stale stamp is refused and the file is left as it is
         let changed = "upscaler = dlss\r\n";
         fs::write(&ini, changed).unwrap();
-        let err = reset_ini_rows(&paths, "0:1").unwrap_err();
+        let err = edits.edit(&paths, "0:1", all()).unwrap_err();
         assert!(format!("{err:#}").contains("changed since this was shown"));
         assert_eq!(fs::read_to_string(&ini).unwrap(), changed);
         let _ = fs::remove_dir_all(root);

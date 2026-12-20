@@ -1310,6 +1310,11 @@ fn small_card_keep_spare(small: bool, card: bool, fits_budget: bool, active: boo
 fn keep_now(kind: usize) -> usize {
     let old = if ahead_mode() == 2 { spares(kind) } else { 1 };
     let card = is_card(kind);
+    // The ordinary sweep still owns the release and only takes empty
+    // heaps. Never touch an upload heap, a live piece or a disabled policy.
+    if card && crate::cardmem::paging_pressure() && give_back() {
+        return 0;
+    }
     if crate::perf_flags::small_card_heaps() && card {
         let old = if give_back() {
             keep_spares(old, true, crate::cardmem::pressed(), grew_within(kind, GRACE_MS))

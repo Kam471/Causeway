@@ -147,7 +147,7 @@ pub fn apply(
     });
     state
         .apply_profile(&daily, name)
-        .context("Profile no longer available.")?;
+        .context("This profile has invalid values or no supported switches. Your current settings are unchanged.")?;
     save_pair(paths, &state, change)
 }
 

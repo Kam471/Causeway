@@ -33,6 +33,14 @@ test('The in-game key guide reflects the selected profile and actual switches', 
   assert.deepEqual(guideRows({ ...hot, menu: true }).map(([key]) => key), ['F9', 'L3 + R3', 'F10', 'View + Menu', 'Backspace'])
   const standard = guideRows({ ...full, builtin: false }).map(([key]) => key)
   assert.ok(standard.includes('Left click') && !standard.includes('Mouse 4'))
+  const precision = { ...full, triggerKeys: true }
+  assert.ok(guideRows({ ...full, throttle: '500' }).some(([key, s]) => key === 'W / S' && s.includes('500 ms')))
+  assert.ok(!guideRows({ ...full, driving: false, throttle: '500' }).some(([, s]) => s.includes('500 ms')))
+  assert.ok(guideRows({ ...precision, shoulder: true }).some(([key]) => key === 'B'))
+  assert.ok(guideRows({ ...full, shoulder: true }).some(([key]) => key === 'X'))
+  assert.equal(guideRows(precision).filter(([key]) => key === 'Z / X' || key === '− / +').length, 2)
+  assert.ok(!guideRows({ ...precision, builtin: false }).some(([key]) => key === '− / +'))
+  assert.ok(!keys.includes('Z / X'))
 })
 
 import {
@@ -86,7 +94,7 @@ const INVERTED = [
   'LARP_NGX_RELEASE_ASYNC', 'LARP_RAIN_ATMOSPHERE_SYNC', 'LARP_MENU_SIDES', 'LARP_COPY_SLABS_LATE_FIX',
   'LARP_RR_KEEP_USABLE_GBUFFER', 'LARP_CARDMEM_REPORT', 'LARP_HITCH_UNATTRIBUTED', 'LARP_SL_TOKEN_CACHE',
   'LARP_UI_AREA_FILTER', 'LARP_SL_STALL_RESTART', 'LARP_DSTORAGE_SPLIT_RETRY', 'LARP_NVPROFILE_PRESERVE_HEAP',
-  'LARP_PAGER_SLOT_REST', 'LARP_SL_FRESH_OPTIONS', 'LARP_PRESSURE_RELIEF', 'LARP_DESCRIPTOR_FAST',
+  'LARP_PAGER_SLOT_REST', 'LARP_SL_FRESH_OPTIONS', 'LARP_PRESSURE_RELIEF', 'LARP_PAGING_SHED', 'LARP_DESCRIPTOR_FAST',
   'LARP_PHOTO',
   'LARP_CAPTURE_HDR10_PQ',
   'LARP_AUDIO_REVERB',

@@ -11,6 +11,21 @@ function note(simple: string, detail: string, why: string, risk: Risk = 'safe', 
 }
 
 export const layerNotes: Record<string, Impact> = {
+  LARP_PAGING_SHED: note(
+    "Free idle video memory after a slow texture load.",
+    "A long wait near the memory limit can release spare memory sooner. Busy textures stay protected. If textures lose detail too often on a familiar route, try turning this off and compare the same run.",
+    "On by default. Check the last run’s memory budget in Graphics.", 'watch', 'check detail',
+  ),
+  LARP_TRIGGER_KEYS: note(
+    "Control trigger pressure with two keys.",
+    "With the built-in mouse layout, hold Z for the left trigger or X for the right. Use the main − or + keys to adjust the last one held. Each starts at half pressure and remembers its level this run. Shoulder swap moves to B.",
+    "Off by default. Your controller still uses its own triggers.",
+  ),
+  LARP_GAS_RISE_MS: note(
+    "Make gentle starts easier with a keyboard.",
+    "Under Mouse + keys, turn on keyboard driving and choose how long W takes to reach full gas. A longer time gives finer control. Let go or brake with S to stop adding gas. This leaves aircraft controls alone.",
+    "Off keeps the usual instant response.",
+  ),
   LARP_PANEL_CORNER: note(
     "Drag the F9 panel clear of the map or subtitles.",
     "The position uses the space left after the panel and margins. A panel dragged to the right stays there when you change resolution. In Switches a custom position appears as two percentages, such as 80x20.",
