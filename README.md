@@ -72,7 +72,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **CPU & threads** | x86-64-v3 features, thread-local storage, a cross-thread clock and Windows exception handling. |
 | **Memory** | Write tracking, physical page aliases, remapping and partial commits. |
 | **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
-| **D3D12 frame** | Device requirements, pixel readback, presentation, screen pipelines and bounds on synthetic indirect draws. A simple draw can succeed on a driver missing required features. |
+| **D3D12 frame** | Device requirements, pixel readback, presentation, resizing, screen pipelines and bounds on synthetic indirect draws. A simple draw can succeed on a driver missing required features. |
 
 After setting up Wine, `node tools/macos/verify.mjs --wine` runs all five checks alongside the native tests. See the [first-session checklist](docs/macos-testing.md) to compare Macs. Keep an independent copy of saves before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
 

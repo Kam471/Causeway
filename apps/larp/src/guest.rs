@@ -23,7 +23,7 @@ pub(super) struct Checks {
     /// Draw and read back a synthetic D3D12 frame and check device support.
     #[arg(long)]
     graphics: bool,
-    /// Also present that frame in a temporary window. Implies --graphics.
+    /// Present four frames and resize twice in a temporary window. Implies --graphics.
     #[arg(long)]
     present: bool,
 }

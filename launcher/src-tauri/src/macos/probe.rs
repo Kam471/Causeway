@@ -74,7 +74,7 @@ impl Expectation {
             Action::Devices => Self::Check(&["WASAPI:", "Raw Input:", "XInput:"]),
             Action::Graphics => Self::Check(&[
                 "D3D12: draw, fence and readback matched",
-                "DXGI: Present accepted",
+                "DXGI: Present accepted four frames across two buffer resizes.",
                 "D3D12: composition and overlay pipelines created.",
                 "D3D12: indirect clamp matched all ",
             ]),
@@ -153,7 +153,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let sample = "D3D12: draw, fence and readback matched all 33153 pixels.\n\
-            DXGI: Present accepted the frame.\n\
+            DXGI: Present accepted four frames across two buffer resizes.\n\
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
             Guest checks passed.\n";
@@ -162,6 +162,7 @@ mod tests {
             "composition and overlay",
             "indirect clamp",
             "DXGI:",
+            "two buffer resizes",
             "Guest checks",
         ] {
             assert!(

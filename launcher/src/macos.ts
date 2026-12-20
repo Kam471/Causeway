@@ -30,7 +30,7 @@ const testNotes = new Map([
   ['runtime', 'Tests x64 features, the clock, threads and exceptions.'],
   ['memory', 'Tests dirty pages, remapping and partial memory commits.'],
   ['devices', 'Reports playback format and input counts. No sound or recording.'],
-  ['graphics', 'Draws a D3D12 frame in a temporary window and checks driver support.'],
+  ['graphics', 'Presents four D3D12 frames at two sizes in a temporary window.'],
 ])
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T

@@ -20,10 +20,52 @@ use windows::{
 
 use crate::host;
 
-const WIDTH: u32 = 257;
-const HEIGHT: u32 = 129;
-const PITCH: u32 = (WIDTH * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-const LENGTH: usize = (PITCH * HEIGHT) as usize;
+// Odd dimensions on both sides of a 256-byte pitch boundary. Change the
+// scissor even when the size is identical so a stale back buffer fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Frame {
+    width: u32,
+    height: u32,
+    split: u32,
+}
+
+const FIRST: Frame = Frame {
+    width: 257,
+    height: 129,
+    split: 128,
+};
+const LARGE: Frame = Frame {
+    width: 389,
+    height: 215,
+    split: 124,
+};
+const SEQUENCE: [Frame; 4] = [
+    FIRST,
+    LARGE,
+    Frame {
+        split: 211,
+        ..LARGE
+    },
+    Frame {
+        split: 143,
+        ..FIRST
+    },
+];
+
+impl Frame {
+    fn size(self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn pitch(self) -> u32 {
+        (self.width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT)
+    }
+
+    fn length(self) -> usize {
+        self.pitch() as usize * self.height as usize
+    }
+}
+
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 const SAMPLE: DXGI_SAMPLE_DESC = DXGI_SAMPLE_DESC {
     Count: 1,
@@ -39,10 +81,13 @@ float4 pixel() : SV_Target { return float4(0, 1, 0, 1); }
 
 /// The compositor can report success with no pixels drawn. Check the
 /// untouched clear, both sides of the scissor, and every active row.
-fn verify_row(row: &[u8], y: usize) -> Result<()> {
-    ensure!(row.len() == WIDTH as usize * 4, "incomplete D3D12 row");
+fn verify_row(frame: Frame, row: &[u8], y: usize) -> Result<()> {
+    ensure!(
+        row.len() == frame.width as usize * 4,
+        "incomplete D3D12 row"
+    );
     for (x, pixel) in row.chunks_exact(4).enumerate() {
-        let expected = if x < (WIDTH / 2) as usize {
+        let expected = if x < frame.split as usize {
             [0, 0, 255, 255]
         } else {
             [0, 255, 0, 255]
@@ -185,40 +230,86 @@ fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature) -> Result<ID3D12P
 fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
     let root = host::root_signature_from_params(device, &[]).context("empty root signature")?;
     let pipeline = pipeline(device, &root).context("graphics pipeline")?;
+    // SAFETY: The direct queue and window both outlive the entire flip chain.
+    let queue: ID3D12CommandQueue = unsafe {
+        device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            ..Default::default()
+        })?
+    };
+    let Some(window) = window else {
+        return draw_frame(device, &queue, &root, &pipeline, None, FIRST);
+    };
+    let desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: FIRST.width,
+        Height: FIRST.height,
+        Format: FORMAT,
+        SampleDesc: SAMPLE,
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        ..Default::default()
+    };
+    // SAFETY: a live window on this thread, a direct queue and two flip buffers.
+    let swap: IDXGISwapChain3 = unsafe {
+        let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
+        factory
+            .CreateSwapChainForHwnd(&queue, window.0, &desc, None, None)
+            .context("create swap chain")?
+            .cast()?
+    };
+    let mut size = FIRST.size();
+    for (i, frame) in SEQUENCE.into_iter().enumerate() {
+        if size != frame.size() {
+            // SAFETY: The previous call returned after waiting on its direct
+            // queue, dropping the list, RTV, readback and all buffer references.
+            unsafe {
+                swap.ResizeBuffers(
+                    2,
+                    frame.width,
+                    frame.height,
+                    FORMAT,
+                    DXGI_SWAP_CHAIN_FLAG(0),
+                )
+            }
+            .with_context(|| format!("resize swap chain to {}×{}", frame.width, frame.height))?;
+            size = frame.size();
+        }
+        draw_frame(device, &queue, &root, &pipeline, Some(&swap), frame).with_context(|| {
+            format!("present frame {} ({}×{})", i + 1, frame.width, frame.height)
+        })?;
+    }
+    println!("DXGI: Present accepted four frames across two buffer resizes.");
+    Ok(())
+}
+
+fn draw_frame(
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    root: &ID3D12RootSignature,
+    pipeline: &ID3D12PipelineState,
+    swap: Option<&IDXGISwapChain3>,
+    frame: Frame,
+) -> Result<()> {
     let direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
     // SAFETY: all COM inputs are kept alive through completion. The only
     // mapped read is after the fence, and uses exactly the allocated size.
     unsafe {
-        let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-            Type: direct,
-            ..Default::default()
-        })?;
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(direct)?;
         let list: ID3D12GraphicsCommandList =
-            device.CreateCommandList(0, direct, &allocator, &pipeline)?;
-        let swap = if let Some(window) = window {
-            let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
-            let desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: WIDTH,
-                Height: HEIGHT,
-                Format: FORMAT,
-                SampleDesc: SAMPLE,
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                ..Default::default()
-            };
-            Some(
-                factory
-                    .CreateSwapChainForHwnd(&queue, window.0, &desc, None, None)
-                    .context("create swap chain")?,
-            )
-        } else {
-            None
-        };
-        let color: ID3D12Resource = if let Some(swap) = &swap {
-            let buffer = swap.GetBuffer(0)?;
+            device.CreateCommandList(0, direct, &allocator, pipeline)?;
+        let color: ID3D12Resource = if let Some(swap) = swap {
+            let index = swap.GetCurrentBackBufferIndex();
+            ensure!(index < 2, "invalid back buffer index {index}");
+            let buffer: ID3D12Resource = swap.GetBuffer(index)?;
+            let actual = buffer.GetDesc();
+            ensure!(
+                actual.Width == u64::from(frame.width)
+                    && actual.Height == frame.height
+                    && actual.Format == FORMAT,
+                "DXGI returned a back buffer with the wrong size or format"
+            );
             list.ResourceBarrier(&[host::transition(
                 &buffer,
                 D3D12_RESOURCE_STATE_PRESENT,
@@ -231,8 +322,8 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
                 D3D12_HEAP_TYPE_DEFAULT,
                 &D3D12_RESOURCE_DESC {
                     Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                    Width: u64::from(WIDTH),
-                    Height: HEIGHT,
+                    Width: u64::from(frame.width),
+                    Height: frame.height,
                     DepthOrArraySize: 1,
                     MipLevels: 1,
                     Format: FORMAT,
@@ -248,7 +339,7 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
             D3D12_HEAP_TYPE_READBACK,
             &D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-                Width: LENGTH as u64,
+                Width: frame.length() as u64,
                 Height: 1,
                 DepthOrArraySize: 1,
                 MipLevels: 1,
@@ -266,20 +357,20 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
             })?;
         let rtv = heap.GetCPUDescriptorHandleForHeapStart();
         device.CreateRenderTargetView(&color, None, rtv);
-        list.SetGraphicsRootSignature(&root);
+        list.SetGraphicsRootSignature(root);
         list.OMSetRenderTargets(1, Some(&rtv), false, None);
         list.ClearRenderTargetView(rtv, &[0., 0., 1., 1.], None);
         list.RSSetViewports(&[D3D12_VIEWPORT {
-            Width: WIDTH as f32,
-            Height: HEIGHT as f32,
+            Width: frame.width as f32,
+            Height: frame.height as f32,
             MaxDepth: 1.,
             ..Default::default()
         }]);
         list.RSSetScissorRects(&[RECT {
-            left: (WIDTH / 2) as i32,
+            left: frame.split as i32,
             top: 0,
-            right: WIDTH as i32,
-            bottom: HEIGHT as i32,
+            right: frame.width as i32,
+            bottom: frame.height as i32,
         }]);
         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list.DrawInstanced(3, 1, 0, 0);
@@ -303,10 +394,10 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
                     Offset: 0,
                     Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                         Format: FORMAT,
-                        Width: WIDTH,
-                        Height: HEIGHT,
+                        Width: frame.width,
+                        Height: frame.height,
                         Depth: 1,
-                        RowPitch: PITCH,
+                        RowPitch: frame.pitch(),
                     },
                 },
             },
@@ -319,32 +410,42 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
                 D3D12_RESOURCE_STATE_PRESENT,
             )]);
         }
-        let (_, _, _, readback, _, swap) = submit(
-            queue,
+        let (_, _, _, readback, _, _) = submit(
+            queue.clone(),
             fence,
             allocator,
             list,
-            (pipeline, root, color, readback, heap, swap),
+            (
+                pipeline.clone(),
+                root.clone(),
+                color,
+                readback,
+                heap,
+                swap.cloned(),
+            ),
         )?;
         let mut ptr = std::ptr::null_mut();
         readback.Map(0, None, Some(&mut ptr))?;
         ensure!(!ptr.is_null(), "readback returned a null pointer");
         // CopyTextureRegion need not write the padding after each row.
-        let result = (0..HEIGHT as usize).try_for_each(|y| {
-            let row = ptr.cast::<u8>().add(y * PITCH as usize);
-            verify_row(std::slice::from_raw_parts(row, WIDTH as usize * 4), y)
+        let result = (0..frame.height as usize).try_for_each(|y| {
+            let row = ptr.cast::<u8>().add(y * frame.pitch() as usize);
+            verify_row(
+                frame,
+                std::slice::from_raw_parts(row, frame.width as usize * 4),
+                y,
+            )
         });
         readback.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
         result?;
         println!(
             "D3D12: draw, fence and readback matched all {} pixels.",
-            WIDTH * HEIGHT
+            frame.width * frame.height
         );
-        if let Some(swap) = &swap {
+        if let Some(swap) = swap {
             let status = swap.Present(1, DXGI_PRESENT(0));
             status.ok().context("present")?;
             ensure!(status.0 == 0, "Present returned {status:?} instead of S_OK");
-            println!("DXGI: Present accepted the frame.");
         }
     }
     Ok(())
@@ -435,34 +536,56 @@ pub fn check(present: bool) -> Result<()> {
 }
 
 #[test]
-fn checks_both_regions_and_ignores_padding() {
-    let mut bytes = vec![0xa5; LENGTH];
-    let verify = |bytes: &[u8]| -> Result<()> {
-        ensure!(bytes.len() == LENGTH, "wrong size");
-        bytes
-            .chunks_exact(PITCH as usize)
-            .enumerate()
-            .try_for_each(|(y, row)| verify_row(&row[..WIDTH as usize * 4], y))
-    };
-    for row in bytes.chunks_exact_mut(PITCH as usize) {
-        for (x, pixel) in row[..WIDTH as usize * 4].chunks_exact_mut(4).enumerate() {
-            pixel.copy_from_slice(if x < WIDTH as usize / 2 {
-                &[0, 0, 255, 255]
-            } else {
-                &[0, 255, 0, 255]
-            });
+fn checks_every_frame_and_ignores_padding() {
+    assert_ne!(FIRST.pitch(), LARGE.pitch());
+    assert_eq!(
+        SEQUENCE
+            .windows(2)
+            .filter(|w| w[0].size() != w[1].size())
+            .count(),
+        2
+    );
+    for frame in SEQUENCE {
+        let length = frame.length();
+        let pitch = frame.pitch() as usize;
+        let width = frame.width as usize * 4;
+        let split = frame.split as usize * 4;
+        assert!(split > 0 && split < width && width < pitch);
+        let mut bytes = vec![0xa5; length];
+        let verify = |bytes: &[u8]| -> Result<()> {
+            ensure!(bytes.len() == length, "wrong size");
+            bytes
+                .chunks_exact(pitch)
+                .enumerate()
+                .try_for_each(|(y, row)| verify_row(frame, &row[..width], y))
+        };
+        for row in bytes.chunks_exact_mut(pitch) {
+            for (x, pixel) in row[..width].chunks_exact_mut(4).enumerate() {
+                pixel.copy_from_slice(if x * 4 < split {
+                    &[0, 0, 255, 255]
+                } else {
+                    &[0, 255, 0, 255]
+                });
+            }
         }
-    }
-    verify(&bytes).unwrap();
-    assert!(verify(&bytes[1..]).is_err());
-    assert!(verify_row(&bytes[..WIDTH as usize * 4 - 1], 0).is_err());
-    for index in [
-        0,
-        WIDTH as usize / 2 * 4,
-        LENGTH - PITCH as usize + WIDTH as usize * 4 - 1,
-    ] {
-        bytes[index] ^= 1;
-        assert!(verify(&bytes).is_err());
-        bytes[index] ^= 1;
+        verify(&bytes).unwrap();
+        assert!(verify(&bytes[1..]).is_err());
+        assert!(verify_row(frame, &bytes[..width - 1], 0).is_err());
+        assert!(
+            verify_row(
+                Frame {
+                    split: frame.split + 1,
+                    ..frame
+                },
+                &bytes[..width],
+                0
+            )
+            .is_err()
+        );
+        for index in [0, split - 1, split, length - pitch + width - 1] {
+            bytes[index] ^= 1;
+            assert!(verify(&bytes).is_err());
+            bytes[index] ^= 1;
+        }
     }
 }
