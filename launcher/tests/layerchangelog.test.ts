@@ -82,18 +82,20 @@ test('selects the installed release and the requested number of older ones', () 
   assert.deepEqual(older.previous.map(r => r.version), [28, 27])
   assert.deepEqual(layerNewsFor('v1', 2), { current: null, previous: [] })
   assert.deepEqual(layerNewsFor(null), { current: null, previous: [] })
-  assert.equal(layerRelease(54), undefined)
+  assert.equal(layerRelease(55), undefined)
+  assert.deepEqual(layerNewsFor('v54', 2).previous.map(r => r.version), [53, 52])
+  assert.deepEqual(layerRelease(54)?.addedSwitches, ['LARP_ALIAS_SWEEP', 'LARP_NGX_HANDOFF', 'LARP_PRESENT_GAPS', 'LARP_SCALE_NAMES', 'LARP_CRASH_RECORD', 'LARP_REFLEX_SLEEP'])
   assert.deepEqual(layerNewsFor('v53', 2).previous.map(r => r.version), [52, 51])
   assert.deepEqual(layerRelease(53)?.addedSwitches, ['LARP_PAGING_SHED', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS'])
   assert.deepEqual(layerNewsFor('v52', 2).previous.map(r => r.version), [51, 50])
-  for (let n = 47; n <= 53; n++) assert.equal(layerRelease(n)?.version, n)
+  for (let n = 47; n <= 54; n++) assert.equal(layerRelease(n)?.version, n)
   assert.equal(layerRelease(46)?.version, 46)
   assert.equal(layerRelease(45)?.version, 45)
   assert.equal(layerRelease(44)?.version, 44)
 })
 
 test('card label is short and names the build', () => {
-  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v53: /)
+  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v54: /)
 })
 
 test('summary lines lead with the summary, stay capped, and tolerate no release', () => {

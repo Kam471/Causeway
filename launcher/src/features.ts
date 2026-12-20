@@ -99,6 +99,11 @@ export const META: Record<string, Meta> = {
   LARP_PLACED_RT: ['Dedicated render heaps', 'performance', 'Auto uses dedicated heaps for eligible render targets on RTX 50 cards.', pick(unset('Auto'), is('On', '1'), is('Off', '0'))],
   LARP_ALIAS_OWN: ['Scene color isolation', 'picture', 'Auto separates scene colors when space allows. Always may use more VRAM.', pick(unset('Auto'), is('Off', 'off'), is('Always', '26'))],
   LARP_ALIAS_HEADROOM: ['Check isolation headroom', 'performance', 'Allow automatic scene color isolation only when the extra pages fit.', INV],
+  LARP_SCALE_NAMES: ['Named render scales', 'picture', 'Accept the same mode names as F10 in launch scripts. Numeric scales still work.', INV],
+  LARP_PRESENT_GAPS: ['Output intervals', 'frames', 'Show NGX, FSR and MVFG submission intervals in the FPS monitor.', INV],
+  LARP_NGX_HANDOFF: ['Space NGX groups', 'frames', 'Reduce short and long gaps between picture groups on the direct NGX queue.', INV],
+  LARP_CRASH_RECORD: ['Keep crash reports together', 'diagnostics', 'Group the header and text when several threads fail at once.', INV],
+  LARP_ALIAS_SWEEP: ['Faster alias packing', 'performance', 'Skip blocked addresses when laying out shared graphics memory on load and reset.', INV],
   LARP_RT_DECODE_POOL: ['Reuse ray tracing pages', 'performance', 'Reuse geometry buffers. Keep fewer when memory is tight.', INV],
   LARP_MIPS_CPU_DETILE_ONCE: ['Single texture unpack', 'performance', 'Avoid unpacking the largest texture level twice on the CPU.', INV],
   LARP_DSTORAGE_DIRECT_MIP: ['Direct texture reads', 'performance', 'Read uncompressed texture levels straight into their destination.', INV],
@@ -219,7 +224,7 @@ export const META: Record<string, Meta> = {
   LARP_RR_SPEC_ALBEDO: ['RR specular albedo', 'picture', 'Ray Reconstruction only. Environment BRDF guide instead of bare F0', pick(unset('Bare F0 (current)'), is('Environment BRDF', 'envbrdf'), is('F0', 'f0'))],
   LARP_RR_REACTIVE_MASK: ['RR reactive mask', 'picture', 'Ray Reconstruction only. Mask from bright pixels; off by default', B],
   LARP_RR_MOIRE_FIX: ['RR moire fix', 'picture', 'Ray Reconstruction only, with envbrdf above. Signed angle fix', B],
-  LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'Keep the wait for lower latency. Skipping can let frames queue up.', pick(is('Skip', '0'), unset('On'))],
+  LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'Wait every tick or only when frames queue up. Skip can increase latency.', pick(unset('On'), is('Adaptive', 'depth'), is('Skip', '0'))],
   LARP_REFLEX_RESET_DEFER: ['Reflex mode changes', 'frames', 'On by default. Mode changes wait for a pinned frame', INV],
   LARP_REFLEX_SUBMIT_FINAL: ['Reflex submit end at final signal', 'frames', 'Off by default. SubmitEnd waits for the final signal', B],
   // ab-1224..1226 (12-10)
@@ -566,7 +571,7 @@ export const META: Record<string, Meta> = {
   LARP_RUMBLE: ['Pad motors', 'input', 'Also an F10 row', pick(unset('On'), is('Off', 'off'))],
   LARP_DS_PLAYER_INDEX: ['DualSense player lights', 'input', 'The player LEDs show the slot', INV],
   LARP_PAD_HIDES_CURSOR: ['Pad hides the cursor', 'input', 'Moving the mouse shows it again', B],
-  LARP_PAD_DEADZONE: ['Pad dead zone', 'input', 'Sticks and triggers. 1 = the XInput default, or 0 to 0.9', num('', { min: 0, max: 1, step: 0.05 })],
+  LARP_PAD_DEADZONE: ['Pad dead zone', 'input', '0 off, 1 XInput, up to 0.90 manual. Right stick min 26.5%, triggers 11.8%.', num('', { min: 0, max: 1, step: 0.05 })],
   LARP_PAD_WAKE: ['Resting pad stays quiet', 'input', 'A resting pad no longer steals control from keyboard and mouse', B],
   LARP_KBM_RETURN: ['Keyboard takes control back', 'input', '1.5 s after the pad goes idle', B],
   LARP_IGNORE_PADS: ['Hide pads from the game', 'input', 'Physical pads are hidden from the game', B],
@@ -764,6 +769,12 @@ export function numberOp(name: string, c: Extract<Control, { kind: 'number' }>, 
   if (!/^\d+(\.\d+)?$/.test(t)) return null
   let n = Number(t)
   if (!Number.isFinite(n)) return null
+  // The two integer endpoints have special meanings to GameInput.
+  // Never round a custom radius up into the XInput preset.
+  if (name === 'LARP_PAD_DEADZONE') {
+    if (n > 1) return null
+    if (n < 1) n = Math.min(n, 0.9)
+  }
   if (c.min !== undefined) n = Math.max(c.min, n)
   if (c.max !== undefined) n = Math.min(c.max, n)
   return { name, on: true, val: `"${n}"` }

@@ -31,6 +31,44 @@ The gauge shows the lowest measured local budget minus usage during focused, bus
 
 A separate launcher timing check used a local 12-run history with a large current log. With warm file caches, sharing the latest read reduced the median time for the pair of history requests from 194.5 to 97.4 ms across five alternating pairs. This measures the history reader alone. It excludes application startup, WebView rendering and gameplay.
 
+## Reading output gaps
+
+Two runs averaging 115 FPS can feel different. At a steady 115, one frame arrives about every 8.7 ms. A pair of submissions only 1 ms apart followed by a 16 ms gap gives a similar average with a different rhythm.
+
+**More → FPS monitor → Output gaps** charts individual intervals between accepted DXGI submissions. The layer can record them for direct NGX, FSR and MVFG when it submits the pictures itself. Streamline handles the extra pictures internally. In that case the launcher still shows rendered frame times and the provider’s output count. Checking physical display timing requires a separate display trace.
+
+Use **Freeze** to inspect a gap, or open a saved run and jump to the longest one. History pairs each batch with the matching focused, busy sample after the first minute. A target change starts a separate group. The median describes typical spacing. The 95th percentile (p95) is the gap that 95% of the intervals fit within. History needs 20 intervals for p95 and 100 for p99, and rounds to the nearest 0.1 ms.
+
+The counts under 4 ms and over 16.67 ms use fixed thresholds. At 60 FPS, an interval close to 16.67 ms is normal. Compare the same route and multiplier, and check the game’s own frame time too. Turn off **Output intervals** to skip collection.
+
+### Layer v54 measured on one PC
+
+The same warm 30-second flight ran with the new group handoff disabled and enabled. The test used a 5120 × 1440 render target on a GeForce RTX 5070 Ti, with the regular single-player add-ons active. The 3× test used DLSS Super Resolution at 40% with a 40 FPS cap. The others used Ray Reconstruction at 50% with a 30 FPS cap. Read **across** a row. The 3× and 4× rows use different settings.
+
+Each cell shows the original value followed by the spaced value. These are means across completed pairs, with the order reversed in some pairs. Any foreground coverage below 98%, load interference reported by the recorder, errors or incomplete timing records ruled out the whole pair. Each run had the same warm preparation choice as its partner. The first cache-building run was separate.
+
+| Target | Clean pairs | Rendered FPS | Reported output FPS | Rendered p95 | Output p95 | Output p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4× | 4 | 28.54 → 28.85 | 114.15 → 115.40 | 38.25 → 37.47 ms | **19.34 → 10.98 ms** | 21.33 → 12.45 ms |
+| 3× | 3 | 35.96 → 36.16 | 107.87 → 108.46 | 31.20 → 30.92 ms | **20.63 → 11.77 ms** | 22.36 → 13.00 ms |
+| 2× | 3 | 29.97 → 29.99 | 59.94 → 59.96 | 34.10 → 33.76 ms | **30.49 → 18.46 ms** | 32.49 → 20.51 ms |
+
+One pair was excluded at each multiplier. The 2× row is the final repeat after an earlier series had too much background load. In that earlier series, only two of nine pairs qualified. Their output p95 fell from 28.47 to 18.19 ms while the rendered p95 increased by 0.34 ms.
+
+The table uses the recorder's presentation hook for output p95 and p99. The layer also measured its own calls in complete batches, omitting the first partial second and the trailing batch. At 4×, intervals shorter than 4 ms fell from 3,043 of 13,128 to 9 of 13,264. At 3×, they fell from 3,134 of 9,420 to zero of 9,228. At 2×, they fell from 332 of 5,240 to zero of 5,194. A cross-check against 3,344 consecutive PresentMon intervals on a separate direct 4× run gave a median absolute difference under 0.01 ms.
+
+**Keep Streamline as the starting point on this setup.** Its output p95 was around 10 ms with the quality profile. Frame Warp also depends on Streamline. The direct NGX change targets uneven groups. It cannot guarantee a faster game or lower input latency. The 3× Reflex readings moved from 77.3 to 81.5 ms in this sample, even as the output intervals tightened. At 2×, they fell from 95.9 to 71.5 ms. These tests recorded application submissions through a remote desktop. Physical display intervals, visible artifacts and controller-to-display delay need separate checks.
+
+### First graphics memory layout
+
+The revised search placed all 639 allocations at the original addresses in each of six checks. In two clean runs with the timing order reversed, the original search took 5.82–7.21 ms and the new search 0.26–0.41 ms. This is a first-layout operation, separate from the per-frame work. It does not explain a change in game FPS.
+
+### Reflex on Streamline
+
+The driver can use Reflex markers to tune its timing. With this hint on, the average reported PC latency was 62.2 ms and output p95 was 9.75 ms. With it off the readings were 65.5 and 9.83 ms. Three matched runs of each setting qualified at 30 × 4. Three more pairs were excluded for background load. Disabling the hint did not improve this workload, so Causeway keeps it on.
+
+**Graphics → Reflex wait** controls a separate step before each simulation tick on NVIDIA systems. **On** keeps the usual driver wait. **Adaptive** skips it when no frame is queued. **Skip** bypasses that wait on every tick. All three leave the driver's timing markers in place. Watch both the rendered frame time and reported PC latency when testing.
+
 ## 2.1 · Direct NGX compared with Streamline
 
 **Keep Streamline if it works well on your PC.** It delivered the steadiest frame spacing on the heavier night drive here and supports Frame Warp. Layer v46 brings direct NGX much closer, especially downtown.

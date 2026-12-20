@@ -1,10 +1,10 @@
 import type { SessionRecap } from './recap.ts'
 import { formatDuration, formatWhen, singleShare } from './recap.ts'
-import { reflexTiming, slowShare } from './run-health.ts'
+import { reflexTiming, requestedMode, slowShare, spanText, submissionGroups } from './run-health.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
-type Metric = { label: string; a: Value; b: Value; digits: number }
+type Metric = { primary?: boolean; label: string; a: Value; b: Value; digits: number }
 const valid = (v: Value) => v != null && Number.isFinite(v) && v >= 0 ? v : null
 
 export function sessionId(r: SessionRecap): string {
@@ -36,9 +36,9 @@ export function resolvePair(runs: SessionRecap[], picked?: Pair) {
 export function comparison(a: SessionRecap, b: SessionRecap) {
   const rate = (r: SessionRecap) => r.seconds > 0 ? valid(r.hitches * 60 / r.seconds) : null
   const metrics: Metric[] = [
-    { label: 'Median FPS', a: valid(a.fpsMedian), b: valid(b.fpsMedian), digits: 1 },
-    { label: '10th percentile FPS', a: valid(a.fpsLow), b: valid(b.fpsLow), digits: 1 },
-    { label: 'Hitches / min', a: rate(a), b: rate(b), digits: 2 },
+    { primary: true, label: 'Median FPS', a: valid(a.fpsMedian), b: valid(b.fpsMedian), digits: 1 },
+    { primary: !a.perf || !b.perf, label: '10th percentile FPS', a: valid(a.fpsLow), b: valid(b.fpsLow), digits: 1 },
+    { primary: !a.perf || !b.perf, label: 'Hitches / min', a: rate(a), b: rate(b), digits: 2 },
   ]
   if (a.longestHitchMs != null || b.longestHitchMs != null) {
     metrics.push({ label: 'Longest hitch (ms)', a: valid(a.longestHitchMs ?? null), b: valid(b.longestHitchMs ?? null), digits: 0 })
@@ -50,10 +50,11 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
       metrics.push({ label: 'Loaded frames over 50 ms (%)', a: slowShare(a.perf), b: slowShare(b.perf), digits: 2 })
     }
     metrics.push(
-      { label: 'Base FPS under load', a: valid(a.perf?.baseFps ?? null), b: valid(b.perf?.baseFps ?? null), digits: 1 },
-      { label: 'Loaded p95 (ms)', a: valid(a.perf?.p95Ms ?? null), b: valid(b.perf?.p95Ms ?? null), digits: 1 },
+      { primary: true, label: 'Base FPS under load', a: valid(a.perf?.baseFps ?? null), b: valid(b.perf?.baseFps ?? null), digits: 1 },
+      { primary: true, label: 'Output FPS under load', a: valid(a.perf?.reportedFps ?? null), b: valid(b.perf?.reportedFps ?? null), digits: 1 },
+      { primary: true, label: 'Loaded p95 (ms)', a: valid(a.perf?.p95Ms ?? null), b: valid(b.perf?.p95Ms ?? null), digits: 1 },
       { label: 'Loaded p99 (ms)', a: valid(a.perf?.p99Ms ?? null), b: valid(b.perf?.p99Ms ?? null), digits: 1 },
-      { label: 'Loaded time at 1× (%)', a: valid(share(a)), b: valid(share(b)), digits: 1 },
+      { primary: !!(a.perf?.singleMs || b.perf?.singleMs), label: 'Loaded time at 1× (%)', a: valid(share(a)), b: valid(share(b)), digits: 1 },
     )
   }
   if (oneA !== null || oneB !== null) {
@@ -67,12 +68,45 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
     ['HDR', a.hdr, b.hdr],
     ['Last frames per present', a.fgPresentedEachLast?.toString(), b.fgPresentedEachLast?.toString()],
   ]
-  const changed = fields.filter(([, x, y]) => x && y && x !== y)
+  const modeA = requestedMode(a.perf), modeB = requestedMode(b.perf)
+  const configured = [
+    ['Starting cap', cap(a), cap(b)],
+    ['Generation target', modeA, modeB],
+  ]
+  const changed = [...fields, ...configured].filter(([, x, y]) => x && y && x !== y)
+  const modesDiffer = Boolean(modeA && modeB && modeA !== modeB)
+  const alerts: string[] = []
+  if (changed.some(([key]) => key !== 'Last frames per present' && key !== 'Generation target')) alerts.push('Different starting settings')
+  if (modesDiffer) alerts.push('Different generation targets')
+  if (a.perf && b.perf) {
+    const span = [a.perf.busyMs, b.perf.busyMs]
+    if (Math.min(...span) < 60000) alerts.push('Less than a minute under load')
+    if (Math.max(...span) > 1.25 * Math.min(...span) && Math.abs(span[0] - span[1]) >= 5000) alerts.push('Uneven time under load')
+  } else if (a.perf || b.perf) {
+    alerts.push('Only one run measured under load')
+  }
+  if (!a.cleanEnd || !b.cleanEnd) alerts.push('Incomplete session')
+  if (a.fgBackgroundReports || b.fgBackgroundReports) alerts.push('Background samples')
   const notes: string[] = []
+  const first = submissionGroups(a.perf), second = submissionGroups(b.perf)
+  if (first.length || second.length) {
+    const keys = new Set([...first, ...second].map(g => g.provider + ' ' + g.target + '×'))
+    for (const key of keys) {
+      const x = first.find(g => g.provider + ' ' + g.target + '×' === key)
+      const y = second.find(g => g.provider + ' ' + g.target + '×' === key)
+      if (x?.p95Ms == null && y?.p95Ms == null) continue
+      metrics.push({ primary: true, label: key + ' gap p95 (ms)', a: x?.p95Ms ?? null, b: y?.p95Ms ?? null, digits: 1 })
+      if (x && y && x.count >= 100 && y.count >= 100) {
+        metrics.push({ label: key + ' under 4 ms (%)', a: 100 * x.short / x.count, b: 100 * y.short / y.count, digits: 1 },
+          { label: key + ' over 16.67 ms (%)', a: 100 * x.long / x.count, b: 100 * y.long / y.count, digits: 1 })
+      }
+    }
+    notes.push('Output gaps measure CPU time between accepted DXGI calls for each generation target. Streamline handles its own intermediate frames. Display timing is unavailable.')
+  }
   const rtA = reflexTiming(a.perf), rtB = reflexTiming(b.perf)
   if (rtA || rtB) {
     metrics.push(
-      { label: 'Reflex median (ms)', a: rtA?.median ?? null, b: rtB?.median ?? null, digits: 1 },
+      { primary: true, label: 'Reflex median (ms)', a: rtA?.median ?? null, b: rtB?.median ?? null, digits: 1 },
       { label: 'Reflex p95 (ms)', a: rtA?.p95 ?? null, b: rtB?.p95 ?? null, digits: 1 },
     )
     notes.push('Reflex covers simulation start to GPU completion. Values average ' +
@@ -86,7 +120,26 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   if (!a.cleanEnd || !b.cleanEnd) notes.push('One or both runs ended unexpectedly.')
   if (Math.min(a.seconds, b.seconds) < 60) notes.push('At least one run is shorter than a minute.')
   if (fields.some(([, x, y]) => !x || !y)) notes.push('Some graphics settings were not logged.')
-  return { metrics, changed, notes }
+  return { metrics, changed, notes, alerts }
+}
+
+const cap = (r: SessionRecap) => [30, 40, 60].includes(r.frameCap ?? 0) ? r.frameCap + ' FPS' : ''
+
+// Keep timestamps, paths, local labels and arbitrary log values out of the export.
+export function comparisonCsv(a: SessionRecap, b: SessionRecap): string {
+  const { metrics, alerts } = comparison(a, b)
+  const rows = [
+    ['Metric', 'Baseline', 'Comparison', 'Change'],
+    ['Starting cap', cap(a), cap(b), ''],
+    ['Generation target', requestedMode(a.perf), requestedMode(b.perf), ''],
+    ['Loaded seconds', ...[a, b].map(r => r.perf ? String(r.perf.busyMs / 1000) : ''), ''],
+    ...metrics.map(m => [
+      m.label, m.a?.toFixed(m.digits) ?? '', m.b?.toFixed(m.digits) ?? '',
+      m.a == null || m.b == null ? '' : (m.b - m.a).toFixed(m.digits),
+    ]),
+    ...alerts.map(v => ['Check', v, '', '']),
+  ]
+  return rows.map(row => row.join(',')).join('\r\n') + '\r\n'
 }
 
 export function deltaText(m: Metric): string {
@@ -122,6 +175,10 @@ function traceHtml(a: SessionRecap, b: SessionRecap): string {
 
 function runDetail(r: SessionRecap): string {
   const parts: string[] = []
+  if (r.perf?.busyMs && Number.isFinite(r.perf.busyMs)) parts.push(spanText(r.perf.busyMs) + ' loaded')
+  if (cap(r)) parts.push(cap(r) + ' cap')
+  const mode = requestedMode(r.perf)
+  if (mode) parts.push(mode)
   if (r.fpsSamples && Number.isSafeInteger(r.fpsSamples)) parts.push(`${r.fpsSamples} samples`)
   if (Number.isSafeInteger(r.hitches)) parts.push(`${r.hitches} hitches`)
   if (r.longestHitchMs != null && Number.isSafeInteger(r.severeHitches)) parts.push(`${r.severeHitches} ≥250 ms`)
@@ -129,31 +186,48 @@ function runDetail(r: SessionRecap): string {
 }
 
 export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: Pair | undefined, esc: (v: unknown) => string,
-  localName: (r: SessionRecap) => string = () => ''): string {
+  localName: (r: SessionRecap) => string = () => '', all = false): string {
   const runs = comparisonRuns(sessions, live)
   const pair = resolvePair(runs, picked)
   if (!pair) return '<p class="cw-ro">Run comparison needs two logs with FPS samples. The active run is excluded.</p>'
   const { a, b } = pair
-  const { metrics, changed, notes } = comparison(a, b)
+  const { metrics, changed, notes, alerts } = comparison(a, b)
   const picker = (side: keyof Pair, title: string, selected: SessionRecap, other: SessionRecap) =>
     `<label><span>${title}</span><select class="input" id="compare-${side}" data-compare="${side}">
       ${runs.map((r, i) => `<option value="${esc(sessionId(r))}"${selected === r ? ' selected' : ''}${other === r ? ' disabled' : ''}>${i + 1}. ${esc([localName(r), label(r)].filter(Boolean).join(' · '))}</option>`).join('')}
-    </select><small>${runDetail(selected)}</small></label>`
+    </select><small>${esc(runDetail(selected))}</small></label>`
   const meter = (v: Value, max: number, digits: number) =>
     `<td><span>${number(v, digits)}</span><div aria-hidden="true"><i style="width:${max && v !== null ? 100 * v / max : 0}%"></i></div></td>`
+  const highlights = metrics.filter(m => m.primary)
+  const extra = metrics.filter(m => !m.primary)
+  const expanded = all || extra.length < 3
+  const row = (m: Metric) => {
+    const max = Math.max(m.a ?? 0, m.b ?? 0)
+    return `<tr><th scope="row">${m.label}</th>${meter(m.a, max, m.digits)}${meter(m.b, max, m.digits)}<td>${deltaText(m)}</td></tr>`
+  }
+  const disclosure = extra.length < 3 ? '' : `<button class="btn sm ghost" type="button" data-action="compare-details" aria-controls="compare-extra" aria-expanded="${expanded}" data-count="${extra.length}">${expanded ? 'Show highlights' : 'Show ' + extra.length + ' more metrics'}</button>`
   return `<div class="run-pickers">
     ${picker('baseline', 'Baseline', a, b)}
     <button class="btn sm" type="button" data-action="swap-runs" aria-label="Swap sessions" title="Swap sessions">⇄</button>
     ${picker('candidate', 'Comparison', b, a)}
   </div>
+  <div class="run-match">
+    <div>${alerts.length ? `<strong>Check before comparing</strong><span>${alerts.join(' · ')}</span>` :
+      '<strong>Compare the same route</strong><span>Settings alone cannot confirm a match.</span>'}</div>
+    <button type="button" class="btn sm ghost" data-action="compare-export">Export comparison</button>
+  </div>
+  ${changed.length ? `<ul class="run-differences">${changed.map(([key, x, y]) => `<li><strong>${esc(key)}</strong> ${esc(x)} → ${esc(y)}</li>`).join('')}</ul>` : ''}
   ${traceHtml(a, b)}
   <table class="run-metrics">
     <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Comparison</th><th scope="col">Change</th></tr></thead>
-    <tbody>${metrics.map(m => {
-      const max = Math.max(m.a ?? 0, m.b ?? 0)
-      return `<tr><th scope="row">${m.label}</th>${meter(m.a, max, m.digits)}${meter(m.b, max, m.digits)}<td>${deltaText(m)}</td></tr>`
-    }).join('')}</tbody>
+    <tbody>${highlights.map(row).join('')}</tbody>
+    <tbody id="compare-extra"${expanded ? '' : ' hidden'}>${extra.map(row).join('')}</tbody>
   </table>
-  ${changed.length ? `<ul class="run-differences">${changed.map(([key, x, y]) => `<li><strong>${esc(key)}</strong> ${esc(x)} → ${esc(y)}</li>`).join('')}</ul>` : ''}
-  <p class="cw-ro run-caution">${notes.join(' ')} FPS is measured before frame generation. Compare the same route with a warm shader cache. Two runs alone cannot establish a cause.</p>`
+  <div class="run-footer">
+    ${disclosure}
+    <details>
+      <summary>How to read this</summary>
+      <p class="cw-ro run-caution">${notes.join(' ')} Output FPS includes generated frames. Base FPS and the traces count rendered frames. Compare the same route with a warm shader cache. Two runs alone cannot establish a cause.</p>
+    </details>
+  </div>`
 }

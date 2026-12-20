@@ -47,7 +47,7 @@ import {
 } from './features'
 import type { Choice, Feature, Op, ShaderOpt } from './features'
 import { inputChanges, inputMode, guideRows } from './input-guide'
-import { frameLabels, framePaths, warpHint, type FramePath } from './frame-generation.ts'
+import { frameLabels, framePaths, generatorNotice, savedGenerator, warpHint, warpSource, type FramePath } from './frame-generation.ts'
 import { icons } from './icons'
 import { ONBOARD_KEY, WELCOME_KEY, HIGHLIGHTS, tourFor, tourStep } from './onboarding'
 import { WelcomeClock, preview as welcomePreview } from './welcome'
@@ -97,8 +97,12 @@ import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, 
 import type { CoopRecap } from './coop-recap.ts'
 import type { RecapFix, SessionRecap } from './recap.ts'
 import { currentHealth, healthCsv, memoryGauge, runHealth, scrubHealth, spanText } from './run-health.ts'
-import { availableModes, frameBudget, framePairs, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
+import { availableModes, frameBudget, framePairs, renderGrid, scaleModes, scaleNumber, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
+import { gpuAppsHtml, gpuCheck } from './gpu-apps'
+import { copyName, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
+import './profile-review.css'
+import { fileCurrent, freshName, graphicsHtml, MAX_FILE_BYTES, type FilePanel, type GraphicsFile, type GraphicsReview } from './graphics-file.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
@@ -175,7 +179,7 @@ import './coast.css'
 import './welcome.css'
 import { coastArt } from './coast'
 import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
-import { comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
+import { comparisonCsv, comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
 import { SESSION_MARKS, MARK_LENGTH, readMarks, changeMark, restoreHidden, sessionView, markId, isLiveLog, type SessionMark } from './session-tools'
 import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './favorites'
 import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
@@ -613,6 +617,24 @@ function factsHtml(facts: Fact[]): string {
     .join('<span class="cw-fact-sep" aria-hidden="true">·</span>')
 }
 
+// While playing in another window leave the live monitor and warnings
+// running, but stop polling the pad and repainting unrelated controls.
+const QUIET_GAME_KEY = 'causeway.quietGame'
+let quietInGame = false
+let syncPadTimer: (() => void) | undefined
+
+function syncGameFocus(focused = document.hasFocus()): void {
+  const quiet = running() && (document.hidden || !focused) && store(QUIET_GAME_KEY) !== '0'
+  if (quiet === quietInGame) return
+  quietInGame = quiet
+  document.documentElement.classList.toggle('quiet-game', quiet)
+  syncPadTimer?.()
+  if (quiet && padLoop) {
+    window.cancelAnimationFrame(padLoop)
+    padLoop = 0
+  } else if (!quiet && tab === 'settings' && el('pad-check')) startPadCheck()
+}
+
 /* controller navigation (idea from vicestation by nicknrss, gpl-3.0): d-pad moves, a picks, b goes back,
  * lb/rb change page, y plays. only while this window has focus, never while the game runs. */
 function startGamepad(): void {
@@ -665,7 +687,8 @@ function startGamepad(): void {
     else if (b === 12 || b === 14) move(-1)
     else if (b === 13 || b === 15) move(1)
   }
-  window.setInterval(() => {
+  let timer = 0
+  const read = () => {
     if (!document.hasFocus() || running()) return held.clear()
     for (const pad of navigator.getGamepads?.() ?? []) {
       if (!pad || pad.mapping !== 'standard') continue
@@ -677,7 +700,15 @@ function startGamepad(): void {
       }
       return
     }
-  }, 90)
+  }
+  syncPadTimer = () => {
+    if (quietInGame) {
+      if (timer) window.clearInterval(timer)
+      timer = 0
+      held.clear()
+    } else if (!timer) timer = window.setInterval(read, 90)
+  }
+  syncPadTimer()
 }
 
 /** when this launcher first saw the game running (0 = not running) */
@@ -841,6 +872,8 @@ function scheduleColorSave(): void {
  * two active lines is the exception: there the choice does rewrite the script. */
 function tidySnap(): void {
   cachedCommands = null
+  if (profileReview && !stillCurrent(snap, profileReview)) profileReview = null
+  if (filesPanel && (!snap || !fileCurrent(snap, filesPanel))) filesPanel = null
   for (const s of snap?.switches ?? []) {
     s.configured ??= s.overridden
     if (!s.overridden) continue
@@ -978,7 +1011,6 @@ function disarmAll(): void {
     armed.button.innerHTML = armed.html
   }
   armed = null
-  pendingDelete = ''
   pendingRollback = ''
   pendingRestore = ''
   pendingDeleteBackup = ''
@@ -1246,7 +1278,7 @@ function pageMeta(): string {
     case 'switches':
       return `${snap.switches.length} switches. Star a control to use it in Play → Game settings → Favorites.`
     case 'profiles':
-      return 'Named sets of choices, and the exact lines your launch changes in the usual script.'
+      return 'Open Details to compare a setup with your current settings before switching.'
     case 'console':
       return consoleMeta()
     case 'monitor':
@@ -1261,6 +1293,7 @@ function pageMeta(): string {
 }
 
 function updateChrome(): void {
+  syncGameFocus()
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
     if (!btn.classList.contains('nav-item')) continue
     const selected = btn.dataset.tab === tab
@@ -1309,7 +1342,7 @@ function updateChrome(): void {
       text.textContent = 'Closing. The game is saving...'
     } else if (running()) {
       dot.classList.add('live')
-      text.textContent = liveFps === null ? 'GTA VI is running' : `Running · ${fpsText(liveFps)}`
+      text.textContent = liveRateText()
     } else if (starting) {
       dot.classList.add('live')
       text.textContent = 'Starting...'
@@ -1395,7 +1428,15 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
 }
 
 /** a row of the home. `info` names a switch: its label then opens the details view */
-function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string } = {}): string {
+function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string; review?: string } = {}): string {
+  const key = opts.review ?? opts.info
+  const priority = key && gameChoice(key)
+  const link = priority ? `<button type="button" class="cw-ini-link" data-action="ini-focus" data-ini-focus="${esc(priority.row)}" aria-label="Review ${esc(label)} in F10 settings">Review</button>` : ''
+  const message = priority
+    ? priority.var === 'LARP_FRAME_GENERATOR'
+      ? generatorNotice(frameSetup().current, priority.iniValue)
+      : `F10 uses ${priority.iniValue}.`
+    : hint
   const mod = `<span class="cw-mod" title="Changed from usual"></span>`
   const head = opts.info && sw(opts.info)
     ? `<button type="button" class="quick-label cw-label-btn" data-info="${esc(opts.info)}" title="What this does">${esc(label)}${mod}</button>`
@@ -1404,7 +1445,7 @@ function quickRow(label: string, hint: string, control: string, opts: { dim?: bo
     <div class="quick-item${opts.dim ? ' is-dimmed' : ''}${opts.mod ? ' is-mod' : ''}"${opts.tip ? ` title="${esc(opts.tip)}"` : ''}>
       <div class="quick-copy">
         ${head}
-        <small class="quick-hint${opts.warn ? ' cw-warn' : ''}">${esc(hint)}</small>
+        <small class="quick-hint${opts.warn || priority ? ' cw-warn' : ''}">${esc(message)}${link}</small>
       </div>
       <div class="quick-pair">${control}</div>
     </div>`
@@ -1476,6 +1517,10 @@ function pillRow(label: string, hint: string, items: QuickToggle[], plain: boole
  * play page
  * ============================================================================ */
 
+function gameChoice(name: string) {
+  return snap?.iniShadows?.rows.find(row => row.var === name)
+}
+
 function frameSetup() {
   return framePaths(sw('LARP_FRAME_GENERATOR'), sw('LARP_STREAMLINE_DIR'), snap?.streamlineFiles)
 }
@@ -1493,12 +1538,14 @@ async function chooseFramePath(path: FramePath): Promise<void> {
     return
   }
   if (current === path) {
-    setNotice(`${label} is already selected.`)
+    const text = generatorNotice(current, gameChoice('LARP_FRAME_GENERATOR')?.iniValue)
+    setNotice(text || `${label} is already selected.`, !!text)
     return
   }
   await setSwitches(ops, () => {
     const latest = frameSetup()
-    if (latest.current === path) setNotice(`${label} selected for the next start.`)
+    const text = generatorNotice(latest.current, gameChoice('LARP_FRAME_GENERATOR')?.iniValue)
+    if (latest.current === path) setNotice(text || `${label} selected for the next start.`, !!text)
     else setNotice(latest.blocked[path] || 'Check your frame generation settings in All switches.', true)
   })
 }
@@ -1516,7 +1563,7 @@ function fgRowHtml(plain = false): string {
     'Frame generation',
     hint,
     `<div class="segmented" role="group" aria-label="Frame generation">${button('streamline')}${button('ngx')}</div>`,
-    { mod, dim: absent, tip: plain ? '' : 'LARP_FRAME_GENERATOR + LARP_STREAMLINE_DIR' },
+    { mod, dim: absent, review: 'LARP_FRAME_GENERATOR', tip: plain ? '' : 'LARP_FRAME_GENERATOR + LARP_STREAMLINE_DIR' },
   )
 }
 
@@ -1524,12 +1571,15 @@ function fgRowHtml(plain = false): string {
 function valueRow(name: string, label: string, hint: string, pills: [string, string][], unset: [string, string]): string {
   const s = sw(name)
   if (!s) return ''
-  const cur = isOn(name) ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : unset[0]
+  const raw = isOn(name) ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : unset[0]
+  // Older custom scripts can use any of the layer's accepted boolean spellings.
+  const cur = name !== 'LARP_REFLEX_SLEEP' || raw === 'depth' ? raw
+    : ['0', 'off', 'false', 'no'].includes(raw) ? '0' : 'on'
   const lock = running()
   return quickRow(
     label,
     hint,
-    `<div class="segmented" role="radiogroup" aria-label="${esc(label)}">${[...pills, unset]
+    `<div class="segmented" role="group" aria-label="${esc(label)}">${(name === 'LARP_REFLEX_SLEEP' ? [unset, ...pills] : [...pills, unset])
       .map(([v, l]) => `<button type="button" class="seg-btn" data-seg="val:${name}" data-val="${v}" aria-pressed="${cur === v.toLowerCase()}"${lock ? ' disabled' : ''}>${l}</button>`)
       .join('')}</div>`,
     { mod: !!s.overridden, tip: mode === 'easy' ? '' : name, info: name },
@@ -1541,7 +1591,7 @@ const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, s
   { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Off forces base frames only. In game leaves control to F10.', pills: [['0', 'Off'], ['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
   { name: 'LARP_ANISOTROPY', label: 'Texture filtering', hint: 'Minimum anisotropy for surfaces viewed at an angle', pills: [['2', '2x'], ['4', '4x'], ['8', '8x'], ['16', '16x']], unset: ['original', 'Original'] },
   { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast trades some ray tracing detail for speed', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
-  { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Skipping the wait may increase input latency', pills: [['0', 'Skip']], unset: ['on', 'On'] },
+  { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Adaptive waits with a frame queued. Skip can add input lag.', pills: [['depth', 'Adaptive'], ['0', 'Skip']], unset: ['on', 'On'] },
   { name: 'LARP_DLSS_PRESET', label: 'DLSS model', hint: 'Compare detail and frame rate on your GPU', pills: [['K', 'Model K']], unset: ['m', 'Model M'] },
   { name: 'LARP_DLSS_RR_PRESET', label: 'Ray Reconstruction model', hint: 'Used only with Ray Reconstruction. Keeps your regular DLSS model.', pills: [['D', 'D'], ['E', 'E'], ['F', 'F']], unset: ['default', 'Default'] },
 ]
@@ -1632,7 +1682,7 @@ function seriesRow(): string {
 }
 
 function selectedValue(name: string) {
-  const inGame = snap?.iniShadows?.rows.find(row => row.var === name)
+  const inGame = gameChoice(name)
   if (inGame) return inGame.iniValue.toLowerCase().trim()
   const s = sw(name)
   return s?.eff.on ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : ''
@@ -1647,7 +1697,6 @@ function displayRow() {
   const s = sw(name)
   if (!s) return ''
   const chosen = s.eff.on ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : ''
-  const inGame = snap?.iniShadows?.rows.find(r => r.var === name)
   const list = displayModes()
   const desktop = primaryScreen && primaryScreen.width + 'x' + primaryScreen.height
   const option = (v: string, label: string, readOnly = false) =>
@@ -1656,8 +1705,31 @@ function displayRow() {
     (chosen && !list.includes(chosen) ? option(chosen, 'Custom · ' + chosen, true) : '') +
     list.map(v => option(v, v.replace('x', ' × ') + (v === desktop ? ' · Desktop' : ''))).join('')
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Output size" data-display-mode${running() || starting ? ' disabled' : ''}>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
-  const hint = inGame ? 'The F10 value ' + inGame.iniValue + ' takes priority. Set it to Default to use this choice.' : screenInfo(primaryScreen, chosen)
-  return quickRow('Output size', hint, control, { info: name, mod: !!s.overridden, warn: !!inGame })
+  return quickRow('Output size', screenInfo(primaryScreen, chosen), control, { info: name, mod: !!s.overridden })
+}
+
+function scaleRow() {
+  const name = 'LARP_UPSCALER_SCALE'
+  const s = sw(name)
+  if (!s) return ''
+  const value = s.eff.on ? unq(s.eff.val) : ''
+  const names = !!sw('LARP_SCALE_NAMES') && !['0', 'off'].includes(selectedValue('LARP_SCALE_NAMES'))
+  const numeric = scaleNumber(value, names)
+  const current = scaleModes.find(m => Math.fround(Number(m.value)) === Math.fround(numeric ?? 0))
+  const tiles = !['0', 'off'].includes(selectedValue('LARP_LIT_TILES'))
+  const size = renderGrid(selectedValue('LARP_RESOLUTION'), numeric, tiles)
+  const hint = ['off', '0'].includes(selectedValue('LARP_UPSCALER')) ? 'Applies with DLSS or FSR. The game upscaler is selected.' :
+    size ? `DLSS / FSR · ${size.width} × ${size.height} · ${size.percent}% of output pixels${size.limited ? ' · 4096 px limit' : ''}` :
+    'Lower scales trade picture detail for speed with DLSS or FSR.'
+  const options = scaleModes.map(m => {
+    const percent = Math.round(Number(m.value) * 1000) / 10
+    const label = m.name ? `${m.name} · ${percent}%` : `${percent}%`
+    return `<option value="${m.value}"${m === current ? ' selected' : ''}>${esc(label)}</option>`
+  }).join('')
+  const custom = value && !current ? `<option selected disabled>Custom · ${esc(value)}</option>` : ''
+  const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Render scale" data-render-scale${running() || starting ? ' disabled' : ''}>
+    <option value=""${value ? '' : ' selected'}>Game / F10</option>${custom}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
+  return quickRow('Render scale', hint, control, { info: name, mod: !!s.overridden })
 }
 
 function currentPairs() {
@@ -1679,10 +1751,9 @@ function capRow(): string {
   const fps = snap?.frameRate ?? ''
   return quickRow(
     'Frame cap',
-    snap?.iniShadows?.rows.some(r => r.var === 'LARP_FRAME_RATE')
-      ? 'The F10 cap takes priority. Set it to Default to use this choice.'
-      : frameBudget(fps, selectedValue('LARP_FRAME_GENERATION'), primaryScreen),
+    frameBudget(fps, selectedValue('LARP_FRAME_GENERATION'), primaryScreen),
     segmented('fps', fps, [['30', '30'], ['40', '40'], ['60', '60']], running()),
+    { review: 'LARP_FRAME_RATE' },
   )
 }
 
@@ -1815,7 +1886,13 @@ function profileRow(plain: boolean): string {
     )
   }
   const active = list.find(p => p.active)
-  const lock = running()
+  const lock = running() || starting
+  if (list.length > 3 || list.reduce((n, p) => n + p.name.length, 0) > 38) {
+    const options = list.map(p => `<option value="${esc(p.name)}"${p === active ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+    return quickRow('Profile', active ? profileDesc(active) : 'Choose a saved set of choices',
+      `<div class="select-wrap cw-val cw-wide"><select class="select-native" data-profile-picker aria-label="Profile"${lock ? ' disabled' : ''}>
+        ${active ? '' : '<option value="" disabled selected>Custom settings</option>'}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`)
+  }
   return quickRow(
     'Profile',
     active ? profileDesc(active) : 'A saved set of choices, back with one click',
@@ -1982,10 +2059,12 @@ function iniShadowHtml(): string {
   const rows = show && open ? s.rows.map(r => {
     const view = sw(r.var)
     const title = r.var === 'LARP_FRAME_RATE' ? 'Frame cap' : view ? featureOf(view).label : r.row.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
-    const value = r.var === 'LARP_FRAME_RATE' && r.launcherVal?.includes('$opt') && snap?.frameRate
+    const path = r.var === 'LARP_FRAME_GENERATOR' ? frameSetup().current : null
+    const active = r.var === 'LARP_FRAME_GENERATOR' ? savedGenerator(r.iniValue) ?? r.iniValue : r.iniValue
+    const value = path ? frameLabels[path] : r.var === 'LARP_FRAME_RATE' && r.launcherVal?.includes('$opt') && snap?.frameRate
       ? snap.frameRate : r.launcherVal ? showVal(r.launcherVal) : 'Default'
     return `<label class="ini-row"><input type="checkbox" data-ini-row="${esc(r.row)}"${picked.has(r.row) ? ' checked' : ''}${disable}>
-      <span class="ini-key" title="${esc(r.var)}">${esc(title)}</span><span>${esc(r.iniValue)}</span><span>${esc(value)}</span></label>`
+      <span class="ini-key" title="${esc(r.var)}">${esc(title)}</span><span>${esc(active)}</span><span>${esc(value)}</span></label>`
   }).join('') : ''
   const options = show ? `<div id="ini-options"${open ? '' : ' hidden'}>
     <p>Choose which settings the launcher should control. Unchecked rows stay with F10.</p>
@@ -2440,7 +2519,7 @@ function padCheckText(): string {
 }
 
 function startPadCheck(): void {
-  if (padLoop) return
+  if (padLoop || quietInGame) return
   const step = () => {
     const host = el('pad-check')
     if (!host || tab !== 'settings') {
@@ -2518,7 +2597,8 @@ function frameWarpRowHtml(): string {
   if (!s) return ''
   const on = frameWarpOn()
   const dll = !!snap?.latewarpDll
-  const hint = warpHint(frameSetup().current, effVal('LARP_FRAME_GENERATOR'), effVal('LARP_FRAME_WARP_WITH_FG'), dll, on)
+  const source = warpSource(frameSetup().current, effVal('LARP_FRAME_GENERATOR'), gameChoice('LARP_FRAME_GENERATOR')?.iniValue)
+  const hint = warpHint(...source, effVal('LARP_FRAME_WARP_WITH_FG'), dll, on)
   const lock = running()
   return quickRow(
     'Reflex 2 Frame Warp',
@@ -2638,9 +2718,10 @@ function editSessionHtml(r: SessionRecap, label: string) {
   </div>`
 }
 
+let expandedComparison = false
 function renderRunComparison(): string {
   const view = keptHistory()
-  return comparisonHtml(view.visible, running(), pickedRuns, esc, view.label)
+  return comparisonHtml(view.visible, running(), pickedRuns, esc, view.label, expandedComparison)
 }
 
 function changeComparison(side: keyof Pair | 'swap', value = ''): void {
@@ -2796,10 +2877,10 @@ const PAGE_ALIASES: Record<string, string> = {
   updates: 'update news changelog release notes version',
   achievements: 'trophy unlocks gamerscore progress',
   friends: 'co-op multiplayer invite join host friends',
-  setup: 'pc setup checks driver pagefile auto recommended fix',
+  setup: 'pc setup checks driver pagefile auto recommended fix GPU VRAM memory other apps usage',
   settings: 'about updates theme offline density palette studio',
   switches: 'all switches toggles search find',
-  profiles: 'profiles setups share code diff compare',
+  profiles: 'profiles setups share code diff compare graphics file import export json',
   support: 'support help paste settings code export zip logs report diagnostics',
   console: 'log console errors live log runs',
   monitor: 'performance frame timing frametime graph chart displayed generated FPS lows GPU VRAM F9',
@@ -3072,7 +3153,7 @@ function renderAdjustments(plain: boolean): string {
       case 'graphics': {
         const picture = plain ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING') : QUICK.picture
         return [
-          speedRow(), seriesRow(), displayRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
+          speedRow(), seriesRow(), displayRow(), scaleRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
           '<div data-graphics-memory>' + graphicsMemory() + '</div>',
           pillRow('Picture', 'Right-click an option for details', picture, plain),
           valueRowsHtml(false), shaderRow(plain),
@@ -3547,8 +3628,188 @@ function drawSwitchList(typing = false): void {
  * profiles and diff page
  * ============================================================================ */
 
-const PROFILE_IDEAS = ['fps', 'pretty', 'debug']
-let pendingDelete = ''
+let filesPanel: FilePanel | null = null
+function changeFiles(panel: FilePanel | null): void {
+  filesPanel = panel
+  if (panel) profileReview = null
+  redrawPreservingFocus()
+  const input = el<HTMLInputElement>('graphics-name')
+  const next = input ?? el('graphics-source') ?? document.querySelector<HTMLElement>('[data-action="graphics-download"]') ??
+    document.querySelector<HTMLElement>('[data-action="graphics-toggle"]')
+  next?.focus({ preventScroll: true })
+  input?.select()
+  el('profile-files')?.scrollIntoView({ block: 'nearest' })
+}
+
+async function reviewGraphics(file?: File): Promise<void> {
+  const panel = filesPanel
+  if (!snap || !panel || panel.request) return
+  if (file && (!file.size || file.size > MAX_FILE_BYTES)) {
+    setNotice('Choose a nonempty Causeway graphics JSON file up to 16 KiB.', true)
+    return
+  }
+  const profile = snap.profiles.find(p => p.name === panel.source)
+  if (!file && panel.source && !profile) return
+  const request: NonNullable<FilePanel['request']> = {
+    expected: snap.reviewKey, cap: snap.frameRate, mode: file ? 'in' : 'out',
+    from: profile && !file ? { name: profile.name, revision: profile.revision } : undefined,
+  }
+  panel.request = request
+  redrawPreservingFocus()
+  const current = () => filesPanel === panel && panel.request === request && !!snap && fileCurrent(snap, panel)
+  try {
+    let data: GraphicsReview
+    if (file) {
+      const text = await file.text()
+      if (!current()) return
+      data = await invoke<GraphicsReview>('review_graphics_file', { expected: request.expected, text })
+    } else {
+      const graphics = await invoke<GraphicsFile>('export_graphics_file', {
+        expected: request.expected, source: request.from ?? null, expectedFrameRate: request.cap,
+      })
+      data = { graphics, skipped: 0 }
+    }
+    if (!current() || !snap) return
+    request.review = data
+    if (file) panel.name = freshName(snap)
+    changeFiles(panel)
+  } catch (e) {
+    if (!current()) return
+    panel.request = undefined
+    changeFiles(panel)
+    await handleReviewError(e)
+  }
+}
+
+// Leave time for WebView to acquire the data even on a slow save dialog.
+function downloadText(name: string, text: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: type + ';charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  try {
+    link.click()
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+  }
+}
+
+async function saveGraphics(download: boolean): Promise<void> {
+  const panel = filesPanel
+  const r = panel?.request
+  if (!panel || !snap || !r?.review || !fileCurrent(snap, panel) || download !== (r.mode === 'out')) return
+  const text = JSON.stringify(r.review.graphics, null, 2) + '\n'
+  if (download) {
+    downloadText('causeway-graphics.json', text, 'application/json')
+    return
+  }
+  const name = panel.name.trim().replace(/\s+/g, ' ')
+  if (!name || snap.profiles.some(p => p.name.toLowerCase() === name.toLowerCase())) {
+    setNotice('Choose a new profile name. Existing profiles stay unchanged.', true)
+    el('graphics-name')?.focus()
+    return
+  }
+  let saved = false
+  await apply('import_graphics_file', { expected: r.expected, name, text }, () => {
+    if (filesPanel !== panel || panel.request !== r) return
+    saved = true
+    filesPanel = null
+    setNotice('Saved ' + name + '. Your current settings are unchanged.')
+  })
+  if (saved) document.querySelector<HTMLElement>('[data-profile-details="' + CSS.escape(name) + '"]')?.focus()
+}
+
+const PROFILE_IDEAS = ['Daily', 'Performance', 'Photo']
+// Keep the reviewed version and draft together. A late preview may only
+// replace its own table and can never overwrite a name being edited.
+let profileReview: Review | null = null
+async function showProfile(name: string): Promise<void> {
+  const p = snap?.profiles.find(p => p.name === name)
+  if (!p || !snap) return
+  if (profileReview?.request.name === name) {
+    profileReview = null
+    redrawPreservingFocus()
+    return
+  }
+  filesPanel = null
+  const r: Review = { request: profileRequest(snap, p) }
+  profileReview = r
+  redrawPreservingFocus()
+  try {
+    r.preview = await invoke<Preview>('profile_preview', r.request)
+  } catch (e) {
+    if (profileReview !== r || !stillCurrent(snap, r)) return
+    r.error = String(e)
+    if (/Settings changed on disk/i.test(r.error)) {
+      profileReview = null
+      await handleReviewError(e)
+      redrawPreservingFocus()
+      return
+    }
+  }
+  const host = el('profile-diff')
+  if (host && profileReview === r && snap && stillCurrent(snap, r)) {
+    host.innerHTML = previewHtml(snap, p, r, esc)
+  }
+}
+
+function editProfile(name: string, action?: 'rename' | 'duplicate'): void {
+  const r = profileReview
+  if (!r || !snap || r.request.name !== name || !stillCurrent(snap, r)) return
+  const draft = action === 'duplicate' ? copyName(name, snap.profiles) : name
+  const previous = r.edit?.action
+  r.edit = action && { action, draft }
+  redrawPreservingFocus()
+  if (action) {
+    const input = el<HTMLInputElement>('profile-edit')
+    input?.focus()
+    input?.select()
+  } else if (previous) document.querySelector<HTMLElement>(`[data-profile-${previous}="${CSS.escape(name)}"]`)?.focus()
+}
+
+async function manageProfile(name: string, remove = false): Promise<void> {
+  const r = profileReview
+  if (!r || !snap || !stillCurrent(snap, r) || r.request.name !== name || (!r.edit && !remove)) return
+  const { expected, revision } = r.request
+  const next = r.edit?.draft.trim().replace(/\s+/g, ' ') ?? ''
+  if (!remove && !next) {
+    setNotice('Give the profile a name.', true)
+    el('profile-edit')?.focus()
+    return
+  }
+  const action = remove ? 'delete' : { [r.edit!.action]: next }
+  await apply('manage_profile', { name, expected, revision, action }, () => {
+    profileReview = null
+    setNotice(remove ? `Deleted ${name}. Current settings unchanged.` :
+      r.edit?.action === 'duplicate' ? `Saved a copy as ${next}.` : `Renamed ${name} to ${next}.`)
+  })
+  if (!profileReview && tab === 'profiles') {
+    const target = document.querySelector<HTMLElement>(`[data-profile-details="${CSS.escape(next)}"]`)
+    ;(target ?? el('profile-name'))?.focus({ preventScroll: remove })
+  }
+}
+
+function profileGuard(button: HTMLButtonElement, intent: string, confirm: string): boolean {
+  if (pendingSecond === intent && armed?.button === button) {
+    disarmAll()
+    return true
+  }
+  disarmAll()
+  pendingSecond = intent
+  armed = { button, html: button.innerHTML }
+  button.classList.add('is-armed')
+  button.textContent = confirm
+  armTimer = window.setTimeout(disarmAll, 3500)
+  return false
+}
+
+async function useProfile(name: string): Promise<void> {
+  const profile = snap?.profiles.find(p => p.name === name)
+  if (profile && snap && !profile.active && !running() && !starting && !busy) {
+    await apply('apply_profile', profileRequest(snap, profile),
+      () => setNotice(profile.frameRate ? 'Using ' + profile.name + ' · ' + profile.frameRate + ' FPS cap.' : 'Using ' + profile.name + '. Frame cap unchanged.'))
+  }
+}
 
 function validProfileCap(fps: string): boolean {
   return ['30', '40', '60'].includes(fps)
@@ -3636,13 +3897,13 @@ function setupShareHtml(lock: boolean): string {
   }
   return `
       <div class="adv-section">
-        <h3 class="adv-section-title">Share a setup</h3>
+        <h3 class="adv-section-title">Share switches by text</h3>
         <div class="flat-rows">
           ${settingRow('Copy setup code', 'Your changed switches as one short code. No paths and no friend data. A friend pastes it to see what it changes.', `<button type="button" class="btn sm" data-action="copy-setup"${overrides().length ? '' : ' disabled'}>${icons.copy}<span>Copy setup code</span></button>`)}
           ${settingRow(
             'Paste setup code',
             'You see every change first. Nothing is applied until you confirm.',
-            `<input type="text" class="input" id="setup-code" value="${esc(setupDraft)}" placeholder="Cw1...." autocomplete="off" spellcheck="false" aria-label="Setup code">
+            `<input type="text" class="input" id="setup-code" value="${esc(setupDraft)}" placeholder="cw1.…" autocomplete="off" spellcheck="false" aria-label="Setup code">
              <button type="button" class="btn sm" data-action="read-setup">Preview</button>`,
           )}
         </div>
@@ -3652,11 +3913,11 @@ function setupShareHtml(lock: boolean): string {
 
 function renderProfiles(): string {
   if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
-  const lock = running()
+  const lock = running() || starting
   const validCap = validProfileCap(snap.frameRate)
   const saveCap = validCap && rememberCap ? Number(snap.frameRate) : null
   const list = snap.profiles
-  const ideas = PROFILE_IDEAS.filter(i => !list.some(p => p.name.toLowerCase() === i))
+  const ideas = list.length ? [] : PROFILE_IDEAS
   const rows = list.length
     ? list
         .map(
@@ -3671,12 +3932,9 @@ function renderProfiles(): string {
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm${p.active ? '' : ' primary'}" data-profile-apply="${esc(p.name)}"${lock || p.active ? ' disabled' : ''} title="${lock ? 'Close the game first' : 'Make these the choices for the next start'}">Use</button>
-            <button type="button" class="btn sm ghost" data-profile-save="${esc(p.name)}"${(p.active && (p.frameRate ?? null) === saveCap) || (!validCap && p.frameRate) ? ' disabled' : ''} title="Store the current choices${saveCap ? ' and ' + saveCap + ' FPS cap' : ' without a frame cap'} under this name">Update</button>
-            <button type="button" class="btn sm ghost cw-del${pendingDelete === p.name ? ' is-armed' : ''}" data-profile-delete="${esc(p.name)}" title="Delete this profile" aria-label="Delete ${esc(p.name)}">${
-              pendingDelete === p.name ? '<span>Delete?</span>' : icons.trash
-            }</button>
+            <button type="button" class="btn sm ghost" data-profile-details="${esc(p.name)}" aria-expanded="${profileReview?.request.name === p.name}"${profileReview?.request.name === p.name ? ' aria-controls="profile-review"' : ''}>Details</button>
           </div>
-        </div>`,
+        </div>${profileReview?.request.name === p.name ? reviewHtml(snap!, p, profileReview, saveCap, validCap, esc, icons.trash) : ''}`,
         )
         .join('')
     : `<div class="empty-state cw-empty-left">No profile yet. Set the switches the way you like, give that a name here, and get it back with one click later.</div>`
@@ -3685,20 +3943,21 @@ function renderProfiles(): string {
     <div class="settings-shell">
       <div class="adv-section cw-first">
         <div class="cw-profile-heading">
-          <h3 class="adv-section-title">Profiles</h3>
+          <h3 class="adv-section-title">${filesPanel ? 'Graphics files' : 'Save current settings'}</h3>
+          <button type="button" class="btn sm ghost" data-action="graphics-toggle" aria-expanded="${!!filesPanel}"${filesPanel ? ' aria-controls="profile-files"' : ''}>${filesPanel ? 'Done' : 'Share graphics'}</button>
           ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${lock ? ' disabled' : ''}>${icons.revert}Undo last change</button>` : ''}
         </div>
-        <div class="cw-profile-new">
+        ${filesPanel ? graphicsHtml(snap, filesPanel, esc) : `<div class="cw-profile-new">
           <input type="text" class="input" id="profile-name" value="${esc(profileDraft)}" maxlength="32"
-            placeholder="Name the current choices" autocomplete="off" spellcheck="false" aria-label="Profile name">
+            placeholder="New profile name" autocomplete="off" spellcheck="false" aria-label="Profile name">
           <button type="button" class="btn primary" data-action="save-profile">${icons.plus}<span>Save as profile</span></button>
           ${ideas.map(i => `<button type="button" class="filter-pill" data-profile-idea="${i}" title="Use this name">${i}</button>`).join('')}
         </div>
         <label class="cw-remember-cap">
           <input type="checkbox" id="remember-profile-cap"${saveCap ? ' checked' : ''}${validCap ? '' : ' disabled'}>
           ${validCap ? 'Include the ' + esc(snap.frameRate) + ' FPS cap when saving or updating' : 'Custom frame cap · profiles leave it alone'}
-        </label>
-        <div class="flat-rows">${rows}</div>
+        </label>`}
+        <div class="flat-rows cw-saved-profiles">${rows}</div>
       </div>
       <div class="adv-section">
         <div class="cw-section-row">
@@ -3709,11 +3968,11 @@ function renderProfiles(): string {
         </div>
         <div id="diff-host">${diffHtml()}</div>
       </div>
-      ${setupShareHtml(lock)}
+      ${filesPanel ? '' : setupShareHtml(lock)}
       <div class="adv-section">
         <h3 class="adv-section-title">Compare two setups</h3>
         <p class="cw-note">Save each setup as a profile. Play the same stretch for a few minutes with one, close the game, then with the other.
-          in the console, pick the two runs from the list: each shows its typical FPS, slow stretches and freezes. Causeway never starts a benchmark by itself.</p>
+          In Console, pick the two runs to compare FPS, slow frames and freezes. Causeway never starts a benchmark by itself.</p>
       </div>
     </div>`
 }
@@ -4201,6 +4460,10 @@ function renderMonitor(): string {
   return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing, layout)
 }
 
+function liveRateText(): string {
+  return liveFps === null ? 'GTA VI is running' : `Running · ${fpsText(liveFps)}`
+}
+
 async function pollLog(): Promise<void> {
   if (logPolling) return
   logPolling = true
@@ -4251,10 +4514,15 @@ async function pollLog(): Promise<void> {
         liveFps = next
         for (const host of document.querySelectorAll<HTMLElement>('[data-last-run]')) {
           const current = host.querySelector<HTMLElement>('#live-fps')
-          if (current) current.textContent = next ? `${fpsText(next)} right now` : 'Waiting for frames'
-          else host.innerHTML = lastRunHtml()
+          if (current) {
+            const value = next ? `${fpsText(next)} right now` : 'Waiting for frames'
+            if (current.textContent !== value) current.textContent = value
+          } else host.innerHTML = lastRunHtml()
         }
-        updateChrome()
+        if (quietInGame) {
+          const rate = el('rail-status-text')
+          if (rate && !closing && !snap?.error && rate.textContent !== liveRateText()) rate.textContent = liveRateText()
+        } else updateChrome()
       }
     }
     if (tab === 'monitor') refreshMonitor(running())
@@ -4628,6 +4896,7 @@ function renderSetup(): string {
     <div class="settings-shell">
       <div class="cw-setup-head" id="pc-head">${pcHeadHtml()}</div>
       <div class="flat-rows" id="pc-setup">${pcChecksHtml()}</div>
+      ${gpuAppsHtml()}
       ${autosetSectionHtml()}
       <div class="adv-section">
         <h3 class="adv-section-title">Supported hardware</h3>
@@ -5786,6 +6055,7 @@ function renderSettings(): string {
           ${settingRow('Notify me about friends', 'A Windows notification when a friend sends a request, comes online or hosts co-op, while Causeway is in the back.', toggle('data-pref="notify"', notifyOn(), false))}
           ${settingRow('Sounds', 'A short chime on an achievement and when a friend comes online.', toggle('data-pref="sounds"', soundsOn(), false))}
           ${settingRow('Tray while playing', 'Causeway waits in the tray while the game runs, and comes back when it ends.', toggle('data-pref="tray"', trayOn(), false))}
+          ${settingRow('Quiet while playing', 'Pause controller checks and the status pulse in the background. Live FPS, notifications and the monitor keep working.', toggle('data-pref="quietGame"', store(QUIET_GAME_KEY) !== '0', false))}
         </div>
       </div>
       <div class="adv-section">
@@ -6473,6 +6743,10 @@ function renderPane(): void {
   canvas.classList.toggle('is-console', tab === 'console')
   // the page is drawn anew: nothing on it waits for a second click any more
   disarmAll()
+  if (tab !== 'profiles' || mode !== 'advanced' || needsInstall()) {
+    profileReview = null
+    filesPanel = null
+  }
   if (needsInstall()) {
     pane.innerHTML = renderInstallPicker()
     updateChrome()
@@ -6644,6 +6918,15 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'see-run':
       selectTab('console')
       break
+    case 'gpu-now':
+      selectTab('setup')
+      document.querySelector('.gpu-apps')?.scrollIntoView({ block: 'center' })
+      await gpuCheck()
+      break
+    case 'gpu-check':
+    case 'gpu-hide':
+      await gpuCheck(name === 'gpu-hide')
+      break
     case 'memory-history': {
       showSessions()
       const card = document.querySelector<HTMLElement>('[data-recap] .run-health')
@@ -6739,26 +7022,39 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         }
       }
       break
+    case 'compare-details': {
+      const extra = el('compare-extra')
+      if (!extra) break
+      expandedComparison = extra.hidden
+      extra.hidden = !expandedComparison
+      btn.setAttribute('aria-expanded', String(expandedComparison))
+      btn.textContent = expandedComparison ? 'Show highlights' : 'Show ' + btn.dataset.count + ' more metrics'
+      break
+    }
+    case 'compare-export': {
+      const runs = comparisonRuns(keptHistory().visible, running())
+      const selected = (id: string) => {
+        const picker = document.querySelector<HTMLSelectElement>('#compare-' + id)
+        return runs.find(r => sessionId(r) === picker?.value)
+      }
+      const a = selected('baseline'), b = selected('candidate')
+      if (!a || !b || a === b) {
+        setNotice('History changed. Select two sessions again.', true)
+        break
+      }
+      downloadText('causeway-comparison.csv', comparisonCsv(a, b), 'text/csv')
+      break
+    }
     case 'health-export': {
       const host = btn.closest<HTMLElement>('[data-summary]')
       const s = host && currentHealth(host, lookupHealth)
       if (!s) break
-      const url = URL.createObjectURL(new Blob([healthCsv(s)], { type: 'text/csv;charset=utf-8' }))
-      const link = document.createElement('a')
-      link.href = url
-      link.download = 'causeway-timeline.csv'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      downloadText('causeway-timeline.csv', healthCsv(s), 'text/csv')
       break
     }
     case 'recap-export':
       if (recap) {
-        const url = URL.createObjectURL(new Blob([recapSummaryText(recapShown() ?? recap, reportSecrets())], { type: 'text/plain' }))
-        const a = document.createElement('a')
-        a.href = url
-        a.download = 'causeway-last-session.txt'
-        a.click()
-        URL.revokeObjectURL(url)
+        downloadText('causeway-last-session.txt', recapSummaryText(recapShown() ?? recap, reportSecrets()), 'text/plain')
         setNotice('Last-session summary downloaded.')
       }
       break
@@ -6812,6 +7108,19 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')
       break
+    case 'ini-focus': {
+      const s = snap?.iniShadows
+      const row = s?.rows.find(r => r.row === btn.dataset.iniFocus)
+      if (!s || !row) return
+      storeSet(INI_WARN_DISMISS_KEY, null)
+      iniReview = { stamp: s.stamp, open: true, picked: new Set([row.row]) }
+      redrawPreservingFocus()
+      const target = document.querySelector<HTMLInputElement>('[data-ini-row]:checked')
+      target?.closest('.ini-review')?.scrollIntoView({ block: 'nearest' })
+      const focus = target && !target.disabled ? target : document.querySelector<HTMLButtonElement>('[data-action="ini-toggle"]')
+      focus?.focus({ preventScroll: true })
+      break
+    }
     case 'ini-toggle':
       iniReview.open = !iniReview.open
       redrawPreservingFocus()
@@ -6884,6 +7193,22 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'back-to-daily':
       await apply('back_to_daily', {})
       if (!changeCount()) setNotice('Back on the usual setup. Nothing is changed now.')
+      break
+    case 'graphics-toggle':
+      changeFiles(filesPanel ? null : { source: '', name: '' })
+      break
+    case 'graphics-back':
+      changeFiles(filesPanel?.request ? { source: filesPanel.source, name: '' } : null)
+      break
+    case 'graphics-open':
+      el('graphics-open')?.click()
+      break
+    case 'graphics-export':
+      await reviewGraphics()
+      break
+    case 'graphics-save':
+    case 'graphics-download':
+      await saveGraphics(name === 'graphics-download')
       break
     case 'save-profile': {
       const name = (el<HTMLInputElement>('profile-name')?.value ?? profileDraft).trim()
@@ -7664,29 +7989,28 @@ function wireEvents(): void {
         if (ctl?.kind === 'bool') await setSwitches([boolOp(d.pill, ctl, want)])
         else await setSwitches([{ name: d.pill, on: want }])
       } else if (d.profileApply) {
-        const profile = snap?.profiles.find(p => p.name === d.profileApply)
-        if (profile && snap && !profile.active) await apply('apply_profile', {
-          name: profile.name, expected: snap.reviewKey, revision: profile.revision, expectedFrameRate: snap.frameRate,
-        }, () => setNotice(profile.frameRate ? 'Using ' + profile.name + ' · ' + profile.frameRate + ' FPS cap.' : 'Using ' + profile.name + '. Frame cap unchanged.'))
+        await useProfile(d.profileApply)
+      } else if (d.profileDetails) {
+        await showProfile(d.profileDetails)
+      } else if (d.profileRename) {
+        editProfile(d.profileRename, 'rename')
+      } else if (d.profileDuplicate) {
+        editProfile(d.profileDuplicate, 'duplicate')
+      } else if (d.profileCancel) {
+        editProfile(d.profileCancel)
+      } else if (d.profileConfirm) {
+        await manageProfile(d.profileConfirm)
       } else if (d.profileSave) {
-        const profile = snap?.profiles.find(p => p.name === d.profileSave)
-        if (profile && snap) await apply('save_profile', {
-          name: profile.name, expected: snap.reviewKey, revision: profile.revision,
-          frameRate: rememberCap && validProfileCap(snap.frameRate) ? snap.frameRate : null,
-        }, () => setNotice('Updated ' + profile.name + '.'))
-      } else if (d.profileDelete) {
-        if (pendingDelete === d.profileDelete) {
-          pendingDelete = ''
-          await apply('delete_profile', { name: d.profileDelete })
-        } else {
-          // the first click arms the button, the second deletes; one armed button at a time
-          disarmAll()
-          pendingDelete = d.profileDelete
-          armed = { button, html: button.innerHTML }
-          button.classList.add('is-armed')
-          button.innerHTML = '<span>Delete?</span>'
-          armTimer = window.setTimeout(disarmAll, 3500)
+        const r = profileReview
+        if (snap && r?.request.name === d.profileSave && stillCurrent(snap, r) &&
+            profileGuard(button, 'update:' + d.profileSave, 'Replace profile?')) {
+          await apply('save_profile', {
+            name: r.request.name, expected: r.request.expected, revision: r.request.revision,
+            frameRate: rememberCap && validProfileCap(snap.frameRate) ? snap.frameRate : null,
+          }, () => setNotice('Updated ' + r.request.name + '.'))
         }
+      } else if (d.profileDelete) {
+        if (profileGuard(button, 'delete:' + d.profileDelete, 'Delete?')) await manageProfile(d.profileDelete, true)
       } else if (d.profileIdea) {
         profileDraft = d.profileIdea
         const input = el<HTMLInputElement>('profile-name')
@@ -7807,6 +8131,24 @@ function wireEvents(): void {
     const t = event.target as HTMLInputElement | HTMLSelectElement
     const d = t.dataset
     const checked = (t as HTMLInputElement).checked
+    if (t.id === 'graphics-source' && filesPanel) {
+      filesPanel.source = t.value
+      const exportBtn = document.querySelector<HTMLButtonElement>('[data-action="graphics-export"]')
+      if (exportBtn) exportBtn.disabled = false
+      return
+    }
+    if (t.id === 'graphics-open' && t instanceof HTMLInputElement) {
+      const file = t.files?.[0]
+      t.value = ''
+      if (file && !busy) void reviewGraphics(file)
+      return
+    }
+    if (t.hasAttribute('data-profile-picker')) {
+      const name = t.value
+      t.value = snap?.profiles.find(p => p.active)?.name ?? ''
+      if (!busy && !starting) void useProfile(name)
+      return
+    }
     if (t.hasAttribute('data-ini-row') || t.hasAttribute('data-ini-all')) return selectIniRows(t as HTMLInputElement)
     if (t.hasAttribute('data-frame-pair')) {
       const pair = currentPairs().find(p => p.id === t.value)
@@ -7815,6 +8157,12 @@ function wireEvents(): void {
         expected: snap.reviewKey, frameCap: { expected: snap.frameRate, fps: pair.base },
         ops: [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"' + pair.mult + '"' }],
       }, () => setNotice(`Set a ${pair.base} FPS base cap and ${pair.mult}× generation for the next run. Undo restores both.`))
+      return
+    }
+    if (t.hasAttribute('data-render-scale')) {
+      const v = t.value
+      if (!sw('LARP_UPSCALER_SCALE') || running() || starting || busy || (v && !scaleModes.some(m => m.value === v))) return
+      void setSwitches([{ name: 'LARP_UPSCALER_SCALE', on: !!v, val: v ? quote(v) : undefined }])
       return
     }
     if (t.hasAttribute('data-display-mode')) {
@@ -7834,8 +8182,9 @@ function wireEvents(): void {
       return
     }
     if (d.pref) {
-      const key = { notify: NOTIFY_KEY, sounds: SOUNDS_KEY, tray: TRAY_KEY, motion: MOTION_KEY, couch: COUCH_KEY }[d.pref]
+      const key = { notify: NOTIFY_KEY, sounds: SOUNDS_KEY, tray: TRAY_KEY, motion: MOTION_KEY, couch: COUCH_KEY, quietGame: QUIET_GAME_KEY }[d.pref]
       if (key) storeSet(key, checked ? '1' : '0')
+      if (d.pref === 'quietGame') syncGameFocus()
       if (d.pref === 'motion' || d.pref === 'couch') applyMotion()
       return
     }
@@ -7904,7 +8253,21 @@ function wireEvents(): void {
       return
     }
     if (event.key === 'Enter' && t.type === 'text' && (t.dataset?.value || t.dataset?.featNum || t.dataset?.featText)) t.blur()
-    if (event.key === 'Enter' && t.id === 'profile-name') {
+    if (t.id === 'graphics-name' && !event.isComposing && ['Enter', 'Escape'].includes(event.key)) {
+      event.preventDefault()
+      event.stopPropagation()
+      const what = event.key === 'Enter' ? 'graphics-save' : 'graphics-back'
+      document.querySelector<HTMLButtonElement>('[data-action="' + what + '"]')?.click()
+      return
+    }
+    if (t.id === 'profile-edit' && !event.isComposing && ['Escape', 'Enter'].includes(event.key)) {
+      event.preventDefault()
+      event.stopPropagation()
+      const selector = event.key === 'Enter' ? '[data-profile-confirm]' : '[data-profile-cancel]'
+      el('profile-review')?.querySelector<HTMLButtonElement>(selector)?.click()
+      return
+    }
+    if (event.key === 'Enter' && !event.isComposing && t.id === 'profile-name') {
       const save = document.querySelector<HTMLButtonElement>('[data-action="save-profile"]')
       if (save) void runAction('save-profile', save)
     }
@@ -7946,6 +8309,10 @@ function wireEvents(): void {
       if (out) out.textContent = crashLookup(t.value)
     } else if (t.id === 'profile-name') {
       profileDraft = t.value
+    } else if (t.id === 'graphics-name' && filesPanel) {
+      filesPanel.name = t.value
+    } else if (t.id === 'profile-edit' && profileReview?.edit) {
+      profileReview.edit.draft = t.value
     } else if (t.id === 'settings-code') {
       supportDraft = t.value
       resetSettingsReview()
@@ -8151,7 +8518,10 @@ function wireEvents(): void {
     true,
   )
 
+  document.addEventListener('visibilitychange', () => syncGameFocus())
+  window.addEventListener('blur', () => syncGameFocus(false))
   window.addEventListener('focus', () => {
+    syncGameFocus(true)
     void reload()
       .then(() => redrawPreservingFocus())
       .catch(error => setNotice(error, true))

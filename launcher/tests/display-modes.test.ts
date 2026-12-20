@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { availableModes, frameBudget, framePairs, modes, screenInfo, supportsWide1080 } from '../src/display-modes.ts'
+import { availableModes, frameBudget, framePairs, modes, renderGrid, scaleModes, scaleNumber, screenInfo, supportsWide1080 } from '../src/display-modes.ts'
 
 const desktop = { width: 5120, height: 1440, refresh: 120 }
 const remote = { width: 1024, height: 768, refresh: 60 }
@@ -46,4 +46,19 @@ test('base budget and hypothetical generated target are separate from the deskto
   assert.equal(frameBudget('60', 'off', null), '16.7 ms per base frame')
   assert.doesNotMatch(frameBudget('40', '3', { ...desktop, refresh: 119 }), /Hz/)
   assert.doesNotMatch(frameBudget('0', '4', remote), /NaN|Infinity|ms|Hz/)
+})
+
+test('render scale uses the layer grid and respects the lighting limit and F10 names', () => {
+  assert.deepEqual(renderGrid('5120x1440', scaleNumber('Performance')), { width: 2560, height: 720, limited: false, percent: 25 })
+  assert.deepEqual(renderGrid('5120 × 1440', scaleNumber('0.4')), { width: 2048, height: 576, limited: false, percent: 16 })
+  assert.deepEqual(renderGrid('5120x1440', scaleNumber('native')), { width: 4096, height: 1152, limited: true, percent: 64 })
+  assert.equal(renderGrid('5120x1440', 1, false)?.width, 5120)
+  assert.equal(renderGrid('3840x1080', .5)?.height, 544)
+  assert.equal(renderGrid('1920x1080', 1)?.height, 1072)
+  assert.equal(renderGrid('', 0.4), null)
+  assert.equal(renderGrid('desktop', 1), null)
+  assert.equal(scaleNumber(' Quality ', false), null)
+  assert.equal(scaleNumber(' 0.333 '), 0.333)
+  for (const s of ['', 'Ultra', '.3', '2', 'NaN', '50%', '1.0x', '0x1']) assert.equal(scaleNumber(s), null)
+  for (const {name, value} of scaleModes) if (name) assert.equal(scaleNumber(name), Number(value))
 })

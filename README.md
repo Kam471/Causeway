@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2.2.1
+# Causeway 2.2.2
 
 **A launcher and compatibility layer for the Xbox Series build**
 
@@ -102,17 +102,22 @@ After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alo
 | Find a setting quickly | Press **Ctrl+K** and type a name, such as `NGX` or `frame cap`. |
 | Keep a few settings on Play | Star a row in **Switches**. Open **Play → Game settings → Favorites**. |
 | Try a recommendation | Open **PC setup** and review the changes. Check only the ones you want. |
+| Find another app using video memory | In **PC setup**, choose **Check apps**. Windows estimates appear only in that panel. Hide them or leave the panel to clear the list. |
 | Choose between an F10 setting and a launcher value | Close the game. On **Play**, choose **Review**, check the settings you want the launcher to manage and apply. You can undo the last edit. |
 | Drive with a keyboard | Under **Controls → Mouse + keys**, try **Progressive throttle**. **Adjustable trigger keys** gives Z and X separate pressure levels. |
 | Find a video memory spike | In **Graphics**, choose **Inspect run** to check a measured session. Use **Find in chart** to jump to its smallest memory margin. |
 | See a hitch as it happens | Open **More → FPS monitor**, or click the live FPS value on Play. Freeze the graph to inspect a spike. |
+| Check uneven frame generation | Choose **Output gaps** when available. Each point measures the time between two submissions to Windows. See [what this tells you](docs/performance.md#reading-output-gaps). |
+| Resolve a setting that keeps coming back | Look for **Review** beside the setting in **Play**. Check the value saved in F10 and return just that row to the launcher. **Undo** restores the previous file. |
 | Move the in-game panel | Under **FPS monitor → Design the F9 panel**, drag the preview or use arrow keys. Choose a tint, size and layout, then save for the next run. |
 | Compare two runs | In **Play → Session history**, label each run. Select two to compare pacing, generation, latency and settings. Hide false starts without deleting logs. |
 | Save a frame cap with a profile | Pick **Cap and multiplier** in **Play → Game settings → Graphics**. Include the cap when saving the profile. Older profiles keep your current cap. |
+| Try a variation | In **Profiles**, open **Details** and duplicate a profile. Review the values that would change before switching. |
+| Borrow a graphics setup | In **Profiles → Share graphics** choose **Review export** or **Open file**. An import creates a new profile. Review it before switching. Your paths, display, controls and mods stay local. |
 | Rule out a mod issue | Open the menu next to **Play** and choose **Play once without VISE or native mods**. This starts solo with the same graphics settings. External graphics add-ons can still load. |
 | Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |
 | Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. |
-| Share a setup | Preview a settings code in **Support**. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
+| Send an advanced settings code | Open **Support** to preview a settings code. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
 | Replay the tour or make a shortcut | **Settings → Appearance** includes the V2 welcome and [Quick Play](launcher/README.md#desktop-shortcut-quick-play). |
 
 With automatic updates enabled, Causeway downloads and verifies a release while idle. **Quit normally** to install it. Closing to the tray keeps the launcher open. Layer updates have a separate switch and custom play scripts keep their existing layer. [Updates and rollback](docs/install.md#automatic-updates)

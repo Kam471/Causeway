@@ -576,31 +576,38 @@ impl State {
     /// out; the rest of the profile still applies. Returns how many were left out, or None when
     /// the profile is missing, invalid or entirely unavailable. The stored profile stays intact.
     pub fn apply_profile(&mut self, daily: &Daily, name: &str) -> Option<usize> {
-        let p = self.profiles.get(name)?.clone();
-        let previous = std::mem::take(&mut self.overrides);
+        let (choices, skipped) = self.profile_choices(daily, name)?;
+        self.overrides = choices.overrides;
+        self.series_s = choices.series_s;
+        self.intro = choices.intro;
+        Some(skipped)
+    }
+
+    /// Validate the same replacement for preview, the active badge and
+    /// applying. Only the three choice fields are meaningful on the result.
+    /// Avoid cloning every other profile to check a single badge.
+    pub fn profile_choices(&self, daily: &Daily, name: &str) -> Option<(State, usize)> {
+        let p = self.profiles.get(name)?;
+        let mut choices = State { series_s: p.series_s, intro: p.intro, ..State::default() };
         let mut skipped = 0;
         for (k, v) in &p.overrides {
             if daily.contains(k) || is_optional_switch(k) {
-                if !self.set(daily, k, v.on, Some(v.val.clone())) {
-                    self.overrides = previous;
+                if !choices.set(daily, k, v.on, Some(v.val.clone())) {
                     return None;
                 }
                 // Preserve a hand-pinned choice shared with this profile
                 // even if the script has since adopted the same default.
-                if previous.get(k) == Some(v) {
-                    self.retain_pin(daily, k, v);
+                if self.overrides.get(k) == Some(v) {
+                    choices.retain_pin(daily, k, v);
                 }
             } else {
                 skipped += 1;
             }
         }
         if skipped > 0 && skipped == p.overrides.len() {
-            self.overrides = previous;
             return None;
         }
-        self.series_s = p.series_s;
-        self.intro = p.intro;
-        Some(skipped)
+        Some((choices, skipped))
     }
 
     /// Optimistic concurrency check for the Support preview and one-step undo.
@@ -672,11 +679,9 @@ impl State {
 
     /// The choices are what applying this profile gives.
     pub fn profile_active(&self, daily: &Daily, name: &str) -> bool {
-        let mut probe = self.clone();
-        probe.apply_profile(daily, name).is_some()
-            && probe.overrides == self.overrides
-            && probe.series_s == self.series_s
-            && probe.intro == self.intro
+        self.profile_choices(daily, name).is_some_and(|(probe, _)| {
+            probe.overrides == self.overrides && probe.series_s == self.series_s && probe.intro == self.intro
+        })
     }
 
     /// The daily launcher exactly: no choice, no series s, no intro. Profiles stay.

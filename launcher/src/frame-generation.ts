@@ -6,6 +6,35 @@ import type { SwitchView } from './types.ts'
 
 export type FramePath = 'streamline' | 'ngx'
 export const frameLabels = { streamline: 'Streamline', ngx: 'NGX' } as const
+
+// These are requests from the saved game settings. Only the live log can
+// identify what the driver actually picked (a runtime may be missing).
+export function savedGenerator(value: string): 'Streamline' | 'NGX' | 'FSR' | 'MVFG' | null {
+  switch (value.trim().toLowerCase()) {
+    case 'streamline': case '4': return 'Streamline'
+    case 'dlss': case '1': return 'NGX'
+    case 'fsr': case '2': return 'FSR'
+    case 'mvfg': case '3': return 'MVFG'
+    default: return null
+  }
+}
+
+export function generatorNotice(current: FramePath | null, saved: string | undefined): string {
+  if (!saved?.trim()) return ''
+  const request = savedGenerator(saved)
+  if (!request) return 'Check the generator saved in F10.'
+  if (request === 'Streamline' && current === 'ngx') return 'F10 requests Streamline but the launcher skips its folder. The layer may fall back to NGX.'
+  return `F10 requests ${request}. Your launcher choice is saved separately.`
+}
+
+export function warpSource(current: FramePath | null, configured: string, saved?: string): [FramePath | null, string] {
+  const request = savedGenerator(saved ?? '')
+  if (request === 'FSR' || request === 'MVFG') return [null, request.toLowerCase()]
+  if (request === 'NGX') return ['ngx', 'dlss']
+  if (request === 'Streamline' && current !== 'ngx') return ['streamline', 'streamline']
+  return [current, configured]
+}
+
 const GEN = 'LARP_FRAME_GENERATOR'
 const DIR = 'LARP_STREAMLINE_DIR'
 const stock = /^Join-Path\s+\$bin\s+(['"])streamline\1$/i

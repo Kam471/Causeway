@@ -207,6 +207,7 @@ impl Generator {
 /// The count last given to [`ask`].
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
+pub(crate) mod gaps;
 pub(crate) mod report;
 
 /// The generator last given to [`ask_generator`]: 1 DLSS (NGX), 2 FSR,
@@ -1381,6 +1382,9 @@ struct Presenting {
     /// ready long before its time, would otherwise follow it by that much
     /// less than a step (short and long steps in turn).
     anchor: Option<(u64, Instant)>,
+    /// At most one flip can belong to the current back buffer.
+    boundary: crate::ngx_present::Boundary,
+    gaps: gaps::History,
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
@@ -1433,6 +1437,8 @@ impl Presenting {
             fg: None,
             graphics_wait: 0,
             anchor: None,
+            boundary: crate::ngx_present::Boundary::Idle,
+            gaps: gaps::History::new(),
         })
     }
 
@@ -1596,7 +1602,10 @@ impl Presenting {
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown, mut reflex: Option<&mut crate::reflex::Presentation>) {
-        let Some(painting) = self.painting(shown) else { return };
+        let Some(painting) = self.painting(shown) else {
+            self.break_cadence();
+            return;
+        };
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
         let display = reflex.as_deref_mut();
@@ -1608,14 +1617,45 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
+            if direct_spacing(host) && crate::ngx_present::space_boundary() {
+                if matches!(shown, Shown::Generated(0))
+                    && self.boundary.defer(Instant::now(), self.interval, generated_each())
+                {
+                    // The copy is already queued. The pacer will flip the
+                    // current back buffer before painting another picture.
+                    return;
+                }
+                if matches!(shown, Shown::Kept) {
+                    self.boundary = crate::ngx_present::Boundary::Kept(Instant::now());
+                }
+            }
             self.present(reflex);
+        } else {
+            self.break_cadence();
         }
+    }
+
+    fn break_cadence(&mut self) {
+        self.gaps.reset();
+        if self.boundary.cancel_pending() {
+            DROPPED.fetch_add(1, Relaxed);
+        }
+        self.boundary = crate::ngx_present::Boundary::Idle;
     }
 
     fn present(&mut self, reflex: Option<&mut crate::reflex::Presentation>) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
-        // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        let hr = crate::reflex::present(reflex, || unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
+        let mut at = None;
+        let hr = crate::reflex::present(reflex, || {
+            if gaps::enabled() { at = Some(Instant::now()); }
+            // SAFETY: our swap chain, whose current buffer a list on the queue writes.
+            unsafe { self.swap_chain.Present(0, crate::host::present_flags()) }
+        });
+        if hr.0 != 0 {
+            self.break_cadence();
+        } else if let Some(t) = at {
+            self.gaps.accepted(t, running(), generated_each() + 1);
+        }
         crate::host::presented(hr);
         PRESENTED.fetch_add(1, Relaxed);
     }
@@ -1628,6 +1668,9 @@ impl Presenting {
     /// when the wait resolves and `take_due` counts the superseded ones.
     /// Bound off: exactly the old clearing and letting go.
     fn catch_up(&mut self, host: &Host) {
+        if self.boundary.cancel_pending() {
+            DROPPED.fetch_add(1, Relaxed);
+        }
         // A timeout must not allow a generated picture index to
         // outlive the current set. The next evaluation reuses that set.
         let bound_on = midframe_wait_bound() && !host.separate_display();
@@ -2178,9 +2221,15 @@ pub(crate) fn present(
     let Some(p) = presenting.as_mut() else { return false };
     if p.swap_chain != *swap_chain {
         p.swap_chain = swap_chain.clone();
+        p.break_cadence();
     }
     // What still waits is shown in the window as it was when it was made.
     p.catch_up(host);
+    // A provider or multiplier switch can flush an old kept picture.
+    // Start both the next deadline and the samples from the new group.
+    if p.anew {
+        p.break_cadence();
+    }
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
@@ -2204,6 +2253,7 @@ pub(crate) fn present(
     // Why this frame is presented as it is, if it is.
     let aside = |p: &mut Presenting, counter: &AtomicU64| {
         counter.fetch_add(1, Relaxed);
+        p.break_cadence();
         p.anew = true;
         p.earlier = None;
         false
@@ -2458,6 +2508,7 @@ pub(crate) fn present(
         // The title's picture is in ours: shown from there, once.
         p.anew = true;
         p.earlier = None;
+        p.break_cadence();
         p.show(host, Shown::Kept, Some(reflex));
         return true;
     }
@@ -3564,6 +3615,7 @@ pub(crate) fn before_resize() -> bool {
     let Some(p) = presenting.as_mut() else { return true };
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
+    p.break_cadence();
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
@@ -3778,6 +3830,20 @@ fn pacer() {
     let mut presenting = held(&PRESENTING);
     let mut wake = None;
     loop {
+        if let Some(p) = presenting.as_mut()
+            && let crate::ngx_present::Boundary::Due(at) = p.boundary
+        {
+            if at > Instant::now() {
+                // Never stall the render thread. A catch-up or resize can
+                // invalidate the back buffer while we wait. Read it again.
+                drop(presenting);
+                crate::perf_flags::wait_until(at);
+                presenting = held(&PRESENTING);
+                continue;
+            }
+            p.boundary = crate::ngx_present::Boundary::Submitted(Instant::now());
+            p.present(None);
+        }
         // The first generated picture not yet made: once the card has made
         // it, the pictures that wait move by the time that took, so that
         // each follows the one before by a whole step. Looked at every half
@@ -3809,10 +3875,13 @@ fn pacer() {
                     );
                 }
                 if made && direct_spacing(host) && !p.waiting.is_empty() {
-                    // The first copy's completion, not the CPU submit
-                    // time, anchors the remaining display deadlines.
-                    let start = since + took.min(crate::ngx_present::budget(p.interval));
+                    // Anchor the remaining deadlines only after the first
+                    // copy finishes. Credit any bounded overlap once.
                     let count = p.waiting.len() as u32;
+                    let start = since + crate::ngx_present::anchor_delay(
+                        p.interval, count, took, crate::ngx_present::space_boundary(),
+                        p.boundary.submitted_after(since),
+                    );
                     for (n, (at, _)) in p.waiting.iter_mut().enumerate() {
                         *at = start + crate::ngx_present::deadline(p.interval, count, n as u32);
                     }

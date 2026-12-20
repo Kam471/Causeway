@@ -1,5 +1,11 @@
 /* Coast. Use palette tokens everywhere except the illustrated title area. */
 :root[data-theme="coast"] { color-scheme: dark; }
+/* Short windows scroll the navigation inside its row. An implicit grid
+   minimum used to let both the rail and canvas cover part of Play. */
+#app-frame .shell { grid-template-rows: minmax(0, 1fr); }
+#app-frame .rail { min-height: 0; }
+#app-frame .quick-pair .cw-wide { width: 210px; }
+#app-frame.couch .quick-pair .cw-wide { width: 238px; }
 #app-frame:not(.rail-collapsed) .rail { width: var(--rail-width); }
 #app-frame .rail { border-right: 1px solid var(--border); }
 #app-frame .wordmark {
@@ -190,6 +196,22 @@
 #cw-adjust-body .coast-sections { margin: 4px 0 12px; }
 .coast-comparison { padding: 18px; margin: 14px 0; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 14px; }
 .coast-comparison h3 { color: var(--fg); margin: 0 0 16px; font-size: 18px; }
+.run-match {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
+  padding: 10px 0; margin-top: 10px; border-block: 1px solid var(--border);
+  font-size: 13px; line-height: 1.45;
+}
+.run-match > div { flex: 1 1 240px; display: grid; gap: 2px; }
+.run-match span { color: var(--fg-muted); }
+.run-match strong { font-weight: 600; color: var(--fg); }
+.run-match button { margin-left: auto; }
+.run-metrics tbody[hidden] { display: none; }
+.run-footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin-top: 10px; }
+.run-footer details { margin-left: auto; }
+.run-footer details[open] { width: 100%; }
+.run-footer summary { cursor: pointer; font-size: 13px; color: var(--fg-muted); }
+.run-footer summary:hover, .run-footer summary:focus-visible { color: var(--fg); }
+.run-footer summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .run-pickers { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: start; }
 .run-pickers label { display: grid; gap: 6px; min-width: 0; }
 .run-pickers label span { color: var(--fg-muted); font-weight: 600; font-size: 13px; }

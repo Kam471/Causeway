@@ -25,6 +25,24 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 54,
+    addedSwitches: ['LARP_ALIAS_SWEEP', 'LARP_NGX_HANDOFF', 'LARP_PRESENT_GAPS', 'LARP_SCALE_NAMES', 'LARP_CRASH_RECORD', 'LARP_REFLEX_SLEEP'],
+    name: 'Smoother direct NGX timing',
+    summary: 'Space the first picture of each generated group and inspect submission gaps during play or after quitting.',
+    groups: [
+      { title: 'Frame delivery', items: [
+        'On the dedicated NGX queue, the pacer spaces the next group after the real picture. Turn off Space NGX groups to restore immediate submission.',
+        'Under Graphics, Adaptive Reflex wait lets the game start a tick while the queue is empty. On is still the default.',
+        'Output gaps in FPS monitor and Console measure calls made by the layer with NGX, FSR or MVFG. Streamline handles its intermediate frames internally.',
+      ] },
+      { title: 'Setup and recovery', items: [
+        'Use F10 mode names or numbers for render scale. The launcher shows the corresponding render dimensions.',
+        'With Pack alias copies on, a faster memory layout search skips blocked locations during setup and resets.',
+        'A crash report and its header are written together when possible, even if several threads fail at once.',
+      ] },
+    ],
+  },
+  {
     version: 53,
     addedSwitches: ['LARP_PAGING_SHED', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS'],
     name: 'Driving controls and memory pressure',

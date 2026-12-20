@@ -4,6 +4,7 @@
 
 mod achicons;
 mod autoset;
+mod gpu_apps;
 mod cachecard;
 mod coop_recap;
 mod deps;
@@ -531,6 +532,27 @@ fn back_to_daily(app: State<'_, App>) -> Reply<Snapshot> {
 }
 
 #[tauri::command(async)]
+fn export_graphics_file(app: State<'_, App>, expected: String, source: Option<profiles::portable::Source>, expected_frame_rate: String) -> Reply<profiles::portable::Graphics> {
+    let _lock = app.io.lock().unwrap();
+    reply(profiles::portable::export(&app.paths, &expected, source, &expected_frame_rate))
+}
+
+#[tauri::command(async)]
+fn review_graphics_file(app: State<'_, App>, expected: String, text: String) -> Reply<profiles::portable::Review> {
+    let _lock = app.io.lock().unwrap();
+    reply(profiles::portable::import(&app.paths, &expected, &text, None))
+}
+
+#[tauri::command(async)]
+fn import_graphics_file(app: State<'_, App>, expected: String, text: String, name: String) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        reply(profiles::portable::import(&app.paths, &expected, &text, Some(&name)))?;
+    }
+    Ok(snapshot(&app))
+}
+
+#[tauri::command(async)]
 fn save_profile(app: State<'_, App>, name: String, expected: String, revision: Option<String>, frame_rate: Option<String>) -> Reply<Snapshot> {
     {
         let _lock = app.io.lock().unwrap();
@@ -552,10 +574,18 @@ fn apply_profile(app: State<'_, App>, name: String, expected: String, revision: 
 }
 
 #[tauri::command(async)]
-fn delete_profile(app: State<'_, App>, name: String) -> Reply<Snapshot> {
-    reply(edit(&app, |_, s| {
-        s.profiles.remove(&name);
-    }))
+fn profile_preview(app: State<'_, App>, name: String, expected: String, revision: String, expected_frame_rate: String) -> Reply<profiles::Preview> {
+    let _lock = app.io.lock().unwrap();
+    reply(profiles::preview(&app.paths, &name, &expected, &revision, &expected_frame_rate))
+}
+
+#[tauri::command(async)]
+fn manage_profile(app: State<'_, App>, name: String, expected: String, revision: String, action: profiles::Edit) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        reply(profiles::manage(&app.paths, &name, &expected, &revision, action))?;
+    }
+    Ok(snapshot(&app))
 }
 
 /// "your launch vs the daily script": the lines the run copy would have differently. Reads both
@@ -1600,8 +1630,12 @@ fn main() {
             back_to_daily,
             save_profile,
             apply_profile,
+            export_graphics_file,
+            review_graphics_file,
+            import_graphics_file,
             apply_settings_code,
-            delete_profile,
+            profile_preview,
+            manage_profile,
             diff,
             runs,
             read_run,
@@ -1629,6 +1663,7 @@ fn main() {
             save_thumb,
             restore_saves,
             pc_checks,
+            gpu_apps::gpu_apps,
             pc_fix,
             pc_fix_all,
             clear_cache,

@@ -11,6 +11,8 @@ import { verifyWelcome } from './welcome.mjs'
 import { verifyCoop } from './coop.mjs'
 import { verifyPanel } from './panel.mjs'
 import { verifyIniReview } from './ini.mjs'
+import { verifyProfiles } from './profiles.mjs'
+import { verifyQuietGame } from './quiet.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const mock = readFileSync(new URL('./mock.js', import.meta.url), 'utf8')
@@ -43,6 +45,9 @@ try {
       resolution: '1920x1080', upscaler: 'DLSS', upscalerScale: '0.5', hdr: 'off', rayTracing: 'full',
       fgPresentedEachLast: 2, fgResult39Episodes: 0, fgResult39Lines: 0, rrFallbacks: 0, frameWarpWarped: 0,
     }))
+    runs[0].fgSamples = 100
+    runs[0].fgSingle = 5
+    runs[0].longestHitchMs = 161
     runs[0].perf = {
       busyMs: 60000, generatingTargetMs: 60000, singleMs: 3000, longestSingleMs: 3000, overMs: 18000,
       singleOverMs: 2000, lowestMarginMib: -256, baseFps: 54, reportedFps: 101, p95Ms: 24, p99Ms: 32,
@@ -279,12 +284,18 @@ try {
   assert.deepEqual(calls.map(c => c[0]), ['last_session', 'session_history'])
   assert.equal(calls[0][1], calls[1][1])
   assert.ok(calls[0][1] > 0)
-  await page.locator('[data-recap] .rh-memory button').click()
+  await page.locator('[data-recap] .rh-memory [data-health-jump]').click()
   assert.equal(await page.inputValue('[data-recap] [data-health-range]'), '1')
   assert.match(await page.innerText('[data-recap] .run-health output'), /256 MiB over at 01:42/)
   await fits()
   assert.match(await page.innerText('.run-metrics'), /\+8\.0/)
+  assert.equal(await page.locator('#compare-extra').isVisible(), false)
+  await action('compare-details').click()
+  assert.equal(await page.locator('#compare-extra').isVisible(), true)
   await action('swap-runs').click()
+  assert.equal(await page.locator('#compare-extra').isVisible(), true)
+  await action('compare-details').click()
+  assert.equal(await page.locator('#compare-extra').isVisible(), false)
   assert.match(await page.innerText('.run-metrics'), /-8\.0/)
   await page.selectOption('#compare-baseline', { index: 2 })
   assert.match(await page.innerText('.run-metrics'), /\+4\.0/)
@@ -296,6 +307,13 @@ try {
   assert.equal(await page.innerText('.cw-session-name'), 'City 30×4 <b>local</b>')
   assert.equal(await page.locator('.cw-session-name b').count(), 0)
   assert.match(await page.innerText('#compare-baseline'), /City 30×4/)
+  const exportWait = page.waitForEvent('download')
+  await action('compare-export').click()
+  const exportFile = await exportWait
+  assert.equal(exportFile.suggestedFilename(), 'causeway-comparison.csv')
+  const comparison = readFileSync(await exportFile.path(), 'utf8')
+  assert.match(comparison, /Median FPS,[\d.]+,[\d.]+,4\.0/)
+  assert.doesNotMatch(comparison, /City|local|\.log/i)
   await action('session-hide').click()
   assert.equal(await page.locator('[data-graphics-memory] .rh-memory').count(), 0)
   assert.equal(await page.locator('.cw-history-row').count(), 2)
@@ -307,7 +325,44 @@ try {
   await names.first().fill('')
   await action('session-label').click()
   assert.equal(await page.locator('.cw-session-name').count(), 0)
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    window.gpuChecks = 0
+    api.invoke = async (cmd, args) => {
+      if (cmd !== 'gpu_apps') return invoke(cmd, args)
+      window.gpuChecks++
+      return new Promise(resolve => { window.gpuResult = resolve })
+    }
+  })
+  await page.locator('[data-recap] [data-action="gpu-now"]').click()
+  const checkApps = action('gpu-check')
+  const results = page.locator('#gpu-results')
+  await page.waitForSelector('.gpu-apps button[aria-busy="true"]')
+  await checkApps.evaluate(b => b.click())
+  assert.equal(await page.evaluate(() => window.gpuChecks), 1)
+  await page.evaluate(() => window.gpuResult([{ name: 'Editor <img>', mib: 1024 }, { name: '文'.repeat(64), mib: 240 }]))
+  await results.locator('ol').waitFor()
+  assert.equal(await results.locator('li').count(), 2)
+  assert.match(await results.innerText(), /Editor <img>/)
+  assert.equal(await results.locator('img').count(), 0)
+  assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes('Editor <img>')), false)
+  await fits()
+  await action('gpu-hide').click()
+  assert.equal(await results.textContent(), '')
+  assert.ok(await checkApps.evaluate(b => b === document.activeElement))
+  await checkApps.click()
+  await page.evaluate(() => window.gpuResult([]))
+  await results.getByText(/No other readable/).waitFor()
+  await checkApps.click()
+  await page.evaluate(() => window.gpuResult([{ name: 'Q:/private/sample.exe', mib: 512 }]))
+  await results.getByText(/No GPU estimate/).waitFor()
+  assert.doesNotMatch(await results.innerText(), /private/)
+  await checkApps.click()
   await tab('switches')
+  await page.evaluate(() => window.gpuResult([{ name: 'Late entry', mib: 640 }]))
+  assert.equal(await page.evaluate(() => window.gpuChecks), 4)
+  assert.equal(await results.count(), 0)
   await star.click()
   assert.equal(await star.getAttribute('aria-pressed'), 'true')
   await page.reload()
@@ -379,7 +434,7 @@ try {
         state.reviewKey = 'pair-revision'
         return state
       }
-      if (args.ops?.[0]?.name === 'LARP_KEYBOARD' || args.ops?.[0]?.name === 'LARP_RESOLUTION') {
+      if (['LARP_KEYBOARD', 'LARP_RESOLUTION', 'LARP_UPSCALER_SCALE', 'LARP_REFLEX_SLEEP'].includes(args.ops?.[0]?.name)) {
         for (const op of args.ops) {
           const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
           row.eff = { on: op.on, val: op.val ?? row.def.val }
@@ -457,11 +512,29 @@ try {
   await full.click('#game-graphics')
   const outputSize = full.locator('[data-display-mode]')
   assert.ok(await outputSize.locator('option[value="5120x1440"]').innerText().then(x => x.includes('Desktop')))
+  const scale = full.locator('[data-render-scale]')
+  await outputSize.selectOption('5120x1440')
+  await scale.selectOption('0.4')
+  await full.waitForSelector('.quick-hint:has-text("2048 × 576")')
+  await scale.selectOption('1')
+  await full.waitForSelector('.quick-hint:has-text("4096 px limit")')
+  await scale.selectOption('0.5')
+  await full.waitForSelector('.quick-hint:has-text("2560 × 720")')
   await outputSize.selectOption('3840x1080')
   await full.waitForSelector('.quick-hint:has-text("56%")')
   await outputSize.selectOption('')
   await full.waitForSelector('.quick-hint:has-text("Using the game")')
   assert.equal(await outputSize.inputValue(), '')
+  const waitMode = '[data-seg="val:LARP_REFLEX_SLEEP"]'
+  assert.deepEqual(await full.locator(waitMode).allTextContents(), ['On', 'Adaptive', 'Skip'])
+  assert.equal(await full.locator(waitMode + '[aria-pressed="true"]').getAttribute('data-val'), 'on')
+  for (const mode of ['depth', '0', 'on']) {
+    await full.click(waitMode + '[data-val="' + mode + '"]')
+    await full.waitForSelector(waitMode + '[data-val="' + mode + '"][aria-pressed="true"]')
+    const eff = await full.evaluate(() => window.__MOCK_SWITCHES.find(s => s.name === 'LARP_REFLEX_SLEEP').eff)
+    assert.equal(eff.on, mode !== 'on')
+    if (eff.on) assert.equal(eff.val, '"' + mode + '"')
+  }
   const pair = full.locator('[data-frame-pair]')
   await pair.selectOption('40x3')
   await full.waitForSelector('#notice:has-text("40 FPS base cap")')
@@ -617,14 +690,25 @@ try {
   assert.equal(await capChoice.isChecked(), false)
   assert.ok(await runChoice.isChecked())
   const toggle = auto.locator('[data-cw-auto="toggle"]')
+  // A selection change keeps the original checkbox in the accessibility tree.
+  await runChoice.evaluate(e => { window.firstRecommendation = e })
   await toggle.click()
   assert.equal(await capChoice.isChecked(), true)
   await toggle.click()
   assert.ok(await saveAuto.isDisabled())
+  assert.ok(await runChoice.evaluate(e => e === window.firstRecommendation))
   const chosen = await runChoice.getAttribute('data-cw-pick')
   await runChoice.focus()
-  await full.keyboard.press('Space')
-  assert.ok(await runChoice.evaluate(e => e === document.activeElement))
+  // The delayed startup check must not remove a user's open review.
+  await full.waitForFunction(() => localStorage.getItem('causeway.autoset.seen') !== null)
+  assert.ok(await runChoice.evaluate(e => e === document.activeElement && e === window.firstRecommendation))
+  for (const checked of [true, false, true]) {
+    await full.keyboard.press('Space')
+    assert.ok(await runChoice.evaluate(e => e === document.activeElement && e === window.firstRecommendation))
+    assert.equal(await runChoice.isChecked(), checked)
+    assert.equal(await saveAuto.isEnabled(), checked)
+    assert.ok((await auto.locator('.cw-auto-count > span').textContent()).startsWith(checked ? '1 of ' : '0 of '))
+  }
   await capChoice.check()
   await saveAuto.click()
   await auto.locator('.cw-auto-err').waitFor()
@@ -752,6 +836,8 @@ try {
   assert.deepEqual(await full.evaluate(() => window.imported), [{ dir: 'fixtures', selection: 'a' }])
   assert.deepEqual(errors, [])
   await verifyIniReview(browser, url, mock)
+  await verifyProfiles(browser, url, mock)
+  await verifyQuietGame(browser, url, mock)
   console.log('Launcher interaction checks passed with ' + shipped.length + ' shipped switches.')
   await verifyUpdateFlow(browser, url, mock)
   await verifyWelcome(browser, url, mock)

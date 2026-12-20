@@ -22,6 +22,7 @@ export interface SessionRecap {
   resolution: string
   upscaler: string
   upscalerScale: string
+  frameCap?: number
   hdr: string
   rayTracing: string
   fpsMedian: number | null

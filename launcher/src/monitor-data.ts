@@ -3,7 +3,7 @@
 import { parseMeterFps } from './advice.ts'
 
 export type MonitorRange = 15 | 30 | 60
-export type MonitorChart = 'time' | 'fps'
+export type MonitorChart = 'time' | 'fps' | 'gaps'
 export interface ReflexReading { at: number; median: number; p95: number }
 export interface Reading {
   at: number
@@ -17,6 +17,7 @@ export interface Reading {
   vram: { used: number; budget: number } | null
   times: number[]
   reflex?: ReflexReading
+  gaps?: number[]
 }
 
 // The other two sections on the same line measure different stages.
@@ -29,6 +30,38 @@ export function parseReflex(at: number, text: string): ReflexReading | undefined
   const [, n, median, p95] = match.map(Number)
   if (n < 16 || n > 64 || !median || p95 < median || p95 > 1000000) return
   return { at, median: median / 1000, p95: p95 / 1000 }
+}
+
+export type Gaps = { at: number; provider: string; target: number; times: number[] }
+
+// These lines only exist where the layer calls DXGI once per output
+// picture. Never infer individual Streamline gaps from a multiplier.
+export function parseGaps(at: number, text: string): Gaps | undefined {
+  if (!Number.isFinite(at) || at < 0 || text.length > 2048) return
+  const match = /^v1 path=(NGX|FSR|MVFG) target=([234]) us=(\d[\d,]*)$/.exec(text.trim())
+  if (!match) return
+  const [, provider, factor, encoded] = match
+  const values = encoded.split(',')
+  if (values.length > 240 || values.some(v => v.length > 7 || Number(v) < 1 || Number(v) > 1000000)) return
+  return { at, provider, target: Number(factor), times: values.map(v => Number(v) / 1000) }
+}
+
+export function submissionStats(rows: Reading[], range: MonitorRange) {
+  const last = rows.at(-1)
+  if (!last?.gaps?.length || last.focus !== true) return
+  let first = rows.length - 1
+  while (first > 0 && rows[first - 1].gaps?.length && rows[first - 1].provider === last.provider &&
+    rows[first - 1].target === last.target && rows[first - 1].focus === true &&
+    rows[first].at - rows[first - 1].at <= 2500) first--
+  const trace = frameTrace(rows.slice(first).map(r => ({ ...r, times: r.gaps! })), range)
+  const sorted = trace.map(t => t.value).sort((a,b) => a - b)
+  const n = sorted.length
+  if (!n) return
+  const p = (fraction: number) => sorted[Math.ceil(fraction * n) - 1]
+  return {
+    trace, count: n, median: p(.5), p95: n >= 20 ? p(.95) : null,
+    short: sorted.filter(t => t < 4).length, long: sorted.filter(t => t > 1000 / 60).length,
+  }
 }
 
 const monitorLine = /^v1 render=(\d+(?:\.\d+)?) output=(\d+(?:\.\d+)?) path=(Off|Streamline|NGX|FSR|MVFG) target=([1-4]) focus=(-1|0|1) gpu=(-1|\d{1,3}) vram=(\d{1,9})\/(\d{1,9}) us=([\d,]*)$/
@@ -73,11 +106,16 @@ export function parseReading(at: number, target: string, text: string): Reading 
  * the same session to itself. A newer layer writes both formats. */
 export class MonitorBuffer {
   private reflex?: ReflexReading
+  private pending?: Gaps
   private live: Reading[] = []
   private held: Reading[] | null = null
   get frozen(): boolean { return this.held !== null }
   get latest(): Reading | undefined { return this.live.at(-1) }
-  clear(): void { this.live = []; this.held = null; this.reflex = undefined }
+  clear(): void { this.live = []; this.held = null; this.reflex = undefined; this.pending = undefined }
+  submissions(at: number, text: string): void {
+    if (this.pending && at < this.pending.at) return
+    this.pending = parseGaps(at, text)
+  }
   driver(at: number, text: string): void {
     if (!text.startsWith('Reflex latency over ')) return
     if (this.reflex && at < this.reflex.at) return
@@ -94,6 +132,14 @@ export class MonitorBuffer {
     // focus change, log rotation or long gap. Frozen rows stay immutable.
     if (row.focus === false || (this.reflex && row.at - this.reflex.at > 7500)) this.reflex = undefined
     if (this.reflex && row.at >= this.reflex.at && row.focus === true) row = { ...row, reflex: this.reflex }
+    // One batch belongs to the immediately following meter line only.
+    // The host meter average can also appear between them on older builds.
+    if (this.pending && row.output !== null) {
+      const gap = this.pending
+      this.pending = undefined
+      if (row.at >= gap.at && row.at - gap.at <= 200 && row.focus === true &&
+        row.target === gap.target && row.provider === gap.provider) row = { ...row, gaps: gap.times }
+    }
     this.live.push(row)
     // A fixed ceiling also bounds malformed logs containing many lines a second.
     while (this.live.length > 90 || this.live[0].at < row.at - 65000) this.live.shift()

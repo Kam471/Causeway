@@ -61,7 +61,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | Switch | Name | What it does | In launch.ps1 |
 |---|---|---|---|
 | `LARP_FG_ONE_LIST` | frame generation in one pass | tested neutral on this pc. try it | off |
-| `LARP_REFLEX_SLEEP` | reflex wait | on = 50 ms lag. skip = +9% fps, 92 ms lag | not in the script |
+| `LARP_REFLEX_SLEEP` | Reflex wait | On waits before each tick. Adaptive (`depth`) skips the wait while no frame is queued. Skip (`0`) can increase latency. All modes retain driver markers. | On |
 | `LARP_REFLEX_RESET_DEFER` | reflex mode-change deferral | unset / `1` = on; `0` / `off` / `false` / `no` = off. From larpcity PR #6864 (ExzoTikStyle, GPL-3.0-or-later), adapted: a mode or Reflex-limit change is deferred (given/limit state unchanged, retried at the next tick, submit or present) while a frame token is pinned or in flight -- the pre-tick sleep token or a pinned present -- instead of landing between a frame's sleep, its Streamline tag and its present. A change that lands invalidates every frame numbered so far (`INVALID_THROUGH`), drops the queued posted/current frames and the tick/build bookkeeping, and a marker rechecks its frame under the mode lock, so no stale frame is marked under the new mode; numbers are never reused. Default ON because with no token in flight the driver sees exactly the old sequence (the change is only the deferral and the stale drop); `0`/`off` restores giving the mode at once exactly. Pure tests cover the switch parses, the invalidation/reset gates and the source flow; the driver calls are not run here. No shader-cache impact | on unless set (commented `"0"`) |
 | `LARP_REFLEX_SUBMIT_FINAL` | reflex submit end at final signal | unset / anything but `1`/`on`/`true`/`yes` = off; those = on. From larpcity PR #6864 (ExzoTikStyle, GPL-3.0-or-later), adapted to Causeway's older shape (no upstream `Presentation` object, the `Backend` enum, the depth-sleep `PRESENTED` counter and the limiter's `LIMIT_GIVEN` all kept): the present reserves its frame (`presentation()`), `SubmitEnd` is emitted only after the final display list's signal succeeds -- the host copy (`execute_own` / synchronous `submit`), or frame generation's first-generated / kept-fallback list in `dlssfg` -- and `PresentStart`/`PresentEnd` bracket the swap chain call; paced and catch-up pictures carry no frame. A failed signal emits nothing (the fallback copy ends it). Streamline tags pin the frame and end submission at the tagged HUD-less list, as Streamline presents internally (no Present call of ours to bracket); Frame Warp records into those same lists, so its markers ride the same ending. Default OFF because the success-path timing of `SubmitEnd` changes (marker order does not) across the FG/Streamline/Frame Warp paths and none of it could be run here; anything but `1`/`on`/`true`/`yes` restores the old `present_begin`/`present_end` bracketing exactly. Pure and source-flow tests cover the gates and wiring; not measured live yet. No shader-cache impact | off (commented `"1"`) |
 | `LARP_FRAME_GENERATION` | Frame multiplier | 0 forces generation off. 2, 3 or 4 request that many output frames per rendered frame on supported hardware. Unset leaves control to F10. In Advanced mode choose a cap and multiplier together in Graphics. | unset |
@@ -174,7 +174,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_RUMBLE` | pad motors | also an f10 row | off |
 | `LARP_DS_PLAYER_INDEX` | dualsense player lights | the player leds show the slot | off |
 | `LARP_PAD_HIDES_CURSOR` | pad hides the cursor | moving the mouse shows it again | on: 1 |
-| `LARP_PAD_DEADZONE` | pad dead zone | sticks and triggers. 1 = the xinput default, or 0 to 0.9 | on: 1 |
+| `LARP_PAD_DEADZONE` | Pad dead zone | 0 disables filtering. 1 uses XInput radii. A positive fraction up to 0.90 sets the left radius. The right uses at least 26.5%. Triggers use 11.8% with either filter. | 1 |
 | `LARP_PAD_WAKE` | resting pad stays quiet | a resting pad no longer steals control from keyboard and mouse | on: 1 |
 | `LARP_KBM_RETURN` | keyboard takes control back | 1.5 s after the pad goes idle | on: 1 |
 | `LARP_IGNORE_PADS` | hide pads from the game | physical pads are hidden from the game | off |
@@ -711,6 +711,16 @@ These switches are read at launch. They do not change the shader cache key. If y
 | `LARP_NS_XML` | On | Generate the Causeway settings tab when NativeSettings is installed. The layer replaces only XML it generated. Set to 0 to manage it yourself. |
 | `LARP_NS_LIVE` | On | Check saved pause-menu changes once a second. Mouse speed, the performance panel and quick actions work during play. Other settings still use their documented apply times. Set to 0 to stop the watcher. |
 | `LARP_WARM` | Auto | On repeat starts with at least 1,024 previously used pipelines, queue pipelines requested or drawn during earlier play. First starts, full precompiles and explicit full residency keep the complete queue. Choose `all` for the old full queue, `used` for the requested list even with little history, or `0` to skip. Try All if an unfamiliar area stutters. |
+
+## Layer v54
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `LARP_SCALE_NAMES` | On | Enter F10 names like `balanced` or `ultra performance` for `LARP_UPSCALER_SCALE`. Set `0` to accept only numbers. Numeric scales from 0.33 to 1.0 keep their original precision. The launcher writes numbers so older layers can use the same profiles. |
+| `LARP_PRESENT_GAPS` | On | With FPS monitoring, capture the time between successful swap-chain calls from NGX, FSR or MVFG. Streamline handles its own generated frames. Set `0` to omit these samples. These gaps measure CPU submissions to DXGI. |
+| `LARP_NGX_HANDOFF` | On | With direct NGX pacing, queue the first copy immediately and let the existing pacer space its flip after the last real picture. Bounded to 10.5 ms with 3× or 4× and one 60 Hz interval with 2×. Keeps final-signal Reflex markers on their original thread. Set 0 to restore immediate submission and the original deadlines. |
+| `LARP_CRASH_RECORD` | On | Append the timestamp, process and report together when possible (VODKA #4641). Falls back to separate writes under memory pressure. Set 0 for the original writer. |
+| `LARP_ALIAS_SWEEP` | On | With `LARP_ALIAS_SHARE=1`, skip blocked positions during the first-fit search at load and reset. Order, legal overlaps, candidate addresses and alignment stay the same. Set to `0` for the original search. A diagnostic `verify` value compares both search orders, logs timing and offset agreement, and uses the original result on disagreement. |
 
 ## Layer v53
 

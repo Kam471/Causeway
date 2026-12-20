@@ -2,7 +2,57 @@
 // intervals in the bounded Rust recap pass. No log text or paths in the CSV.
 // Both time fields are sums of the driver windows' respective percentiles.
 interface Reflex { windows: number; medianUs: number; p95Us: number }
+interface ModeTime { provider: string; target: number; busyMs: number }
+
+export function requestedMode(s?: SessionPerf): string {
+  const modes = s?.modes
+  if (!modes?.length || modes.length > 80) return ''
+  const keys = new Set<string>()
+  let total = 0
+  for (const m of modes) {
+    if (!['Off', 'Streamline', 'NGX', 'FSR', 'MVFG'].includes(m.provider) ||
+        !Number.isInteger(m.target) || m.target < 1 || m.target > 16 ||
+        !Number.isSafeInteger(m.busyMs) || m.busyMs < 1) return ''
+    keys.add(m.provider === 'Off' ? 'Off' : m.provider + ' ' + m.target + '×')
+    total += m.busyMs
+  }
+  if (!s || total !== s.busyMs) return ''
+  const labels = [...keys].sort()
+  return labels.length > 3 ? labels.slice(0, 3).join(' / ') + ' +' + (labels.length - 3) : labels.join(' / ')
+}
+
+interface Counts { count: number; short: number; long: number; peakUs: number }
+interface OutputGroup extends Counts {
+  provider: 'NGX' | 'FSR' | 'MVFG'
+  target: number
+  medianMs: number
+  p95Ms: number | null
+  p99Ms: number | null
+}
+
+function measured(c?: Counts): c is Counts {
+  return !!c && [c.count, c.short, c.long, c.peakUs].every(v => Number.isSafeInteger(v) && v >= 0) &&
+    c.count > 0 && c.short + c.long <= c.count && c.peakUs > 0 && c.peakUs <= 1000000
+}
+
+export function submissionGroups(s?: SessionPerf): OutputGroup[] {
+  const valid = (n: number) => Number.isFinite(n) && n >= 0 && n <= 1000
+  return (s?.submissions ?? []).slice(0, 9).filter(g => measured(g) &&
+    ['NGX', 'FSR', 'MVFG'].includes(g.provider) && [2, 3, 4].includes(g.target) && valid(g.medianMs) &&
+    (g.p95Ms === null || g.count >= 20 && valid(g.p95Ms) && g.p95Ms >= g.medianMs) &&
+    (g.p99Ms === null || g.count >= 100 && g.p95Ms !== null && valid(g.p99Ms) && g.p99Ms >= g.p95Ms))
+}
+
+function gapSummary(s: SessionPerf): string {
+  return submissionGroups(s).map(g => `<p class="rh-latency" title="Accepted DXGI calls under load. These measure submission timing on the CPU.">
+    <span>${g.provider} · ${g.target}× target · ${g.count.toLocaleString()} output gaps</span>
+    <b>${time(g.medianMs)} median</b>${g.p95Ms != null ? '<b>' + time(g.p95Ms) + ' p95</b>' : ''}
+    ${g.p99Ms != null ? '<b>' + time(g.p99Ms) + ' p99</b>' : ''}
+    <span>${g.short.toLocaleString()} under 4 ms · ${g.long.toLocaleString()} over 16.67 ms</span></p>`).join('')
+}
+
 export interface Band {
+  gaps?: Counts
   busyMs: number
   singleMs: number
   overMs: number
@@ -40,6 +90,7 @@ export function reflexTiming(b?: Band): { windows: number; median: number; p95: 
   return { windows: t.windows, median: t.medianUs / (t.windows * 1000), p95: t.p95Us / (t.windows * 1000) }
 }
 export interface SessionPerf extends Band {
+  modes?: ModeTime[]
   generatingTargetMs: number
   longestSingleMs: number
   singleOverMs: number
@@ -52,6 +103,7 @@ export interface SessionPerf extends Band {
   startOffset: number
   binWidth: number
   bands: Band[]
+  submissions?: OutputGroup[]
 }
 
 export function spanText(ms: number): string {
@@ -112,6 +164,8 @@ export function memoryGauge(s?: SessionPerf, context = ''): string {
     ' MiB at ' + clock(m.second)
   const link = context ? '<button type="button" class="btn sm ghost" data-action="memory-history">Inspect run</button>' :
     '<button type="button" class="btn sm ghost" data-health-jump="' + m.index + '">Find in chart</button>'
+  const actions = m.margin < 0 ? '<div class="rh-mem-actions">' + link +
+    '<button type="button" class="btn sm" data-action="gpu-now">Check apps now</button></div>' : link
   return '<div class="rh-memory' + (m.margin < 0 ? ' exceeded' : '') + '">' +
     '<div class="rh-mem-read"><div><span>VRAM · ' + (context ? 'last run' : 'lowest headroom') + '</span>' +
     '<strong>' + room(m.margin) + '</strong></div>' +
@@ -119,13 +173,16 @@ export function memoryGauge(s?: SessionPerf, context = ''): string {
     '<div><span>' + detail + '</span><span>' + spanText(m.over) + ' over budget in ' +
     spanText(m.sampled) + ' measured</span></div>' +
     (context ? '<p>' + context.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>' : '') +
-    '</div>' + link + '</div>'
+    '</div>' + actions + '</div>'
 }
 
 export function healthLine(s: SessionPerf): string {
   const parts = [spanText(s.busyMs) + ' under load', s.baseFps.toFixed(1) + ' base FPS', 'p95 ' + time(s.p95Ms)]
   if (s.generatingTargetMs) parts.push(spanText(s.singleMs) + ' at 1×')
   if (s.lowestMarginMib != null) parts.push(spanText(s.overMs) + ' above VRAM budget')
+  for (const g of submissionGroups(s)) if (g.p95Ms != null) {
+    parts.push(g.provider + ' ' + g.target + '× target · DXGI gap p95 ' + time(g.p95Ms))
+  }
   const rt = reflexTiming(s)
   if (rt) parts.push('Reflex ' + time(rt.median) + ' mean of window medians')
   return parts.join(' · ')
@@ -151,6 +208,8 @@ export function bandText(s: SessionPerf, index: number): string {
   const sample = localSample(b)
   if (sample) parts.push('VRAM ' + room(sample.margin) + ' at ' + clock(sample.second))
   if (s.lowestMarginMib != null && (sample || b.memoryMs == null)) parts.push(spanText(b.overMs) + ' above budget')
+  if (measured(b.gaps)) parts.push(b.gaps.count + ' output gaps, ' + b.gaps.short + ' under 4 ms, ' +
+    b.gaps.long + ' over 16.67 ms, ' + time(b.gaps.peakUs / 1000) + ' max')
   const latency = reflexTiming(b)
   if (latency) parts.push('Reflex ' + time(latency.median))
   return parts.join(' · ')
@@ -169,11 +228,13 @@ export function notableBand(s: SessionPerf): number {
 export function healthCsv(s: SessionPerf): string {
   const timed = !!reflexTiming(s)
   const pacing = s.bands.some(b => windowFrames(b))
+  const submissions = s.bands.some(b => measured(b.gaps))
   const memory = !!memoryBudget(s)
   const lines = ['start_s,end_s,high_load_ms,one_x_with_fg_target_ms,over_local_vram_budget_ms' +
     (pacing ? ',base_frames,base_fps,reported_fps,frames_over_50_ms,longest_frame_ms' : '') +
     (timed ? ',reflex_windows,mean_window_median_ms,mean_window_p95_ms' : '') +
-    (memory ? ',vram_measured_ms,lowest_headroom_s,local_used_mib,local_budget_mib,headroom_mib' : '')]
+    (memory ? ',vram_measured_ms,lowest_headroom_s,local_used_mib,local_budget_mib,headroom_mib' : '') +
+    (submissions ? ',dxgi_gaps,dxgi_under_4ms,dxgi_over_1_60s,dxgi_longest_ms' : '')]
   s.bands.forEach((b, i) => {
     const start = s.startOffset + i * s.binWidth
     const fields = [start, start + s.binWidth, b.busyMs, s.generatingTargetMs ? b.singleMs : null,
@@ -186,6 +247,10 @@ export function healthCsv(s: SessionPerf): string {
     if (memory) {
       const m = localSample(b)
       fields.push(...(m ? [m.coverage, m.second, m.usedMib, m.budgetMib, m.margin].map(String) : ['0', '', '', '', '']))
+    }
+    if (submissions) {
+      const g = b.gaps
+      fields.push(...(measured(g) ? [String(g.count), String(g.short), String(g.long), (g.peakUs / 1000).toFixed(3)] : ['', '', '', '']))
     }
     lines.push(fields.join(','))
   })
@@ -218,6 +283,7 @@ export function runHealth(s: SessionPerf | undefined, id: number): string {
       '">' + label + '</button>' : ''
   }
   const links = s.bands.length > 1 ? jump('Slowest frame', b => windowFrames(b)?.longest ?? 0) +
+    jump('Longest output gap', b => measured(b.gaps) ? b.gaps.peakUs : 0) +
     jump('Most time at 1×', b => b.singleMs) + jump('Most time over budget', b => b.overMs) : ''
   const rt = reflexTiming(s)
   const reflex = rt ? '<p class="rh-latency"><span>Reflex · sim to GPU</span><b>' + time(rt.median) +
@@ -227,7 +293,7 @@ export function runHealth(s: SessionPerf | undefined, id: number): string {
     '<header><h3>Under load <small>' + spanText(s.busyMs) + '</small></h3>' +
     '<button type="button" class="btn sm ghost" data-action="health-export" title="Save a table of time windows, without log text or file paths">Export CSV</button></header>' +
     '<div class="rh-stats">' + stat('Base FPS', s.baseFps.toFixed(1)) + (fg ? stat('Reported FPS', s.reportedFps.toFixed(1)) : '') +
-    stat('Frame time p95', time(s.p95Ms)) + stat('Frame time p99', time(s.p99Ms)) + '</div>' + reflex + memoryGauge(s) +
+    stat('Frame time p95', time(s.p95Ms)) + stat('Frame time p99', time(s.p99Ms)) + '</div>' + gapSummary(s) + reflex + memoryGauge(s) +
     '<div class="rh-legend"><span>High load</span>' +
     (fg ? '<span class="rh-single">' + spanText(s.singleMs) + ' at 1× with generation requested</span>' : '') +
     (s.lowestMarginMib != null ? '<span class="rh-over">' + spanText(s.overMs) + ' above VRAM budget</span>' : '') + '</div>' +

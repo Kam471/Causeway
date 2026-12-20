@@ -1,6 +1,6 @@
 [package]
 name = "causeway"
-version = "2.2.1"
+version = "2.2.2"
 description = "Causeway launcher for Windows and macOS"
 license = "GPL-3.0-or-later"
 edition = "2024"
@@ -53,7 +53,7 @@ tauri-plugin-notification = "2"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # unpacking add-on zips (deflate only)
 zip = { version = "2", default-features = false, features = ["deflate"] }
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [profile.release]
 codegen-units = 1

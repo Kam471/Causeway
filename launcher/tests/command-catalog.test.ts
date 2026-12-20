@@ -6,7 +6,26 @@ import { test } from 'node:test'
 import { buildCommandIndex, paletteCurrentValue, searchCommands, shortSwitchName } from '../src/command.ts'
 import { featureOf, GROUPS, stateText } from '../src/features.ts'
 import { parse } from './switch-fixture.ts'
-import { framePaths, warpHint } from '../src/frame-generation.ts'
+import { framePaths, generatorNotice, savedGenerator, warpHint, warpSource } from '../src/frame-generation.ts'
+
+test('F10 provider requests keep the launcher preference distinct from the runtime', () => {
+  for (const [name, numeric, label] of [
+    ['dlss', '1', 'NGX'], ['fsr', '2', 'FSR'], ['mvfg', '3', 'MVFG'], ['streamline', '4', 'Streamline'],
+  ]) {
+    assert.equal(savedGenerator(name.toUpperCase()), label)
+    assert.equal(savedGenerator(' ' + numeric + ' '), label)
+    assert.ok(generatorNotice('streamline', name).includes(label))
+  }
+  assert.equal(generatorNotice('ngx', undefined), '')
+  assert.equal(savedGenerator('5'), null)
+  assert.doesNotMatch(generatorNotice('streamline', '<img>'), /img/)
+  assert.match(generatorNotice('ngx', 'Streamline'), /fall back to NGX/)
+  assert.deepEqual(warpSource('streamline', '4', 'dlss'), ['ngx', 'dlss'])
+  assert.deepEqual(warpSource('ngx', '1', '2'), [null, 'fsr'])
+  assert.deepEqual(warpSource('streamline', 'streamline', 'MVFG'), [null, 'mvfg'])
+  assert.deepEqual(warpSource(null, 'dlss', '4'), ['streamline', 'streamline'])
+  assert.deepEqual(warpSource(null, 'fsr'), [null, 'fsr'])
+})
 
 const catalog = parse(readFileSync(new URL('../../package/play/bin/launch.ps1', import.meta.url), 'utf8'))
 const index = buildCommandIndex(catalog.map(s => {

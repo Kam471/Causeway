@@ -89,7 +89,10 @@ const bool = (c: Control) => {
 const INVERTED = [
   'LARP_QUAD_FAINT_HIDE', 'LARP_KEPT_HOLE_CREDIT', 'LARP_TITLE_WINDOW', 'LARP_HDR_UI_PREMULT',
   'LARP_MIPS_COMPLETE_REPAIR', 'LARP_WATCH_AFTER_WRITE', 'LARP_BUDGET_FIT', 'LARP_LAYOUT_CACHE',
-  'LARP_ALIAS_HEADROOM', 'LARP_RT_DECODE_POOL', 'LARP_MIPS_CPU_DETILE_ONCE', 'LARP_DSTORAGE_DIRECT_MIP',
+  'LARP_SCALE_NAMES', 'LARP_PRESENT_GAPS',
+  'LARP_NGX_HANDOFF',
+  'LARP_CRASH_RECORD',
+  'LARP_ALIAS_HEADROOM', 'LARP_ALIAS_SWEEP', 'LARP_RT_DECODE_POOL', 'LARP_MIPS_CPU_DETILE_ONCE', 'LARP_DSTORAGE_DIRECT_MIP',
   'LARP_BUFFER_SEQ_ISOLATE', 'LARP_IA_DEDUP', 'LARP_RR_FEATURE_RESET', 'LARP_RT_INSTANCE_SANITIZE',
   'LARP_NGX_RELEASE_ASYNC', 'LARP_RAIN_ATMOSPHERE_SYNC', 'LARP_MENU_SIDES', 'LARP_COPY_SLABS_LATE_FIX',
   'LARP_RR_KEEP_USABLE_GBUFFER', 'LARP_CARDMEM_REPORT', 'LARP_HITCH_UNATTRIBUTED', 'LARP_SL_TOKEN_CACHE',
@@ -630,6 +633,18 @@ test('frame warp predictor: unset is Adaptive (v2), Legacy writes an explicit le
   const absent: SwitchView = { name: 'LARP_FRAME_WARP_PREDICTOR', note: '', section: '', lines: [], def: { on: false, val: '"legacy"' }, eff: { on: false, val: '"legacy"' }, overridden: false }
   assert.equal(featureOf(absent).known, true)
   assert.equal(stateText(absent, featureOf(absent), absent.def), 'Adaptive (v2)')
+})
+
+test('pad radius stays distinct from both the XInput and disabled presets', () => {
+  const c = META.LARP_PAD_DEADZONE[3]
+  assert.equal(c.kind, 'number')
+  const edit = (s: string) => numberOp('LARP_PAD_DEADZONE', c, s)
+  assert.equal(edit('0')?.val, '"0"')
+  assert.equal(edit('0,09')?.val, '"0.09"')
+  assert.equal(edit('0.90')?.val, '"0.9"')
+  assert.equal(edit('0.95')?.val, '"0.9"')
+  assert.equal(edit('1')?.val, '"1"')
+  assert.equal(edit('90'), null)
 })
 
 test('FSR pre-exposure is a number clamped to its range', () => {
