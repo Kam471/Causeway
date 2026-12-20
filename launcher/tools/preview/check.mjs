@@ -312,6 +312,20 @@ try {
   }, shipped)
   await full.goto(url)
   await full.waitForSelector('#tab-play')
+  assert.equal(await full.locator('.coast-mark title').textContent(), 'Causeway')
+  assert.equal(await full.locator('#cw-mark-sun').count(), 1)
+  const iconURL = await full.locator('link[rel="icon"]').evaluate(link => link.href)
+  const iconResponse = await full.request.get(iconURL)
+  assert.ok(iconResponse.ok())
+  const iconData = await iconResponse.body()
+  assert.deepEqual(iconData, readFileSync(new URL('../../src-tauri/icons/icon.ico', import.meta.url)))
+  const dimensions = Array.from({ length: iconData.readUInt16LE(4) }, (_, i) => {
+    const pos = 6 + 16 * i
+    assert.equal(iconData[pos], iconData[pos + 1])
+    assert.equal(iconData.readUInt16LE(pos + 6), 32)
+    return iconData[pos] || 256
+  })
+  assert.deepEqual(dimensions, [16, 24, 32, 48, 64, 256])
   await full.evaluate(() => {
     const api = window.__TAURI_INTERNALS__
     const invoke = api.invoke

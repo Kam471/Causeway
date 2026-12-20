@@ -8102,7 +8102,7 @@ function mountShell(): void {
         <aside class="rail" aria-label="Navigation">
           <div class="wordmark" data-tauri-drag-region aria-label="Causeway">
             <span class="wordmark-name" data-tauri-drag-region>Causeway</span>
-            <img class="coast-mark" src="/causeway.svg" alt="" width="32" height="32" draggable="false" data-tauri-drag-region>
+            ${icons.causeway}
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Pages">
             ${TABS.filter(t => EASY_TABS.includes(t.id)).map(navItemHtml).join('')}

@@ -1,6 +1,25 @@
 // icons from the vodka launcher (GPL-3.0-or-later), trimmed to the ones causeway uses
 /* Crisp 1.5px stroke monochrome SVG icons (100% inline, CSP 'self' compliant) */
 export const icons = {
+  // Source for the sunset mark and the six sizes in src-tauri/icons/icon.ico.
+  causeway: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="32" height="32" aria-hidden="true" class="coast-mark" data-tauri-drag-region>
+  <title>Causeway</title>
+  <defs>
+    <linearGradient id="cw-mark-dusk" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#ffdd8a"/>
+      <stop offset=".56" stop-color="#ff916f"/>
+      <stop offset="1" stop-color="#ff5279"/>
+    </linearGradient>
+    <clipPath id="cw-mark-sun"><circle cx="64" cy="64" r="57"/></clipPath>
+  </defs>
+  <circle cx="64" cy="64" r="62" fill="#11162f"/>
+  <g clip-path="url(#cw-mark-sun)">
+    <circle cx="64" cy="64" r="57" fill="url(#cw-mark-dusk)"/>
+    <path fill="#11162f" d="M0 72Q55 29 128 60V76H0Z"/>
+    <path fill="url(#cw-mark-dusk)" d="M22 76Q42 42 107 63Q52 52 37 76Z"/>
+    <path fill="#11162f" d="M0 86H128V95H0ZM0 105H128V112H0Z"/>
+  </g>
+</svg>`,
   monitor: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M1 8h3l2-6 3.5 12L12 6l1 2h2"/></svg>`,
   toggles: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="4.6" rx="2.3"/><circle cx="11.9" cy="4.9" r="1.2" fill="currentColor" stroke="none"/><rect x="1.8" y="8.8" width="12.4" height="4.6" rx="2.3"/><circle cx="4.1" cy="11.1" r="1.2" fill="currentColor" stroke="none"/></svg>`,
   chip: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.4"/><path d="M6.5 2v2M9.5 2v2M6.5 12v2M9.5 12v2M2 6.5h2M2 9.5h2M12 6.5h2M12 9.5h2"/></svg>`,
