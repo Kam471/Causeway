@@ -25,6 +25,17 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 54,
+    addedSwitches: ['LARP_ALIAS_SWEEP'],
+    name: 'Faster graphics setup',
+    summary: 'With Pack alias copies on, the layer finds room for graphics resources faster during setup and resets.',
+    groups: [
+      { title: 'Video memory', items: [
+        'The faster search keeps the same sharing rules and placement. You can still switch back in Performance.',
+      ] },
+    ],
+  },
+  {
     version: 53,
     addedSwitches: ['LARP_PAGING_SHED', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS'],
     name: 'Driving controls and memory pressure',

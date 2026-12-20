@@ -236,6 +236,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_PAGING_SHED = "0"  # v53 on by default. Watch texture waits and release spare memory sooner on a full card.
 # $env:LARP_TRIGGER_KEYS = "1"  # v53 Optional built-in PC layout. Z and X hold LT and RT. Use - and + for pressure. Shoulder swap moves to B.
 # $env:LARP_GAS_RISE_MS = "500"  # v53 Optional W-key time to full gas in ms, 100 to 2000. Releasing W cuts it immediately.
+# $env:LARP_ALIAS_SWEEP = "0"  # v54 On with alias sharing. Skip blocked positions during memory layout. 0 restores the original search.
 # $env:LARP_QUAD_FAINT_HIDE = "0"  # on by default (layer v47, Tequila 0.4.2 e39ba54/e3a51c1): a quad mask enabling at most one pixel hides the draw with empty scissors (vertices still store) or drops it storeless while its mask variant is made; uncomment for the old draw-whole fallback
 # $env:LARP_KEPT_HOLE_CREDIT = "0"  # on by default (layer v47, larp-more-better v0.7.0 / Tequila 0.4.0 f4227ff): below 15 GiB dedicated VRAM, texheap holes no longer count as free room for kept mips; uncomment to credit holes on every card again
 # $env:LARP_DROP_HOLD_MS = "0"  # auto (layer v47, ryuki-v1 v1.3.2): 2000 ms drop hold on cards with 15 GiB or more dedicated VRAM, off below; a number sets ms, 0 turns it off

@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 158] = [
+const RUNTIME_ONLY: [&str; 159] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -97,6 +97,8 @@ const RUNTIME_ONLY: [&str; 158] = [
     // no pipeline description follows from them.
     "LARP_ALIAS_OWN",
     "LARP_ALIAS_HEADROOM",
+    // Only changes the search for the same shared heap offsets.
+    "LARP_ALIAS_SWEEP",
     "LARP_HITCH_MS",
     "LARP_MIPS_READ_POOL",
     "LARP_TEXTURE_ALLOC_INFO_CACHE",

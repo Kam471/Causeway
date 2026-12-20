@@ -99,6 +99,7 @@ export const META: Record<string, Meta> = {
   LARP_PLACED_RT: ['Dedicated render heaps', 'performance', 'Auto uses dedicated heaps for eligible render targets on RTX 50 cards.', pick(unset('Auto'), is('On', '1'), is('Off', '0'))],
   LARP_ALIAS_OWN: ['Scene color isolation', 'picture', 'Auto separates scene colors when space allows. Always may use more VRAM.', pick(unset('Auto'), is('Off', 'off'), is('Always', '26'))],
   LARP_ALIAS_HEADROOM: ['Check isolation headroom', 'performance', 'Allow automatic scene color isolation only when the extra pages fit.', INV],
+  LARP_ALIAS_SWEEP: ['Faster alias packing', 'performance', 'Skip blocked addresses when laying out shared graphics memory on load and reset.', INV],
   LARP_RT_DECODE_POOL: ['Reuse ray tracing pages', 'performance', 'Reuse geometry buffers. Keep fewer when memory is tight.', INV],
   LARP_MIPS_CPU_DETILE_ONCE: ['Single texture unpack', 'performance', 'Avoid unpacking the largest texture level twice on the CPU.', INV],
   LARP_DSTORAGE_DIRECT_MIP: ['Direct texture reads', 'performance', 'Read uncompressed texture levels straight into their destination.', INV],

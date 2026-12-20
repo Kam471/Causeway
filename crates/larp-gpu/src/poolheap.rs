@@ -56,6 +56,8 @@
 //! is reserved by asking: a copy made and let go unused (another thread's
 //! was stored first) leaves nothing behind.
 
+mod packing;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -692,31 +694,52 @@ fn try_layout(
     let mut order: Vec<usize> = (0..ones.len()).collect();
     order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
     let heaps_n = if one_heap { 1 } else { 3 };
-    let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
-    let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
-    let mut offsets = vec![0u64; ones.len()];
-    for &i in &order {
-        let one = &ones[i];
-        let there = &mut placed[one.heap];
-        let at = ends[one.heap]
-            .iter()
-            .map(|&end| end.next_multiple_of(one.alignment))
-            .find(|&at| {
-                there.iter().all(|&(from, to, j)| {
-                    to <= at
-                        || from >= at + one.size
-                        || (shares[i][j] && to.min(at + one.size) - from.max(at) <= allow(i, j))
-                })
-            })
-            .unwrap_or(0);
-        offsets[i] = at;
-        there.push((at, at + one.size, i));
-        let end = at + one.size;
-        let ends = &mut ends[one.heap];
-        if let Err(spot) = ends.binary_search(&end) {
-            ends.insert(spot, end);
+    static MODE: std::sync::OnceLock<packing::Mode> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| {
+        let value = packing::Mode::parse(std::env::var("LARP_ALIAS_SWEEP").ok().as_deref());
+        tracing::info!(?value, "alias pool: first-fit search (LARP_ALIAS_SWEEP)");
+        value
+    });
+    let pack = |fast| packing::pack(
+        &order,
+        heaps_n,
+        |i| (ones[i].heap, ones[i].size, ones[i].alignment),
+        |i, j| if shares[i][j] { allow(i, j) } else { 0 },
+        fast,
+    );
+    let packing::Layout { placed, offsets } = match mode {
+        packing::Mode::Scan => pack(false),
+        packing::Mode::Sweep => pack(true),
+        packing::Mode::Verify => {
+            // Developer comparison on identical inputs. Neither algorithm
+            // allocates a GPU resource. Always prefer the reference on a
+            // mismatch. Log timings/counts only, never resource addresses.
+            let timed = |fast| {
+                let start = std::time::Instant::now();
+                let result = pack(fast);
+                (result, start.elapsed().as_micros() as u64)
+            };
+            let (reference, scan_us) = timed(false);
+            let (sweep, sweep_us) = timed(true);
+            // Repeat in the other order so a hotter matrix cannot explain
+            // the whole result. Only diagnostic mode pays for extra passes.
+            let (repeat, repeat_sweep_us) = timed(true);
+            let (control, repeat_scan_us) = timed(false);
+            let same = [sweep.offsets.as_slice(), repeat.offsets.as_slice(), control.offsets.as_slice()]
+                .into_iter()
+                .all(|v| v == reference.offsets.as_slice());
+            tracing::info!(
+                members = ones.len(),
+                scan_us,
+                sweep_us,
+                repeat_sweep_us,
+                repeat_scan_us,
+                same,
+                "alias pool: packing comparison"
+            );
+            if same { sweep } else { reference }
         }
-    }
+    };
     let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
         [D3D12_HEAP_FLAG_NONE; 3]
     } else {

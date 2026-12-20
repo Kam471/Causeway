@@ -11,6 +11,11 @@ function note(simple: string, detail: string, why: string, risk: Risk = 'safe', 
 }
 
 export const layerNotes: Record<string, Impact> = {
+  LARP_ALIAS_SWEEP: note(
+    "Faster layout when sharing graphics memory.",
+    "With Pack alias copies enabled, a conflict rules out several locations at once. This cuts setup work when building a memory layout, including after a reset.",
+    "On by default. Off restores the original search. This does not enable memory sharing.",
+  ),
   LARP_PAGING_SHED: note(
     "Free idle video memory after a slow texture load.",
     "A long wait near the memory limit can release spare memory sooner. Busy textures stay protected. If textures lose detail too often on a familiar route, try turning this off and compare the same run.",

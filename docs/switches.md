@@ -685,6 +685,12 @@ These switches are read at launch. They do not change the shader cache key. If y
 | `LARP_NS_LIVE` | On | Check saved pause-menu changes once a second. Mouse speed, the performance panel and quick actions work during play. Other settings still use their documented apply times. Set to 0 to stop the watcher. |
 | `LARP_WARM` | Auto | On repeat starts with at least 1,024 previously used pipelines, queue pipelines requested or drawn during earlier play. First starts, full precompiles and explicit full residency keep the complete queue. Choose `all` for the old full queue, `used` for the requested list even with little history, or `0` to skip. Try All if an unfamiliar area stutters. |
 
+## Layer v54
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `LARP_ALIAS_SWEEP` | On | With `LARP_ALIAS_SHARE=1`, skip blocked positions during the first-fit search at load and reset. Order, legal overlaps, candidate addresses and alignment stay the same. Set to `0` for the original search. A diagnostic `verify` value compares both search orders, logs timing and offset agreement, and uses the original result on disagreement. |
+
 ## Layer v53
 
 | Switch | Default | What changes |
