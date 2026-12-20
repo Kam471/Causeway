@@ -41,6 +41,10 @@ mod shader_index;
 mod guest_atomic;
 
 #[cfg(all(test, not(windows)))]
+#[path = "guest/runtime.rs"]
+mod graphics_runtime;
+
+#[cfg(all(test, not(windows)))]
 #[path = "sparse/tiles.rs"]
 mod geometry_tiles;
 

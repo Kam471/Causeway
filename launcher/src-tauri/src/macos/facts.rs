@@ -220,6 +220,13 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
             );
         }
         Action::Graphics => {
+            let library = "(D3DMetal|vkd3d|DXVK|DXMT|Wine|Apple|Microsoft|absent|unknown)";
+            observe(
+                &format!(
+                    r"D3D12: loaded libraries d3d12 {library}, d3d12core {library}, dxgi {library}\."
+                ),
+                &["d3d12Provider", "d3d12CoreProvider", "dxgiProvider"],
+            );
             observe(
                 r"D3D12: feature level (11\.0|12\.0) device created \(Wine: (true|false)\)\.",
                 &["featureLevel", "wine"],
@@ -494,6 +501,40 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn library_labels_can_precede_a_device_creation_failure() {
+        let libraries = "D3D12: loaded libraries d3d12 vkd3d, d3d12core absent, dxgi DXVK.";
+        let profile = "D3D12: compatibility profile D3DMetal.";
+        assert_eq!(
+            extract(Action::Graphics, &format!("{libraries}\r\n{profile}")),
+            json!({
+                "profile":"D3DMetal", "d3d12Provider":"vkd3d", "d3d12CoreProvider":"absent", "dxgiProvider":"DXVK"
+            })
+        );
+        for value in [
+            "D3DMetal",
+            "vkd3d",
+            "DXVK",
+            "DXMT",
+            "Wine",
+            "Apple",
+            "Microsoft",
+            "unknown",
+            "absent",
+        ] {
+            assert_eq!(
+                extract(Action::Graphics, &libraries.replace("vkd3d", value))["d3d12Provider"],
+                value
+            );
+        }
+        for bad in [
+            libraries.replace("DXVK", "Private"),
+            format!("{libraries}\n{libraries}"),
+        ] {
+            assert_eq!(extract(Action::Graphics, &bad), json!({}));
+        }
+    }
 
     #[test]
     fn packed_light_counts_are_bounded_and_independent() {

@@ -189,7 +189,7 @@ impl Controller {
             });
             report.record(stage, &trial);
             let (status, note) = match trial.end {
-                End::Passed => ("pass", ""),
+                End::Passed => ("pass", stage.runtime_note(&trial.facts).unwrap_or("")),
                 End::Failed => ("fail", stage.failure(&trial.facts)),
                 End::Timeout => ("fail", "Timed out. Repeat this check from Play."),
                 End::Cancelled => ("stopped", ""),

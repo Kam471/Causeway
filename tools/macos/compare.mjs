@@ -10,6 +10,7 @@ const oneOf = (...valid) => v => valid.includes(v)
 const matches = pattern => v => typeof v === 'string' && pattern.test(v)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 const frequency = integer(1000, 999999)
+const library = oneOf('D3DMetal', 'vkd3d', 'DXVK', 'DXMT', 'Wine', 'Apple', 'Microsoft', 'absent', 'unknown')
 const reported = ['paths', 'runtime', 'loader', 'files', 'memory', 'devices', 'gamepads', 'audio', 'spatial', 'graphics']
 
 const fields = {
@@ -91,6 +92,9 @@ const fields = {
   graphics: {
     wine: ['Wine detected', bool],
     profile: ['Graphics profile', oneOf('Default', 'D3DMetal')],
+    d3d12Provider: ['D3D12 library hint', library],
+    d3d12CoreProvider: ['D3D12 Core library hint', library],
+    dxgiProvider: ['DXGI library hint', library],
     viewFills: ['View heap protection', bool],
     memoryQuery: ['Local memory query', bool],
     localBudgetMiB: ['DXGI local budget (MiB)', integer(0, 9999999)],
@@ -242,6 +246,11 @@ export function compare(a, b) {
   }
   const [left, right] = reports.map(r => Object.fromEntries(reported.map(name =>
     [name, filterFacts(name, r.guest?.[name])])))
+  for (const [i, { graphics: g }] of [left, right].entries()) {
+    if (g.profile === 'D3DMetal' && [g.d3d12Provider, g.d3d12CoreProvider].includes('vkd3d')) {
+      lines.push('Mac ' + (i ? 'B' : 'A') + ' selected D3DMetal but a loaded D3D12 library reports vkd3d. Check the Wine setup.', '')
+    }
+  }
   if (left.graphics.profile !== right.graphics.profile) {
     lines.push('Graphics profiles differ or one was unavailable.', '')
   }

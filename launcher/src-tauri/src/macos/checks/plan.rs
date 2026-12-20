@@ -150,7 +150,30 @@ impl Stage {
         }
     }
 
+    // Metadata can suggest a setup mismatch. Capability and rendering
+    // checks still decide the result, even on a custom Wine distribution.
+    pub(super) fn runtime_note(self, facts: &Value) -> Option<&'static str> {
+        match self {
+            Self::Guest(Action::Runtime) if facts["translationHint"] == "CrossArch" => {
+                Some("Wine loaded CrossArch. Review the CPU check for this translator.")
+            }
+            Self::Guest(Action::Graphics)
+                if facts["profile"] == "D3DMetal"
+                    && (facts["d3d12Provider"] == "vkd3d"
+                        || facts["d3d12CoreProvider"] == "vkd3d") =>
+            {
+                Some(
+                    "A loaded D3D12 library reports vkd3d. Check the D3DMetal selection in your Wine setup.",
+                )
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn failure(self, facts: &Value) -> &'static str {
+        if let Some(note) = self.runtime_note(facts) {
+            return note;
+        }
         match self {
             Self::Signature => "Use a freshly built, signed copy of Causeway.app.",
             Self::Hardware => "No usable Metal device was reported. Check Mac setup.",

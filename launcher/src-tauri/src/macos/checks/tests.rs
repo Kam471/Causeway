@@ -8,6 +8,39 @@ use std::{
     time::Instant,
 };
 
+#[test]
+fn distinguish_the_selected_profile_from_the_reported_graphics_libraries() {
+    let graphics = Stage::Guest(Action::Graphics);
+    let runtime = Stage::Guest(Action::Runtime);
+    assert!(graphics.runtime_note(&Value::Null).is_none());
+    assert!(
+        graphics
+            .runtime_note(&json!({"profile":"Default","d3d12Provider":"vkd3d"}))
+            .is_none()
+    );
+    assert!(
+        graphics
+            .runtime_note(&json!({"profile":"D3DMetal","dxgiProvider":"DXVK"}))
+            .is_none()
+    );
+    for key in ["d3d12Provider", "d3d12CoreProvider"] {
+        let facts = json!({"profile":"D3DMetal", (key):"vkd3d"});
+        assert!(graphics.runtime_note(&facts).unwrap().contains("vkd3d"));
+        assert!(graphics.failure(&facts).contains("vkd3d"));
+    }
+    assert!(
+        runtime
+            .runtime_note(&json!({"translationHint":"CrossArch"}))
+            .unwrap()
+            .contains("CrossArch")
+    );
+    assert!(
+        runtime
+            .runtime_note(&json!({"translationHint":"unknown"}))
+            .is_none()
+    );
+}
+
 fn pass() -> Result<Trial> {
     Ok(Trial {
         end: End::Passed,

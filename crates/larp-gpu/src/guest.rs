@@ -27,6 +27,7 @@ mod depth;
 mod images;
 mod lighting;
 mod library;
+mod runtime;
 mod sampling;
 mod rgb;
 mod volume;
@@ -842,8 +843,8 @@ fn draw_frame(
 }
 
 /// A successful simple draw alone cannot establish layer compatibility.
-pub fn check(present: bool) -> Result<()> {
-    let (device, full) = match host::host_device() {
+fn diagnostic_device() -> Result<(ID3D12Device, bool)> {
+    Ok(match host::host_device() {
         Ok(device) => (device, true),
         Err(error) => {
             println!(
@@ -855,15 +856,22 @@ pub fn check(present: bool) -> Result<()> {
                 .context("create diagnostic D3D12 device at feature level 11.0")?;
             (device.context("no diagnostic device")?, false)
         }
-    };
+    })
+}
+
+/// Keep library evidence even if both attempts to open the device fail.
+pub fn check(present: bool) -> Result<()> {
+    let result = diagnostic_device();
+    runtime::report();
+    println!(
+        "D3D12: compatibility profile {:?}.",
+        crate::d3dmetal::backend()
+    );
+    let (device, full) = result?;
     let level = if full { "12.0" } else { "11.0" };
     println!(
         "D3D12: feature level {level} device created (Wine: {}).",
         host::on_wine()
-    );
-    println!(
-        "D3D12: compatibility profile {:?}.",
-        crate::d3dmetal::backend()
     );
     println!(
         "D3D12: view heap protection {}.",
@@ -1090,6 +1098,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
         D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device)?;
     }
     let device = device.context("no WARP device")?;
+    runtime::report();
     library::check(&device, true)?;
     crate::sparse::metal::warp(&device)?;
     budget::check(&device)?;

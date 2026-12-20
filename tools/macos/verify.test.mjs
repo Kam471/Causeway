@@ -11,6 +11,16 @@ import { checkKit, writeKit } from './kit.mjs'
 import { compare, filterFacts, readSummary } from './compare.mjs'
 import { hardware, newFolder, summarize, verify } from './verify.mjs'
 
+const offlinePrograms = 63
+
+test('the checkout and kit guides match the offline shader receipt', () => {
+  for (const file of ['README.md', 'docs/macos.md', 'docs/macos-kit.md', 'docs/macos-testing.md']) {
+    const guide = readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+    const counts = [...guide.matchAll(/\b(\d+) (?:offline shader checks|synthetic\s+programs)\b/g)]
+    assert.deepEqual(counts.map(([, n]) => Number(n)), [offlinePrograms], file)
+  }
+})
+
 const graphicsFacts = {
   lightPath: 'copy', lightCopyTexels: 24192,
   scaledUiPixels: 2304, fractionalUiPixels: 4608, centredUiPixels: 2560, hdrUiPixels: 2304,
@@ -60,7 +70,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
       case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\n20992 composited pixels matched across 7 passes.\n416 sample offset values matched across 13 cases. 384 gradient values matched across 12 cases.\nTexture uploads and sampling'; break
-      case 'shader-check': result.stdout = 'Offline shaders: 63 synthetic programs checked.\n'; break
+      case 'shader-check': result.stdout = `Offline shaders: ${offlinePrograms} synthetic programs checked.\n`; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
       case 'metal-render':
@@ -530,6 +540,14 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   assert.deepEqual(filterFacts('graphics', { indirectMode: ['parallel'], framePixels: 0, shaderModel: '6.6\nbad' }), {})
 })
 
+test('only known graphics providers can appear in comparisons', () => {
+  for (const label of ['D3DMetal', 'vkd3d', 'DXVK', 'DXMT', 'Wine', 'Apple', 'Microsoft', 'absent', 'unknown']) {
+    const fields = { d3d12Provider: label, d3d12CoreProvider: label, dxgiProvider: label }
+    assert.deepEqual(filterFacts('graphics', fields), fields)
+  }
+  assert.deepEqual(filterFacts('graphics', { d3d12Provider: 'Apple Inc.', d3d12CoreProvider: 'DXMT.dll', dxgiProvider: ['Wine'] }), {})
+})
+
 test('runtime facts never copy build suffixes, host names or custom CPU strings', () => {
   const facts = { wineVersion: '11.0.1', wineHost: 'Darwin', translationHint: 'VirtualApple', rosettaPath: true }
   assert.deepEqual(filterFacts('runtime', facts), facts)
@@ -547,12 +565,13 @@ test('compare sequential transfers and distinguish zero from unavailable without
   a.guest = { devices: { controllers: 0, xinput: true }, graphics: { profile: 'D3DMetal', mesh: false,
     meshFallback: true, meshReplayPixels: 33153, meshWeights: true, meshWeightPixels: 33153,
     geometryWeights: true, indexedWeightPixels: 33024, meshArgumentWords: 288, indirectMeshPixels: 33153 } }
+  Object.assign(a.guest.graphics, { d3d12Provider: 'vkd3d', d3d12CoreProvider: 'absent', dxgiProvider: 'DXVK' })
   a.guest.runtime = { wineVersion: '11.0', wineHost: 'Darwin', translationHint: 'VirtualApple', rosettaPath: true }
   const b = structuredClone(a)
   b.guest.runtime = { wineVersion: home, wineHost: home, translationHint: 'CrossArch', rosettaPath: false }
   b.hardware.chip = 'M5 Pro'
   b.guest.devices = { xinput: false }
-  b.guest.graphics = { mesh: true, profile: 'Default', shaderModel: home }
+  b.guest.graphics = { mesh: true, profile: 'Default', shaderModel: home, d3d12Provider: 'unknown', dxgiProvider: home }
   b.kitGuest = 'release'
   b.checkout = 'c'.repeat(40)
   b.rosettaRequested = true
@@ -570,6 +589,10 @@ test('compare sequential transfers and distinguish zero from unavailable without
   assert.ok(output.includes('Rosetta path selected | yes | no |'))
   assert.ok(output.includes('Connected XInput slots | 0 | — |'))
   assert.ok(output.includes('XInput available | yes | no |'))
+  assert.ok(output.includes('Mac A selected D3DMetal but a loaded D3D12 library reports vkd3d'))
+  assert.ok(output.includes('D3D12 library hint | vkd3d | unknown |'))
+  assert.ok(output.includes('D3D12 Core library hint | absent | — |'))
+  assert.ok(output.includes('DXGI library hint | DXVK | — |'))
   assert.ok(output.includes('Mesh shaders | no | yes |'))
   assert.ok(output.includes('Compute mesh pixels matched | 33153 |'))
   assert.ok(output.includes('Compute mesh fallback | yes |'))

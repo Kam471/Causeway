@@ -75,14 +75,21 @@ and guest checks from Terminal after saving those choices, run
 node Tools/verify.mjs --kit --wine
 ```
 
+The runtime results show the Wine version and a translator hint. Look at
+the graphics profile and the D3D12, D3D12 Core and DXGI library hints
+together. If a D3D12 library reports vkd3d when you chose D3DMetal,
+check the Wine or CrossOver graphics settings. An unknown label means the
+loaded library could not be identified from its version information.
+
 In the graphics results, check D32 and D24 separately. Each needs three shader
 reads and three raw copies after a clear, an upload and a texture copy. Include the
 graphics runtime version if any of these fail.
 
 With **Settings → D3DMetal → Textures → Texture sample offsets** on,
 compare **Sample offsets** in the native results with the guest's 13 programs.
-Expect 416 values in each. To isolate the native check, run
-`Tools/larp metal-textures --sampling`.
+Expect 416 values in each. With **Texture gradient precision** on as well,
+look for another 384 gradient values in 12 guest programs and 384 on Metal.
+To isolate both native checks, run `Tools/larp metal-textures --sampling`.
 
 Compare the native **Packed lighting** result with the guest. Each needs 24,192 matches on the buffer copy. If the guest
 uses a direct view (`lightPath` is `cast`), that view needs the same number.

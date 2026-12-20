@@ -145,7 +145,7 @@ live output.
 | Offline shaders | Expect 63 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
-| Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
+| Runtime | Check the x64 CPU features inside Wine. Compare `wineVersion`, `wineHost`, `translationHint` and `rosettaPath`. The Intel helper tests Rosetta separately. Wine can load CrossArch instead. |
 | File access | Check that the selected Wine prefix maps **both** folders and can write to them. Try a local writable volume. Check the console for the first failed file operation. |
 | Image loader | Use a guest built by `build-guest.sh`. Make sure Wine can create and remove a test file under its temporary directory. Look for four matching workers, a new host thread after unload and 256 complete synthetic reports (`reportPairs`). |
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 masked and half-precision stores, 99 split stores, 12 cache-line clears, 20 write-back loop cases and 8 [simulated pressure changes](macos.md#when-the-mac-runs-low-on-memory). |
@@ -166,6 +166,7 @@ live output.
 | [Sparse geometry](macos.md#sparse-geometry) | Optional after a successful baseline. Expect `tileTier` 2 or higher and `tileWords` 262144. Turn it off after any fault or missing geometry. Keep the Wine sparse guard at its default. |
 | [Wide tile passes](macos.md#wide-tile-passes) | With the D3DMetal switch on, expect 259,200 groups across four parts and a reset to group zero. Check `indirectGroups` and `groupParts` in the report. |
 | Depth | Look for six true results each on D32 and D24. Missing or zero copies with a working clear can point to [D3DMetal depth copy support](macos.md#build-a-test-guest). Record the exact version. |
+| Graphics runtime | Compare `profile` with `d3d12Provider`, `d3d12CoreProvider` and `dxgiProvider`. Check [library hints](macos.md#d3dmetal-compatibility) before comparing graphics results. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), [416 offset sample values in 13 programs](macos.md#texture-sample-offsets) on D3DMetal, four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
 
 If you also have a trusted game installation, the separate [**Check imports…**](macos.md#check-game-imports)
@@ -215,7 +216,8 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | --- | --- | --- |
 | Commit, OS, RAM, power mode | | |
 | Native signature, draw, CPU and GPU indexed draws, UI composition, packed light, textures, transfers | | |
-| Rosetta arithmetic, Wine or CrossOver version and graphics runtime | | |
+| Rosetta arithmetic, Wine or CrossOver version, translator hint and path | | |
+| Graphics profile and loaded D3D12, D3D12 Core and DXGI hints | | |
 | Paths, runtime, image loader, file access and memory | | |
 | Playback endpoint and controller count | | |
 | Static object test, stock stream and optional stereo | | |

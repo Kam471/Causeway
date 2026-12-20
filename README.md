@@ -54,9 +54,9 @@ open launcher/src-tauri/target/release/bundle/macos/Causeway.app
 
 Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one-build-on-two-macs) with the app, native tools, an [optional Rosetta check](docs/macos.md#test-rosetta-before-wine) and x64 guest.
 
-The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. Choose **Checks → Run checks** to verify the app and GPU, then **Show summary in Finder**. Use **Play → Check Metal** for detailed results. These checks cover texture readback, [sample offsets](docs/macos.md#texture-sample-offsets), packed lighting, multiple render passes, CPU and GPU-generated indexed draws, depth, stencil, multisampling and [SDR and HDR10 interface blending](docs/macos.md#native-metal-checks). No game, Rosetta or Wine is needed for these steps.
+The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. Choose **Checks → Run checks** to verify the app and GPU, then **Show summary in Finder**. Use **Play → Check Metal** for detailed results. These checks cover texture readback, [sample offsets](docs/macos.md#texture-sample-offsets), [texture gradients](docs/macos.md#texture-gradient-precision), packed lighting, multiple render passes, CPU and GPU-generated indexed draws, depth, stencil, multisampling and [SDR and HDR10 interface blending](docs/macos.md#native-metal-checks). No game, Rosetta or Wine is needed for these steps.
 
-Run `target/release/larp shader-check` for [51 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
+Run `target/release/larp shader-check` for [63 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
 
 The optional `--rosetta` flag adds an Intel helper without running it. Choose **Mac setup → Check Rosetta → Run check** to test x64 arithmetic before setting up Wine. macOS may offer to install Rosetta.
 
@@ -82,7 +82,7 @@ To repeat one test, use **Play → Test layer**. Open **Console** with **⌘L** 
 | Check | What it verifies |
 | --- | --- |
 | **Startup & paths** | The guest sees the Mac data and cache folders through the prefix's drive mappings. |
-| **CPU & threads** | x86-64-v3 arithmetic, thread-local storage, a cross-thread clock and Windows exception handling. |
+| **CPU & threads** | Wine version, translator hint, x86-64-v3 arithmetic, thread-local storage, a cross-thread clock and Windows exception handling. |
 | **Image loader** | The test guest maps its built-in program, resolves an import and checks static thread-local storage on four workers. Eight writers append 256 paired report records. |
 | **File access** | Both the Mac and Wine verify temporary files in the data and cache folders, including Unicode names, mapped writes and file replacement. |
 | **Memory** | Write tracking, physical page aliases, remapping, partial commits, translated vector writes and cache-line loops. |
@@ -90,7 +90,7 @@ To repeat one test, use **Play → Test layer**. Open **Console** with **⌘L** 
 | **Apple controllers** | macOS extended gamepad count, a test snapshot, 32 synthetic packets to four guest slots and 32 replies. No physical vibration. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **Spatial audio** | Optional silent stream with separate left and right audio objects. Checks 48 updates across two starts. |
-| **D3D12 frame** | Four frame readbacks, resizing, UI scaling and HDR10 blending, simulated queue recovery on D3DMetal, indirect draws, mesh rendering and per-corner inputs on mesh and indexed draws, depth reads and copies, [packed lighting](docs/macos.md#packed-lighting), RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
+| **D3D12 frame** | [Loaded graphics libraries](docs/macos.md#d3dmetal-compatibility), four frame readbacks, resizing, UI scaling and HDR10 blending, simulated queue recovery on D3DMetal, indirect draws, mesh rendering and per-corner inputs on mesh and indexed draws, depth reads and copies, [packed lighting](docs/macos.md#packed-lighting), RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
 If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 

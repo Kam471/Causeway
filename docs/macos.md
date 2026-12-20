@@ -1158,10 +1158,19 @@ The opt-in path implements workarounds based on
 - Keep indirect counters in the existing mapped buffer so CPU zeroing works even when
   `WriteBufferImmediate` has no effect.
 
-These changes require a guest built with the switch. A line in **Console** shows the
-selected compatibility profile during **D3D12 frame**. The profile identifies the
-requested workarounds. It cannot identify the installed driver. Verify visuals on a real
-Mac before relying on these changes.
+These changes require a guest built with the switch. During **D3D12 frame**,
+look in **Console** for the selected profile and three separate hints about
+the loaded D3D12, D3D12 Core and DXGI libraries. They also appear in the
+two-Mac report comparison. The profile controls Causeway’s workarounds.
+The library hints come from the current process’s version resources.
+**Absent** means the guest could not find a loaded library by that name.
+**Unknown** means it could not establish a single known label. An **Apple**
+label alone cannot confirm D3DMetal.
+
+If you selected D3DMetal and a D3D12 library reports vkd3d, check your
+Wine prefix or CrossOver bottle and repeat **D3D12 frame**. A mismatch
+produces a note in **Checks**. It does not override your settings or the
+result of a rendering test. Verify visuals on a real Mac.
 
 ### Sparse geometry
 
