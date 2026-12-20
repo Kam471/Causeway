@@ -34,12 +34,24 @@ async fn mac_choose(
     desktop: State<'_, Desktop>,
     selection: Selection,
 ) -> Rpc<Overview> {
+    let bottles = if selection == Selection::Prefix
+        && Profile::load(&desktop.dirs).map_err(message)?.crossover()
+    {
+        super::crossover::bottles(&desktop.dirs)
+    } else {
+        None
+    };
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let picker = window
+        let mut picker = window
             .dialog()
             .file()
             .set_parent(&window)
             .set_title(selection.prompt());
+        if let Some(folder) = bottles.filter(|p| p.is_dir()) {
+            picker = picker
+                .set_directory(folder)
+                .set_title("Choose a dedicated CrossOver bottle");
+        }
         if selection == Selection::Wine {
             picker.blocking_pick_file()
         } else {

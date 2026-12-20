@@ -28,6 +28,13 @@ pub(super) fn picked_wine(path: PathBuf) -> Result<PathBuf> {
         return Ok(path);
     }
     ensure_outside_repo(&path)?;
+    if super::crossover::enabled() {
+        let wrapper = path.join(super::crossover::WRAPPER);
+        if wrapper.is_file() {
+            ensure_outside_repo(&wrapper)?;
+            return Ok(wrapper);
+        }
+    }
     for bin in ["Contents/Resources/wine/bin", "Contents/Resources/bin"] {
         for name in ["wine64", "wine"] {
             let candidate = path.join(bin).join(name);
@@ -169,7 +176,8 @@ pub(super) fn create(
         "The selected Wine executable changed. Recheck the selection."
     );
     ensure!(
-        !bottle_runtime(wine)
+        !super::crossover::selected(wine)
+            && !bottle_runtime(wine)
             && !bottle_runtime(&wine.canonicalize()?)
             && std::env::var_os("CX_BOTTLE").is_none()
             && std::env::var_os("CX_ROOT").is_none(),

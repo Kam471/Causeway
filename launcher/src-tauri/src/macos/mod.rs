@@ -1,5 +1,6 @@
 //! Mac desktop entry point and the native operations available to macos.html.
 mod config;
+mod crossover;
 mod drives;
 mod facts;
 mod feedback;
@@ -40,6 +41,7 @@ struct Overview {
     architecture: &'static str,
     hardware: &'static hardware::Hardware,
     rosetta: bool,
+    crossover: bool,
     languages: Vec<(&'static str, &'static str)>,
     locations: Vec<Location>,
     options: Options,
@@ -85,6 +87,7 @@ impl Desktop {
             architecture: std::env::consts::ARCH,
             hardware: hardware::hardware(),
             rosetta: rosetta::available(),
+            crossover: profile.crossover(),
             languages: i18n::languages().collect(),
             locations: profile.locations(&self.dirs),
             options: profile.options,

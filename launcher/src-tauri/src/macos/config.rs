@@ -33,7 +33,7 @@ impl Selection {
         match self {
             Self::Game => "Choose your game folder",
             Self::Package => "Choose the Causeway folder containing play",
-            Self::Wine => "Choose a trusted Wine app or its wine or wine64 executable",
+            Self::Wine => "Choose a trusted Wine or CrossOver app, wine or wine64",
             Self::Prefix => "Choose a dedicated Wine prefix containing drive_c",
         }
     }
@@ -234,10 +234,21 @@ impl Profile {
         *slot = path;
     }
 
+    pub fn crossover(&self) -> bool {
+        self.wine.as_deref().is_some_and(super::crossover::selected)
+    }
+
     pub fn locations(&self, dirs: &MacDirs) -> Vec<Location> {
         let drives = self.validate(Selection::Prefix).and_then(Drives::read);
         let check = |selection| -> Result<()> {
             if selection == Selection::Prefix {
+                if self.crossover() {
+                    let prefix = self
+                        .prefix
+                        .as_deref()
+                        .context("Choose an existing CrossOver bottle.")?;
+                    super::crossover::bottle(dirs, prefix)?;
+                }
                 let drives = drives.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
                 drives
                     .path(&dirs.data)
@@ -340,6 +351,7 @@ impl Profile {
             ensure_outside_repo(dir)?;
         }
         let mut command = Command::new(wine);
+        super::crossover::configure(&mut command, dirs, wine, prefix)?;
         command.current_dir(package.join("play")).arg(
             drives
                 .path(&package.join(LAYER))
@@ -355,7 +367,6 @@ impl Profile {
             }
         }
         command
-            .env("WINEPREFIX", prefix)
             .env(
                 "LARP_DATA_DIR",
                 drives

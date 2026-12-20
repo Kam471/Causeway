@@ -20,6 +20,7 @@ type Overview = {
   version: string
   architecture: string
   rosetta: boolean
+  crossover: boolean
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   languages: [string, string][]
   locations: Location[]
@@ -54,7 +55,7 @@ const rosettaDialog = $<HTMLDialogElement>('rosetta-dialog')
 const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
   game: ['Game folder', 'Contains MicrosoftGame.Config and the game executable.', 'folder'],
   package: ['Causeway folder', 'The Windows package containing play/bin/larp.exe.', 'stack'],
-  wine: ['Wine executable', 'Choose a trusted Wine app, wine or wine64.', 'wrench'],
+  wine: ['Wine executable', 'Choose a Wine or CrossOver app, wine or wine64.', 'wrench'],
   prefix: ['Wine prefix', 'Choose a dedicated prefix or create one with Wine.', 'monitor'],
 }
 
@@ -94,14 +95,18 @@ function notice(error: unknown) {
 }
 
 function pathRow({ selection, path, problem }: Location): HTMLElement {
-  const [name, hint, icon] = descriptions[selection]
+  const crossover = overview?.crossover
+  const [label, note, icon] = descriptions[selection]
+  const name = crossover && selection === 'prefix' ? 'CrossOver bottle'
+    : crossover && selection === 'wine' ? 'CrossOver executable' : label
+  const hint = crossover && selection === 'prefix' ? 'Choose a dedicated bottle you created in CrossOver.' : note
   const row = document.createElement('div')
   row.className = 'row'
   // Only static icons and local labels are markup. Paths and errors are text.
   row.innerHTML = `<i class="${problem ? '' : 'valid'}">${problem ? icons[icon] : icons.check}</i>
     <div class="detail"><strong>${name}</strong><p></p></div>
     <button data-select="${selection}" aria-label="${path ? 'Change' : 'Choose'} ${name}">${path ? 'Change…' : 'Choose…'}</button>`
-  if (selection === 'prefix' && !path && selectedWine()) {
+  if (selection === 'prefix' && !path && selectedWine() && !crossover) {
     const create = document.createElement('button')
     create.id = 'prefix-new'
     create.setAttribute('aria-label', 'Create a new Wine prefix')
@@ -217,6 +222,7 @@ function controls() {
   if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
   const kind = select('test-kind').value
   $('readiness').textContent = session.running ? 'Wine is running. Open Console to follow the log.'
+    : !canCheck && overview?.crossover ? 'Choose the package and an existing CrossOver bottle to test without a game.'
     : !canCheck ? 'Choose the package, Wine and prefix to test without a game.'
       : testNotes.get(kind) ?? (problems.length ? 'Test the layer now or choose a game folder to enable Play.'
         : 'Paths checked. Play through Wine is experimental.')
@@ -314,7 +320,7 @@ function selectedWine() {
 
 function confirmPrefix() {
   const wine = selectedWine()
-  if (!wine || session.running || pending || overview?.locations.find(row => row.selection === 'prefix')?.path) return
+  if (!wine || overview?.crossover || session.running || pending || overview?.locations.find(row => row.selection === 'prefix')?.path) return
   $('prefix-wine').textContent = wine
   $('prefix-result').textContent = ''
   prefixDialog.showModal()

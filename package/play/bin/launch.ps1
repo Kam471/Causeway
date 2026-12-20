@@ -146,6 +146,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_APPLE_RUMBLE = "1"  # Optional handle vibration with Apple gamepads in the Mac launcher.
 # $env:LARP_ROSETTA_FOCUS = "0"  # 0 keeps controller input while another Mac app is in front
 # $env:LARP_APPLE_PRESSURE = "0"  # ignore macOS memory warnings and use existing GPU limits alone
+# $env:LARP_CROSSOVER_BOTTLE = "0"  # Mac launcher only. Use WINEPREFIX alone for a custom CrossOver wrapper.
 # $env:LARP_WINE_PCM_FOLLOW = "0"  # keep Wine stereo on its original output
 # $env:LARP_ROSETTA_AVX = "0"  # on for Rosetta. Verify advertised AVX2, FMA and F16C in an isolated process if OSXSAVE is absent.
 # $env:LARP_ROSETTA_STORES = "0"  # on for Apple Wine. Use resumable writes on tracked pages. Set 0 for original stores.

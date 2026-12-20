@@ -84,6 +84,7 @@ try {
             if (window.mock.cancel) break
             const loc = overview.locations.find(row => row.selection === args.selection)
             const forget = name === 'mac_forget'
+            if (args.selection === 'wine') overview.crossover = !forget && !!window.mock.crossover
             loc.path = forget ? null : '/Volume with spaces/' + 'deep/'.repeat(40) + args.selection
             loc.problem = forget ? 'Missing' : window.mock.invalid ? 'Wrong file <b>literal</b>' : null
             break
@@ -433,6 +434,13 @@ try {
   assert.equal(await page.locator('#paths b').count(), 0)
   await mock({ invalid: false })
   assert.equal(await page.locator('#prefix-new').count(), 0)
+  await mock({ crossover: true })
+  await click('[data-select=wine]')
+  await page.waitForSelector('[aria-label="Choose CrossOver bottle"]')
+  assert.match(await text('#paths'), /dedicated bottle/)
+  assert.match(await text('#readiness'), /CrossOver bottle/)
+  assert.equal(await page.locator('#prefix-new').count(), 0)
+  await mock({ crossover: false })
   for (const field of ['package', 'wine']) await click(`[data-select=${field}]`)
   await click('#prefix-new')
   await page.waitForSelector('#prefix-dialog[open]')

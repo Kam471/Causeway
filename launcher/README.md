@@ -54,7 +54,7 @@ Returning players see four highlights. Fresh installations also get PC checks, s
 | Change updates | `src/update.ts` and `src-tauri/src/update/` | `tools/preview/updates.mjs` and the native replace, rollback and running-copy tests |
 | Change co-op | `src/main.ts`, `src-tauri/src/coop_recap.rs` and `../package/play/bin/multiplayer.ps1` | `tools/preview/coop.mjs` and the [offline Windows helper tests](../docs/multiplayer.md#maintainer-checks) |
 | Change Mac controls or menus | `macos.html`, `src/macos.ts`, `src/macos.css` and `src-tauri/src/macos/app.rs` | Run `npm run build:macos` and `npm run test:ui:macos`. Verify the native picker and shortcuts on Mac. |
-| Change the Mac guest launch | `src-tauri/src/macos/config.rs`, `drives.rs` and `session.rs` | Check path mapping, literal arguments, locking, cancellation and the optional [real Wine test](../docs/macos.md#optional-wine-handoff). |
+| Change the Mac guest launch | `src-tauri/src/macos/config.rs`, `crossover.rs`, `drives.rs` and `session.rs` | Check path mapping, literal arguments, locking, cancellation and the optional [real Wine test](../docs/macos.md#optional-wine-handoff). |
 
 A settings review is valid only for the snapshot it came from. Recheck the version on disk before applying a preview. A full settings code can reset unlisted shared choices. JSON and individual switch lines apply only the choices they name.
 
@@ -97,8 +97,9 @@ The Mac build uses a native title bar, the system appearance and application men
 | **Mac setup** | Reads the chip, OS, memory and Metal feature support. The smaller test preset and shared memory limits are opt-in. |
 | **Check Rosetta** | Available in the test kit or with the `build.sh --rosetta` flag. Runs a signed Intel helper on request, checking the translation and arithmetic separately. |
 | **Saves** | [Back up, verify or restore](../docs/macos.md#back-up-and-restore-saves) a local save folder after closing the game. Restore keeps the old files in a separate backup. |
+| **Test controllers** | Shows live gamepad input while focused. **Test vibration** requests a single short pulse from the selected controller. |
 | **Check Metal** | Runs the linked native Metal library with synthetic inputs. Neither Wine nor game files are required. |
-| **Wine prefix → New…** | After confirmation, a selected Wine installation initializes a fresh 64-bit prefix. For CrossOver, use **Choose…** with a dedicated existing bottle. |
+| **Wine prefix → New…** | After confirmation, a selected Wine installation initializes a fresh 64-bit prefix. Selecting CrossOver.app instead offers [**CrossOver bottle**](../docs/macos.md#use-a-crossover-bottle) for an existing private bottle. |
 | **Test layer** | Runs `config` or one of the [guest checks](../docs/macos.md#build-a-test-guest) through a dedicated prefix. **Image loader** uses the test program built into the Mac guest. **File access** verifies data and cache writes from both sides. No game path is passed. **Stop test** applies only to the current test process. |
 | **Play** | Starts the guest with the selected game folder. Gameplay on macOS is unverified. |
 

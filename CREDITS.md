@@ -102,6 +102,7 @@ you turn on the switch that needs them, and each keeps its own licence.
 
 These are not part of this repository. Each keeps its own licence.
 
+- [CodeWeavers](https://www.codeweavers.com/support/docs/crossover-mac/index#using-wine-cx-app) documents the CrossOver wrapper. [Heroic Games Launcher](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/4bdc9e8b70965ec25d7d82751ae40c76d5d155ed/src/backend/launcher.ts) provided a reference for the private bottle layout and `CX_BOTTLE` setting.
 - [objc2](https://github.com/madsmtm/objc2), including the Foundation, Metal, Game Controller and Core Haptics bindings (Zlib, Apache-2.0 or MIT), gives the Rust check access to the Mac frameworks.
 - NVIDIA [Streamline](https://github.com/NVIDIA-RTX/Streamline), DLSS and Reflex: loaded at run time from a folder you supply.
 - AMD FidelityFX, SDL3 (zlib), the Microsoft D3D12 Agility SDK and the Visual C++ runtime: beside the layer in a package, under their own terms ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).

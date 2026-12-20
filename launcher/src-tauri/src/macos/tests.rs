@@ -946,3 +946,109 @@ fn create_a_clean_wine_prefix_and_check_real_guest_files() {
         probe::run(&desktop.dirs, action, prefix::TIMEOUT).unwrap();
     }
 }
+
+fn crossover_fixture(home: &Sandbox, name: &str) -> (Desktop, Profile, PathBuf) {
+    let desktop = home.desktop();
+    let mut profile = home.profile();
+    let app = home.0.join("Apps/CrossOver Preview.app");
+    let wine = app.join(crossover::WRAPPER);
+    fs::create_dir_all(wine.parent().unwrap()).unwrap();
+    fs::write(
+        &wine,
+        r#"#!/bin/sh
+set -eu
+test "$1" = "--bottle"
+test "$CX_BOTTLE" = "$2"
+test -z "${WINEPREFIX+x}"
+test -z "${WINELOADER+x}"
+test -z "${CX_BOTTLE_PATH+x}"
+test "$3" != ""
+printf '%s\n%s\n' "$2" "$4"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wine, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = prefix::picked_wine(app).unwrap();
+    assert_eq!(path, wine);
+    let dir = crossover::bottles(&desktop.dirs).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    let bottle = dir.join(name);
+    fs::rename(profile.slot(Selection::Prefix).as_ref().unwrap(), &bottle).unwrap();
+    fs::write(bottle.join("cxbottle.conf"), "original").unwrap();
+    profile.choose(Selection::Wine, Some(path));
+    profile.choose(Selection::Prefix, Some(bottle.clone()));
+    (desktop, profile, bottle)
+}
+
+#[test]
+fn crossover_selects_one_existing_bottle_for_checks_and_play() {
+    let home = Sandbox::new();
+    let name = "M2 Pro & $(echo quote)";
+    let (desktop, profile, bottle) = crossover_fixture(&home, name);
+    profile.save(&desktop.dirs).unwrap();
+    let view = desktop.overview().unwrap();
+    assert!(view.crossover);
+    let locations = serde_json::to_value(view.locations).unwrap();
+    assert!(
+        locations
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|loc| loc["problem"].is_null())
+    );
+    for (action, verb) in [
+        (Action::Check, "config"),
+        (Action::Graphics, "guest-check"),
+        (Action::Play, "run"),
+    ] {
+        let mut runner = profile.command(&desktop.dirs, action).unwrap();
+        let args: Vec<_> = runner.get_args().collect();
+        assert_eq!(args[0], "--bottle");
+        assert_eq!(args[1], name);
+        assert!(args[2].to_str().unwrap().ends_with(r"\play\bin\larp.exe"));
+        let output = runner.output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{name}\n{verb}\n")
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(bottle.join("cxbottle.conf")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
+fn crossover_rechecks_configuration_parent_and_name_before_launch() {
+    let home = Sandbox::new();
+    let (desktop, mut profile, mut bottle) = crossover_fixture(&home, "Test");
+    let marker = bottle.join("cxbottle.conf");
+    fs::remove_file(&marker).unwrap();
+    let rejected = |profile: &Profile| {
+        assert!(profile.command(&desktop.dirs, Action::Play).is_err());
+        let locations = serde_json::to_value(profile.locations(&desktop.dirs)).unwrap();
+        let prefix = locations
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["selection"] == "prefix")
+            .unwrap();
+        assert!(prefix["problem"].is_string());
+    };
+    rejected(&profile);
+    symlink(bottle.join("system.reg"), &marker).unwrap();
+    rejected(&profile);
+    fs::remove_file(&marker).unwrap();
+    fs::write(&marker, "original").unwrap();
+    for path in [
+        bottle.with_file_name("--unknown"),
+        bottle.with_file_name("name\nwith newline"),
+        home.0.join("Test"),
+    ] {
+        fs::rename(&bottle, &path).unwrap();
+        profile.choose(Selection::Prefix, Some(path.clone()));
+        rejected(&profile);
+        bottle = path;
+    }
+}

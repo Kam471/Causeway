@@ -57,7 +57,10 @@ Make sure the prefix can see this directory and the Mac user's Application Suppo
 Caches folders for Causeway. Select **Guest** as the **Causeway folder**, then choose
 the Wine app or its executable. Under **Wine prefix**, select a dedicated prefix or
 use **New…** to have Wine set up a fresh 64-bit prefix. Wine can map your Mac files.
-For CrossOver use an existing test bottle. Leave the game folder empty.
+For CrossOver, choose the app itself, then choose **CrossOver bottle**.
+Select a dedicated existing bottle under `~/Library/Application Support/CrossOver/Bottles`.
+Choose the folder containing `cxbottle.conf` and `drive_c`. Run **Startup & paths**
+and **File access** first. Leave the game folder empty.
 Choose **D3DMetal + Rosetta**
 only for a runtime already set up with D3DMetal.
 

@@ -414,12 +414,11 @@ Use only a Windows package and a Wine installation you trust. The launcher does 
 or patch either one. A file header check cannot establish authenticity or game compatibility.
 
 1. Under **Causeway folder**, select the extracted Windows package containing `play/bin/larp.exe`.
-2. Under **Wine executable**, select a trusted Wine app or its `wine` or `wine64` executable.
+2. Under **Wine executable**, select a trusted Wine app, a CrossOver app or the `wine` or `wine64` executable.
    The picker recognizes standard Wine bundles. Use ⌘⇧G to enter a directory inside
    an application bundle if the picker cannot find the executable.
 3. Under **Wine prefix**, choose a dedicated existing prefix or create one with
-   [**New…**](#create-a-wine-prefix). For CrossOver, use a separate test bottle
-   you have already set up. A prefix needs `drive_c`, `system.reg` and `dosdevices`.
+   [**New…**](#create-a-wine-prefix). For CrossOver, [choose an existing test bottle](#use-a-crossover-bottle). A prefix needs `drive_c`, `system.reg` and `dosdevices`.
    Its drive mappings must cover the package, data, cache and any game folder.
    The launcher uses the most specific existing mapping. It works with a standard Z drive
    or separate drives for just those folders. It never creates drive mappings. **Recheck**
@@ -445,6 +444,33 @@ contains those add-ons. Keep the test guest in a separate folder to avoid loadin
 graphics proxies.
 Keep an independent copy of any saves before testing. The **×** beside a choice forgets its
 path only.
+
+### Use a CrossOver bottle
+
+1. In CrossOver, create a dedicated 64-bit test bottle, configure the graphics
+   runtime there, and let CrossOver finish its setup.
+2. Select **CrossOver.app** under **Wine executable**. With the standard
+   `Contents/SharedSupport/CrossOver/bin/wine` wrapper, the next row changes
+   to **CrossOver bottle**. Select the bottle folder itself. Press ⌘⇧G in
+   the picker and enter `~/Library/Application Support/CrossOver/Bottles`
+   if needed. Do not select the `drive_c` subfolder.
+3. Run **Startup & paths**, then **File access** before using **Play**.
+   Check the drive mappings in that bottle if either fails. With an existing
+   D3DMetal installation, select **D3DMetal + Rosetta** and run **D3D12 frame**.
+
+Causeway checks the selected folder and `cxbottle.conf` again at launch.
+It passes the folder name as one [`--bottle` argument](https://www.codeweavers.com/support/docs/crossover-mac/index#using-wine-cx-app)
+and sets `CX_BOTTLE`. It leaves prefix selection to CrossOver and clears
+inherited Wine prefix, loader and server overrides. The wrapper can update
+its own bottle. Causeway never creates, imports or edits a bottle.
+
+This route supports an existing private bottle in the standard directory.
+A relocated **Bottles** directory linked from that location is fine.
+Published bottles and alternate search paths need separate testing. For a
+custom wrapper that takes only `WINEPREFIX`, start the Mac launcher with
+`LARP_CROSSOVER_BOTTLE=0` and select its executable directly. Leave the
+default on with the standard CrossOver app. Command construction is tested
+with a local stand-in. Check the actual bottle and graphics runtime on a Mac.
 
 ### Create a Wine prefix
 

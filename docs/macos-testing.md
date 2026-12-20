@@ -75,7 +75,7 @@ bash tools/macos/build-guest.sh "$HOME/Causeway guest"
 
 In **Play**, set **Causeway folder** and **Wine executable**. Under **Wine prefix**,
 use **New…** for a fresh standard Wine setup or **Choose…** to select a prefix you
-already initialized. For CrossOver, use a dedicated existing test bottle. See the
+already initialized. For CrossOver, [select the app and a dedicated existing bottle](macos.md#use-a-crossover-bottle). See the
 [drive mapping instructions](macos.md#optional-wine-handoff). Leave the game folder empty.
 Use **As configured** or, for an existing D3DMetal setup, select **D3DMetal + Rosetta**.
 Do not start a second launcher session during these tests.
@@ -150,7 +150,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | --- | --- | --- |
 | Commit, OS, RAM, power mode | | |
 | Native signature, draw, CPU and GPU indexed draws, textures, transfers | | |
-| Rosetta arithmetic, Wine build and graphics runtime | | |
+| Rosetta arithmetic, Wine or CrossOver version and graphics runtime | | |
 | Paths, runtime, image loader, file access and memory | | |
 | Playback endpoint and controller count | | |
 | Static object test, stock stream and optional stereo | | |

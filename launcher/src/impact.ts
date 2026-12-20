@@ -453,6 +453,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Let the Mac signal low memory even below the budget shown by Wine.',
     detail: 'With the Mac launcher only. A warning reduces spare heaps and idle ray tracing pages. A critical alert allows requested texture drops if pressure relief is enabled. No hard cap or game quality change is imposed.',
   },
+  LARP_CROSSOVER_BOTTLE: {
+    fps: 'not measured', risk: 'watch', why: 'A Wine wrapper can select a different default bottle.',
+    speed: 'meh', ...SAME,
+    simple: 'Use the existing CrossOver bottle chosen in the Mac launcher.',
+    detail: 'The Mac launcher checks the bottle and passes its name to the standard CrossOver wrapper. Turn off only for custom wrappers that honor WINEPREFIX. No effect on Windows.',
+  },
   LARP_WINE_PCM_FOLLOW: {
     fps: 'not measured', risk: 'watch', why: 'Requires Stereo for spatial audio. Switching endpoints can interrupt playback briefly.',
     speed: 'meh', ...SAME,

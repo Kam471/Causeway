@@ -390,6 +390,7 @@ const INVERTED = [
   'LARP_ROSETTA_CLWB',
   'LARP_ROSETTA_FOCUS',
   'LARP_APPLE_PRESSURE',
+  'LARP_CROSSOVER_BOTTLE',
   'LARP_WINE_PCM_FOLLOW',
   'LARP_ROSETTA_AVX',
   // larpcity PR #6921 pickup: on in the build, a commented "0" line restores the old map drag-until-button-up
