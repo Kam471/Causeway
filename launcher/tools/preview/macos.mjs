@@ -82,6 +82,7 @@ try {
             })
           }
           case 'mac_run_checks': {
+            if (args.expected !== (args.options.wine ? overview.launch_revision : '')) throw new Error('Unreviewed setup')
             const { wine, loader, rosetta, audio, graphics } = args.options
             const native = ['App signature', 'Hardware', 'Transfers', 'Offscreen draw',
               'Indexed rendering', 'GPU-generated draws', 'UI composition', 'Packed lighting', 'Sample offsets', 'Texture uploads and sampling']

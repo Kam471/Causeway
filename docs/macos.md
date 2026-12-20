@@ -182,6 +182,10 @@ the Wine session. If another window changed the choices, press **⌘R** and
 review the refreshed setup. `LARP_APPLE_REVIEW=0` restores the earlier
 behavior of using the latest saved choices. One-time trials still require
 a current review and the file checks still require the confirmed paths.
+With review enabled, **Checks** also rechecks the setup before each Wine
+step. If another window saves new choices mid-run, the report keeps the
+completed results, marks the batch as stopped and skips the remaining steps.
+Refresh the setup before comparing a complete run.
 
 ### Set up the Mac
 

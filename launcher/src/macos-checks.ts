@@ -18,6 +18,7 @@ export function setupChecks(
   refresh: () => void,
   notice: (error: unknown) => void,
   readSession: () => Promise<void>,
+  launchRevision: () => string,
 ) {
   let view: View | undefined
   const comparison = setupComparison(button('compare'), () => view?.saved ? view.id : null)
@@ -158,7 +159,7 @@ export function setupChecks(
     void task('checks', async () => {
       poll(++epoch, true)
       try {
-        const next = await invoke<View>('mac_run_checks', { options })
+        const next = await invoke<View>('mac_run_checks', { options, expected: wine ? launchRevision() : '' })
         render(next)
       } finally {
         ++epoch

@@ -131,7 +131,7 @@ fn a_failed_stage_retains_only_facts_and_keeps_testing() {
     let (home, desktop) = sample(options);
     let c = Controller::default();
     let view = c
-        .run_with(&desktop, options, |stage, _, _, report| {
+        .run_with(&desktop, options, None, |stage, _, _, report| {
             assert!(desktop.busy());
             assert!(c.status().running);
             assert!(
@@ -139,7 +139,7 @@ fn a_failed_stage_retains_only_facts_and_keeps_testing() {
                     .edit(|_| panic!("batch must hold the lock"))
                     .is_err()
             );
-            assert!(c.run_with(&desktop, options, |_, _, _, _| pass()).is_err());
+            assert!(c.run_with(&desktop, options, None, |_, _, _, _| pass()).is_err());
             match stage {
                 Stage::Draw => anyhow::bail!("private failure {}", home.0.display()),
                 Stage::Indexed => report
@@ -218,12 +218,14 @@ fn cancelling_native_work_keeps_previous_reports_and_rejects_stale_commands() {
     let options = Options::default();
     let (_home, desktop) = sample(options);
     let c = Controller::default();
-    let one = c.run_with(&desktop, options, |_, _, _, _| pass()).unwrap();
+    let one = c
+        .run_with(&desktop, options, None, |_, _, _, _| pass())
+        .unwrap();
     let old = c.report(one.id).unwrap();
     let original = fs::read(&old).unwrap();
     assert!(one.passed());
     let two = c
-        .run_with(&desktop, options, |step, _, _, _| {
+        .run_with(&desktop, options, None, |step, _, _, _| {
             assert!(c.stop(one.id).is_err());
             assert!(c.report(one.id).is_err());
             if step == Stage::Transfer {
@@ -255,13 +257,16 @@ fn failed_export_releases_the_lock_and_never_follows_a_log_symlink() {
     fs::create_dir(&elsewhere).unwrap();
     symlink(&elsewhere, &desktop.dirs.logs).unwrap();
     let c = Controller::default();
-    assert!(c.run_with(&desktop, options, |_, _, _, _| pass()).is_err());
+    assert!(
+        c.run_with(&desktop, options, None, |_, _, _, _| pass())
+            .is_err()
+    );
     assert!(!desktop.busy());
     assert!(!c.status().running && !c.status().saved);
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     fs::remove_file(&desktop.dirs.logs).unwrap();
     assert!(
-        c.run_with(&desktop, options, |_, _, _, _| pass())
+        c.run_with(&desktop, options, None, |_, _, _, _| pass())
             .unwrap()
             .passed()
     );
@@ -290,7 +295,7 @@ exec sleep 10
             let stop = c.stop(c.status().id).unwrap();
             assert!(stop.stopping && marker.is_file());
         });
-        c.run_with(&desktop, options, |stage, session, profile, _| {
+        c.run_with(&desktop, options, None, |stage, session, profile, _| {
             if let Stage::Guest(action) = stage {
                 assert_eq!(action, Action::Check);
                 c.guest(session, &desktop.dirs, profile, action)
@@ -386,7 +391,7 @@ fn wine_batch_uses_a_private_summary() {
     };
     let c = Controller::default();
     let view = c
-        .run_with(&desktop, options, |stage, session, profile, _| {
+        .run_with(&desktop, options, None, |stage, session, profile, _| {
             if let Stage::Guest(action) = stage {
                 c.guest(session, &desktop.dirs, profile, action)
             } else {
@@ -409,4 +414,57 @@ fn wine_batch_uses_a_private_summary() {
     }
     assert!(!summary.to_string().contains(home.0.to_str().unwrap()));
     assert!(!summary.to_string().contains("play/bin"));
+}
+
+#[test]
+fn a_second_launcher_cannot_change_the_guest_setup_in_a_report() {
+    let options = Options {
+        wine: true,
+        ..Default::default()
+    };
+    let (_home, desktop) = sample(options);
+    let c = Controller::default();
+    assert!(
+        c.run_with(&desktop, options, Some("stale"), |_, _, _, _| {
+            panic!("A stale request must not start checks")
+        })
+        .is_err()
+    );
+    assert_eq!(c.status().id, 0);
+    let revision = Profile::load(&desktop.dirs).unwrap().review().unwrap();
+    let mut guests = 0;
+    let view = c
+        .run_with(
+            &desktop,
+            options,
+            revision.as_deref(),
+            |stage, session, profile, _| {
+                if let Stage::Guest(action) = stage {
+                    guests += 1;
+                    if guests == 2 {
+                        let _lock = super::super::session::profile_lock(&desktop.dirs)?;
+                        let mut changed = profile.clone();
+                        changed.options.d3d_metal = !profile.options.d3d_metal;
+                        changed.save(&desktop.dirs)?;
+                        drop(_lock);
+                        return c.guest(session, &desktop.dirs, profile, action);
+                    }
+                }
+                pass()
+            },
+        )
+        .unwrap();
+    assert!(view.cancelled && !view.passed());
+    assert_eq!(guests, 2);
+    let row = view
+        .rows
+        .iter()
+        .find(|row| row.status == "stopped")
+        .unwrap();
+    assert!(row.note.contains("setup changed") && !row.log);
+    assert!(view.rows.iter().any(|row| row.status == "skipped"));
+    let summary = read(&c, &view);
+    assert_eq!(summary["ok"], false);
+    assert!(summary["steps"]["Wine runtime"].is_null());
+    assert!(!desktop.busy());
 }

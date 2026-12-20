@@ -218,6 +218,25 @@ impl Session {
         self.start_locked(dirs, &profile, action, guard, once)
     }
 
+    /// Keep one setup throughout a batch without holding the Wine lock
+    /// while the independent native checks run. A stale setup stops the batch.
+    pub(super) fn start_probe(
+        &mut self,
+        dirs: &MacDirs,
+        profile: &Profile,
+        action: Action,
+    ) -> Result<bool> {
+        ensure!(!self.active()?, "Wine is already running in Causeway.");
+        ensure!(!action.needs_game(), "Choose a guest test.");
+        let guard = profile_lock(dirs)?;
+        if larp_core::switch_on("LARP_APPLE_REVIEW") && Profile::load(dirs)? != *profile {
+            return Ok(false);
+        }
+        self.start_locked(dirs, profile, action, guard, false)?;
+        Ok(true)
+    }
+
+    #[cfg(test)]
     pub fn start(&mut self, dirs: &MacDirs, profile: &Profile, action: Action) -> Result<()> {
         ensure!(!self.active()?, "Wine is already running in Causeway.");
         self.start_locked(dirs, profile, action, profile_lock(dirs)?, false)

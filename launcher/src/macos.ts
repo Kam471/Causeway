@@ -78,7 +78,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const button = (id: string) => $<HTMLButtonElement>(id)
 const select = (id: string) => $<HTMLSelectElement>(id)
 const pages: Page[] = ['play', 'mac', 'checks', 'saves', 'settings', 'profiles', 'console']
-const checks = setupChecks(task, controls, notice, updateSession)
+const checks = setupChecks(task, controls, notice, updateSession, () => overview?.launch_revision ?? '')
 const saves = setupSaves(task)
 const f10 = setupF10(task)
 const display = setupDisplay(select('resolution'), $('resolution-note'))

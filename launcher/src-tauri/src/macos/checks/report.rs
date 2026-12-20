@@ -47,7 +47,7 @@ impl Report {
 
     pub fn record(&mut self, step: Stage, trial: &Trial) {
         let status = match trial.end {
-            End::Cancelled => return,
+            End::Cancelled | End::Changed => return,
             End::Passed => "pass",
             End::Timeout | End::Failed => "fail",
         };

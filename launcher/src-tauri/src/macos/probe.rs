@@ -39,6 +39,10 @@ pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<(
     let trial = measure(&mut session, dirs, &profile, action, timeout, || false)?;
     println!("Guest facts: {}", trial.facts);
     ensure!(
+        trial.end != End::Changed,
+        "The Mac setup changed before the guest test started."
+    );
+    ensure!(
         trial.end != End::Timeout,
         "Guest test timed out. Inspect its log in the Causeway logs folder."
     );
@@ -54,6 +58,7 @@ pub(super) enum End {
     Passed,
     Failed,
     Timeout,
+    Changed,
     Cancelled,
 }
 
@@ -72,8 +77,12 @@ pub(super) fn measure(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Trial> {
-    ensure!(!action.needs_game(), "Choose a guest test.");
-    session.start(dirs, profile, action)?;
+    if !session.start_probe(dirs, profile, action)? {
+        return Ok(Trial {
+            end: End::Changed,
+            facts: serde_json::Value::Null,
+        });
+    }
     let started = Instant::now();
     let end = loop {
         if !session.active()? {

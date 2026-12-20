@@ -36,27 +36,39 @@ fn verify_bundle() -> Result<()> {
 }
 
 impl Controller {
-    pub(crate) fn run(&self, desktop: &Desktop, options: Options) -> Result<View> {
-        self.run_with(desktop, options, |step, session, profile, report| {
-            match step {
-                Stage::Guest(action) => return self.guest(session, &desktop.dirs, profile, action),
-                Stage::Signature => verify_bundle()?,
-                Stage::Hardware => report.hardware()?,
-                Stage::Rosetta => ensure!(rosetta::run()?.passed, "Rosetta arithmetic failed"),
-                _ => {
-                    let text = metal_stage(step, &mut String::new())?;
-                    report.native_count(step, &text)?;
+    pub(crate) fn run(
+        &self,
+        desktop: &Desktop,
+        options: Options,
+        expected: Option<&str>,
+    ) -> Result<View> {
+        self.run_with(
+            desktop,
+            options,
+            expected,
+            |step, session, profile, report| {
+                match step {
+                    Stage::Guest(action) => {
+                        return self.guest(session, &desktop.dirs, profile, action);
+                    }
+                    Stage::Signature => verify_bundle()?,
+                    Stage::Hardware => report.hardware()?,
+                    Stage::Rosetta => ensure!(rosetta::run()?.passed, "Rosetta arithmetic failed"),
+                    _ => {
+                        let text = metal_stage(step, &mut String::new())?;
+                        report.native_count(step, &text)?;
+                    }
                 }
-            }
-            Ok(Trial {
-                end: End::Passed,
-                facts: Value::Null,
-            })
-        })
+                Ok(Trial {
+                    end: End::Passed,
+                    facts: Value::Null,
+                })
+            },
+        )
     }
 
     pub(crate) fn cli(&self, desktop: &Desktop, options: Options) -> Result<()> {
-        let view = self.run(desktop, options)?;
+        let view = self.run(desktop, options, None)?;
         for row in &view.rows {
             println!("{}  {} {}", row.status.to_uppercase(), row.label, row.note);
         }

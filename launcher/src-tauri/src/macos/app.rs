@@ -251,10 +251,15 @@ async fn mac_stop_test(desktop: State<'_, Desktop>, id: u32) -> Rpc<Status> {
 }
 
 #[tauri::command]
-async fn mac_run_checks(app: tauri::AppHandle, options: checks::Options) -> Rpc<checks::View> {
+async fn mac_run_checks(
+    app: tauri::AppHandle,
+    options: checks::Options,
+    expected: String,
+) -> Rpc<checks::View> {
     tauri::async_runtime::spawn_blocking(move || {
         let desktop = app.state::<Desktop>();
-        app.state::<checks::Controller>().run(&desktop, options)
+        app.state::<checks::Controller>()
+            .run(&desktop, options, Some(&expected))
     })
     .await
     .map_err(|e| e.to_string())?

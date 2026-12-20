@@ -152,6 +152,7 @@ impl Controller {
         &self,
         desktop: &Desktop,
         options: Options,
+        expected: Option<&str>,
         mut execute: impl FnMut(Stage, &mut Session, &Profile, &mut Report) -> Result<Trial>,
     ) -> Result<View> {
         let plan = options.plan()?;
@@ -165,7 +166,13 @@ impl Controller {
         );
         let profile = if options.wine {
             let p = Profile::load(&desktop.dirs)?;
-            // Verify all selected paths once. The game selection never participates.
+            if let (Some(expected), Some(current)) = (expected, p.review()?) {
+                ensure!(
+                    expected == current,
+                    "The setup changed. Refresh before running Wine checks."
+                );
+            }
+            // Validate guest paths up front. The batch never runs the game.
             p.command(&desktop.dirs, Action::Check)?;
             p
         } else {
@@ -193,6 +200,10 @@ impl Controller {
                 End::Passed => ("pass", stage.runtime_note(&trial.facts).unwrap_or("")),
                 End::Failed => ("fail", stage.failure(&trial.facts)),
                 End::Timeout => ("fail", "Timed out. Repeat this check from Play."),
+                End::Changed => (
+                    "stopped",
+                    "The setup changed. Refresh and run the checks again.",
+                ),
                 End::Cancelled => ("stopped", ""),
             };
             {
@@ -207,7 +218,9 @@ impl Controller {
             }
             // A failed wait or stop must never orphan a test or replace
             // the active child. Leave it available in the ordinary console.
-            if trial.end == End::Cancelled || session.active().unwrap_or(true) {
+            if matches!(trial.end, End::Changed | End::Cancelled)
+                || session.active().unwrap_or(true)
+            {
                 break;
             }
         }
