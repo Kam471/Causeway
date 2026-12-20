@@ -4,8 +4,7 @@
 use super::*;
 use crate::planes::{self, Display, Pass};
 
-mod pixels;
-use pixels::{CASES, Case, HEIGHT, WHITE, WIDTH};
+use larp_formats::planes::{CASES, Case, WHITE};
 
 fn texture(
     device: &ID3D12Device,
@@ -60,11 +59,8 @@ fn render(device: &ID3D12Device, case: Case, pass: Pass) -> Result<Pass> {
     } else {
         FORMAT
     };
-    let size = [WIDTH as u32, case.height() as u32];
-    let ui_size = [
-        (WIDTH * case.scale()) as u32,
-        (HEIGHT * case.scale()) as u32,
-    ];
+    let size = [case.width() as u32, case.height() as u32];
+    let ui_size = case.overlay_size().map(|v| v as u32);
     let display = Display {
         size,
         format,
@@ -76,7 +72,7 @@ fn render(device: &ID3D12Device, case: Case, pass: Pass) -> Result<Pass> {
     let target = texture(device, size, format, true)?;
     let base_pixels = upload(device, &case.background())?;
     let ui_pixels = upload(device, &case.overlay())?;
-    let count = WIDTH * case.height();
+    let count = case.count();
     let readback = buffer(
         device,
         D3D12_HEAP_TYPE_READBACK,
@@ -198,10 +194,11 @@ pub(super) fn check(device: &ID3D12Device) -> Result<()> {
         pass = render(device, case, pass)?;
         let label = match case {
             Case::Smaller => "downsampled UI",
+            Case::Ultrawide => "fractional UI",
             Case::Centred => "centred UI",
             Case::Hdr => "HDR10 UI",
         };
-        println!("D3D12: {label} matched {} pixels.", WIDTH * case.height());
+        println!("D3D12: {label} matched {} pixels.", case.count());
     }
     Ok(())
 }

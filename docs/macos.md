@@ -817,9 +817,10 @@ structured buffers can precede a successful fallback. If neither pipeline works 
 layer continues to drop the affected indirect execution for safety.
 
 **D3D12 frame** draws the scene and a separate user interface through the same
-composition code as Play. The guest compares all four channels of 7,168 pixels with
-a CPU reference. It checks a 3× reduction with thin lines and transparent gaps,
-a centred 16:9 interface over a 16:10 scene and premultiplied UI colors over an
+composition code as Play. The guest compares all four channels of 11,776 pixels with
+a CPU reference. It checks thin lines and transparent gaps at 3× reduction,
+a 32∶9 interface scaled from 192 × 54 to 128 × 36, a centred 16∶9 interface
+over a 16∶10 scene and premultiplied UI colors over an
 HDR10 scene at 200 nits paper white. The tolerance is one step per 8-bit color
 channel or three per 10-bit channel, with exact alpha. These offscreen checks
 leave display HDR mode, brightness and actual menu placement to test on the Mac.

@@ -13,7 +13,7 @@ import { hardware, newFolder, summarize, verify } from './verify.mjs'
 
 const graphicsFacts = {
   lightPath: 'copy', lightCopyTexels: 24192,
-  scaledUiPixels: 2304, centredUiPixels: 2560, hdrUiPixels: 2304,
+  scaledUiPixels: 2304, fractionalUiPixels: 4608, centredUiPixels: 2560, hdrUiPixels: 2304,
   d24ShaderClear: true, d24ShaderUpload: true, d24ShaderClone: true,
   d24CopyClear: true, d24CopyUpload: true, d24CopyClone: true,
   d32ShaderClear: true, d32ShaderUpload: true, d32ShaderClone: true,
@@ -342,7 +342,7 @@ test('kit source fields are bounded and file links cannot substitute for copied 
 })
 
 test('graphics requires the three pixel comparisons including HDR', t => {
-  for (const field of ['scaledUiPixels', 'centredUiPixels', 'hdrUiPixels']) {
+  for (const field of ['scaledUiPixels', 'fractionalUiPixels', 'centredUiPixels', 'hdrUiPixels']) {
     const { report } = fixture(sandbox(t), true, (result, tool, [action, stage]) => {
       if (action === '--test-layer' && stage === 'graphics') {
         const facts = { ...graphicsFacts, [field]: 17 }

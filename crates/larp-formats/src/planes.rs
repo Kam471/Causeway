@@ -1,26 +1,44 @@
 //! Independent CPU reference for the present planes. Each source row is
 //! an exact multiple of the required 256-byte D3D12 pitch.
 
-pub(super) const WIDTH: usize = 64;
-pub(super) const HEIGHT: usize = 36;
-pub(super) const WHITE: f32 = 200.0;
+const WIDTH: usize = 64;
+const HEIGHT: usize = 36;
+pub const WHITE: f32 = 200.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Case {
+pub enum Case {
     Smaller,
+    Ultrawide,
     Centred,
     Hdr,
 }
 
-pub(super) const CASES: [Case; 3] = [Case::Smaller, Case::Centred, Case::Hdr];
+pub const CASES: [Case; 4] = [Case::Smaller, Case::Ultrawide, Case::Centred, Case::Hdr];
 
 impl Case {
+    pub fn width(self) -> usize {
+        if self == Self::Ultrawide {
+            2 * WIDTH
+        } else {
+            WIDTH
+        }
+    }
+
     pub fn height(self) -> usize {
         if self == Self::Centred { 40 } else { HEIGHT }
     }
 
-    pub fn scale(self) -> usize {
-        if self == Self::Smaller { 3 } else { 1 }
+    pub fn count(self) -> usize {
+        self.width() * self.height()
+    }
+
+    pub fn overlay_size(self) -> [usize; 2] {
+        match self {
+            Self::Smaller => [3 * WIDTH, 3 * HEIGHT],
+            // A 32:9 HUD at 1.5x the output in both dimensions.
+            Self::Ultrawide => [3 * WIDTH, 3 * HEIGHT / 2],
+            _ => [WIDTH, HEIGHT],
+        }
     }
 
     fn scene(self, x: usize, y: usize) -> [u32; 3] {
@@ -36,19 +54,52 @@ impl Case {
 
     pub fn background(self) -> Vec<u32> {
         let bits = if self == Self::Hdr { 10 } else { 8 };
-        (0..WIDTH * self.height())
+        (0..self.count())
             .map(|i| {
-                let [r, g, b] = self.scene(i % WIDTH, i / WIDTH);
+                let [r, g, b] = self.scene(i % self.width(), i / self.width());
                 r | (g << bits) | (b << (2 * bits)) | (u32::MAX << (3 * bits))
             })
             .collect()
     }
 
+    fn ink(self, x: usize, y: usize) -> [u8; 4] {
+        let rgba = ink(x, y);
+        if self == Self::Ultrawide {
+            // A fixed-point sampler can round each axis separately. At
+            // 1.5x, multiples of 16 make both quarter-texel lerps exact,
+            // including alpha. Keep the one-level tolerance for blending.
+            rgba.map(|c| c & 0xf0)
+        } else {
+            rgba
+        }
+    }
+
     pub fn overlay(self) -> Vec<u32> {
-        let width = WIDTH * self.scale();
-        (0..width * HEIGHT * self.scale())
-            .map(|i| u32::from_le_bytes(ink(i % width, i / width)))
+        let [width, height] = self.overlay_size();
+        (0..width * height)
+            .map(|i| u32::from_le_bytes(self.ink(i % width, i / width)))
             .collect()
+    }
+
+    // Exact 1D weights, independent of either shader's sampling math.
+    // At 3:2, an even pixel covers one source texel and half the next.
+    // Sampling only its centre instead gives weights of 3/4 and 1/4.
+    // For odd pixels the weights reverse.
+    fn taps(self, p: usize, area: bool) -> (usize, &'static [u32]) {
+        match self {
+            Self::Smaller if area => (3 * p, &[1, 1, 1]),
+            Self::Smaller => (3 * p + 1, &[1]),
+            Self::Ultrawide => {
+                let taps = match (area, p % 2) {
+                    (true, 0) => &[2, 1],
+                    (true, _) => &[1, 2],
+                    (false, 0) => &[3, 1],
+                    (false, _) => &[1, 3],
+                };
+                (3 * p / 2, taps)
+            }
+            _ => (p, &[1]),
+        }
     }
 
     fn coverage(self, x: usize, y: usize, area: bool) -> [f64; 4] {
@@ -56,26 +107,24 @@ impl Case {
         if !(border..border + HEIGHT).contains(&y) {
             return [0.0; 4];
         }
-        let scale = self.scale();
-        let x = x * scale;
-        let y = (y - border) * scale;
-        if scale == 1 || !area {
-            return ink(x + scale / 2, y + scale / 2).map(|c| f64::from(c) / 255.0);
-        }
-        // The output footprint covers exactly 3 by 3 complete source texels.
+        let (left, xs) = self.taps(x, area);
+        let (top, ys) = self.taps(y - border, area);
         let mut sum = [0u32; 4];
-        for j in y..y + scale {
-            for i in x..x + scale {
-                for (dst, component) in sum.iter_mut().zip(ink(i, j)) {
-                    *dst += u32::from(component);
+        let mut total = 0;
+        for (j, &vertical) in ys.iter().enumerate() {
+            for (i, &horizontal) in xs.iter().enumerate() {
+                let weight = horizontal * vertical;
+                for (dst, component) in sum.iter_mut().zip(self.ink(left + i, top + j)) {
+                    *dst += u32::from(component) * weight;
                 }
+                total += weight;
             }
         }
-        sum.map(|c| f64::from(c) / (255.0 * (scale * scale) as f64))
+        sum.map(|c| f64::from(c) / (255.0 * f64::from(total)))
     }
 
     fn expected(self, i: usize, area: bool, premult: bool) -> [u32; 4] {
-        let (x, y) = (i % WIDTH, i / WIDTH);
+        let (x, y) = (i % self.width(), i / self.width());
         let background = self.scene(x, y);
         let [r, g, b, a] = self.coverage(x, y, area);
         let mut result = [0; 4];
@@ -106,7 +155,7 @@ impl Case {
     }
 
     pub fn verify(self, output: &[u32], area: bool, premult: bool) -> Result<(), String> {
-        if output.len() != WIDTH * self.height() {
+        if output.len() != self.count() {
             return Err("wrong composition size".into());
         }
         let (bits, tolerance) = if self == Self::Hdr { (10, 3) } else { (8, 1) };
@@ -122,8 +171,8 @@ impl Case {
             if rgba[3] != expected[3] || (0..3).any(|n| rgba[n].abs_diff(expected[n]) > tolerance) {
                 return Err(format!(
                     "{self:?} at ({}, {}), got {rgba:?}, expected {expected:?}",
-                    i % WIDTH,
-                    i / WIDTH
+                    i % self.width(),
+                    i / self.width()
                 ));
             }
         }
@@ -145,11 +194,44 @@ fn ink(x: usize, y: usize) -> [u8; 4] {
 mod tests {
     use super::*;
     #[test]
+    fn both_fractional_filters_reach_the_last_texel_without_crossing_rows() {
+        let case = Case::Ultrawide;
+        assert_eq!(case.count(), 4608);
+        assert_eq!(case.overlay_size(), [192, 54]);
+        assert!(case.overlay().iter().all(|word| word & 0x0f0f0f0f == 0));
+        for x in 0..case.width() {
+            for y in 0..case.height() {
+                for channel in case.coverage(x, y, false) {
+                    assert!((channel * 255.0).fract() == 0.0);
+                }
+            }
+        }
+        for (area, first, last) in [(true, [2, 1], [1, 2]), (false, [3, 1], [1, 3])] {
+            assert_eq!(case.taps(0, area), (0, first.as_slice()));
+            assert_eq!(case.taps(127, area), (190, last.as_slice()));
+            assert_eq!(case.taps(35, area), (52, last.as_slice()));
+        }
+        // The top-left 2x2 includes one partially covered sample at (0,1).
+        // Top row alpha is 240, bottom row alpha is [128,0].
+        assert_eq!(
+            case.coverage(0, 0, true)[3],
+            (6. * 240. + 2. * 128.) / (9. * 255.)
+        );
+        assert_eq!(
+            case.coverage(0, 0, false)[3],
+            (12. * 240. + 3. * 128.) / (16. * 255.)
+        );
+    }
+
+    #[test]
     fn every_channel_and_case_is_checked_including_the_centre_and_the_edges() {
         for case in CASES {
-            let pixels = WIDTH * case.height();
+            let pixels = case.count();
             assert_eq!(case.background().len(), pixels);
-            assert_eq!(case.overlay().len(), WIDTH * HEIGHT * case.scale().pow(2));
+            assert_eq!(
+                case.overlay().len(),
+                case.overlay_size().into_iter().product::<usize>()
+            );
             let bits = if case == Case::Hdr { 10 } else { 8 };
             let mut output = (0..pixels)
                 .map(|i| {
@@ -168,7 +250,7 @@ mod tests {
                 }
             }
             assert!(case.verify(&case.background(), true, true).is_err());
-            if case == Case::Smaller {
+            if matches!(case, Case::Smaller | Case::Ultrawide) {
                 assert!(case.verify(&output, false, true).is_err());
             }
             if case == Case::Hdr {

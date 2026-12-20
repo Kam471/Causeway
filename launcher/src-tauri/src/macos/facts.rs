@@ -401,6 +401,11 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                     "D3D12: downsampled UI matched 2304 pixels.",
                 ),
                 (
+                    "fractionalUiPixels",
+                    4608,
+                    "D3D12: fractional UI matched 4608 pixels.",
+                ),
+                (
                     "centredUiPixels",
                     2560,
                     "D3D12: centred UI matched 2560 pixels.",

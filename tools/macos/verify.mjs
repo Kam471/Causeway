@@ -223,7 +223,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
           }
           if (name === 'graphics') {
             const g = report.guest.graphics
-            if (g?.scaledUiPixels !== 2304 || g.centredUiPixels !== 2560 || g.hdrUiPixels !== 2304) return false
+            if (g?.scaledUiPixels !== 2304 || g.fractionalUiPixels !== 4608 || g.centredUiPixels !== 2560 || g.hdrUiPixels !== 2304) return false
             if (g.lightCopyTexels !== 24192 || !g.lightPath) return false
             if (g.lightPath === 'cast' ? g.lightCastTexels !== 24192 : g.lightCastTexels !== undefined) return false
             if (g.lightPath === 'forced' && g.profile !== 'D3DMetal') return false

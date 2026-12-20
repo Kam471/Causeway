@@ -341,6 +341,7 @@ impl Expectation {
                         && facts["present"] == true
                         && facts["composition"] == true
                         && facts["scaledUiPixels"] == 2304
+                        && facts["fractionalUiPixels"] == 4608
                         && facts["centredUiPixels"] == 2560
                         && facts["hdrUiPixels"] == 2304
                         && facts["indirectWords"] == 1280
@@ -482,6 +483,7 @@ mod tests {
             D3D12: ray walk mode hardware.\n\
             D3D12: ray tracing helpers matched all 4781 words across 7 passes.\n\
             D3D12: downsampled UI matched 2304 pixels.\n\
+            D3D12: fractional UI matched 4608 pixels.\n\
             D3D12: centred UI matched 2560 pixels.\n\
             D3D12: HDR10 UI matched 2304 pixels.\n\
             D3D12: composition and overlay pipelines created.\n\
@@ -707,6 +709,7 @@ mod tests {
             "83635 pixels.",
             "composition and overlay",
             "downsampled UI",
+            "fractional UI",
             "centred UI",
             "HDR10 UI",
             "indirect clamp",

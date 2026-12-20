@@ -112,6 +112,7 @@ const fields = {
     wineShaders: ['Wine shader helpers', bool],
     composition: ['Composition and overlay', bool],
     scaledUiPixels: ['Downsampled UI pixels', oneOf(2304)],
+    fractionalUiPixels: ['Fractional UI pixels', oneOf(4608)],
     centredUiPixels: ['Centred UI pixels', oneOf(2560)],
     hdrUiPixels: ['HDR10 UI pixels', oneOf(2304)],
     indirectMode: ['Indirect arguments', oneOf('parallel', 'serial', 'precompiled')],
