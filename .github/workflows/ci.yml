@@ -127,6 +127,12 @@ jobs:
             embedded=0
             "$RUNNER_TEMP/Mac kit/Causeway Mac/Causeway.app/Contents/MacOS/causeway" --test-rosetta || embedded=$?
             [[ $embedded == "$status" ]] || { echo "Embedded and standalone Rosetta checks disagreed"; exit 1; }
+            # A translated process may advertise AVX without OSXSAVE.
+            # Test the instructions in isolation. Never change the outcome
+            # of either normal check based on the experiment.
+            probe=0
+            ROSETTA_ADVERTISE_AVX=1 "$tool" --vector-probe || probe=$?
+            echo "Isolated vector probe status $probe"
             if [[ $status == 2 ]]; then
               echo "This runner does not advertise x86-64-v3. Wine guest testing requires another Mac."
             else

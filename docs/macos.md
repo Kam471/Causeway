@@ -185,8 +185,13 @@ required features are missing. Exit 1 indicates another failure, such as an arit
 mismatch. A translated process that cannot start may also fail before printing a result.
 The AVX request affects this command only. The guest checks the same calculations again
 inside Wine, whose reported capabilities may differ. The macOS 15.8.3 virtual M1 CI
-runner started this tool but reported AVX2, FMA and F16C unavailable. This does not
-establish what a physical Mac running a different macOS version will report.
+runner advertised AVX but reported OSXSAVE unavailable, so the usual x86 check
+could not confirm AVX2, FMA or F16C. Physical machines and other releases can differ.
+
+On CI, a separate `--vector-probe` process tests the instructions if Rosetta advertises
+them. It checks eight concurrent vector sums, fused rounding and half conversions.
+An unsupported instruction can terminate that process. Neither launcher startup nor
+the normal Rosetta check runs this experiment. It cannot override the guest CPU guard.
 
 ### Exercise the guest
 

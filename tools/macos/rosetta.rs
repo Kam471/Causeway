@@ -5,6 +5,7 @@
 mod cpu_guard;
 #[path = "../../apps/larp/src/guest/isa.rs"]
 mod isa;
+mod vectors;
 
 #[cfg(target_os = "macos")]
 fn translated() -> bool {
@@ -42,6 +43,9 @@ fn main() -> std::process::ExitCode {
     }
     #[cfg(target_os = "macos")]
     println!("Rosetta: translated x86_64 process confirmed.");
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vector-probe")) {
+        return vectors::run();
+    }
     // Distinguish an older runtime missing a required feature from an
     // incorrect calculation on a CPU that reports support.
     let missing = cpu_guard::missing_features(
