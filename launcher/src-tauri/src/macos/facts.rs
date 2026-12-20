@@ -163,6 +163,14 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
         }
         Action::Spatial => {
             observe(
+                r"Spatial audio: ([0-8]) full-buffer events deferred\.",
+                &["fullBufferEvents"],
+            );
+            observe(
+                r"Spatial audio: stopped at (endpoint|client|format|stream|objects|start|event|reopen|begin|buffer|end|stop|delivery) after ([0-9]|[1-3][0-9]|4[0-8]) complete updates\.",
+                &["stopStage", "completedBeforeStop"],
+            );
+            observe(
                 r"Spatial audio: Wine stereo mix (true|false)\.",
                 &["stereoMix"],
             );
@@ -455,6 +463,22 @@ mod tests {
             extract(Action::Devices, none),
             json!({"xinput":false,"rawInput":false,"audioOutput":false})
         );
+    }
+
+    #[test]
+    fn spatial_failures_only_publish_known_stages_and_bounded_counts() {
+        let log = "Spatial audio: 8 full-buffer events deferred.\nSpatial audio: stopped at begin after 25 complete updates.";
+        assert_eq!(
+            extract(Action::Spatial, log),
+            json!({"fullBufferEvents":8, "stopStage":"begin", "completedBeforeStop":25})
+        );
+        assert_eq!(extract(Action::Audio, log), json!({}));
+        for bad in [log.replace("begin", "private"), log.replace("25", "49")] {
+            assert_eq!(
+                extract(Action::Spatial, &bad.replace("8 full", "9 full")),
+                json!({})
+            );
+        }
     }
 
     #[test]

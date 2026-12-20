@@ -234,6 +234,7 @@ impl Expectation {
                 let frames = facts["frames"].as_u64().unwrap_or(0);
                 ensure!(
                     log.lines().any(|s| s == "Guest checks passed.")
+                        && facts["stopStage"].is_null()
                         && facts["stereoMix"] == *stereo
                         && facts["outputRecovery"] == (*stereo && *follow)
                         && (!stereo

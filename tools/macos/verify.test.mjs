@@ -136,6 +136,13 @@ test('spatial audio needs an explicit request and two complete static objects', 
   assert.equal(report.steps['Wine spatial'], 'pass')
   assert.equal(report.steps['Wine audio'], undefined)
   assert.equal(report.guest.spatial.frames, 23040)
+  const stopped = run((result, tool, args) => {
+    if (args[1] === 'spatial') result.stdout = result.stdout.replace('"objects":2', '"objects":2,"stopStage":"begin","completedBeforeStop":24,"fullBufferEvents":8')
+  }).report
+  assert.equal(stopped.steps['Wine spatial'], 'fail')
+  assert.equal(stopped.guest.spatial.stopStage, 'begin')
+  assert.equal(stopped.guest.spatial.completedBeforeStop, 24)
+  assert.equal(stopped.guest.spatial.fullBufferEvents, 8)
   for (const [count, result] of [[12288, 'pass'], [0, 'fail'], [6145, 'fail'], [12032, 'fail']]) {
     const { report } = run((r, tool, args) => {
       if (args[1] === 'spatial') r.stdout = r.stdout.replace('false', 'true')

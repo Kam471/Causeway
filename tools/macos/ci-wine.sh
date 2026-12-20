@@ -58,6 +58,16 @@ if "$app" --create-prefix >repeat.log 2>&1; then
 fi
 grep -qF 'already selected' repeat.log
 echo 'The app initialized a new x64 prefix and refused to replace it.'
+# A failing assignment under set -e would discard even the allowlisted
+# facts. Show those for every comparison run, keeping its full log local.
+check_variant() {
+  local result
+  if ! result=$("$app" --test-layer "$1"); then
+    printf '%s\n' "$result" >&2
+    return 1
+  fi
+  printf '%s\n' "$result"
+}
 endpoint=no
 for test in paths runtime loader files memory devices gamepads audio spatial; do
   if [[ ( $test == audio || $test == spatial ) && $endpoint != yes ]]; then
@@ -108,7 +118,7 @@ profile.options.stereoMix = value === 'true'
 profile.options.legacyOutput = pinned === 'true'
 writeFileSync(file, JSON.stringify(profile))
 NODE
-      spatial=$("$app" --test-layer spatial)
+      spatial=$(check_variant spatial)
       printf '%s\n' "$spatial"
       recovered=false
       if [[ $mix == true && $pinned == false ]]; then recovered=true; fi
@@ -141,7 +151,7 @@ writeFileSync(file, JSON.stringify(profile))
 NODE
       expected=true
       if [[ $legacy == true ]]; then expected=false; fi
-      checked=$("$app" --test-layer devices)
+      checked=$(check_variant devices)
       [[ $checked == *'"inputMasks":16384'* && $checked == *"\"rosettaFocus\":$expected"* ]]
       echo "Simulated input passed with Rosetta focus $expected."
     done

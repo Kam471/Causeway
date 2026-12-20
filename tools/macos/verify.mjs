@@ -219,7 +219,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
           }
           if (name === 'spatial') {
             const s = report.guest.spatial
-            if (s?.objects !== 2 || s.sampleHz !== 48000 || s.updates !== 48 ||
+            if (s?.objects !== 2 || s.stopStage || s.sampleHz !== 48000 || s.updates !== 48 ||
                 !s.maxFrames || !s.frames || s.frames > s.maxFrames * s.updates ||
                 typeof s.stereoMix !== 'boolean' || typeof s.outputRecovery !== 'boolean' ||
                 (s.outputRecovery && !s.stereoMix)) return false

@@ -63,6 +63,9 @@ const fields = {
     restart: ['Silent playback restarted', bool],
   },
   spatial: {
+    fullBufferEvents: ['Deferred full-buffer events', integer(0, 8)],
+    stopStage: ['Spatial audio stopped at', oneOf('endpoint', 'client', 'format', 'stream', 'objects', 'start', 'event', 'reopen', 'begin', 'buffer', 'end', 'stop', 'delivery')],
+    completedBeforeStop: ['Updates before failure', integer(0, 48)],
     objects: ['Static audio objects', oneOf(2)],
     stereoMix: ['Wine stereo mix', bool],
     outputRecovery: ['Simulated output recovery', bool],

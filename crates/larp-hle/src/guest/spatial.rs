@@ -4,8 +4,9 @@ use std::{mem::ManuallyDrop, ptr};
 use windows::Win32::{
     Foundation::HANDLE,
     Media::Audio::{
-        AudioCategory_GameEffects, AudioObjectType_FrontLeft, AudioObjectType_FrontRight,
-        ISpatialAudioClient, ISpatialAudioObject, ISpatialAudioObjectRenderStream,
+        AUDCLNT_E_BUFFER_TOO_LARGE, AudioCategory_GameEffects, AudioObjectType_FrontLeft,
+        AudioObjectType_FrontRight, ISpatialAudioClient, ISpatialAudioObject,
+        ISpatialAudioObjectRenderStream,
         SpatialAudioObjectRenderStreamActivationParams as Activation, WAVEFORMATEX,
     },
     System::{
@@ -86,41 +87,80 @@ fn fill(objects: &[ISpatialAudioObject; 2], frames: u32, max: u32) -> Result<()>
     Ok(())
 }
 
+// Wine 11 asks IAudioRenderClient for a full device period on every
+// BeginUpdatingAudioObjects. An event may precede that much room in the
+// restarted stream. Nothing has been acquired on BUFFER_TOO_LARGE.
+// Only a fresh event can authorize another attempt. Never count a miss as
+// an update, hide a second Begin, or retry a failure after a successful Begin.
+#[derive(Default)]
+struct Progress {
+    pcm: bool,
+    stage: &'static str,
+    busy: usize,
+    packets: usize,
+}
+
+impl Progress {
+    fn wait_for_room(&mut self, hr: windows_core::HRESULT) -> bool {
+        if self.pcm || hr != AUDCLNT_E_BUFFER_TOO_LARGE || self.busy >= 8 {
+            return false;
+        }
+        self.busy += 1;
+        true
+    }
+}
+
 fn cycle(
     stream: &ISpatialAudioObjectRenderStream,
     event: &Event,
     objects: &[ISpatialAudioObject; 2],
     max: u32,
     recover: bool,
+    progress: &mut Progress,
 ) -> Result<u32> {
     let mut frames = 0;
     // SAFETY: the live event and objects belong to the stream. Pair all
     // successful starts and updates, even after a failed buffer check.
     unsafe {
+        progress.stage = "start";
         stream.Start()?;
         let result = (|| -> Result<()> {
-            for packet in 0..PACKETS {
+            let mut packet = 0;
+            while packet < PACKETS {
+                progress.stage = "event";
                 if WaitForSingleObject(event.0.0, 2_000) != WAIT_OBJECT_0 {
                     return Err("spatial audio update event stalled".into());
                 }
                 if recover && packet == PACKETS / 2 {
                     // The stream is running and has issued an update event.
                     // A reopen must preserve that outstanding request.
+                    progress.stage = "reopen";
                     crate::modules::spatial::probe_reopen(stream)?;
                 }
                 let mut available = 0;
                 let mut count = 0;
-                stream.BeginUpdatingAudioObjects(&mut available, &mut count)?;
+                progress.stage = "begin";
+                if let Err(e) = stream.BeginUpdatingAudioObjects(&mut available, &mut count) {
+                    if progress.wait_for_room(e.code()) {
+                        continue;
+                    }
+                    return Err(e.into());
+                }
+                progress.stage = "buffer";
                 let written = fill(objects, count, max);
                 let end = stream.EndUpdatingAudioObjects();
                 written?;
+                progress.stage = "end";
                 end?;
                 frames += count;
+                packet += 1;
+                progress.packets += 1;
             }
             Ok(())
         })();
         let stopped = stream.Stop();
         result?;
+        progress.stage = "stop";
         stopped?;
     }
     Ok(frames)
@@ -129,11 +169,18 @@ fn cycle(
 pub fn check() -> Result<()> {
     let pcm = crate::modules::spatial::enabled();
     let before = crate::modules::spatial::written();
-    super::with_endpoint(true, |endpoint| {
+    let mut progress = Progress {
+        pcm,
+        stage: "endpoint",
+        ..Default::default()
+    };
+    let result: Result<()> = super::with_endpoint(true, |endpoint| {
         // SAFETY: all pointers in the borrowed VT_BLOB and activation parameters
         // stay valid through activation. The event outlives the stream.
         unsafe {
+            progress.stage = "client";
             let client: ISpatialAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
+            progress.stage = "format";
             let format = format(&client)?;
             let max = client.GetMaxFrameCount(format.0)?;
             if !(1..=MAX_FRAMES).contains(&max) {
@@ -165,15 +212,18 @@ pub fn check() -> Result<()> {
                     }),
                 },
             };
+            progress.stage = "stream";
             let stream: ISpatialAudioObjectRenderStream =
                 client.ActivateSpatialAudioStream(&params)?;
+            progress.stage = "objects";
             let objects = [
                 stream.ActivateSpatialAudioObject(AudioObjectType_FrontLeft)?,
                 stream.ActivateSpatialAudioObject(AudioObjectType_FrontRight)?,
             ];
             let recovery = pcm && crate::modules::spatial::follow();
-            let mut total = cycle(&stream, &event, &objects, max, recovery)?;
-            total += cycle(&stream, &event, &objects, max, false)?;
+            let mut total = cycle(&stream, &event, &objects, max, recovery, &mut progress)?;
+            total += cycle(&stream, &event, &objects, max, false, &mut progress)?;
+            progress.stage = "delivery";
             println!("Spatial audio: simulated output recovery {recovery}.");
             if pcm {
                 let written = crate::modules::spatial::written().saturating_sub(before);
@@ -189,7 +239,35 @@ pub fn check() -> Result<()> {
             println!("Spatial audio: 48 silent object updates completed across two starts.");
             Ok(())
         }
-    })
+    });
+    println!(
+        "Spatial audio: {} full-buffer events deferred.",
+        progress.busy
+    );
+    if result.is_err() {
+        println!(
+            "Spatial audio: stopped at {} after {} complete updates.",
+            progress.stage, progress.packets
+        );
+    }
+    result
+}
+
+#[test]
+fn only_a_full_native_buffer_can_wait_again_and_the_limit_spans_both_starts() {
+    let mut progress = Progress::default();
+    assert!(!progress.wait_for_room(windows::Win32::Media::Audio::SPTLAUDCLNT_E_OUT_OF_ORDER));
+    assert!(!progress.wait_for_room(windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED));
+    for _ in 0..8 {
+        assert!(progress.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE));
+    }
+    assert!(!progress.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE));
+    assert_eq!((progress.busy, progress.packets), (8, 0));
+    let mut mixed = Progress {
+        pcm: true,
+        ..Default::default()
+    };
+    assert!(!mixed.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE));
 }
 
 #[test]
