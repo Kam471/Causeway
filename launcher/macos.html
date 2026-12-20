@@ -398,6 +398,10 @@
             <input type="checkbox" role="switch" id="wine-shaders" aria-describedby="shaders-note">
           </div>
           <div class="row">
+            <div class="detail"><label for="wine-monitor">Frame monitor</label><p id="monitor-note">Show frame times and Mac power state in Console during Play.</p></div>
+            <input type="checkbox" role="switch" id="wine-monitor" aria-describedby="monitor-note">
+          </div>
+          <div class="row">
             <div class="detail"><label for="wine-reports">Keep crash reports together</label><p id="wine-reports-note">Keep each header with its report when several threads fail.</p></div>
             <input type="checkbox" role="switch" id="wine-reports" aria-describedby="wine-reports-note">
           </div>
@@ -553,6 +557,7 @@
       <div class="heading console-tools">
         <div class="segments" role="group" aria-label="Output source">
           <button id="wine-output" aria-pressed="true">Wine</button>
+          <button id="frames-output-tab" aria-controls="frames" aria-pressed="false" hidden>Frames</button>
           <button id="metal-output" aria-pressed="false">Metal</button>
         </div>
         <button id="stop-test" hidden>Stop test</button>
@@ -560,6 +565,37 @@
       </div>
       <p id="session" role="status"></p>
       <progress id="prepare-progress" aria-labelledby="session" hidden></progress>
+      <div id="frames" tabindex="0" role="region" aria-label="Game frame monitor" hidden>
+        <div class="frames-head">
+          <strong id="frames-state"></strong>
+          <span>Frame generation <b id="frames-provider"></b></span>
+        </div>
+        <dl class="frames-metrics">
+          <div><dt>Rendered FPS</dt><dd id="frames-render"></dd></div>
+          <div><dt>Accepted / s</dt><dd id="frames-output"></dd></div>
+          <div><dt>GPU busy</dt><dd id="frames-gpu"></dd></div>
+          <div><dt>DXGI used / budget (MiB)</dt><dd id="frames-memory"></dd></div>
+        </dl>
+        <p id="frames-power"></p>
+        <div class="frames-head">
+          <strong>Foreground frame time</strong>
+          <span id="frames-scale"></span>
+        </div>
+        <div class="frames-plot">
+          <svg role="img" id="frames-graph" viewBox="0 0 600 90" preserveAspectRatio="none">
+            <path d="M0 2H600 M0 45H600 M0 88H600" stroke="var(--line)" vector-effect="non-scaling-stroke"/>
+            <path id="frames-trace" stroke="var(--accent)" stroke-width="1.6" stroke-linejoin="round" fill="none" vector-effect="non-scaling-stroke"/>
+          </svg>
+          <span id="frames-empty">No foreground intervals yet</span>
+        </div>
+        <div class="frames-axis"><span>−60 s</span><span id="frames-count"></span><span>Latest</span></div>
+        <dl class="frames-metrics">
+          <div><dt>Mean FPS</dt><dd id="frames-mean"></dd></div>
+          <div><dt>1% low FPS</dt><dd id="frames-low"></dd></div>
+          <div><dt>P99 time</dt><dd id="frames-p99"></dd></div>
+          <div><dt>Frames over 50 ms</dt><dd id="frames-long"></dd></div>
+        </dl>
+      </div>
       <pre id="output" tabindex="0" aria-label="Console output"></pre>
       <p class="hint" id="console-hint"></p>
     </section>

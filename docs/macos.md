@@ -1080,6 +1080,10 @@ and scales them before sampling. Straight-line groups of four to 32
 threads in one row with only these new quad reads and no shared memory
 can use Shader Model 6.6 compute quads without pinning a 32-lane wave.
 
+[Windows WARP](https://github.com/Kam471/Causeway/actions/runs/50632085231/job/156232960598)
+matched all 416 values with this setting enabled. D3DMetal still needs
+a comparison on physical hardware.
+
 Turn off this option (`LARP_METAL_SAMPLE_OFFSETS=0`) to restore the old
 translation coverage and skip this extra check. Each setting uses a separate
 D3DMetal translation key. Windows and ordinary Wine keep their existing keys.
@@ -1187,6 +1191,37 @@ active frame generation and active Frame Warp bypass the limit so their history
 and copies retain their original sizes. The standalone graphics check keeps its
 fixed dimensions. This setting follows [WinMac's presentation limit](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/docs/macos.md#presented-planes)
 and leaves the shader cache unchanged.
+
+### Read frame times during Play
+
+Open **Console → Frames** while a game is running or after it exits.
+The launcher reads the last 64 KiB of the local log on its usual session
+poll. It keeps a rolling minute of samples in memory until the next
+session. Busy logs and gaps in polling can leave missing samples. **Last
+sample** indicates a gap of more than four seconds. A dash means unavailable.
+
+- **Rendered FPS** counts frames produced by the game in the latest sample.
+  **Accepted / s** counts successful presents including extra frames reported
+  by the provider. A generation target of 2× can produce fewer than two
+  presents per rendered frame. Only a display trace can confirm scanout.
+- **GPU busy** and **DXGI used / budget** come from the Windows device.
+  A Wine driver may omit either value. The budget can differ from the
+  memory available to the Mac.
+- The launcher reads **thermal state** and **Low Power Mode** from macOS
+  during the session. These describe the system at the latest poll. Neither
+  diagnoses the cause of a slow frame.
+- The chart uses recorded frame durations. Only intervals with confirmed
+  foreground focus count toward the average, slowest 1%, 99th percentile
+  and frames over 50 ms. The slowest 1% and P99 need at least 100 intervals.
+  The upper readout still shows the latest sample when Wine reports
+  background or unknown focus.
+
+For comparisons, use the same scene and display settings, warm the cache
+and alternate A, B, A, B without building. Keep the game in focus during
+each run. Check the number of included frames. Record just the figures
+you need and keep the Wine log private. To turn off the extra per-second
+records, F9 monitor and power readings for the next Play, clear
+**Settings → Wine → Runtime → Frame monitor** (`LARP_FPS_MONITOR=0`).
 
 ### Start with a smaller workload
 

@@ -220,6 +220,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Mesh linkage and 33,153-pixel native mesh dispatch | | |
 | Direct compute mesh replay, 33,153 pixels (D3DMetal) | | |
 | Indirect compute mesh replay, 288 words and 33,153 pixels (D3DMetal) | | |
+| [Texture sample offsets](macos.md#texture-sample-offsets) on D3DMetal, 416 values across 13 compute programs | | |
 | Writable texture sizes (4 mip views) and explicit level setting | | |
 | Simulated direct and compute queue recovery and swap chain recreation (D3DMetal) | | |
 | Three-channel buffers (D3DMetal, 4,992 words in 13 cases) | | |
@@ -227,7 +228,14 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | 64-bit image updates (native or emulated, `lockBallot`, `combinedMaxima`, 24 texels and 512 return values) | | |
 | DXR tier 1.1 and selected ray traversal mode | | |
 | Hardware preparation (7 passes, 4,781 words) or software traversal (64 rays, 768 results) | | |
+| Play only, same settings and scene, warmed cache, no builds | | |
+| [Foreground frame times](macos.md#read-frame-times-during-play), frame count, mean and 1% low FPS, P99 ms | | |
+| Accepted presents per second, generation mode, thermal state and Low Power Mode | | |
 | First failure and whether it repeats | | |
+
+For a Play comparison, keep the game in focus for a minute with matching settings.
+Open **Console → Frames** after the run. Record the foreground figures and note
+any missing data. Record rendered FPS and accepted presents separately.
 
 For a change on one machine, compare A, B, A, B with a warm cache. The four default captures
 repeat a single configuration. See the [measurement guide](macos.md#measure-a-synthetic-transfer).

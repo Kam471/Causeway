@@ -105,6 +105,7 @@ pub struct Options {
     pub legacy_stores: bool,
     pub legacy_tls: bool,
     pub legacy_reports: bool,
+    pub legacy_monitor: bool,
     pub legacy_zero: bool,
     pub legacy_clwb: bool,
     pub split_wide: bool,
@@ -587,6 +588,9 @@ impl Profile {
             return Ok(command);
         }
         command.arg("--execute");
+        if self.options.legacy_monitor {
+            command.env("LARP_FPS_MONITOR", "0");
+        }
         self.options.controls.apply(&mut command);
         self.options
             .upscaler

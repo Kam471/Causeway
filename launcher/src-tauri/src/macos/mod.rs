@@ -9,6 +9,7 @@ mod feedback;
 mod files;
 mod gamepads;
 mod hardware;
+mod power;
 mod prefix;
 mod preflight;
 mod preparation;

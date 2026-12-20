@@ -70,6 +70,7 @@ pub struct Session {
     scratch: Option<super::preflight::Scratch>,
     gamepads: Option<Feed>,
     pub(super) passed: bool,
+    monitoring: bool,
 }
 
 #[derive(Serialize)]
@@ -79,6 +80,8 @@ pub struct Status {
     pub action: Option<Action>,
     pub exit: Option<String>,
     pub output: String,
+    pub(super) monitoring: bool,
+    pub(super) power: Option<super::power::Power>,
     pub(super) progress: Option<super::preparation::Progress>,
 }
 
@@ -165,6 +168,12 @@ impl Session {
             action: self.action,
             exit: self.exit.clone(),
             output,
+            monitoring: self.monitoring,
+            power: if running && self.monitoring {
+                super::power::read()
+            } else {
+                None
+            },
             progress,
         })
     }
@@ -269,6 +278,7 @@ impl Session {
         self.child = Some((child, guard));
         self.id = self.id.wrapping_add(1);
         self.action = Some(action);
+        self.monitoring = action == Action::Play && !profile.options.legacy_monitor;
         self.log = Some(path);
         self.exit = None;
         self.passed = false;

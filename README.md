@@ -96,6 +96,8 @@ If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wi
 
 In [**Mac setup → Display resolution**](docs/macos.md#match-the-display), **Fit** marks a size for the current screen. Start at 1280 × 720 to reduce the workload. Choose **Windowed** or **Borderless** separately under **Game window**. To keep the game resolution and reduce the final buffer size, try the [D3DMetal presentation limit](docs/macos.md#limit-the-final-image).
 
+During Play, [**Console → Frames**](docs/macos.md#read-frame-times-during-play) separates rendered FPS from accepted presents. Compare foreground frame times, thermal state and Low Power Mode across Macs. The synthetic Metal checks measure a separate workload.
+
 Use **Mac setup → Test controllers…** to check buttons, sticks, triggers and an optional vibration pulse before starting Wine. [**Tune…**](docs/macos.md#tune-a-controller) previews dead zones and button swaps, measures drift and sets vibration strength for Play. If macOS sees a controller that Wine misses, try [**Settings → Wine → Input and audio → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Enable **Controller vibration** alongside it for short pulses on supported gamepads. Both options start off.
 
 Choose [**Settings → Wine → Keyboard**](docs/macos.md#keyboard-and-mouse) for mouse and keyboard, controller or PC controls. In the game under Rosetta, try **left ⌥2** to free the pointer, **left ⌥9** for performance and **left ⌥0** for settings. **F2**, **F9** and **F10** still work when sent through Wine.

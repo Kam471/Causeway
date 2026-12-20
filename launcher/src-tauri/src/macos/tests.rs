@@ -458,6 +458,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_stores
             && !old.legacy_tls
             && !old.legacy_reports
+            && !old.legacy_monitor
             && !old.legacy_zero
             && !old.legacy_clwb
             && !old.split_wide
@@ -488,6 +489,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_ROSETTA_STORES"
         || k == "LARP_WINE_TLS_UNLOAD"
         || k == "LARP_CRASH_RECORD"
+        || k == "LARP_FPS_MONITOR"
         || k == "LARP_WINE_PCM"
         || k == "LARP_METAL_MESH_GUARD"
         || k == "LARP_METAL_MESH_LINK"
@@ -548,6 +550,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_stores: true,
         legacy_tls: true,
         legacy_reports: true,
+        legacy_monitor: true,
         legacy_zero: true,
         legacy_clwb: true,
         split_wide: true,
@@ -619,6 +622,10 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
         assert_eq!(env["LARP_WINE_TLS_UNLOAD"], "0");
         assert_eq!(env["LARP_CRASH_RECORD"], "0");
+        assert_eq!(
+            env.get("LARP_FPS_MONITOR").copied(),
+            (action == Action::Play).then_some("0")
+        );
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
         assert_eq!(env["LARP_ROSETTA_CLWB"], "0");
         assert_eq!(env["LARP_ROSETTA_WIDE"], "1");
@@ -881,7 +888,10 @@ fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test()
         );
     }
     session.start(&dirs, &profile, Action::Play).unwrap();
-    let play = session.status().unwrap().id;
+    let snapshot = session.status().unwrap();
+    assert!(snapshot.monitoring);
+    assert_eq!(snapshot.power.is_some(), cfg!(target_os = "macos"));
+    let play = snapshot.id;
     assert!(session.stop_test(play).is_err());
     assert!(session.active().unwrap());
     fs::write(home.0.join("prefix/done"), "").unwrap();
@@ -893,7 +903,9 @@ fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test()
     fs::remove_file(home.0.join("prefix/done")).unwrap();
     profile.choose(Selection::Game, None);
     session.start(&dirs, &profile, Action::Graphics).unwrap();
-    let id = session.status().unwrap().id;
+    let snapshot = session.status().unwrap();
+    assert!(!snapshot.monitoring && snapshot.power.is_none());
+    let id = snapshot.id;
     assert!(session.stop_test(play).is_err());
     assert!(session.active().unwrap());
     let stopped = session.stop_test(id).unwrap();

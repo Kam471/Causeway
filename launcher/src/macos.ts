@@ -8,6 +8,8 @@ import { setupSaves } from './macos-saves'
 import { setupGamepads } from './macos-gamepads'
 import type { Tuning } from './macos-tune'
 import { setupDisplay } from './macos-display'
+import { PlayFrames, type Power } from './macos-frame-data'
+import { renderFrames } from './macos-frames'
 import './macos.css'
 
 type Page = 'play' | 'mac' | 'checks' | 'saves' | 'settings' | 'console'
@@ -22,7 +24,7 @@ type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; borderless: boolean | null; rayTracing: string | null
   presentMax: 720 | 1080 | 1440 | null
   upscaler: 'layer' | 'game' | 'fsrUltraPerformance' | 'fsrPerformance' | 'fsrBalanced' | 'fsrQuality' | 'fsrUltraQuality' | 'fsrNative'
@@ -42,7 +44,7 @@ type Overview = {
   options: Options
 }
 type Action = Preparation | 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'preflight' | 'play'
-type Status = { progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
+type Status = { monitoring?: boolean; power?: Power | null; progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
   check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', gamepads: 'Apple controllers', audio: 'Silent playback', spatial: 'Spatial audio',
   graphics: 'D3D12 frame', preflight: 'Import check', play: 'Game',
@@ -91,7 +93,8 @@ const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
 let overview: Overview | undefined
 let session: Status = { id: 0, action: null, running: false, exit: null, output: '' }
 let page: Page = 'play'
-let source: 'wine' | 'metal' = 'wine'
+const frames = new PlayFrames()
+let source: 'wine' | 'metal' | 'frames' = 'wine'
 let metal: string | undefined
 let pending = ''
 let poll: number | undefined
@@ -216,6 +219,7 @@ function render(snapshot: Overview) {
   $('backup-note').textContent = snapshot.backup_override != null
     ? 'Set by LARP_APPLE_BACKUP for this session. Your saved preference is unchanged.'
     : 'Create a verified copy of each changed save folder. Pause launch if a backup fails.'
+  $<HTMLInputElement>('wine-monitor').checked = !snapshot.options.legacyMonitor
   $<HTMLInputElement>('wine-reports').checked = !snapshot.options.legacyReports
   $<HTMLInputElement>('stereo-mix').checked = snapshot.options.stereoMix
   $<HTMLInputElement>('wine-tls').checked = !snapshot.options.legacyTls
@@ -356,16 +360,28 @@ function changePath(selection: string, forget = false) {
 
 function renderConsole() {
   if (page !== 'console') return
+  const canMonitor = session.action === 'play' && !!session.monitoring
+  button('frames-output-tab').hidden = !canMonitor
+  if (!canMonitor && source === 'frames') source = 'wine'
+  const showFrames = source === 'frames'
+  $('frames').hidden = !showFrames
+  $('output').hidden = showFrames
+  button('frames-output-tab').setAttribute('aria-pressed', String(showFrames))
   const isMetal = source === 'metal'
   button('metal-output').setAttribute('aria-pressed', String(isMetal))
-  button('wine-output').setAttribute('aria-pressed', String(!isMetal))
+  button('wine-output').setAttribute('aria-pressed', String(source === 'wine'))
   const follow = $<HTMLInputElement>('follow')
-  follow.parentElement!.hidden = isMetal
+  follow.parentElement!.hidden = source !== 'wine'
   const job = session.action ? jobs[session.action] : ''
   button('stop-test').hidden = isMetal || !session.running || session.action === 'play'
   const progress = preparation.status(session.action, !isMetal && session.running, session.progress)
   $('session').textContent = isMetal ? 'Synthetic Metal checks'
     : progress || (session.running ? job + ' running' : session.exit ? job + ' · ' + session.exit : 'No Wine session yet')
+  if (showFrames) {
+    renderFrames(frames, session.running)
+    $('console-hint').textContent = 'Accepted presents include generated frames. Screen refresh is separate. The graph uses up to 60 seconds of focused play. Lows and P99 need 100 frames.'
+    return
+  }
   const output = $('output')
   const text = isMetal ? metal || 'Choose Check Metal on Play to run a synthetic test.'
     : session.output || (session.running ? 'Waiting for output…' : 'Choose Test layer or Play to see the session log here.')
@@ -383,6 +399,7 @@ function applyStatus(next: Status) {
   request++ // discard any earlier in-flight status read
   const finished = session.running && !next.running
   session = next
+  frames.update(next.action === 'play' && next.monitoring ? next.id : undefined, next.output, next.power)
   controls()
   if (finished && page === 'saves') saves.refresh()
   renderConsole()
@@ -559,6 +576,7 @@ function saveOptions(baseline = false) {
     applePads: $<HTMLInputElement>('apple-pads').checked,
     appleRumble: $<HTMLInputElement>('apple-rumble').checked,
     legacyReports: !$<HTMLInputElement>('wine-reports').checked,
+    legacyMonitor: !$<HTMLInputElement>('wine-monitor').checked,
     stereoMix: $<HTMLInputElement>('stereo-mix').checked,
     legacyTls: !$<HTMLInputElement>('wine-tls').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
@@ -639,6 +657,7 @@ document.addEventListener('click', event => {
     case 'results': source = 'metal'; showPage('console'); break
     case 'metal-output': source = 'metal'; renderConsole(); break
     case 'wine-output': source = 'wine'; renderConsole(); break
+    case 'frames-output-tab': source = 'frames'; renderConsole(); break
   }
 })
 $('backup-before-play').addEventListener('change', () => saveOptions())

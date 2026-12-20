@@ -37,7 +37,7 @@ tempfile = "3"
 larp-gpu = { path = "../../crates/larp-gpu" }
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSSet", "NSValue"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSSet", "NSValue", "NSProcessInfo"] }
 objc2-core-haptics = { version = "0.3.2", default-features = false, features = [
     "std", "CHHapticEngine", "CHHapticEvent", "CHHapticParameter",
     "CHHapticPattern", "CHHapticPatternPlayer", "block2",

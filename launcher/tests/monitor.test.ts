@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { budgetNote, envelope, frameTrace, isFresh, MonitorBuffer, parseGaps, parseReading, parseReflex, submissionStats, summary } from '../src/monitor-data.ts'
+import { PlayFrames } from '../src/macos-frame-data.ts'
 
 const values = 'v1 render=29.80 output=30.10 path=Streamline target=4 focus=0 gpu=95 vram=12346/15110 us=33000,34122,30211'
 const current = (at: number) => parseReading(at, 'larp_gpu::monitor', values)!
@@ -186,4 +187,57 @@ test('a gap batch cannot cross a focus, generator, multiplier, time or log bound
   b.submissions(5200, gaps)
   b.push(ngx(5200))
   assert.equal(submissionStats(b.view(60), 60)?.count, 24)
+})
+
+const end = Date.parse('2026-01-01T00:01:00.000Z')
+const record = (ms: number, focus = 1, times = '16000,20000') =>
+  new Date(ms).toISOString().replace('Z', '123Z') + '  INFO larp_gpu::monitor: v1 render=50.00 output=98.00 path=FSR target=2 focus=' +
+  focus + ' gpu=-1 vram=0/0 us=' + times + '\r\n'
+
+test('Mac Play accepts only complete, well-formed local monitor records and deduplicates the log tail', () => {
+  const run = new PlayFrames()
+  const valid = record(end)
+  for (const line of [
+    valid.slice(0, -2),
+    'prefix ' + valid,
+    valid.replace('INFO', 'WARN'),
+    valid.replace('larp_gpu::monitor', 'other::monitor'),
+    valid.replace('FSR', 'path'),
+    valid.replace('16000', '1'.repeat(8000)),
+    valid.replace('gpu=-1', 'gpu=110'),
+    record(end + 2000),
+  ]) run.update(1, line, null, end)
+  assert.equal(run.view(end).latest, undefined)
+  const tail = record(end - 1000) + valid
+  for (let i = 0; i < 3; i++) run.update(1, tail, null, end)
+  run.update(1, record(end - 5000) + record(end) + 'cut', null, end)
+  const { latest, stats, fresh } = run.view(end)
+  assert.equal(latest?.output, 98)
+  assert.equal(latest?.fps, 50)
+  assert.equal(stats.count, 4)
+  assert.equal(fresh, true)
+  assert.equal(run.view(end + 5000).fresh, false)
+})
+
+test('Mac frame statistics exclude unfocused and unknown batches, keep accepted presents separate and reset between sessions', () => {
+  const run = new PlayFrames()
+  const power = { thermal: 'serious' as const, lowPower: true }
+  run.update(9, record(end - 61000) + record(end - 3000, 1, Array(100).fill('10000').join(',')) +
+    record(end - 2000, 1, '100000') + record(end - 1000, -1) + record(end, 0, '900000'), power, end)
+  const { stats, latest, fps, excluded } = run.view(end)
+  assert.equal(excluded, 2)
+  assert.equal(stats.count, 101)
+  assert.equal(stats.max, 100)
+  assert.equal(stats.long, 1)
+  assert.equal(stats.p99, 10)
+  assert.equal(fps, 101000 / 1100)
+  assert.equal(latest?.focus, false)
+  run.update(9, '', null, end)
+  assert.deepEqual(run.view(end).power, power)
+  run.update(10, record(end - 5000, 0), null, end)
+  assert.equal(run.view(end).power, null)
+  assert.equal(run.view(end).fps, null)
+  assert.equal(run.view(end).stats.count, 0)
+  run.update(undefined, record(end), power, end)
+  assert.equal(run.view(end).latest, undefined)
 })
