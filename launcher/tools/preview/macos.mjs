@@ -62,7 +62,7 @@ try {
           case 'mac_run_checks': {
             const { wine, loader, rosetta, audio, graphics } = args.options
             const native = ['App signature', 'Hardware', 'Transfers', 'Offscreen draw',
-              'Indexed rendering', 'GPU-generated draws', 'UI composition', 'Packed lighting', 'Texture uploads and sampling']
+              'Indexed rendering', 'GPU-generated draws', 'UI composition', 'Packed lighting', 'Sample offsets', 'Texture uploads and sampling']
             if (rosetta) native.push('Rosetta arithmetic')
             const guest = wine ? ['Startup and paths', 'CPU and threads', ...(loader ? ['Image loader'] : []),
               'File access', 'Memory', 'Audio and input', 'Apple controllers',
@@ -191,8 +191,9 @@ try {
   assert.equal((await calls('mac_run_checks')).length, 0)
   await click('#checks-run')
   await page.waitForSelector('#checks-state[data-result=passed]')
-  assert.match(await text('#checks-state'), /9 passed/)
+  assert.match(await text('#checks-state'), /10 passed/)
   assert.match(await text('#checks-results'), /UI composition/)
+  assert.match(await text('#checks-results'), /Sample offsets/)
   assert.deepEqual((await calls('mac_run_checks'))[0].args.options,
     { wine: false, rosetta: false, audio: false, graphics: false, loader: false })
   await fits()
@@ -807,7 +808,7 @@ try {
   assert.equal(await page.locator('#checks-results [data-status=skipped]').count(), 7)
   assert.equal(await page.locator('#checks-results button').count(), 3)
   await click('#checks-results [data-status=stopped] button')
-  assert.deepEqual((await calls('mac_reveal_report')).at(-1).args, { id: 3, step: 11 })
+  assert.deepEqual((await calls('mac_reveal_report')).at(-1).args, { id: 3, step: 12 })
   await fits()
   await mock({ holdChecks: false })
   await click('#checks-wine')

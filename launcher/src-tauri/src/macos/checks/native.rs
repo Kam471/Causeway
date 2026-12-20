@@ -18,6 +18,7 @@ pub(crate) fn metal_stage(stage: Stage, device: &mut String) -> Result<String> {
         Stage::Generated => metal::check_generated_render(),
         Stage::Planes => metal::check_planes(),
         Stage::Lighting => metal::check_lighting(),
+        Stage::Sampling => metal::check_sampling(),
         Stage::Textures => metal::check_textures(),
         _ => anyhow::bail!("Expected a Metal check"),
     }

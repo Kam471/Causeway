@@ -32,3 +32,35 @@ kernel void light_read(texture2d<float, access::read> image [[texture(0)]],
     uint index = region.w + p.y * region.x + p.x;
     result[index] = as_type<uint4>(image.read(p, region.z));
 }
+
+// The same eight 2x2 quads used by the translated guest programs.
+// Sampling in a kernel has no implicit fragment derivatives. Recover the
+// gradients from each quad, and scale both by two to express bias +1.
+kernel void sample_offsets(texture2d<float> image [[texture(0)]],
+                           depth2d<float> depth [[texture(1)]],
+                           device float *values [[buffer(0)]],
+                           uint lane [[thread_position_in_grid]]) {
+    constexpr sampler nearestPoint(coord::normalized, address::clamp_to_edge,
+                            filter::nearest, mip_filter::nearest);
+    constexpr sampler comparison(coord::normalized, address::clamp_to_edge,
+                              filter::nearest, mip_filter::nearest,
+                              compare_func::less);
+    constexpr int2 offset(-1, 2);
+    const float2 pos = float2(4 + (lane & 1), 2 + ((lane >> 1) & 1)) * 0.125f;
+    for (uint narrow = 0; narrow < 2; ++narrow) {
+        const float2 uv = narrow ? float2(half2(pos)) : pos;
+        const float2 dx = abs(quad_shuffle_xor(uv, ushort(1)) - uv);
+        const float2 dy = abs(quad_shuffle_xor(uv, ushort(2)) - uv);
+        const float2 gx = narrow ? float2(half2(0.125h, 0.0h)) : float2(0.125f, 0.f);
+        const float2 gy = gx.yx;
+        const float lod = narrow ? float(half(2.0h)) : 2.0f;
+        const uint first = narrow * 32 + lane;
+        values[first] = image.sample(nearestPoint, uv, gradient2d(dx, dy), min_lod_clamp(lod), offset).r;
+        values[first + 64] = image.sample(nearestPoint, uv, gradient2d(gx, gy), offset).r;
+        values[first + 128] = image.sample(nearestPoint, uv, gradient2d(gx, gy), min_lod_clamp(lod), offset).r;
+        values[first + 192] = image.sample(nearestPoint, uv, level(lod), offset).r;
+        values[first + 256] = image.sample(nearestPoint, uv, gradient2d(dx * 2.f, dy * 2.f), offset).r;
+        values[first + 320] = image.sample(nearestPoint, uv, gradient2d(dx * 2.f, dy * 2.f), min_lod_clamp(lod), offset).r;
+    }
+    values[384 + lane] = depth.sample_compare(comparison, pos, 0.75f, level(0.f), offset);
+}

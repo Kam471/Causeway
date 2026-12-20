@@ -233,7 +233,8 @@ for (const file of files) {
   const valid = report.source === 'launcher' && report.ok && report.cancelled === false &&
     report.checkout === revision && report.graphicsRequested === false &&
     report.compositedPixels === 20992 && report.steps['UI composition'] === 'pass' &&
-    Object.keys(report.steps).length === 17 && Object.values(report.steps).every(x => x === 'pass') &&
+    report.sampleValues === 416 && report.steps['Sample offsets'] === 'pass' &&
+    Object.keys(report.steps).length === 18 && Object.values(report.steps).every(x => x === 'pass') &&
     report.guest.memory.pressureChecks === 8 && report.guest.devices.shortcutCases === 30 && report.guest.files.hostVerified === true &&
     report.guest.gamepads.hostVerified === true && report.guest.loader.reportPairs === 256 &&
     report.indexedCases > 0 && report.indexedCases === report.generatedCases &&

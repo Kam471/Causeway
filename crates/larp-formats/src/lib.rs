@@ -11,5 +11,6 @@ pub mod bcpack_fast;
 pub mod gfx;
 pub mod planes;
 pub mod rgb9e5;
+pub mod sampling;
 pub mod texture;
 pub mod xma;

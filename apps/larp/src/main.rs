@@ -219,6 +219,9 @@ enum Command {
         /// Check R32_UINT writes and RGB9E5 reads instead of the transfer suite.
         #[arg(long)]
         lighting: bool,
+        /// Compare offset sampling, gradients, bias and depth with the guest reference.
+        #[arg(long, conflicts_with = "lighting")]
+        sampling: bool,
     },
     #[cfg(target_os = "macos")]
     /// Verify a synthetic rectangle across two offscreen Metal render passes.
@@ -399,9 +402,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(target_os = "macos")]
-        Command::MetalTextures { lighting } => {
+        Command::MetalTextures { lighting, sampling } => {
             let result = if lighting {
                 larp_gpu::metal::check_lighting()?
+            } else if sampling {
+                larp_gpu::metal::check_sampling()?
             } else {
                 larp_gpu::metal::check_textures()?
             };
@@ -509,8 +514,10 @@ mod macos_cli_tests {
         assert!(matches!(Cli::try_parse_from(["larp", "metal-check"]).unwrap().command, Command::MetalCheck { .. }));
         assert!(matches!(Cli::try_parse_from(["larp", "metal-draw"]).unwrap().command, Command::MetalDraw));
         assert!(matches!(Cli::try_parse_from(["larp", "metal-info"]).unwrap().command, Command::MetalInfo));
-        assert!(matches!(Cli::try_parse_from(["larp", "metal-textures"]).unwrap().command, Command::MetalTextures { lighting: false }));
-        assert!(matches!(Cli::try_parse_from(["larp", "metal-textures", "--lighting"]).unwrap().command, Command::MetalTextures { lighting: true }));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-textures"]).unwrap().command, Command::MetalTextures { lighting: false, sampling: false }));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-textures", "--lighting"]).unwrap().command, Command::MetalTextures { lighting: true, sampling: false }));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-textures", "--sampling"]).unwrap().command, Command::MetalTextures { lighting: false, sampling: true }));
+        assert!(Cli::try_parse_from(["larp", "metal-textures", "--lighting", "--sampling"]).is_err());
         assert!(Cli::try_parse_from(["larp", "metal-textures", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "metal-draw", "--csv"]).is_err());
         assert!(matches!(Cli::try_parse_from(["larp", "metal-render"]).unwrap().command, Command::MetalRender { gpu: false, planes: false }));

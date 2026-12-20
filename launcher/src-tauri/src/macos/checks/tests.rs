@@ -115,6 +115,16 @@ fn a_failed_stage_retains_only_facts_and_keeps_testing() {
                     stage,
                     "4 GPU-generated indexed render cases matched on private device.",
                 )?,
+                Stage::Sampling => {
+                    for incomplete in [
+                        "416 sample offset values matched across 12 cases.",
+                        "384 sample offset values matched across 13 cases.",
+                    ] {
+                        assert!(report.native_count(stage, incomplete).is_err());
+                    }
+                    report
+                        .native_count(stage, "416 sample offset values matched across 13 cases.")?;
+                }
                 Stage::Planes => {
                     for incomplete in [
                         "20992 composited pixels matched across 6 passes.",
@@ -154,6 +164,7 @@ fn a_failed_stage_retains_only_facts_and_keeps_testing() {
     assert_eq!(data["guest"]["devices"]["controllers"], 0);
     assert_eq!(data["indexedCases"], 12);
     assert_eq!(data["compositedPixels"], 20992);
+    assert_eq!(data["sampleValues"], 416);
     assert_eq!(data["steps"]["UI composition"], "pass");
     assert_eq!(data["generatedCases"], 4);
     assert_eq!(data["ok"], false);

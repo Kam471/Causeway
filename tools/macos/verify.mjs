@@ -106,7 +106,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
     gamepadsRequested: Boolean(wine && (kit || gamepads)),
     filesRequested: Boolean(wine && (kit || files)),
     loaderRequested: Boolean(wine && (kit || loader)),
-    guestRequested: wine, graphicsRequested: wine, rosettaRequested: rosetta, audioRequested: audio, spatialRequested: spatial, steps: {}, hardware: null, indexedCases: null, generatedCases: null, compositedPixels: null, guest: {},
+    guestRequested: wine, graphicsRequested: wine, rosettaRequested: rosetta, audioRequested: audio, spatialRequested: spatial, steps: {}, hardware: null, indexedCases: null, generatedCases: null, compositedPixels: null, sampleValues: null, guest: {},
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
   print('Private results in ' + dir)
@@ -136,7 +136,8 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
     })
     step('Packaged Metal checks', launcher, ['--metal-check'], {
       accept: text => text.includes('Offscreen draw') && text.includes('indexed render cases matched') &&
-        text.includes('20992 composited pixels matched across 7 passes.') && text.includes('Texture uploads and sampling'),
+        text.includes('20992 composited pixels matched across 7 passes.') &&
+        text.includes('416 sample offset values matched across 13 cases.') && text.includes('Texture uploads and sampling'),
     })
   }
   if (armCLI) {
@@ -170,6 +171,11 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
     step('Packed lighting', cli, ['metal-textures', '--lighting'], {
       accept: text => text.trim() === '24192 packed light texels matched across 3 mips and 3 writes.',
     })
+    step('Sample offsets', cli, ['metal-textures', '--sampling'], { accept(text) {
+      if (text.trim() !== '416 sample offset values matched across 13 cases.') return false
+      report.sampleValues = 416
+      return true
+    } })
     step('Textures', cli, ['metal-textures'], { accept: text => text.includes('subresources matched') })
     let baseline
     for (let run = 1; run <= 4; run++) {

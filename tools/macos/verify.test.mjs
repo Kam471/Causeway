@@ -59,7 +59,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
         assert.notEqual(env.HOME, home)
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
-      case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\n20992 composited pixels matched across 7 passes.\nTexture uploads and sampling'; break
+      case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\n20992 composited pixels matched across 7 passes.\n416 sample offset values matched across 13 cases.\nTexture uploads and sampling'; break
       case 'shader-check': result.stdout = 'Offline shaders: 51 synthetic programs checked.\n'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
@@ -70,7 +70,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-textures':
         result.stdout = args[1] === '--lighting'
           ? '24192 packed light texels matched across 3 mips and 3 writes.'
-          : '176 subresources matched'
+          : args[1] === '--sampling' ? '416 sample offset values matched across 13 cases.' : '176 subresources matched'
         break
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
@@ -110,6 +110,8 @@ test('checks four traces with xtask and shares no paths, names or raw logs', t =
   assert.equal(report.steps['Packed lighting'], 'pass')
   assert.equal(report.steps['UI composition'], 'pass')
   assert.equal(report.compositedPixels, 20992)
+  assert.equal(report.sampleValues, 416)
+  assert.equal(report.steps['Sample offsets'], 'pass')
   assert.equal(report.steps['GPU-generated draws'], 'pass')
   assert.equal(calls.filter(([tool]) => tool === 'xtask').length, 4)
   assert.equal(calls.filter(args => args.includes('--baseline')).length, 3)
@@ -142,6 +144,18 @@ test('a missing Metal plane or filter pass fails only the incomplete check', t =
   assert.equal(report.compositedPixels, null)
   assert.equal(report.steps['Packed lighting'], 'pass')
   assert.equal(report.steps.Textures, 'pass')
+})
+
+test('native sampling needs all lanes and the packaged kernel', t => {
+  for (const [mode, field] of [['--sampling', 'Sample offsets'], ['--metal-check', 'Packaged Metal checks']]) {
+    const { report } = fixture(sandbox(t), false, (result, tool, args) => {
+      if (args.includes(mode)) result.stdout = result.stdout.replace('416 sample', '415 sample')
+    })
+    assert.equal(report.ok, false)
+    assert.equal(report.steps[field], 'fail')
+    assert.equal(report.sampleValues, mode === '--sampling' ? null : 416)
+    assert.equal(report.steps.Textures, 'pass')
+  }
 })
 
 test('a partial native lighting comparison leaves the other texture results intact', t => {

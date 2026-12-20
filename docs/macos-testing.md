@@ -77,6 +77,8 @@ comparing runs.
   may report an older GPU family if the bindings only know that family.
 - Run **Check Metal** and open **Results**. Look for matching transfers, render passes,
   indexed render cases and texture subresources. BC checks depend on device support.
+  **Sample offsets** should match 416 values in 13 cases. Run
+  `metal-textures --sampling` separately to check the case and lane on a mismatch.
   Packed lighting should match all 24,192 texels. The number of GPU-generated
   cases must match the CPU-prepared run on that Mac. **UI composition** must
   match all 20,992 pixels across seven passes. Run `metal-textures --lighting`,
@@ -154,6 +156,7 @@ live output.
 | Indexed triangles | With **Vertex triangle weights** enabled, expect 33,024 pixels. Check the [geometry stage](macos.md#d3dmetal-compatibility) independently of mesh replay. |
 | Graphics memory | Expect four shared budget checks. Compare **DXGI local budget** and **Tracked all three graphics heaps**. Wine can report a zero budget or no immediate usage increase. The driver can delay releases. See [memory limits](macos.md#start-with-a-smaller-workload). |
 | Interface | Expect 2,304 scaled, 4,608 fractional (32∶9), 2,560 centred and 2,304 HDR10 pixels. These [offscreen comparisons](macos.md#wine-shader-helpers) work on an SDR display. Check actual text, window scaling and brightness separately. |
+| [Sample offsets](macos.md#texture-sample-offsets) | With the D3DMetal switch on, compare the guest's 416 results from 13 translated programs with the native Metal check. Both check the same texture against a common reference. |
 | Packed lighting | Expect 24,192 `lightCopyTexels` and, when `lightPath` is `cast`, 24,192 `lightCastTexels`. A [forced copy](macos.md#packed-lighting) can isolate a broken direct view. |
 | [Sparse geometry](macos.md#sparse-geometry) | Optional after a successful baseline. Expect `tileTier` 2 or higher and `tileWords` 262144. Turn it off after any fault or missing geometry. Keep the Wine sparse guard at its default. |
 | [Wide tile passes](macos.md#wide-tile-passes) | With the D3DMetal switch on, expect 259,200 groups across four parts and a reset to group zero. Check `indirectGroups` and `groupParts` in the report. |

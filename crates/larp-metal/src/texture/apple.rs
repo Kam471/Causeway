@@ -18,6 +18,8 @@ use crate::target::{Target, complete};
 type Obj<T> = Retained<ProtocolObject<T>>;
 
 mod lighting;
+mod offsets;
+pub use offsets::check_sampling;
 pub use lighting::{PackedLight, check_lighting};
 
 fn private_texture(

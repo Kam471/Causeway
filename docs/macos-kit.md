@@ -79,6 +79,11 @@ In the graphics results, check D32 and D24 separately. Each needs three shader
 reads and three raw copies after a clear, an upload and a texture copy. Include the
 graphics runtime version if any of these fail.
 
+With **Settings → D3DMetal → Textures → Texture sample offsets** on,
+compare **Sample offsets** in the native results with the guest's 13 programs.
+Expect 416 values in each. To isolate the native check, run
+`Tools/larp metal-textures --sampling`.
+
 Compare the native **Packed lighting** result with the guest. Each needs 24,192 matches on the buffer copy. If the guest
 uses a direct view (`lightPath` is `cast`), that view needs the same number.
 If only the direct view fails on D3DMetal, turn on **Settings → D3DMetal →

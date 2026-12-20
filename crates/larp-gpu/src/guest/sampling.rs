@@ -3,40 +3,9 @@
 use super::*;
 use larp_shader::emit;
 
-const CASES: usize = 13;
-const LANES: usize = 32;
-const RESULTS: usize = CASES * LANES;
+use larp_formats::sampling::{self, CASES, LANES, MIPS, PITCH, RESULTS, SIDE, STRIDE};
+
 const BYTES: u64 = RESULTS as u64 * 4;
-const MIPS: u16 = 4;
-const SIDE: usize = 16;
-const PITCH: usize = 64; // words per row
-const STRIDE: usize = SIDE * PITCH;
-
-fn texel(mip: usize, x: usize, y: usize) -> f32 {
-    // Exact binary fractions. Opposite halves of a quad must compare
-    // differently in the level-zero comparison case.
-    let high = usize::from(mip == 0 && x >= 8) * 768;
-    (high + 1 + x + y * SIDE + mip * SIDE * SIDE) as f32 / 1024.0
-}
-
-fn expected(case: usize, lane: usize) -> f32 {
-    // Unbiased gradients span 2 texels on a 16x16 texture, giving mip 1.
-    // An explicit level, a bias of 1 or a minimum of 2 selects mip 2.
-    let level = match case {
-        2 | 3 => 1,
-        12 => 0,
-        _ => 2,
-    };
-    let side = SIDE >> level;
-    let x = (4 + (lane & 1)) * side / 8 - 1;
-    let y = (2 + ((lane >> 1) & 1)) * side / 8 + 2;
-    let value = texel(level, x, y);
-    if case == 12 {
-        f32::from(0.75 < value)
-    } else {
-        value
-    }
-}
 
 fn root(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
     let table = |register: u8| D3D12_ROOT_PARAMETER1 {
@@ -66,19 +35,6 @@ fn root(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         &[user, table(emit::SLOT_TABLES), table(emit::SLOT_SHIFTS)],
         D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED,
     )
-}
-
-fn upload_pixels(device: &ID3D12Device) -> Result<ID3D12Resource> {
-    let mut words = vec![0; STRIDE * MIPS as usize + RESULTS];
-    for level in 0..MIPS as usize {
-        for y in 0..SIDE >> level {
-            for x in 0..SIDE >> level {
-                words[STRIDE * level + y * PITCH + x] = texel(level, x, y).to_bits();
-            }
-        }
-    }
-    words[STRIDE * MIPS as usize..].fill(f32::NAN.to_bits());
-    upload(device, &words)
 }
 
 fn heap(
@@ -191,7 +147,7 @@ pub(super) fn check(device: &ID3D12Device) -> Result<()> {
         },
         dst,
     )?;
-    let pixels = upload_pixels(device)?;
+    let pixels = upload(device, &sampling::input())?;
     let output = buffer(device, gpu, dst, BYTES)?;
     let readback = buffer(device, D3D12_HEAP_TYPE_READBACK, dst, BYTES)?;
     let views = views(device, &texture, &output)?;
@@ -280,25 +236,9 @@ pub(super) fn check(device: &ID3D12Device) -> Result<()> {
         readback.Unmap(0, None);
         result
     };
-    for (i, got) in observed.into_iter().enumerate() {
-        let (case, lane) = (i / LANES, i % LANES);
-        let want = expected(case, lane);
-        ensure!(
-            got == want,
-            "sample offset case {case} lane {lane} gave {got}, expected {want}"
-        );
+    if let Some((case, lane, got, want)) = sampling::mismatch(&observed) {
+        anyhow::bail!("sample offset case {case} lane {lane} gave {got}, expected {want}");
     }
     println!("D3D12: sample offsets matched {RESULTS} values in {CASES} programs.");
     Ok(())
-}
-
-#[test]
-fn the_sample_cases_distinguish_level_and_quad_position() {
-    let quad = |case| [0, 1, 2, 3].map(|lane| expected(case, lane));
-    assert_eq!(quad(12), [0., 1., 0., 1.]);
-    assert_eq!(quad(2), quad(3));
-    assert_eq!(quad(8), quad(6));
-    assert_ne!(quad(8), quad(2));
-    assert_ne!(quad(2)[0], quad(2)[2]);
-    assert_ne!(quad(2)[0], quad(2)[1]);
 }

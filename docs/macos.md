@@ -1158,6 +1158,15 @@ and scales them before sampling. Straight-line groups of four to 32
 threads in one row with only these new quad reads and no shared memory
 can use Shader Model 6.6 compute quads without pinning a 32-lane wave.
 
+The native **Sample offsets** stage (`metal-textures --sampling`) reads
+the same four mips and a copy of level zero in a depth texture. It runs an
+independent Metal kernel. Both paths compare all 416 values against the
+[same reference](../crates/larp-formats/src/sampling.rs). In a summary
+compare `sampleValues` on Metal with `guest.graphics.sampleValues` and
+`guest.graphics.samplePrograms` on D3DMetal. If only the guest fails,
+record the case and lane locally and check the translation profile and
+runtime version. A native pass alone cannot confirm guest translation.
+
 [Windows WARP](https://github.com/Kam471/Causeway/actions/runs/50632085231/job/156232960598)
 matched all 416 values with this setting enabled. D3DMetal still needs
 a comparison on physical hardware.
@@ -1415,6 +1424,11 @@ failure.
   missed copy. All active rows must match the reference before and after writing back to
   tiled memory. BC1 and BC7 blocks are copied byte for byte where the device supports BC.
   Those block transfers test storage, independently of decompression quality.
+- `metal-textures --sampling` checks [signed sample offsets](#texture-sample-offsets)
+  with full and half coordinates, explicit levels, gradients, minimum levels,
+  a one-level bias and a depth comparison. The Metal kernel takes differences
+  within each 2×2 quad to reproduce compute gradients. It scales them by two
+  for the biased reads.
 - `metal-textures --lighting` writes R32Uint in a compute encoder and reads
   RGB9E5Float in another. The [bridge](../crates/larp-metal/src/texture/apple/lighting.rs)
   copies all levels through a private buffer on the same Metal queue. A single

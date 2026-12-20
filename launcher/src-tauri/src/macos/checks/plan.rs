@@ -76,18 +76,20 @@ pub(crate) enum Stage {
     Generated,
     Planes,
     Lighting,
+    Sampling,
     Textures,
     Rosetta,
     Guest(Action),
 }
 
-pub(crate) const METAL: [Stage; 7] = [
+pub(crate) const METAL: [Stage; 8] = [
     Stage::Transfer,
     Stage::Draw,
     Stage::Indexed,
     Stage::Generated,
     Stage::Planes,
     Stage::Lighting,
+    Stage::Sampling,
     Stage::Textures,
 ];
 
@@ -103,6 +105,7 @@ impl Stage {
             Self::Generated => "GPU-generated draws",
             Self::Planes => "UI composition",
             Self::Lighting => "Packed lighting",
+            Self::Sampling => "Sample offsets",
             Self::Textures => "Textures",
             Self::Rosetta => "Rosetta arithmetic",
             Self::Guest(action) => match action {
