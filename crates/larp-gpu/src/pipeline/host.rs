@@ -715,10 +715,13 @@ fn retry_conservative(
     if t.replaced {
         return give_up("its code is a replacement's, which has no conservative form");
     }
-    let again = match crate::shader_cache::host_shader_conservative(&cs.container) {
+    let mut again = match crate::shader_cache::host_shader_conservative(&cs.container) {
         Ok(again) => again,
         Err(e) => return give_up(&format!("the conservative translation failed ({e})")),
     };
+    if let Err(error) = crate::d3dmetal::backend().identify_shader(&mut again.dxil) {
+        return give_up(error);
+    }
     if again.dxil == t.host.dxil {
         return give_up("the conservative translation is the same (no wave-size pin it may leave out)");
     }
@@ -1115,7 +1118,10 @@ impl HostPipeline {
             let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
             let vs = &stages[0].0.translated()?.host.dxil;
             match larp_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
-                Ok(gs) => rect_gs = Some(gs),
+                Ok(mut gs) => match crate::d3dmetal::backend().identify_shader(&mut gs) {
+                    Ok(()) => rect_gs = Some(gs),
+                    Err(error) => tracing::warn!(error, "rectangle geometry stage: invalid generated shader"),
+                },
                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
             }
         }

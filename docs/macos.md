@@ -81,7 +81,7 @@ for a given OS, Wine build or GPU.
 
 | Environment | What was exercised |
 |---|---|
-| [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes and all 176 texture subresources matched, including BC1 and BC7. |
+| [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes, 12 indexed render cases (1×, 2× and 4×) and 176 texture subresources matched, including BC1 and BC7. |
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. Both presented four frames across two resizes and matched 233,576 pixels in the runtime shader build. Neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
 | Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. |
 | Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
@@ -286,6 +286,11 @@ The opt-in path implements workarounds based on
   replacement null view keeps the shader's channel class. Writes to it are lost.
   Raw and structured writes are unaffected. Read-only RGB32 buffer views can still
   return wrong values on affected drivers.
+- Give translated DXIL programs distinct identifiers using the same bitcode convention
+  as DXC. This addresses reports of D3DMetal reusing another program with the same
+  length. Causeway applies the identifier in memory after loading or translating,
+  including for generated rectangle, mask and conservative stages. The translator
+  cache and user-supplied replacements stay unchanged.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for
   this test. Ordinary depth and stencil testing still apply.
 - Keep indirect counters in the existing mapped buffer so CPU zeroing works even when

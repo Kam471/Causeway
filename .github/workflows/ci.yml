@@ -43,6 +43,8 @@ jobs:
             Select-Object -First 1
           if (-not $compiler) { throw 'Windows SDK with x64 DXC and its validator is required' }
           $env:CAUSEWAY_HELPER_DXC = $compiler.FullName
+          cargo test --locked -p larp-gpu --lib d3dmetal::shaders -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($parts in @('0', '1')) {
             $env:LARP_INDIRECT_SPLIT4 = $parts
             cargo test --locked -p larp-gpu --lib warp_checks_both_indirect_pipelines -- --ignored --nocapture

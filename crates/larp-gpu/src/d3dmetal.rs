@@ -2,6 +2,8 @@
 //! vkd3d, so do not infer this backend from an adapter name or CPU model.
 //! Based on the D3DMetal findings in WinMac's docs/macos.md (9f4adbb9).
 
+mod shaders;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Backend {
     Default,

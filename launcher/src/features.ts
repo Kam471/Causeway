@@ -91,7 +91,7 @@ export const META: Record<string, Meta> = {
   LARP_ULTRAWIDE_HUD: ['Ultrawide HUD', 'display', 'HUD in the corners of a 32:9 screen. Turn off if it looks stretched', B],
   LARP_BORDERLESS_EXACT: ['Borderless covers the monitor', 'display', 'The borderless window always covers the whole monitor', B],
   LARP_NO_TEARING: ['No tearing', 'display', 'VSync-style presents', B],
-  LARP_D3DMETAL: ['D3DMetal compatibility', 'display', 'Use compatible texture, buffer, depth and counter paths with D3DMetal', B],
+  LARP_D3DMETAL: ['D3DMetal compatibility', 'display', 'Use compatible texture, shader, buffer and depth paths with D3DMetal', B],
 
   // picture
   LARP_HDR: ['HDR10', 'picture', 'HDR output when Windows HDR is on', B],

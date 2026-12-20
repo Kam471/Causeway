@@ -394,13 +394,17 @@ fn depth_first(container: &[u8]) -> bool {
 /// its first stage `first` (`larp_shader::emit::quad_mask_ps`): it reads
 /// nothing of the title's and stores nothing.
 pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
-    let host = match larp_shader::emit::quad_mask_ps(&first.translated()?.host.dxil) {
+    let mut host = match larp_shader::emit::quad_mask_ps(&first.translated()?.host.dxil) {
         Ok(host) => host,
         Err(e) => {
             tracing::warn!(first = %first.hash, error = %e, "quad mask variant: no pixel stage made");
             return None;
         }
     };
+    if let Err(error) = crate::d3dmetal::backend().identify_shader(&mut host.dxil) {
+        tracing::warn!(error, "quad mask stage: invalid generated shader");
+        return None;
+    }
     let translated = OnceLock::new();
     let _ = translated.set(Some(Translated {
         host,
@@ -492,11 +496,14 @@ fn translate(
     if let Some(cell) = builder_spilled {
         let _ = cell.set(programs.iter().any(larp_shader::spill::is_spilled));
     }
-    let host = if quad_masked {
+    let mut host = if quad_masked {
         crate::shader_cache::host_shader_quad_masked(container)?
     } else {
         crate::shader_cache::host_shader(container)?
     };
+    // Apply the driver-specific program identifier to a private copy,
+    // after either a cache hit or fresh translation and before replacement.
+    crate::d3dmetal::backend().identify_shader(&mut host.dxil)?;
     Ok(native_half(host, programs))
 }
 
