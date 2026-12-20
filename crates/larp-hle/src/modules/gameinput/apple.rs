@@ -77,6 +77,10 @@ struct Apple {
 }
 
 impl Source for Apple {
+    fn live_pad(&self) -> bool {
+        true
+    }
+
     fn pad(&mut self, slot: usize) -> Option<PadState> {
         if slot == 0 {
             self.pads = lock(&self.latest).snapshot(Instant::now(), millis());
@@ -266,6 +270,32 @@ pub fn check_apple_memory() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_bursts_match_the_guest_activity_thresholds() {
+        let apple = Apple {
+            latest: Arc::default(),
+            pads: [None; PADS],
+        };
+        assert!(apple.live_pad());
+        let compare = |pad: Pad| assert_eq!(pad.active(), reading(pad).pressed(), "{pad:?}");
+        for v in u8::MIN..=u8::MAX {
+            compare(Pad {
+                triggers: [0, v],
+                ..Pad::default()
+            });
+        }
+        for v in [i16::MIN, -8193, -8192, -8191, 0, 8191, 8192, 8193, i16::MAX] {
+            compare(Pad {
+                axes: [0, 0, v, 0],
+                ..Pad::default()
+            });
+        }
+        compare(Pad {
+            buttons: 1,
+            ..Pad::default()
+        });
+    }
 
     #[test]
     fn the_combined_reader_keeps_pad_values_and_rejects_mixed_protocols() {

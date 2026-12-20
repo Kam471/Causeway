@@ -169,7 +169,9 @@ pub(super) struct Demand {
 impl History {
     pub fn sample(&mut self, sequence: u64, now: Instant, ids: Ids) {
         self.sent.push_back((sequence, now, ids));
-        while self.sent.len() > 32
+        // At 2 ms, the 160 ms validity window includes 81 samples.
+        // Keep a hard cap even if the scheduler wakes us early.
+        while self.sent.len() > 96
             || self
                 .sent
                 .front()
@@ -327,6 +329,26 @@ mod tests {
         fs::write(&path, b"replacement").unwrap();
         drop(pipe);
         assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn fast_polling_keeps_the_full_reply_window_and_a_hard_cap() {
+        let mut history = History::default();
+        let now = Instant::now();
+        let ids = [Some(1), None, None, None];
+        for seq in 0..=80 {
+            history.sample(seq, now + Duration::from_millis(seq * 2), ids);
+        }
+        let end = now + MAX_AGE;
+        assert_eq!(history.resolve(end, Pulse::check(0)).unwrap().ids, ids);
+        let later = end + Duration::from_millis(1);
+        history.sample(81, later, ids);
+        assert!(history.resolve(later, Pulse::check(0)).is_none());
+        for seq in 82..=500 {
+            history.sample(seq, later, ids);
+        }
+        assert!(history.sent.len() <= 96);
+        assert!(history.resolve(later, Pulse::check(500)).is_some());
     }
 
     #[test]

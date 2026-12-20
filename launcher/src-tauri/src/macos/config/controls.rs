@@ -25,6 +25,7 @@ pub struct Controls {
     pub map_wheel: bool,
     pub fast_swipe: bool,
     pub raw_thread: bool,
+    pub pad_poll: Option<u8>,
     pub pad_wake: bool,
     pub deadzone: bool,
     pub hide_pointer: bool,
@@ -65,6 +66,10 @@ impl Controls {
                 "Choose a listed mouse speed."
             );
         }
+        ensure!(
+            matches!(self.pad_poll, None | Some(2 | 4)),
+            "Choose a listed controller polling interval."
+        );
         if let Some(tune) = self.tune {
             ensure!(
                 tune.left.max(tune.right).max(tune.trigger) <= 90,
@@ -123,6 +128,9 @@ impl Controls {
                     command.env("LARP_MOUSE_RAW_THREAD", "1");
                 }
             }
+        }
+        if let Some(ms) = self.pad_poll {
+            command.env("LARP_PAD_POLL_MS", ms.to_string());
         }
         if let Some(tune) = self.tune {
             command.env(
@@ -318,6 +326,20 @@ mod tests {
         prefs.vibration = Some(101);
         assert!(prefs.validate().is_err());
         assert!(serde_json::from_str::<Controls>(r#"{"face": "other"}"#).is_err());
+    }
+
+    #[test]
+    fn polling_defaults_to_normal_and_only_accepts_guest_burst_rates() {
+        let mut prefs: Controls = serde_json::from_str("{}").unwrap();
+        assert!(prefs.pad_poll.is_none());
+        assert!(!profile(&prefs).contains_key("LARP_PAD_POLL_MS"));
+        for ms in [0, 1, 2, 3, 4, 8, 250] {
+            prefs.pad_poll = Some(ms);
+            assert_eq!(prefs.validate().is_ok(), matches!(ms, 2 | 4));
+            if prefs.validate().is_ok() {
+                assert_eq!(profile(&prefs)["LARP_PAD_POLL_MS"], ms.to_string());
+            }
+        }
     }
 
     #[test]

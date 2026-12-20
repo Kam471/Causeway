@@ -1390,7 +1390,7 @@ fn keyboard_and_controller_choices_only_reach_play() {
     let dirs = home.desktop().dirs;
     let mut profile = home.profile();
     profile.options =
-        serde_json::from_str(r#"{"controls":{"layout":"pc","throttle":250,"padWake":true,"aimSpeed":50,"vehicleLook":125,"mapWheel":true,"fastSwipe":true,"rawThread":true}}"#)
+        serde_json::from_str(r#"{"controls":{"layout":"pc","throttle":250,"padWake":true,"padPoll":4,"aimSpeed":50,"vehicleLook":125,"mapWheel":true,"fastSwipe":true,"rawThread":true}}"#)
             .unwrap();
     profile.save(&dirs).unwrap();
     let saved = Profile::load(&dirs).unwrap();
@@ -1416,6 +1416,7 @@ fn keyboard_and_controller_choices_only_reach_play() {
             ("LARP_MOUSE_SWIPE", "1"),
             ("LARP_MOUSE_RAW_THREAD", "1"),
             ("LARP_PAD_WAKE", "1"),
+            ("LARP_PAD_POLL_MS", "4"),
         ] {
             assert_eq!(
                 env.get(key).copied(),

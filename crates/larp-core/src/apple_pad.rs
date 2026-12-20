@@ -22,6 +22,14 @@ pub struct Pad {
 /// Map the positions of the extended profile to the standard XInput
 /// bits. These include both stick clicks and exclude the system button.
 impl Pad {
+    /// The host's initial activity threshold, before guest calibration.
+    /// The Windows reader scales triggers by 255 and sticks by 32767.
+    pub fn active(&self) -> bool {
+        self.buttons != 0
+            || self.triggers.iter().any(|&v| v >= 64)
+            || self.axes.iter().any(|v| v.unsigned_abs() >= 8192)
+    }
+
     pub fn extended(buttons: [bool; 14], triggers: [f32; 2], axes: [f32; 4]) -> Self {
         let buttons = buttons
             .into_iter()

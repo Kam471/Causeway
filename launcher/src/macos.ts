@@ -19,7 +19,7 @@ type Controls = Tuning & {
   layout: 'auto' | 'controller' | 'standard' | 'pc'
   aimSpeed: number | null; vehicleLook: number | null; mapWheel: boolean; fastSwipe: boolean; rawThread: boolean
   throttle: number | null; triggerKeys: boolean; flightMouse: boolean
-  padWake: boolean; deadzone: boolean; hidePointer: boolean; padMenu: boolean
+  padPoll: number | null; padWake: boolean; deadzone: boolean; hidePointer: boolean; padMenu: boolean
 }
 type Options = {
   controls: Controls
@@ -251,6 +251,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('raw-thread').checked = input.rawThread
   $<HTMLInputElement>('trigger-keys').checked = input.triggerKeys
   $<HTMLInputElement>('flight-mouse').checked = input.flightMouse
+  select('pad-poll').value = input.padPoll?.toString() ?? ''
   $<HTMLInputElement>('pad-wake').checked = input.padWake
   $<HTMLInputElement>('pad-deadzone').checked = input.deadzone
   $('pad-deadzone-note').textContent = input.tune
@@ -566,6 +567,7 @@ function saveOptions(baseline = false) {
       rawThread: $<HTMLInputElement>('raw-thread').checked,
       triggerKeys: $<HTMLInputElement>('trigger-keys').checked,
       flightMouse: $<HTMLInputElement>('flight-mouse').checked,
+      padPoll: Number(select('pad-poll').value) || null,
       padWake: $<HTMLInputElement>('pad-wake').checked,
       deadzone: $<HTMLInputElement>('pad-deadzone').checked,
       hidePointer: $<HTMLInputElement>('pad-hide').checked,

@@ -86,14 +86,70 @@ fn send(writer: &mut PipeWriter, packet: &[u8; SIZE]) -> io::Result<bool> {
     }
 }
 
+/// Only the physical Play sampler follows the optional guest poll rate.
+/// Keep the normal interval for idle pads. No faster timer for memory alone.
+struct Cadence {
+    pads: bool,
+    burst: Option<Duration>,
+    last: [Option<Instant>; SLOTS],
+}
+
+impl Cadence {
+    fn new(pads: bool, command: &Command) -> Self {
+        // Read only what the validated profile explicitly sends to this
+        // guest, never a variable inherited from a shell.
+        let burst = command.get_envs().find_map(|(key, value)| {
+            if key != "LARP_PAD_POLL_MS" {
+                return None;
+            }
+            match value?.to_str()? {
+                "4" => Some(Duration::from_millis(4)),
+                "2" => Some(Duration::from_millis(2)),
+                _ => None,
+            }
+        });
+        Self {
+            pads,
+            burst,
+            last: [None; SLOTS],
+        }
+    }
+
+    fn interval(&mut self, now: Instant, readings: Pads) -> Duration {
+        const NORMAL: Duration = Duration::from_millis(8);
+        if !self.pads {
+            return Duration::from_millis(200);
+        }
+        let Some(step) = self.burst else {
+            return NORMAL;
+        };
+        for (last, pad) in self.last.iter_mut().zip(readings) {
+            match pad {
+                Some(pad) if pad.active() => *last = Some(now),
+                Some(_) => {}
+                None => *last = None,
+            }
+        }
+        if self
+            .last
+            .iter()
+            .flatten()
+            .any(|&at| now.saturating_duration_since(at) < Duration::from_secs(1))
+        {
+            step
+        } else {
+            NORMAL
+        }
+    }
+}
+
 fn stream(
     mut pipe: PipeWriter,
     stopped: &AtomicBool,
-    pads: bool,
+    mut cadence: Cadence,
     pressure: bool,
     mut sample: impl FnMut(u64) -> Pads,
 ) {
-    let interval = Duration::from_millis(if pads { 8 } else { 200 });
     for sequence in 0.. {
         if stopped.load(Ordering::Acquire) {
             break;
@@ -101,12 +157,13 @@ fn stream(
         let start = Instant::now();
         let frame = Frame::live(
             sequence,
-            if pads {
+            if cadence.pads {
                 sample(sequence)
             } else {
                 [None; SLOTS]
             },
         );
+        let interval = cadence.interval(start, frame.pads);
         let packet = if pressure {
             Update {
                 frame,
@@ -201,20 +258,21 @@ impl Feed {
         let stop = stopped.clone();
         #[cfg(not(target_os = "macos"))]
         let _ = feedback;
+        let cadence = Cadence::new(pads, command);
         let worker = std::thread::Builder::new()
             .name("Mac session input".into())
             .spawn(move || {
                 #[cfg(target_os = "macos")]
                 {
                     let mut monitor = pads.then(|| native::Monitor::new(feedback));
-                    stream(pipe, &stop, pads, pressure, |sequence| {
+                    stream(pipe, &stop, cadence, pressure, |sequence| {
                         monitor
                             .as_mut()
                             .map_or([None; SLOTS], |m| m.sample(sequence))
                     });
                 }
                 #[cfg(not(target_os = "macos"))]
-                stream(pipe, &stop, pads, pressure, |_| [None; SLOTS]);
+                stream(pipe, &stop, cadence, pressure, |_| [None; SLOTS]);
             })
             .context("Cannot start the Mac session sampler")?;
         Ok(Some(Self {
@@ -228,6 +286,44 @@ impl Feed {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn fast_polling_requires_an_active_pad_and_stops_on_disconnect_or_idle() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let quiet = Some(Pad {
+            triggers: [63, 0],
+            axes: [8191, -8191, 0, 0],
+            ..Pad::default()
+        });
+        let idle = [quiet; SLOTS];
+        let mut held = idle;
+        held[3] = Some(Pad {
+            axes: [0, 0, 0, i16::MIN],
+            ..Pad::default()
+        });
+        let mut disconnected = idle;
+        disconnected[3] = None;
+        let mut command = Command::new("cat");
+        assert_eq!(Cadence::new(true, &command).interval(now, held), ms(8));
+        for rate in [1, 2, 3, 4, 8] {
+            command.env("LARP_PAD_POLL_MS", rate.to_string());
+            let mut clock = Cadence::new(true, &command);
+            let step = if matches!(rate, 2 | 4) {
+                ms(rate)
+            } else {
+                ms(8)
+            };
+            assert_eq!(clock.interval(now, idle), ms(8));
+            assert_eq!(clock.interval(now, held), step);
+            assert_eq!(clock.interval(now + ms(999), idle), step);
+            assert_eq!(clock.interval(now + ms(1000), idle), ms(8));
+            assert_eq!(clock.interval(now + ms(1001), held), step);
+            assert_eq!(clock.interval(now + ms(1002), disconnected), ms(8));
+            assert_eq!(clock.interval(now + ms(1003), idle), ms(8));
+            assert_eq!(Cadence::new(false, &command).interval(now, held), ms(200));
+        }
+    }
 
     #[test]
     fn slots_survive_reordering_and_skip_extra_controllers() {
@@ -275,7 +371,13 @@ mod tests {
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
         let worker = std::thread::spawn(move || {
-            stream(output, &stop, true, false, |_| Frame::check(7).pads)
+            stream(
+                output,
+                &stop,
+                Cadence::new(true, Command::new("cat").env("LARP_PAD_POLL_MS", "2")),
+                false,
+                |_| Frame::check(7).pads,
+            )
         });
         let feed = Feed {
             stopped,
@@ -302,10 +404,16 @@ mod tests {
             let stopped = Arc::new(AtomicBool::new(false));
             let stop = stopped.clone();
             let worker = std::thread::spawn(move || {
-                stream(output, &stop, pads, true, |_| {
-                    assert!(pads, "a pressure-only sender must not read a controller");
-                    Frame::check(2).pads
-                })
+                stream(
+                    output,
+                    &stop,
+                    Cadence::new(pads, &Command::new("cat")),
+                    true,
+                    |_| {
+                        assert!(pads, "a pressure-only sender must not read a controller");
+                        Frame::check(2).pads
+                    },
+                )
             });
             let feed = Feed {
                 stopped,

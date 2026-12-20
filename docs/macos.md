@@ -758,8 +758,19 @@ and both sticks. The system button stays with macOS. Keyboard and mouse use the
 usual guest path. Gyro, adaptive trigger effects and touchpad gestures are
 unavailable through this input pipe.
 
-The launcher samples every 8 ms and sends only button bits, axis values, slot
-presence, sequence and time through the child's private pipe. It keeps no input
+**Settings → Wine → Controller → Controller polling** defaults to 8 ms.
+For either Wine or Apple gamepads, try 4 ms and then 2 ms if you want
+more readings during active play. These are scheduling targets. The
+controller, Bluetooth and Wine can limit how often the state changes.
+Compare the same scene and watch CPU use and battery drain. The first
+press after idle can still take a normal interval. The guest pauses extra
+reads in menus, outside the game or during keyboard and mouse use.
+The Apple sampler follows raw pad activity independently of guest focus.
+It returns to 8 ms after one second at rest or on disconnect. Selecting
+**Standard** restores the original interval throughout.
+
+The launcher sends only button bits, axis values, slot presence, sequence
+and time through the child's private pipe. It keeps no input
 file. An individual disconnect removes its slot. A closed or stalled pipe releases
 the readings, with a 350 ms freshness limit. The next Play starts a new pipe.
 Keep [release on app switch](#switching-apps-and-reconnecting-a-controller) enabled.

@@ -446,6 +446,14 @@
         </div>
         <div class="group" id="controller-options" hidden>
           <div class="row">
+            <div class="detail"><label for="pad-poll">Controller polling</label><p id="pad-poll-note">Faster readings during active input can use more CPU.</p></div>
+            <select id="pad-poll" aria-describedby="pad-poll-note">
+              <option value="">Standard · 8 ms</option>
+              <option value="4">Quick · 4 ms</option>
+              <option value="2">Fast · 2 ms</option>
+            </select>
+          </div>
+          <div class="row">
             <div class="detail"><label for="pad-wake">Ignore resting controllers</label><p id="pad-wake-note">Keep slight stick movement from interrupting mouse and keyboard play.</p></div>
             <input type="checkbox" role="switch" id="pad-wake" aria-describedby="pad-wake-note">
           </div>
