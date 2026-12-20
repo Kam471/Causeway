@@ -358,6 +358,14 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["meshWeightPixels"],
             );
             observe(
+                r"D3D12: indexed triangle weights, fence and readback matched all (33024) pixels\.",
+                &["indexedWeightPixels"],
+            );
+            observe(
+                r"D3D12: geometry weight fallback (true|false)\.",
+                &["geometryWeights"],
+            );
+            observe(
                 r"D3D12: triangle weight fallback (true|false)\.",
                 &["meshWeights"],
             );
@@ -558,7 +566,13 @@ mod tests {
         log.push_str(
             "D3D12: mesh triangle weights, fence and readback matched all 33153 pixels.\n",
         );
+        log.push_str("D3D12: geometry weight fallback true.\n");
+        log.push_str(
+            "D3D12: indexed triangle weights, fence and readback matched all 33024 pixels.\n",
+        );
         let replay = extract(Action::Graphics, &log);
+        assert_eq!(replay["geometryWeights"], true);
+        assert_eq!(replay["indexedWeightPixels"], 33024);
         assert_eq!(replay["meshWeights"], true);
         assert_eq!(replay["meshWeightPixels"], 33153);
         assert_eq!(replay["meshFallback"], true);

@@ -133,6 +133,31 @@ fn verify_weights(frame: Frame, row: &[u8], y: usize) -> Result<()> {
     Ok(())
 }
 
+/// Two triangles share two vertices and carry different flat corner
+/// differences. Even width and odd height avoid a center on the diagonal.
+fn verify_indexed_weights(frame: Frame, row: &[u8], y: usize) -> Result<()> {
+    ensure!(
+        frame.width > 0 && y < frame.height as usize && row.len() == frame.width as usize * 4,
+        "incomplete indexed triangle row"
+    );
+    let b = 1.0 - (y as f64 + 0.5) / f64::from(frame.height);
+    for (x, pixel) in row.chunks_exact(4).enumerate() {
+        let a = (x as f64 + 0.5) / f64::from(frame.width);
+        let (j, w, color) = if a + b < 1.0 {
+            (b, [1.0 - a - b, a / 2.0, b / 3.0], [0.25, 0.5, 0.75])
+        } else {
+            (1.0 - a, [(1.0 - b) / 2.0, (a + b - 1.0) / 4.0, (1.0 - a) / 3.0], [0.5, 1.0, 0.75])
+        };
+        let scale = w.iter().sum::<f64>();
+        let scalar = w.iter().zip(color).map(|(t, c)| t * c).sum::<f64>() / scale;
+        let expected = [w[1] / scale, j, scalar, color[1] - color[0]]
+            .map(|x| (x * 255.0).round() as u8);
+        ensure!(pixel.iter().zip(expected).all(|(&got, want)| got.abs_diff(want) <= 1),
+            "indexed triangle weights mismatch at ({x}, {y}): got {pixel:?}, expected {expected:?}");
+    }
+    Ok(())
+}
+
 struct Window(HWND);
 
 impl Drop for Window {
@@ -349,6 +374,16 @@ unsafe fn submit_lists<T>(
 fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature) -> Result<ID3D12PipelineState> {
     let vs = host::compile(SOURCE, s!("vertex"), s!("vs_5_0")).context("compile vertex shader")?;
     let ps = host::compile(SOURCE, s!("pixel"), s!("ps_5_0")).context("compile pixel shader")?;
+    draw_pipeline(device, root, &vs, &ps, &[])
+}
+
+fn draw_pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    vs: &[u8],
+    ps: &[u8],
+    gs: &[u8],
+) -> Result<ID3D12PipelineState> {
     let code = |b: &[u8]| D3D12_SHADER_BYTECODE {
         pShaderBytecode: b.as_ptr().cast(),
         BytecodeLength: b.len(),
@@ -357,8 +392,9 @@ fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature) -> Result<ID3D12P
     // ManuallyDrop matches the COM fields in the Windows descriptors.
     let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
         pRootSignature: unsafe { std::mem::transmute_copy(root) },
-        VS: code(&vs),
-        PS: code(&ps),
+        VS: code(vs),
+        PS: code(ps),
+        GS: if gs.is_empty() { D3D12_SHADER_BYTECODE::default() } else { code(gs) },
         SampleMask: u32::MAX,
         RasterizerState: D3D12_RASTERIZER_DESC {
             FillMode: D3D12_FILL_MODE_SOLID,
@@ -373,20 +409,48 @@ fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature) -> Result<ID3D12P
     };
     desc.RTVFormats[0] = FORMAT;
     desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
-    // SAFETY: both shader buffers and the root signature outlive this call.
+    // SAFETY: the shader buffers and the root signature outlive this call.
     Ok(unsafe { device.CreateGraphicsPipelineState(&desc) }?)
 }
 
 enum Geometry {
     Vertex,
+    Triangle(ID3D12Resource),
     Mesh,
     Replay(Box<crate::pipeline::host::replay::Probe>),
+}
+
+/// Exercise two triangles sharing indices through the geometry path.
+/// No native mesh or barycentric feature is requested.
+fn triangle_probe(device: &ID3D12Device, queue: &ID3D12CommandQueue) -> Result<()> {
+    use crate::d3dmetal::Backend;
+    use larp_shader::emit;
+    let metal = Backend::D3DMetal;
+    let mut vs = emit::triangle_weights_vertex();
+    metal.identify_shader(&mut vs).map_err(anyhow::Error::msg)?;
+    let source = emit::mesh_weights_pixel();
+    let original = emit::translate(&source).context("translate triangle pixel shader")?;
+    let (gs, ps) = metal.triangle_pair(&vs, &source, &original, false)
+        .context("link geometry and pixel shaders")?;
+    let root = host::root_signature_from_params(device, &[])?;
+    let pipeline = draw_pipeline(device, &root, &vs, &ps, &gs).context("triangle weight pipeline")?;
+    let indices = upload(device, &[0, 1, 2, 1, 3, 2])?;
+    draw_frame(
+        device, queue, &root, &pipeline, Geometry::Triangle(indices), None,
+        Frame { width: 256, height: 129, split: 0 },
+    )
 }
 
 /// Exercise the actual recompilation, signature linkage and D3D12 mesh
 /// pipeline. Only the small linked version uses a native mesh stage.
 /// The CPU side runs even on adapters without mesh support.
-fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool, check_weights: bool) -> Result<()> {
+fn mesh_probe(
+    device: &ID3D12Device,
+    caps: &crate::hostcaps::Caps,
+    replay: bool,
+    check_weights: bool,
+    check_triangle: bool,
+) -> Result<()> {
     use crate::d3dmetal::Backend;
     let source = larp_shader::emit::mesh_probe_source();
     let ms = larp_shader::emit::translate(&source).context("translate synthetic mesh")?;
@@ -404,6 +468,9 @@ fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool,
             ..Default::default()
         })?
     };
+    if check_triangle && caps.replay_features() {
+        triangle_probe(device, &queue).context("draw with the triangle geometry stage")?;
+    }
     if replay && caps.replay_features() {
         for (indirect, weights) in [(false, false), (true, false), (false, true)] {
             if weights && !check_weights {
@@ -647,6 +714,15 @@ fn draw_frame(
             bottom: frame.height as i32,
         }]);
         match geometry {
+            Geometry::Triangle(ref indices) => {
+                list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                list.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
+                    BufferLocation: indices.GetGPUVirtualAddress(),
+                    SizeInBytes: 24,
+                    Format: DXGI_FORMAT_R32_UINT,
+                }));
+                list.DrawIndexedInstanced(6, 1, 0, 0, 0);
+            }
             Geometry::Vertex => {
                 list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 list.DrawInstanced(3, 1, 0, 0);
@@ -714,7 +790,9 @@ fn draw_frame(
         let result = (0..frame.height as usize).try_for_each(|y| {
             let row = ptr.cast::<u8>().add(y * frame.pitch() as usize);
             let row = std::slice::from_raw_parts(row, frame.width as usize * 4);
-            if matches!(&geometry, Geometry::Replay(probe) if probe.weights) {
+            if matches!(&geometry, Geometry::Triangle(_)) {
+                verify_indexed_weights(frame, row, y)
+            } else if matches!(&geometry, Geometry::Replay(probe) if probe.weights) {
                 verify_weights(frame, row, y)
             } else {
                 verify_row(frame, row, y)
@@ -724,6 +802,7 @@ fn draw_frame(
         result?;
         let stage = match geometry {
             Geometry::Vertex => "draw",
+            Geometry::Triangle(_) => "indexed triangle weights",
             Geometry::Mesh => "translated mesh dispatch",
             Geometry::Replay(ref replay) => replay.check()?,
         };
@@ -811,6 +890,8 @@ pub fn check(present: bool) -> Result<()> {
     }
     let replay = caps.mesh_replay();
     let weights = caps.mesh_weights();
+    let triangle = caps.triangle_weights();
+    println!("D3D12: geometry weight fallback {triangle}.");
     println!("D3D12: triangle weight fallback {weights}.");
     println!("D3D12: compute mesh fallback {replay}.");
     if !caps.mesh && !replay {
@@ -838,7 +919,7 @@ pub fn check(present: bool) -> Result<()> {
     crate::overlay::blend::check_pipeline(&device).context("overlay blend pipeline")?;
     println!("D3D12: composition and overlay pipelines created.");
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
-    mesh_probe(&device, caps, replay, weights).context("translated mesh check")?;
+    mesh_probe(&device, caps, replay, weights, triangle).context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 {
         if caps.binding_tier3 && !lighting::check(&device).context("packed lighting views")? {
@@ -864,6 +945,20 @@ pub fn check(present: bool) -> Result<()> {
         missing.join(", ")
     );
     Ok(())
+}
+
+#[test]
+fn the_shared_edge_has_distinct_corner_numbers_on_each_side() {
+    let frame = Frame { width: 2, height: 1, split: 0 };
+    let row = [59, 128, 118, 64, 40, 64, 161, 128];
+    verify_indexed_weights(frame, &row, 0).unwrap();
+    for channel in 0..8 {
+        let mut invalid = row;
+        invalid[channel] = 0;
+        assert!(verify_indexed_weights(frame, &invalid, 0).is_err());
+    }
+    assert!(verify_indexed_weights(frame, &row[..4], 0).is_err());
+    assert!(verify_indexed_weights(frame, &row, 1).is_err());
 }
 
 #[test]
@@ -988,5 +1083,5 @@ fn warp_checks_translated_mesh() -> Result<()> {
             }
         }
     }
-    mesh_probe(&device, caps, true, true)
+    mesh_probe(&device, caps, true, true, true)
 }

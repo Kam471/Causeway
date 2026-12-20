@@ -6,7 +6,7 @@ use crate::emit::{
     shader::Shader,
 };
 
-pub(super) fn output(index: u32, cols: u8) -> SigElement {
+pub(in crate::emit) fn output(index: u32, cols: u8) -> SigElement {
     SigElement {
         name: "COLOR".to_owned(),
         index,

@@ -132,6 +132,14 @@ impl Caps {
             && *ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_MESH_WEIGHTS"))
     }
 
+    pub(crate) fn triangle_weights(&self) -> bool {
+        use crate::d3dmetal::{Backend, backend};
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        backend() == Backend::D3DMetal
+            && self.replay_features()
+            && *ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_TRIANGLE_WEIGHTS"))
+    }
+
     pub(crate) fn needs_weights(&self, features: u64) -> bool {
         !self.barycentrics
             && features & SFI0_BARYCENTRICS != 0
@@ -282,8 +290,8 @@ impl Caps {
             ),
             (
                 self.barycentrics,
-                if self.mesh_weights() {
-                    "barycentrics: replaying compatible triangle meshes with additional pixel inputs"
+                if self.mesh_weights() || self.triangle_weights() {
+                    "barycentrics: using additional pixel inputs for compatible triangle draws"
                 } else {
                     "barycentrics: pixel programs that read them are not run"
                 },

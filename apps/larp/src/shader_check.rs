@@ -6,9 +6,10 @@ use larp_shader::{Container, FourCC};
 
 const PIXEL: u32 = 0;
 const VERTEX: u32 = 1;
+const GEOMETRY: u32 = 2;
 const COMPUTE: u32 = 5;
 const MESH: u32 = 13;
-const PROGRAMS: usize = 33;
+const PROGRAMS: usize = 36;
 
 fn check_stage(bytes: &[u8], stage: u32) -> Result<()> {
     let shader = Container::parse(bytes)?;
@@ -104,6 +105,12 @@ fn check(mut validator: Option<Validator>) -> Result<usize> {
     let pixel = emit::translate(&ps)?;
     let (pair, linked) = emit::mesh_replay_weights(&ms, &mesh, &ps, &pixel, false)
         .context("linking per-corner pixel inputs")?;
+    let vs = emit::triangle_weights_vertex();
+    let (gs, fragment) = emit::triangle_weights(&vs, &ps, &pixel, false)
+        .context("linking indexed triangle inputs")?;
+    program("indexed vertex", VERTEX, vs)?;
+    program("triangle geometry", GEOMETRY, gs)?;
+    program("indexed triangle pixel", PIXEL, fragment)?;
     program("weighted mesh", MESH, mesh.dxil)?;
     program("native triangle weights", PIXEL, pixel.dxil)?;
     program("weighted mesh compute", COMPUTE, pair.compute)?;

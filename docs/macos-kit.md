@@ -31,7 +31,7 @@ node Tools/verify.mjs --kit
 ```
 
 The report includes **Offline shaders**. Run `Tools/larp shader-check` to check the
-33 synthetic programs separately. This step uses no game, Wine, Metal device or toolkit.
+36 synthetic programs separately. This step uses no game, Wine, Metal device or toolkit.
 
 Use the same ZIP on both Macs. The report records the source revision and guest build
 profile. It does not measure game performance. A debug guest is for diagnostics only.
@@ -112,9 +112,9 @@ runtime and prefix on **Play**. Select **Image loader** with this kit. Choose
 temporary graphics window. **Stop** ends just the current Wine test. An active
 native check finishes before the sequence stops.
 
-Under **Settings → D3DMetal → Meshes and rays**, leave **Compute mesh fallback**
-and **Triangle weights** on for the first D3D12 check. The graphics report
-lists the native mesh tier separately from the fallback results.
+Under **Settings → D3DMetal → Meshes and rays**, leave **Compute mesh fallback**,
+**Mesh triangle weights** and **Vertex triangle weights** on for the first
+D3D12 check. The graphics report lists the native mesh tier separately from the fallback results.
 
 ## Results and source
 

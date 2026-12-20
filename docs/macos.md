@@ -146,7 +146,7 @@ Keep game files, prefixes and outputs outside the checkout. See the [asset polic
 
 ### Check shader translation offline
 
-On macOS and Linux, `target/release/larp shader-check` creates 33 synthetic
+On macOS and Linux, `target/release/larp shader-check` creates 36 synthetic
 programs in memory. It checks the DXIL containers, stage identifiers and
 pipeline metadata. The set covers linked mesh and depth programs, pixel
 output, direct and batched compute replay, triangle weights, indirect arguments, ray preparation
@@ -890,7 +890,7 @@ The opt-in path implements workarounds based on
   more than 4,096 command pairs are refused. Disable the fallback with
   `LARP_METAL_MESH_REPLAY=0` to drop those mesh draws and skip the fallback checks.
   This path has no gameplay or frame-time measurements on physical Macs yet.
-- **Triangle weights** helps when the driver reports no pixel barycentrics.
+- **Mesh triangle weights** helps when the driver reports no pixel barycentrics.
   Barycentric weights tell the pixel shader how much of each triangle corner
   contributes to a pixel. For supported mesh draws, the replay vertex stage
   sends one basis vector per corner. For screen-linear weights it scales
@@ -906,6 +906,15 @@ The opt-in path implements workarounds based on
   the difference between two corner values. Turn this off with
   `LARP_METAL_MESH_WEIGHTS=0` to skip this check and restore the original
   refusal when the driver lacks barycentrics.
+- **Vertex triangle weights** covers ordinary triangle draws when the driver
+  lacks barycentrics. The geometry shader receives each triangle after
+  indexing and forwards its vertices with the additional pixel inputs.
+  The original vertex shader, vertex buffers and index buffer stay in place.
+  The check reuses two vertices across a diagonal, changes clip-space W at
+  each corner and compares all 33,024 pixels. Points, lines, rectangles,
+  replacement programs and signatures that cannot link retain their old
+  paths. If the driver rejects this geometry stage, turn off the switch
+  with `LARP_METAL_TRIANGLE_WEIGHTS=0`. This is independent of mesh replay.
 - **Recover stopped queues** in **Buffers and queues** checks graphics and compute
   work between frames. On some versions of D3DMetal the fence can pass while
   subsequent work is silently ignored. Causeway sends a 16-byte copy on each

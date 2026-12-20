@@ -525,6 +525,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep supported triangles when D3DMetal lacks pixel barycentrics.',
     detail: 'Compute mesh fallback sends the weights and corner values as extra pixel inputs. Programs that cannot fit or link safely are still skipped. Other draws keep their native inputs.',
   },
+  LARP_METAL_TRIANGLE_WEIGHTS: {
+    fps: 'not measured', risk: 'watch', why: 'Drivers without barycentric inputs can lose a triangle draw even with a valid vertex program.',
+    speed: 'meh', picture: 'meh', pictureText: 'may recover geometry',
+    simple: 'Keep supported vertex draws when pixel barycentrics are missing.',
+    detail: 'A geometry stage forwards each triangle with its corner values and weights. This also works for shared indices. Other topologies keep their original paths.',
+  },
   LARP_METAL_AUTO_RT: {
     fps: 'not measured', risk: 'watch', why: 'A D3DMetal driver may lack inline ray queries.',
     speed: 'meh', picture: 'meh', pictureText: 'may restore lighting',

@@ -227,10 +227,22 @@ pub fn mesh_replay_weights(
     pixel: &HostShader,
     quad: bool,
 ) -> Option<(MeshReplay, Vec<u8>)> {
+    with_pixel(&original.dxil, pixel_source, pixel, quad, |_| {
+        mesh_replay(source, original)
+    })
+}
+
+pub(super) fn with_pixel<T>(
+    producer: &[u8],
+    pixel_source: &[u8],
+    pixel: &HostShader,
+    quad: bool,
+    make: impl FnOnce(&[u8]) -> Option<T>,
+) -> Option<(T, Vec<u8>)> {
     if pixel.stage != HwStage::Ps || requested() || PIXEL.with_borrow(Option::is_some) {
         return None;
     }
-    let next = first_free(&original.dxil)?;
+    let next = first_free(producer)?;
     PIXEL.set(Some(Request {
         next,
         pulls: Vec::new(),
@@ -247,8 +259,7 @@ pub fn mesh_replay_weights(
     if &translated != pixel || outputs()?.is_empty() {
         return None;
     }
-    let pair = mesh_replay(source, original)?;
-    Some((pair, bytes))
+    Some((make(&bytes)?, bytes))
 }
 
 #[cfg(test)]

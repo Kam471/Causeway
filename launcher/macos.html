@@ -426,8 +426,12 @@
             <input type="checkbox" role="switch" id="mesh-replay" aria-describedby="mesh-replay-note">
           </div>
           <div class="row">
-            <div class="detail"><label for="mesh-weights">Triangle weights</label><p id="mesh-weights-note">Supply missing pixel inputs through the compute mesh fallback.</p></div>
+            <div class="detail"><label for="mesh-weights">Mesh triangle weights</label><p id="mesh-weights-note">Supply missing pixel inputs through the compute mesh fallback.</p></div>
             <input type="checkbox" role="switch" id="mesh-weights" aria-describedby="mesh-weights-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="triangle-weights">Vertex triangle weights</label><p id="triangle-weights-note">Add corner data for triangles from a vertex shader.</p></div>
+            <input type="checkbox" role="switch" id="triangle-weights" aria-describedby="triangle-weights-note">
           </div>
           <div class="row">
             <div class="detail"><label for="ray-walks">Ray traversal</label><p id="ray-walks-note">Auto uses slower software traversal when DXR 1.1 is missing.</p></div>

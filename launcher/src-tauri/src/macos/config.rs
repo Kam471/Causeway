@@ -84,6 +84,7 @@ pub struct Options {
     pub legacy_link: bool,
     pub legacy_replay: bool,
     pub legacy_weights: bool,
+    pub legacy_triangle: bool,
     pub ray_walks: RayWalks,
     pub legacy_views: bool,
     pub legacy_rgb32: bool,
@@ -407,6 +408,9 @@ impl Profile {
             }
             if self.options.legacy_weights {
                 command.env("LARP_METAL_MESH_WEIGHTS", "0");
+            }
+            if self.options.legacy_triangle {
+                command.env("LARP_METAL_TRIANGLE_WEIGHTS", "0");
             }
             match self.options.ray_walks {
                 RayWalks::Auto => {}

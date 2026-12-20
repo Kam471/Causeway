@@ -113,6 +113,7 @@ pub(super) enum Expectation {
     Graphics {
         light_copy: bool,
         weights: bool,
+        triangle: bool,
         legacy_rgb32: bool,
         legacy_queue: bool,
         lock_recovery: bool,
@@ -191,6 +192,7 @@ impl Expectation {
                     .get_envs()
                     .any(|(k, v)| k == "LARP_METAL_LIGHT_COPY" && v.is_some_and(|s| s == "1")),
                 weights: !disabled("LARP_METAL_MESH_WEIGHTS"),
+                triangle: !disabled("LARP_METAL_TRIANGLE_WEIGHTS"),
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
                 lock_recovery: !disabled("LARP_METAL_LOCK_RECOVERY"),
@@ -224,6 +226,7 @@ impl Expectation {
             Self::Graphics {
                 light_copy,
                 weights,
+                triangle,
                 legacy_rgb32,
                 legacy_queue,
                 lock_recovery,
@@ -305,6 +308,12 @@ impl Expectation {
                         || (facts["meshWeights"] == *weights
                             && (!*weights || facts["meshWeightPixels"] == 33153)),
                     "Missing triangle weight results. Check the guest version and graphics runtime."
+                );
+                ensure!(
+                    !metal
+                        || (facts["geometryWeights"] == *triangle
+                            && (!*triangle || facts["indexedWeightPixels"] == 33024)),
+                    "Missing indexed triangle results. Check the guest version and geometry shader support."
                 );
                 let fallback = metal
                     && facts["meshFallback"] == true
@@ -546,7 +555,9 @@ mod tests {
         );
         assert!(graphics.verify(&metal).is_err());
         let metal = format!(
-            "D3D12: triangle weight fallback true.\n\
+            "D3D12: geometry weight fallback true.\n\
+             D3D12: indexed triangle weights, fence and readback matched all 33024 pixels.\n\
+             D3D12: triangle weight fallback true.\n\
              D3D12: mesh triangle weights, fence and readback matched all 33153 pixels.\n\
              D3D12: compute mesh fallback true.\n\
              D3D12: compute mesh replay, fence and readback matched all 33153 pixels.\n\
@@ -649,7 +660,19 @@ mod tests {
         old.verify(&without).unwrap();
         assert!(old.verify(&fallback).is_err());
         assert!(graphics.verify(&without).is_err());
+        let without_geometry = fallback
+            .replace(
+                "geometry weight fallback true",
+                "geometry weight fallback false",
+            )
+            .replace("indexed triangle weights,", "missing");
+        let old = configured("LARP_METAL_TRIANGLE_WEIGHTS");
+        old.verify(&without_geometry).unwrap();
+        assert!(old.verify(&fallback).is_err());
+        assert!(graphics.verify(&without_geometry).is_err());
         for missing in [
+            "geometry weight fallback true",
+            "indexed triangle weights,",
             "triangle weight fallback true",
             "mesh triangle weights,",
             "profile D3DMetal",

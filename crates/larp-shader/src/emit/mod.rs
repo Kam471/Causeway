@@ -123,6 +123,7 @@ pub use metal::{LOCK_BYTES, image_atomic_probe, image_atomic_umax_probe, image_d
 mod mesh_link;
 mod mesh_replay;
 pub use mesh_replay::weights::mesh_replay_weights;
+pub use mesh_replay::geometry::{triangle_weights, triangle_weights_vertex};
 pub use mesh_replay::{MESH_REPLAY_SLOT, MeshReplay, mesh_argument_program, mesh_replay};
 pub use mesh_link::{fixture::{mesh_batch_source, mesh_probe_pixel, mesh_probe_source, mesh_weights_pixel, mesh_weights_source}, link_mesh};
 // larp-fast-key-end

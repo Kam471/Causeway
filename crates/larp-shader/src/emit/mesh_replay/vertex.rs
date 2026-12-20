@@ -3,7 +3,7 @@
 //! Constant primitive attributes are copied to all three corners.
 use super::*;
 
-fn system_id(s: &mut Shader, kind: u8, name: &str) -> V {
+pub(super) fn system_id(s: &mut Shader, kind: u8, name: &str) -> V {
     let id = s.inputs.len() as u32;
     s.inputs.push(SigElement {
         name: name.into(),
@@ -155,6 +155,15 @@ pub(super) fn program(
     Some(s.finish())
 }
 
+pub(super) fn compatible(el: &SigElement, input: &SigElement, usage: u8) -> bool {
+    el.kind == 0
+        && !el.half
+        && el.comp == input.comp
+        && el.cols >= input.cols
+        && el.col == input.col
+        && el.usage & usage == usage
+}
+
 /// Match by semantic, as D3D12 does. A primitive record starts with its
 /// packed corner indices. A vertex record starts with the first attribute.
 fn locate(
@@ -169,14 +178,7 @@ fn locate(
             if el.index != input.index || !el.name.eq_ignore_ascii_case(&input.name) {
                 continue;
             }
-            if found.is_some()
-                || el.kind != 0
-                || el.half
-                || el.comp != input.comp
-                || el.cols < input.cols
-                || el.col != input.col
-                || el.usage & usage != usage
-            {
+            if found.is_some() || !compatible(el, input, usage) {
                 return None;
             }
             found = Some((

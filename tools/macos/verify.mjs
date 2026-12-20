@@ -141,7 +141,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
   }
   if (armCLI) {
     step('Offline shaders', cli, ['shader-check'], {
-      accept: text => text.trim() === 'Offline shaders: 33 synthetic programs checked.',
+      accept: text => text.trim() === 'Offline shaders: 36 synthetic programs checked.',
     })
     step('Hardware', cli, ['metal-info'], { accept(text) {
       report.hardware = hardware(text)

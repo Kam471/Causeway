@@ -85,6 +85,26 @@ fn allocation(bytes: &[u8]) -> Option<u32> {
 }
 
 impl Backend {
+    /// A geometry program and its consuming pixel shader form a single
+    /// PSO. Leave the original vertex stage and resource bindings alone.
+    #[cfg(any(windows, test))]
+    pub(crate) fn triangle_pair(
+        self,
+        vertex: &[u8],
+        source: &[u8],
+        pixel: &larp_shader::emit::HostShader,
+        quad: bool,
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
+        if self != Self::D3DMetal {
+            return None;
+        }
+        let (mut gs, mut ps) =
+            larp_shader::emit::triangle_weights(vertex, source, pixel, quad)?;
+        self.identify_shader(&mut gs).ok()?;
+        self.identify_shader(&mut ps).ok()?;
+        Some((gs, ps))
+    }
+
     fn oversized(self, setting: Option<&str>, bytes: &[u8]) -> Option<u32> {
         if self != Self::D3DMetal || setting == Some("0") {
             return None;
@@ -146,6 +166,24 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triangle_pair_is_metal_only_and_retains_the_original_input_programs() {
+        use larp_shader::emit;
+        let vs = emit::triangle_weights_vertex();
+        let source = emit::mesh_weights_pixel();
+        let ps = emit::translate(&source).unwrap();
+        assert!(Backend::Default.triangle_pair(&vs, &source, &ps, false).is_none());
+        let (gs, linked) = Backend::D3DMetal.triangle_pair(&vs, &source, &ps, false).unwrap();
+        assert_ne!(gs, vs);
+        assert_ne!(linked, ps.dxil);
+        for code in [&gs, &linked] {
+            let c = Container::parse(code).unwrap();
+            assert!(c.part(FourCC::HASH).unwrap().data[4..].iter().any(|&b| b != 0));
+        }
+        assert_eq!(ps, emit::translate(&source).unwrap());
+        assert_eq!(vs, emit::triangle_weights_vertex());
+    }
 
     fn element(system: u32, mask: u8) -> [u8; 32] {
         let mut row = [0u8; 32];

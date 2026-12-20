@@ -838,6 +838,7 @@ impl HostPipeline {
         // driver's refusal of each pipeline.
         let caps = crate::hostcaps::of(&host.device);
         let mut supply_weights = false;
+        let mut geometry_weights = false;
         for &(s, visibility, quad) in &stages {
             let features = crate::hostcaps::features(&translation(s, quad)?.host.dxil);
             if let Some(why) = caps.lacks(features) {
@@ -848,11 +849,40 @@ impl HostPipeline {
                     // to supply the triangle basis. Recheck the new PS below.
                     replay_mesh = true;
                     supply_weights = true;
+                } else if visibility == D3D12_SHADER_VISIBILITY_PIXEL
+                    && mesh.is_none()
+                    && g.is_some_and(|g| g.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE)
+                    && caps.needs_weights(features) && caps.triangle_weights()
+                {
+                    geometry_weights = true;
                 } else {
                     return refuse(why, shaders);
                 }
             }
         }
+        let triangle = if geometry_weights {
+            let vertex = stages[0].0.translated()?;
+            let &(shader, _, masked) = stages.get(1)?;
+            let pixel = translation(shader, masked)?;
+            if vertex.replaced || pixel.replaced {
+                return refuse("cannot add triangle weights to a replacement shader", shaders);
+            }
+            let Some(pair) = super::catch_translation(shader.stage, &shader.hash, masked, || {
+                Ok(crate::d3dmetal::backend().triangle_pair(
+                    &vertex.host.dxil, &shader.container, &pixel.host, masked,
+                ))
+            }).ok().flatten() else {
+                return refuse("unsupported pass-through geometry or triangle inputs", shaders);
+            };
+            for stage in [&pair.0, &pair.1] {
+                if let Some(why) = caps.lacks(crate::hostcaps::features(stage)) {
+                    return refuse(why, shaders);
+                }
+            }
+            Some(pair)
+        } else {
+            None
+        };
         // Only a guarded PSO needs a second translation. Its bytecode is
         // owned for this call, including the blob key. The original
         // bindings and the shared, single-stage cache remain untouched.
@@ -1111,8 +1141,9 @@ impl HostPipeline {
             stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
                 D3D12_SHADER_BYTECODE::default(),
                 |t| {
-                    let bytes = match (i, &linked) {
-                        (0, Some(ms)) => ms,
+                    let bytes = match (i, &linked, &triangle) {
+                        (0, Some(ms), _) => ms,
+                        (1, _, Some((_, pixel))) => pixel,
                         _ => &t.host.dxil,
                     };
                     D3D12_SHADER_BYTECODE {
@@ -1264,7 +1295,8 @@ impl HostPipeline {
             pRootSignature: unsafe { std::mem::transmute_copy(&root) },
             VS: code(0),
             PS: code(1),
-            GS: rect_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
+            GS: triangle.as_ref().map(|(gs, _)| gs).or(rect_gs.as_ref())
+                .map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
                 D3D12_SHADER_BYTECODE {
                     pShaderBytecode: gs.as_ptr().cast(),
                     BytecodeLength: gs.len(),
@@ -1293,9 +1325,11 @@ impl HostPipeline {
         };
         // A pipeline with the geometry stage has a name of its own on
         // disk; the others keep theirs.
-        let name = |gs: Option<&Vec<u8>>| match gs {
+        // Only a rectangle may fall back to a PSO without its GS below.
+        // The triangle PS requires the GS outputs for every draw.
+        let name = |rect: Option<&Vec<u8>>| match triangle.as_ref().map(|(gs, _)| gs).or(rect) {
             Some(gs) => super::blobs::name(
-                "graphics rectangles",
+                if triangle.is_some() { "graphics triangle weights" } else { "graphics rectangles" },
                 &root_blob,
                 &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
                 &state,

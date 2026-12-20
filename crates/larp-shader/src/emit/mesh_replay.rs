@@ -11,6 +11,7 @@ use crate::native::HwStage;
 use std::cell::RefCell;
 
 mod arguments;
+pub(super) mod geometry;
 mod vertex;
 pub(super) mod weights;
 pub use arguments::mesh_argument_program;
