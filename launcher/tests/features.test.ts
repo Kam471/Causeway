@@ -316,6 +316,7 @@ const INVERTED = [
   // larpcity PR #6901 pickup: on in the build, a commented "0" line restores the plain host commit
   'LARP_XMEM_LATE_COMMIT',
   'LARP_WINE_XMEM',
+  'LARP_METAL_MESH_GUARD',
   'LARP_WINE_HLSL',
   'LARP_ROSETTA_STORES',
   'LARP_ROSETTA_ZERO',

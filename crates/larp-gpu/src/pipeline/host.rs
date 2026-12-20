@@ -836,6 +836,12 @@ impl HostPipeline {
                 return refuse(why, shaders);
             }
         }
+        if let Some(ms) = mesh
+            && let Some(bytes) = crate::d3dmetal::backend().mesh_overflow(&ms.translated()?.host.dxil)
+        {
+            tracing::debug!(bytes, "D3DMetal: mesh outputs exceed 32 KiB");
+            return refuse("D3DMetal mesh outputs over 32 KiB can stall the queue, draw skipped", shaders);
+        }
         // The root signature the translated shaders' bindings define.
         let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
         // The ranges table parameters point at, alive until the root

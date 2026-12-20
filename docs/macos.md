@@ -373,6 +373,13 @@ The opt-in path implements workarounds based on
   length. Causeway applies the identifier in memory after loading or translating,
   including for generated rectangle, mask and conservative stages. The translator
   cache and user-supplied replacements stay unchanged.
+- Check the final mesh shader against the 32 KiB output limit before creating the
+  pipeline. The [WinMac measurements](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/crates/winmac-shader/src/emit/mesh_size.rs)
+  on one M4 Pro show that alignment and clip distances can take a mesh above this limit
+  even when it passes Direct3D validation. Causeway skips such draws to avoid stalling
+  the GPU. Missing geometry is possible. The layout is an estimate on other drivers.
+  **Settings → Wine → D3DMetal mesh limit** controls this check. Turning it off
+  (`LARP_METAL_MESH_GUARD=0`) risks a hang. Leave it on for the first run.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for
   this test. Ordinary depth and stencil testing still apply.
 - Keep indirect counters in the existing mapped buffer so CPU zeroing works even when

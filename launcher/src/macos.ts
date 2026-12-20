@@ -10,7 +10,7 @@ type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
-  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean; legacyStores: boolean; legacyZero: boolean
+  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean; legacyMesh: boolean; legacyStores: boolean; legacyZero: boolean
   resolution: string | null; rayTracing: string | null
 }
 type Overview = {
@@ -131,6 +131,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('limits').checked = snapshot.options.sharedLimits
   $<HTMLInputElement>('wine-memory').checked = !snapshot.options.legacyMemory
   $<HTMLInputElement>('wine-shaders').checked = !snapshot.options.legacyShaders
+  $<HTMLInputElement>('metal-mesh').checked = !snapshot.options.legacyMesh
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
   select('resolution').value = snapshot.options.resolution ?? ''
@@ -304,6 +305,7 @@ function saveOptions(baseline = false) {
     sharedLimits: $<HTMLInputElement>('limits').checked,
     legacyMemory: !$<HTMLInputElement>('wine-memory').checked,
     legacyShaders: !$<HTMLInputElement>('wine-shaders').checked,
+    legacyMesh: !$<HTMLInputElement>('metal-mesh').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
     resolution: select('resolution').value || null,

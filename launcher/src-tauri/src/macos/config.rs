@@ -62,6 +62,7 @@ pub struct Options {
     pub d3d_metal: bool,
     pub legacy_memory: bool,
     pub legacy_shaders: bool,
+    pub legacy_mesh: bool,
     pub legacy_stores: bool,
     pub legacy_zero: bool,
     pub shared_limits: bool,
@@ -336,6 +337,9 @@ impl Profile {
             command
                 .env("ROSETTA_ADVERTISE_AVX", "1")
                 .env("LARP_D3DMETAL", "1");
+            if self.options.legacy_mesh {
+                command.env("LARP_METAL_MESH_GUARD", "0");
+            }
         }
         if self.options.legacy_memory {
             command.env("LARP_WINE_XMEM", "0");

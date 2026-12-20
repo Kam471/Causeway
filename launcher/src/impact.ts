@@ -354,6 +354,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Use simpler writes on tracked pages in Wine on Mac.',
     detail: 'Replaces supported masked stores and half conversions in the mapped image before starting. File contents stay unchanged. Turn off to compare the original instructions. No change on native Windows.',
   },
+  LARP_METAL_MESH_GUARD: {
+    fps: 'not measured', risk: 'watch', why: 'Oversized mesh outputs can leave D3DMetal waiting indefinitely.',
+    speed: 'meh', picture: 'meh', pictureText: 'may lose geometry',
+    simple: 'Skip meshes that could stall the GPU on a Mac using D3DMetal.',
+    detail: 'With the D3DMetal profile, estimate the final mesh output size including driver padding. Draws above 32 KiB may disappear. Disable only to test a driver with a different layout. Native Windows stays unchanged.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

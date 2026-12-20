@@ -274,6 +274,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.shared_limits
             && !old.legacy_memory
             && !old.legacy_shaders
+            && !old.legacy_mesh
             && !old.legacy_stores
             && !old.legacy_zero
     );
@@ -284,6 +285,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
     assert!(!command.get_envs().any(|(k, v)| (k == "LARP_D3DMETAL"
         || k == "LARP_ROSETTA_ZERO"
         || k == "LARP_ROSETTA_STORES"
+        || k == "LARP_METAL_MESH_GUARD"
         || k == "LARP_WINE_HLSL"
         || k == "ROSETTA_ADVERTISE_AVX"
         || k == "LARP_PIPELINE_WORKERS")
@@ -304,6 +306,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         d3d_metal: true,
         legacy_memory: true,
         legacy_shaders: true,
+        legacy_mesh: true,
         legacy_stores: true,
         legacy_zero: true,
         shared_limits: true,
@@ -339,6 +342,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_D3DMETAL"], "1");
         assert_eq!(env["LARP_WINE_XMEM"], "0");
         assert_eq!(env["LARP_WINE_HLSL"], "0");
+        assert_eq!(env["LARP_METAL_MESH_GUARD"], "0");
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
