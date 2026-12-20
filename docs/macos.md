@@ -676,6 +676,15 @@ on a [virtual M1](https://github.com/Kam471/Causeway/actions/runs/50597450657)
 accepted 48 updates and 23,040 frames across two starts. This says nothing
 about speaker volume, distortion or latency.
 
+**Wait for spatial audio** applies only to the silent Wine spatial check.
+Wine can signal before Core Audio has freed a full packet. The check waits
+for another event for up to 250 ms after the buffer fills. It stops after
+96 deferrals in total or if the output stalls. Compare `fullBufferEvents`
+and `longestDeferralRun` in each summary. Both can be zero. A long run
+of deferrals warrants a listening test even if all 48 updates completed.
+Turn this option off to reproduce the previous eight-event limit.
+It has no effect on Play or stereo mixing.
+
 If the first check works and the second fails, or you hear dropouts during
 Play, try **Settings → Wine → Input and audio → Stereo for spatial audio** and repeat the
 second check. Leave it off if Wine's spatial stream works.

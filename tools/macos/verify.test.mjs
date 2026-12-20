@@ -540,6 +540,16 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   assert.deepEqual(filterFacts('graphics', { indirectMode: ['parallel'], framePixels: 0, shaderModel: '6.6\nbad' }), {})
 })
 
+test('spatial deferrals stay bounded and the room deadline survives comparison', () => {
+  for (const n of [0, 8, 9, 96]) {
+    const fields = { fullBufferEvents: n, longestDeferralRun: n, stopStage: 'room' }
+    assert.deepEqual(filterFacts('spatial', fields), fields)
+  }
+  for (const n of [97, 1.2, -1, '1', ['3']]) {
+    assert.deepEqual(filterFacts('spatial', { fullBufferEvents: n, longestDeferralRun: n, stopStage: 'unknown' }), {})
+  }
+})
+
 test('only known graphics providers can appear in comparisons', () => {
   for (const label of ['D3DMetal', 'vkd3d', 'DXVK', 'DXMT', 'Wine', 'Apple', 'Microsoft', 'absent', 'unknown']) {
     const fields = { d3d12Provider: label, d3d12CoreProvider: label, dxgiProvider: label }

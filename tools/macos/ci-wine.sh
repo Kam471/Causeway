@@ -157,6 +157,8 @@ NODE
       if [[ $mix == true && $pinned == false ]]; then recovered=true; fi
       if [[ $mix == true && $cushion == true ]]; then restarted=true; fi
       [[ $spatial == *'"bufferRestart":'"$restarted"* ]]
+      [[ $spatial == *'"updates":48'* && $spatial == *'"objects":2'* ]]
+      [[ $spatial == *'"fullBufferEvents":'* && $spatial == *'"longestDeferralRun":'* ]]
       [[ $spatial == *'"stereoMix":'"$mix"* && $spatial == *'"outputRecovery":'"$recovered"* ]]
       if [[ $mix == true ]]; then
         [[ $spatial == *'"written":12288'* && $spatial == *'"maxFrames":256'* ]]

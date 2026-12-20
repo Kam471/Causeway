@@ -489,6 +489,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep stereo playback going after switching headphones.',
     detail: 'Check the Wine default for the requested role and reopen a stalled or invalidated stereo stream. A specific device selection stays pinned.',
   },
+  LARP_WINE_SPATIAL_WAIT: {
+    fps: 'not measured', risk: 'watch', why: 'Helps test Wine outputs whose timer can run ahead of playback.',
+    speed: 'meh', ...SAME,
+    simple: 'The silent spatial check can wait for room in a busy Wine audio buffer.',
+    detail: 'Each packet gets up to 250 ms after a full buffer. It still needs a fresh event. Playback and stereo mixing stay unchanged.',
+  },
   LARP_WINE_PCM_BUFFER: {
     fps: 'not measured', risk: 'watch', why: 'Four extra packets can add about 21 ms of latency.',
     speed: 'meh', ...SAME,

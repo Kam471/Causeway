@@ -432,6 +432,7 @@ const INVERTED = [
   'LARP_APPLE_BUDGET',
   'LARP_CROSSOVER_BOTTLE',
   'LARP_WINE_PCM_FOLLOW',
+  'LARP_WINE_SPATIAL_WAIT',
   'LARP_ROSETTA_AVX',
   'LARP_CROSSARCH_DETECT',
   // larpcity PR #6921 pickup: on in the build, a commented "0" line restores the old map drag-until-button-up

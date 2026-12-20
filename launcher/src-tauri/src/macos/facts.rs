@@ -187,11 +187,15 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
         }
         Action::Spatial => {
             observe(
-                r"Spatial audio: ([0-8]) full-buffer events deferred\.",
+                r"Spatial audio: ([0-9]|[1-8][0-9]|9[0-6]) full-buffer events deferred\.",
                 &["fullBufferEvents"],
             );
             observe(
-                r"Spatial audio: stopped at (endpoint|client|format|stream|objects|start|event|reopen|drain|refill|begin|buffer|end|stop|delivery) after ([0-9]|[1-3][0-9]|4[0-8]) complete updates\.",
+                r"Spatial audio: ([0-9]|[1-8][0-9]|9[0-6]) consecutive deferrals at most\.",
+                &["longestDeferralRun"],
+            );
+            observe(
+                r"Spatial audio: stopped at (endpoint|client|format|stream|objects|start|event|room|reopen|drain|refill|begin|buffer|end|stop|delivery) after ([0-9]|[1-3][0-9]|4[0-8]) complete updates\.",
                 &["stopStage", "completedBeforeStop"],
             );
             observe(
@@ -793,9 +797,18 @@ mod tests {
             json!({"fullBufferEvents":8, "stopStage":"begin", "completedBeforeStop":25})
         );
         assert_eq!(extract(Action::Audio, log), json!({}));
+        for total in [0, 9, 12, 89, 90, 96] {
+            let delayed = format!(
+                "Spatial audio: {total} full-buffer events deferred.\nSpatial audio: {total} consecutive deferrals at most.\nSpatial audio: stopped at room after 4 complete updates."
+            );
+            assert_eq!(
+                extract(Action::Spatial, &delayed),
+                json!({"fullBufferEvents":total, "longestDeferralRun":total,"stopStage":"room","completedBeforeStop":4})
+            );
+        }
         for bad in [log.replace("begin", "private"), log.replace("25", "49")] {
             assert_eq!(
-                extract(Action::Spatial, &bad.replace("8 full", "9 full")),
+                extract(Action::Spatial, &bad.replace("8 full", "97 full")),
                 json!({})
             );
         }

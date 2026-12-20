@@ -25,7 +25,7 @@ type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; library: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; legacyGradients: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyScroll: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean; legacyTranslator: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; library: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; legacyGradients: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyScroll: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; legacySpatialWait: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean; legacyTranslator: boolean
   resolution: string | null; borderless: boolean | null; rayTracing: string | null
   presentMax: 720 | 1080 | 1440 | null
   upscaler: 'layer' | 'game' | 'fsrUltraPerformance' | 'fsrPerformance' | 'fsrBalanced' | 'fsrQuality' | 'fsrUltraQuality' | 'fsrNative'
@@ -271,6 +271,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('apple-pressure').checked = !snapshot.options.legacyPressure
   $<HTMLInputElement>('apple-budget').checked = !snapshot.options.legacyBudget
   $<HTMLInputElement>('follow-output').checked = !snapshot.options.legacyOutput
+  $<HTMLInputElement>('spatial-wait').checked = !snapshot.options.legacySpatialWait
   $<HTMLInputElement>('pcm-cushion').checked = snapshot.options.cushion
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   $<HTMLInputElement>('rosetta-translator').checked = !snapshot.options.legacyTranslator
@@ -342,6 +343,7 @@ function controls() {
     }
   }
   if (!overview?.options.applePads) $<HTMLInputElement>('apple-rumble').disabled = true
+  if (overview?.options.stereoMix) $<HTMLInputElement>('spatial-wait').disabled = true
   if (!overview?.options.stereoMix) {
     for (const id of ['follow-output', 'pcm-cushion']) $<HTMLInputElement>(id).disabled = true
   }
@@ -628,6 +630,7 @@ function saveOptions(baseline = false) {
     legacyPressure: !$<HTMLInputElement>('apple-pressure').checked,
     legacyBudget: !$<HTMLInputElement>('apple-budget').checked,
     legacyOutput: !$<HTMLInputElement>('follow-output').checked,
+    legacySpatialWait: !$<HTMLInputElement>('spatial-wait').checked,
     cushion: $<HTMLInputElement>('pcm-cushion').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     legacyTranslator: !$<HTMLInputElement>('rosetta-translator').checked,

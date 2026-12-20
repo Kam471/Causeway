@@ -1,6 +1,10 @@
 //! Silent static-object test for the spatial-audio interface. Ordinary
 //! IAudioClient playback can work even when this interface is unavailable.
-use std::{mem::ManuallyDrop, ptr};
+use std::{
+    mem::ManuallyDrop,
+    ptr,
+    time::{Duration, Instant},
+};
 use windows::Win32::{
     Foundation::HANDLE,
     Media::Audio::{
@@ -87,26 +91,57 @@ fn fill(objects: &[ISpatialAudioObject; 2], frames: u32, max: u32) -> Result<()>
     Ok(())
 }
 
-// Wine 11 asks IAudioRenderClient for a full device period on every
-// BeginUpdatingAudioObjects. An event may precede that much room in the
-// restarted stream. Nothing has been acquired on BUFFER_TOO_LARGE.
-// Only a fresh event can authorize another attempt. Never count a miss as
-// an update, hide a second Begin, or retry a failure after a successful Begin.
+// Wine 11's Core Audio driver signals on a timer while the output callback
+// consumes samples independently. A timer tick does not guarantee a full
+// period of space. Wine releases its Begin state on BUFFER_TOO_LARGE.
+// Require a new event and a successful Begin + End for every packet.
+const MAX_DEFERRED: usize = PACKETS * 4;
+const ROOM_LIMIT: Duration = Duration::from_millis(250);
+
 #[derive(Default)]
 struct Progress {
     pcm: bool,
+    timed: bool,
     stage: &'static str,
     busy: usize,
+    streak: usize,
+    longest: usize,
+    since: Option<Instant>,
     packets: usize,
 }
 
 impl Progress {
-    fn wait_for_room(&mut self, hr: windows_core::HRESULT) -> bool {
-        if self.pcm || hr != AUDCLNT_E_BUFFER_TOO_LARGE || self.busy >= 8 {
+    fn event_timeout(&self, now: Instant) -> u32 {
+        match self.since {
+            None => 2_000,
+            Some(start) => ROOM_LIMIT
+                .saturating_sub(now.saturating_duration_since(start))
+                .as_millis() as u32,
+        }
+    }
+
+    fn wait_for_room(&mut self, hr: windows_core::HRESULT, now: Instant) -> bool {
+        if self.pcm || hr != AUDCLNT_E_BUFFER_TOO_LARGE {
+            return false;
+        }
+        if self.timed {
+            if self.busy >= MAX_DEFERRED || self.event_timeout(now) == 0 {
+                return false;
+            }
+            self.since.get_or_insert(now);
+        } else if self.busy >= 8 {
             return false;
         }
         self.busy += 1;
+        self.streak += 1;
+        self.longest = self.longest.max(self.streak);
         true
+    }
+
+    fn completed(&mut self) {
+        self.since = None;
+        self.streak = 0;
+        self.packets += 1;
     }
 }
 
@@ -128,8 +163,16 @@ fn cycle(
         let result = (|| -> Result<()> {
             let mut packet = 0;
             while packet < PACKETS {
-                progress.stage = "event";
-                if WaitForSingleObject(event.0.0, 2_000) != WAIT_OBJECT_0 {
+                progress.stage = if progress.since.is_some() {
+                    "room"
+                } else {
+                    "event"
+                };
+                let timeout = progress.event_timeout(Instant::now());
+                if timeout == 0
+                    || WaitForSingleObject(event.0.0, timeout) != WAIT_OBJECT_0
+                    || progress.event_timeout(Instant::now()) == 0
+                {
                     return Err("spatial audio update event stalled".into());
                 }
                 if recover && packet == PACKETS / 2 {
@@ -146,7 +189,7 @@ fn cycle(
                 let mut count = 0;
                 progress.stage = "begin";
                 if let Err(e) = stream.BeginUpdatingAudioObjects(&mut available, &mut count) {
-                    if progress.wait_for_room(e.code()) {
+                    if progress.wait_for_room(e.code(), Instant::now()) {
                         continue;
                     }
                     return Err(e.into());
@@ -159,7 +202,7 @@ fn cycle(
                 end?;
                 frames += count;
                 packet += 1;
-                progress.packets += 1;
+                progress.completed();
             }
             if gap {
                 progress.stage = "refill";
@@ -180,6 +223,7 @@ pub fn check() -> Result<()> {
     let before = crate::modules::spatial::written();
     let mut progress = Progress {
         pcm,
+        timed: !pcm && larp_gpu::on_wine() && larp_core::switch_on("LARP_WINE_SPATIAL_WAIT"),
         stage: "endpoint",
         ..Default::default()
     };
@@ -271,6 +315,10 @@ pub fn check() -> Result<()> {
         "Spatial audio: {} full-buffer events deferred.",
         progress.busy
     );
+    println!(
+        "Spatial audio: {} consecutive deferrals at most.",
+        progress.longest
+    );
     if result.is_err() {
         println!(
             "Spatial audio: stopped at {} after {} complete updates.",
@@ -281,20 +329,75 @@ pub fn check() -> Result<()> {
 }
 
 #[test]
-fn only_a_full_native_buffer_can_wait_again_and_the_limit_spans_both_starts() {
-    let mut progress = Progress::default();
-    assert!(!progress.wait_for_room(windows::Win32::Media::Audio::SPTLAUDCLNT_E_OUT_OF_ORDER));
-    assert!(!progress.wait_for_room(windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED));
-    for _ in 0..8 {
-        assert!(progress.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE));
+fn only_a_full_native_buffer_can_wait_again_and_the_legacy_limit_spans_both_starts() {
+    let start = Instant::now();
+    for timed in [false, true] {
+        let mut progress = Progress {
+            timed,
+            ..Default::default()
+        };
+        assert!(!progress.wait_for_room(
+            windows::Win32::Media::Audio::SPTLAUDCLNT_E_OUT_OF_ORDER,
+            start
+        ));
+        assert!(!progress.wait_for_room(
+            windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED,
+            start
+        ));
+        assert_eq!(progress.busy, 0);
+        let mut mixed = Progress {
+            pcm: true,
+            timed,
+            ..Default::default()
+        };
+        assert!(!mixed.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE, start));
     }
-    assert!(!progress.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE));
-    assert_eq!((progress.busy, progress.packets), (8, 0));
-    let mut mixed = Progress {
-        pcm: true,
+    let mut legacy = Progress::default();
+    for _ in 0..8 {
+        assert!(legacy.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE, start));
+        legacy.completed();
+    }
+    assert!(!legacy.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE, start));
+    assert_eq!((legacy.busy, legacy.longest), (8, 1));
+}
+
+#[test]
+fn early_timer_ticks_require_real_progress_before_the_deadline() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut p = Progress {
+        timed: true,
         ..Default::default()
     };
-    assert!(!mixed.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE));
+    assert_eq!(p.event_timeout(start), 2_000);
+    for ms in (0..120).step_by(10) {
+        assert!(p.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE, at(ms)));
+    }
+    assert_eq!((p.busy, p.longest, p.packets), (12, 12, 0));
+    assert_eq!(p.event_timeout(at(120)), 130);
+    assert_eq!(p.event_timeout(at(249)), 1);
+    assert_eq!(p.event_timeout(at(250)), 0);
+    assert!(!p.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE, at(250)));
+    assert_eq!(p.packets, 0);
+}
+
+#[test]
+fn only_a_complete_update_resets_the_room_deadline_and_total_is_bounded() {
+    let start = Instant::now();
+    let mut p = Progress {
+        timed: true,
+        ..Default::default()
+    };
+    for n in 0..PACKETS * 2 {
+        let now = start + Duration::from_millis(n as u64 * 300);
+        assert_eq!(p.event_timeout(now), 2_000);
+        for _ in 0..2 {
+            assert!(p.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE, now));
+        }
+        p.completed();
+    }
+    assert!(!p.wait_for_room(AUDCLNT_E_BUFFER_TOO_LARGE, start + Duration::from_secs(15)));
+    assert_eq!((p.busy, p.longest, p.packets), (96, 2, 48));
 }
 
 #[test]
