@@ -1,6 +1,6 @@
 # Causeway port notes
 
-[Layer v52 and launcher 2.2](#layer-v52-and-launcher-22) · [Layer v46 and launcher 2.1](#17-december-2026--layer-v46-and-launcher-21) · [Credits and licenses](../CREDITS.md)
+[Layer v53 and launcher 2.2.1](#layer-v53-and-launcher-221) · [Layer v52 and launcher 2.2](#layer-v52-and-launcher-22) · [Layer v46 and launcher 2.1](#17-december-2026--layer-v46-and-launcher-21) · [Credits and licenses](../CREDITS.md)
 
 ## Community larp UI port
 
@@ -622,6 +622,21 @@ Still layer-only: launcher untouched, `crates/larp-shader` and replacement shade
 - **VODKA PR #4407 c815227d (CUWF, GPL-3.0-or-later) - rain atmosphere/precipitation sync (`LARP_RAIN_ATMOSPHERE_SYNC` default on; 0/off/false/no restores old mapping).** `apps/larp/src/weather.rs` reads the type's ModPrecipitation tag among the 8 modifier words and maps shower-family types to shower/drizzle/rain/thunderstorm base per the upstream intensity table (20%=shower, 40%=drizzle, 60/80/100%=rain, heavy=thunderstorm); copies the chosen built-in base's ModAtmosphere word into the patched type and tracks atmosphere ownership in `RainRepair` so a reset triggers a re-walk. Static patch semantics and ReadableRegions/all-or-nothing writes kept; upstream dry-preset-restore state machine and falling-rain amount override not imported. Tests (9 total weather): tag table, base selection, off-unchanged, missing/unknown fallback, atmosphere copy/keep/off, reset re-walk.
 - **Ultrawide scan (larpcity/VODKA/clancy/Mandy/LarpRTX/funk) - applied two safe fixes; map-cursor hook deferred.** Existing `LARP_ULTRAWIDE_HUD=1` maps 5120x1440 to a 7680x2160 UI plane; no virtual-HUD file in this tree. Applied: (1) `dlssfg.rs` HUD-less Streamline tag now uses the same `picture_in(...)` rectangle as the back-buffer tag when bars exist (Mandy 5308cefc5, GPL-3.0-or-later; under existing `LARP_SL_PICTURE_EXTENT`; no-op on native 5120x1440 no-bar) closing bar rows in DLSS-G HUD-less inputs; (2) added `LARP_ULTRAWIDE_HUD`, `LARP_MENU_SIDES`, `LARP_SL_PICTURE_EXTENT`, `LARP_FW_UI_PLANE`, `LARP_LEGACY_UI` and `LARP_RAIN_FIX`, `LARP_WEATHER_FIX`, `LARP_RAIN_ATMOSPHERE_SYNC` to `RUNTIME_ONLY` (131 entries) so toggling layout/weather switches keeps the warm manifest. Deferred: world-map reticle canvas hook + one-cursor arrow suppression (larpcity #2756 3363f3ad / clancy 3b61afa; needs title-data cursor/vtable entries and handler-address tracking; on 7680x2160 the idle reticle is expected up to 25% width off the pointer and the Windows arrow remains on the map); HDR10 centred-plane menu-sides fade double-conversion (`LARP_ULTRAWIDE_HUD=0` fallback); per-row edge carry for centred 16:9 planes (#1266); optional `LARP_NO_LETTERBOX` cutscene-bar removal (title-data patch site); shared UW switch-word parser. None of the deferred items trigger under the owner's `LARP_ULTRAWIDE_HUD=1` except the map reticle/cursor.
 - **Checker notes / remaining scan candidates:** OceanDrive a2bec73 smart indirect-split elision (title-data OVER scale metadata required; deferred), VODKA #4224 extra trail/scattering split keys (title-data), LARP_WINDOW_BARRIERS (night-window barrier ordering; needs program keys + A/B), LARP_RT_KEPT_INDICES, RT scratch relocation, commit-pressure trim, readback row pack, dispatch-clamp/list-dedup, DStorage submit notify/store-open sharing retry: reviewed in v51 scan reports, left for v52. `LARP_ALIAS_OWN=26` explicitly is strict per upstream semantics; the default `auto` (unset) is the isolating policy with fallback/headroom gate.
+
+## Layer v53 and launcher 2.2.1
+
+### Measured memory pressure
+
+- VODKA [#4608](https://github.com/skuza-oss/vodka/pull/4608) motivated revisiting residency waits. Causeway checks each fence again after every wake and reports waits in texture preparation. A timeout can trigger an idle-cache sweep when the tighter available budget is nearly exhausted. A timeout never acts as completion. `LARP_PAGING_SHED=0` restores the previous behavior.
+- [Kaixabank 2.3](https://github.com/kaix777/kaixabank/releases/tag/v2.3.0) suggested a memory gauge in Graphics. Causeway displays the tightest observed margin, matching usage to the budget at that instant. If the log has no paired readings, it leaves the gauge out. Correlation with a 1× interval alone cannot determine its cause.
+- The latest log can be large. One request hands its parsed result to the history reader for a short time. A changed log invalidates the entry. The launcher keeps private labels separate.
+
+### Input and settings
+
+- [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b) patches `78d41f35` and `374174d8` prompted separate Z/X trigger pressure. Holding a key is deliberate even in an activity the game describes as a menu. The map keeps its zoom. Focus loss releases the press. Native shoulder swap uses B with this option.
+- [VODKA #3946](https://github.com/skuza-oss/vodka/pull/3946) and [#4631](https://github.com/skuza-oss/vodka/pull/4631) motivated an independent W pedal. Only that key ramps, with at most 50 ms progress per poll to limit a jump after a stall. Releasing W or braking with S cuts its contribution immediately. The keyboard options are off by default.
+- [VIctory Bogdy launcher 2.2](https://git.victorybogdy.com/victory-bogdy/victory-bogdy/releases/tag/launcher-v2.2.0) inspired the F10 comparison. The backend accepts known rows on a reviewed file only. It rechecks the contents before replacement, verifies a unique backup and only offers undo on the resulting revision.
+- Recognized numbered custom layers support solo weather even when a compiler has combined strings in the executable. Older unmarked builds still need the capability check. Profile changes keep shader pins that match the current default.
 
 ## Layer v52 and launcher 2.2
 

@@ -19,6 +19,18 @@ Choose RR if the cleaner picture matters more. Try SR if you prefer quicker resp
 - The rates and p95 values average the two runs per setting. Render time p95 is the interval that 95% of **rendered frames** stayed at or below. The last column sums both runs. The Reflex figure averages each run’s median of complete 64-report window medians after the first four seconds. It covers simulation start through GPU completion. Mouse, controller and display delays are outside that interval.
 - Reported FPS is the output rate seen by the provider. The test desktop was remote and a display trace was unavailable. This test cannot establish the spacing of frames on a physical monitor. The earlier v46 display captures below measured a different quantity.
 
+### Follow-up with add-ons
+
+Two further clean pairs on the same flight included the managed plugins, the ultrawide bridge and variable weather. The 30 × 4 profile averaged **28.76 rendered and 115.05 reported FPS**. The 40 × 3 profile with SR at 40% averaged **35.17 rendered and 105.51 reported FPS**. The lighter profile reduced the p95 render interval from 41.9 to 35.0 ms and typical Reflex PC time from 67.1 to 56.3 ms. Across these two pairs, 19 rendered intervals exceeded 50 ms with RR and none did with SR. Provider output intervals at p95 favored RR, about 10.1 versus 11.9 ms. Both results matter when choosing between response and output cadence.
+
+The two pairs used a v52 release candidate, RR first in each pair. Background load affected a third pair, which was excluded. Four longer day-to-night drives on a v53 candidate stayed at their selected 3× or 4× multiplier during the recorded samples. All four had background interference, so we excluded their timing from the comparison. A short run cannot establish long-session stability.
+
+### Reading the VRAM gauge in 2.2.1
+
+The gauge shows the lowest measured local budget minus usage during focused, busy samples after the first minute. Windows can change the budget during play. Subtracting the largest usage and smallest budget from separate samples would exaggerate the pressure. **Find in chart** selects the time window containing the lowest paired margin. Compare that section with the frame interval and generation count. No paired readings means no gauge.
+
+A separate launcher timing check used a local 12-run history with a large current log. With warm file caches, sharing the latest read reduced the median time for the pair of history requests from 194.5 to 97.4 ms across five alternating pairs. This measures the history reader alone. It excludes application startup, WebView rendering and gameplay.
+
 ## 2.1 · Direct NGX compared with Streamline
 
 **Keep Streamline if it works well on your PC.** It delivered the steadiest frame spacing on the heavier night drive here and supports Frame Warp. Layer v46 brings direct NGX much closer, especially downtown.

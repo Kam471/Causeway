@@ -1,34 +1,26 @@
-## Causeway 2.2.0 · Layer v52
+## Causeway 2.2.1 · Layer v53
 
-**See when frame generation drops to 1×, compare PC latency between runs, and change one setting without losing your previous choice.** The sunset icon marks Causeway in Windows, in the tray and in the launcher.
+**Find the moment video memory ran short, choose which F10 settings take priority, and ease into the throttle with a keyboard.** If you are moving from 2.1, this also includes [2.2's frame monitor, session comparisons, add-on manager and new sunset icon](https://github.com/Kam471/Causeway/releases/tag/v2.2.0).
 
-### Try it on your next run
+### On your next run
 
-- Open **FPS monitor** to choose a starting view. Expand **Design the F9 panel** and drag it clear of your HUD. Pick a tint, background shade, size and how many rows you want. Save the layout for your next run. **F9** cycles the in-game panels. **Shift+F9** hides the panel and brings it back. **Ctrl+F9** resets the graph and lows. The monitor shows rendered and reported FPS separately, p95 frame time, remaining VRAM budget and a reason for 1× output when one is available.
-- Enable **Reflex PC latency** on supported NVIDIA setups. The F9 monitor shows a recent median as **PC**. The launcher shows the median and p95 for the latest driver report. This interval runs from simulation start to GPU completion. Controller, mouse and display delay are outside it.
-- Use **F10 → Controls** to tune mouse speed and aiming separately during play. **Backspace**, **X** on Xbox or **Square** on PlayStation resets an editable row. Press again on that row to undo. Values fixed by the launcher stay protected.
-- In **Play → Game settings → Graphics**, choose a base cap and multiplier together. Try 30×4 and 40×3 on a supported card. Both target 120 FPS. A higher base rate can respond faster if the GPU can sustain it. In **Profiles**, include the frame cap to switch it with the rest of your choices. Existing profiles leave the cap alone. **Undo last change** restores the cap and switches together.
-- Open your recent sessions to name a run, hide a false start or compare two runs. Scrub the timeline to find 1× intervals and video memory pressure. Export a CSV of the time windows without paths, names or log text. Hiding a run leaves its file intact.
+- In **Play → Game settings → Graphics**, look for the last run's VRAM reading. Choose **Inspect run → Find in chart** to see where headroom was lowest. Usage and the Windows budget come from the same sample. The chart and CSV show time spent over budget. If a session has no suitable measurements, the launcher leaves the reading out.
+- See an in-game override on **Play**? Close the game, choose **Review** and check the rows you want the launcher to control. Keep the others with F10. **Undo** restores the previous file during this launcher session if it is still safe to do so. Each change keeps a backup beside `settings.ini`.
+- Select **Mouse + keys** under **Controls** to try two optional settings with the built-in layout. **Progressive throttle** lets W reach full gas in 250, 500 or 900 ms while driving. Let go or brake with S to cut that input immediately.
+- With **Adjustable trigger keys** on, hold Z for LT or X for RT. Press − or + on the main keyboard to change the last one held. Two bars show the levels. Each key starts at 50% and remembers its level for that run. Shoulder swap moves to B.
 
-### Displays, add-ons and controllers
+### Under the hood
 
-- Choose a supported output size, including **3840×1080** and **2560×1080**. Adjust VI-Ultrawide safe areas, camera and HUD in the launcher. Undo restores the previous file if nothing else changed it.
+- After a long wait for a texture near the video memory limit, the layer can release idle caches sooner. GPU work must still finish before the layer uses the texture. This is aimed at stalls under pressure. It does not raise the frame cap.
+- Notices stay readable when a remote display and the game use different aspect ratios. The default controller layout stays the same.
+- Play and session history can share the latest log read. Profiles and Undo keep pinned shader choices. Solo weather on recognized custom builds now uses the dedicated solo path.
 
-- Manage VISE plugins and script packages individually. A one-time solo launch can skip VISE and native mods without uninstalling them. External graphics proxies such as VI-Ultrawide can still load. Check **PC setup** for those files.
-- Managed packages include VISE 0.9.1, Variable Weather Everywhere 0.2.2 and the matched FasterMP p11.201 client and server. Update both ends together. Existing custom voice bindings are preserved.
-- The controls guide explains the built-in mouse and keyboard profile and controller shortcuts. Optional **Gyro aim** adds motion input while holding L2 or LT on foot with a compatible SDL3 controller. It starts off. A virtual pad passed input checks. Physical motion aiming still needs play testing. The launcher keeps your draft if a profile or a shared setup fails to save.
-
-### Layer changes since v46
-
-- Repeat starts can warm recently used and drawn pipelines. First starts and sparse histories still use the full list. Choose the full warm-up to favor coverage on a new route.
-- Streamline rechecks a refused options change. Under video memory pressure the layer can release idle render targets earlier. These changes target interruptions around pauses and memory pressure. Long-session recovery after extended memory pressure remains unconfirmed.
-- This release includes the intervening work on render targets, streaming, ray tracing, texture handling, ultrawide displays, HDR and weather. The launcher's build notes show changes for the version actually installed. The copy planner does less work on long batches in isolated tests. [Frame timing measurements](https://github.com/Kam471/Causeway/blob/v2.2.0/docs/performance.md) describe which combinations were tested. See [the switch guide](https://github.com/Kam471/Causeway/blob/v2.2.0/docs/switches.md) for individual controls.
-- Provider output is an estimate of frames submitted or generated. Only a display trace can show how they reached the screen. The history summary uses focused samples at 85% GPU activity or higher after the first minute. Menus can count. Reflex values average the reported windows under sustained load.
+[Performance and limitations](https://github.com/Kam471/Causeway/blob/v2.2.1/docs/performance.md) · [Switches](https://github.com/Kam471/Causeway/blob/v2.2.1/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.2.1/CREDITS.md)
 
 ### Install or update
 
-Choose one download. The **x64 setup** installs for your Windows account. For the **portable ZIP**, extract to a writable folder, run `play\configure.cmd` once and open `Causeway.cmd`. Keep your existing play folder, saves, profiles and caches.
+Keep your current play folder. With automatic updates enabled, the launcher verifies the ZIP and installs on a normal quit while the game and shader preparation are idle. The next start uses the new launcher. Automatic layer updates are separate and can ask before rebuilding prepared pipelines. Custom scripts retain their own layer.
 
-With automatic updates enabled, Causeway downloads the verified ZIP quietly and installs it on a normal quit when the game and shader preparation are idle. The next start uses the new launcher. Managed layer updates are separate and can ask before rebuilding prepared pipelines. A custom build keeps its own layer. With a recognized v52 build, the launcher can show the new controls even if an older custom script has no lines for them. Your script stays intact.
+For a new installation, use the **x64 setup** for your Windows account, or extract the **portable ZIP** to a writable folder, run `play\configure.cmd` once and open `Causeway.cmd`. The installer is unsigned. Compare the download's SHA-256 with `SHA256SUMS`. [Installation help](https://github.com/Kam471/Causeway/blob/v2.2.1/docs/install.md)
 
-Bring your own legally obtained Xbox Series build 1.0.2.1. Neither download contains the game, DLSS, Streamline or SDL3. The installer is unsigned. Compare the download's SHA-256 with `SHA256SUMS`. See [installation help](https://github.com/Kam471/Causeway/blob/v2.2.0/docs/install.md) and [credits](https://github.com/Kam471/Causeway/blob/v2.2.0/CREDITS.md).
+Bring your own legally obtained Xbox Series build 1.0.2.1. The downloads exclude the game, DLSS, Streamline and SDL3.

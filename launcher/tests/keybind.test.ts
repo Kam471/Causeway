@@ -69,6 +69,8 @@ test('a pad press never types into or acts on a field', () => {
 })
 
 test('the installed launcher has its own notes even with a different layer', () => {
+  assert.match(installedHighlights('v2.2.1').join(' '), /video memory/)
+  assert.doesNotMatch(installedHighlights('2.2.0').join(' '), /pinned shader/)
   assert.match(installedHighlights('v2.2.0+test').join(' '), /CSV/)
   assert.doesNotMatch(installedHighlights('2.1.0').join(' '), /p11.201/)
   assert.deepEqual(installedHighlights('2.2.0-preview'), [])
