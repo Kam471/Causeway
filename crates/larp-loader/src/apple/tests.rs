@@ -187,7 +187,10 @@ fn only_a_complete_cache_line_loop_with_one_entry_is_eligible() {
         scan::section(&bytes, 1024, vec![0], &mut sites);
         assert_eq!(sites.len(), 1);
         let site = &sites[0];
-        assert!(site.clear.is_some());
+        assert_eq!(
+            site.cache_loop.unwrap().operation,
+            cache_line::Operation::Clear
+        );
         let (jump, body) = lower(site, 4096).unwrap();
         let ops: Vec<_> = Decoder::with_ip(64, &body, 4096, DecoderOptions::NONE)
             .into_iter()
@@ -224,5 +227,57 @@ fn only_a_complete_cache_line_loop_with_one_entry_is_eligible() {
         let mut wrong = Vec::new();
         scan::section(&shorter, 1024, vec![0], &mut wrong);
         assert!(wrong.is_empty());
+    }
+}
+
+#[test]
+fn write_back_requires_a_single_entry_and_keeps_guest_memory_untouched() {
+    for high in [false, true] {
+        let bytes = fixture::write_back(1024, high, 64).unwrap();
+        let mut sites = Vec::new();
+        scan::section(&bytes, 1024, vec![0], &mut sites);
+        assert_eq!(sites.len(), 1);
+        let site = &sites[0];
+        assert_eq!(
+            site.cache_loop.unwrap().operation,
+            cache_line::Operation::WriteBack
+        );
+        let (jump, body) = lower(site, 4096).unwrap();
+        let ops = Decoder::with_ip(64, &body, 4096, DecoderOptions::NONE)
+            .into_iter()
+            .collect::<Vec<_>>();
+        let base = if high { Register::R10 } else { Register::RAX };
+        assert!(ops.iter().all(|op| {
+            matches!(
+                op.mnemonic(),
+                Mnemonic::Ja | Mnemonic::Jbe | Mnemonic::Jmp | Mnemonic::Nop
+            ) || (matches!(
+                op.mnemonic(),
+                Mnemonic::Add | Mnemonic::Cmp | Mnemonic::Xor | Mnemonic::And
+            ) && op.op0_register() == base
+                && op.op1_kind() != iced_x86::OpKind::Memory)
+        }));
+        assert_eq!(
+            ops.last().unwrap().near_branch_target(),
+            site.op.ip() + jump.len() as u64
+        );
+        let pos = (site.op.ip() - 1024) as usize;
+        for entry in pos + 1..pos + jump.len() {
+            let mut ambiguous = Vec::new();
+            scan::section(&bytes, 1024, vec![entry, 0], &mut ambiguous);
+            assert!(ambiguous.is_empty());
+        }
+        let mut truncated = Vec::new();
+        scan::section(
+            &bytes[..pos + jump.len() - 1],
+            1024,
+            vec![0],
+            &mut truncated,
+        );
+        assert!(truncated.is_empty());
+        let wrong = fixture::write_back(1024, high, 32).unwrap();
+        let mut sites = Vec::new();
+        scan::section(&wrong, 1024, vec![0], &mut sites);
+        assert!(sites.is_empty());
     }
 }

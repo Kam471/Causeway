@@ -75,7 +75,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Startup & paths** | The guest sees the Mac data and cache folders through the prefix's drive mappings. |
 | **CPU & threads** | x86-64-v3 arithmetic, thread-local storage, a cross-thread clock and Windows exception handling. |
 | **Image loader** | The test guest maps its built-in program, resolves an import and checks static thread-local storage on four workers. |
-| **Memory** | Write tracking, physical page aliases, remapping and partial commits. |
+| **Memory** | Write tracking, physical page aliases, remapping, partial commits, translated vector writes and cache-line loops. |
 | **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **D3D12 frame** | Capabilities, four frame readbacks, resizing, indirect draws, a translated mesh and four writable mip sizes. A simple draw can succeed on a driver missing required features. |

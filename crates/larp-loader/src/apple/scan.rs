@@ -1,7 +1,7 @@
 //! Only walk code reachable from a declared entry, export or unwind
 //! function. No scanning arbitrary data for byte strings. Leave indirect
 //! targets without a known entry and ambiguous instruction starts alone.
-use super::{store, zero::Clear};
+use super::{cache_line::CacheLoop, store};
 use crate::PreparedImage;
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction};
 use larp_pe::layout::{self, dir};
@@ -11,7 +11,7 @@ const DISCARDABLE: u32 = 0x0200_0000;
 
 pub(super) struct Site<'a> {
     pub op: Instruction,
-    pub clear: Option<Clear>,
+    pub cache_loop: Option<CacheLoop>,
     pub original: &'a [u8],
 }
 
@@ -75,8 +75,8 @@ pub(super) fn section<'a>(
             }
             if store::supported(&op) {
                 possible.push((pos, op, None));
-            } else if let Some(clear) = Clear::decode(&op, &bytes[decoder.position()..]) {
-                possible.push((pos, op, Some(clear)));
+            } else if let Some(cache_loop) = CacheLoop::decode(&op, &bytes[decoder.position()..]) {
+                possible.push((pos, op, Some(cache_loop)));
             }
             match op.flow_control() {
                 FlowControl::Next | FlowControl::IndirectCall => {}
@@ -103,13 +103,13 @@ pub(super) fn section<'a>(
         }
     }
 
-    for (pos, op, clear) in possible {
-        let end = pos + clear.map_or(op.len(), |loop_| loop_.len(op.ip()));
+    for (pos, op, cache_loop) in possible {
+        let end = pos + cache_loop.map_or(op.len(), |loop_| loop_.len(op.ip()));
         // A second path must not begin in this instruction or reach it
         // halfway through a different instruction. x86 lengths are <= 15.
         if (pos + 1..end).any(|i| {
             targets.contains(i)
-                || (seen.contains(i) && !clear.is_some_and(|c| c.starts_at(start + i as u64)))
+                || (seen.contains(i) && !cache_loop.is_some_and(|c| c.starts_at(start + i as u64)))
         }) {
             continue;
         }
@@ -125,7 +125,7 @@ pub(super) fn section<'a>(
         }
         sites.push(Site {
             op,
-            clear,
+            cache_loop,
             original: &bytes[pos..end],
         });
     }

@@ -89,13 +89,14 @@ fn functions(
         scan::section(&original, start, vec![0], &mut sites);
         ensure!(
             sites.len() == 1 && original.len() <= SLOT,
-            "Unexpected vector test layout"
+            "Unexpected instruction test layout"
         );
         let site = &sites[0];
-        let (jump, body) = lower(site, start + SLOT as u64).context("Cannot lower test store")?;
+        let (jump, body) =
+            lower(site, start + SLOT as u64).context("Cannot translate test instruction")?;
         let offset = (site.op.ip() - start) as usize;
         // SAFETY: the first slot holds the leaf function and the second
-        // its resumable store. Both lengths are checked before copying.
+        // its translated code. Both lengths are checked before copying.
         unsafe {
             ptr::copy_nonoverlapping(original.as_ptr(), entry, original.len());
             ptr::copy_nonoverlapping(body.as_ptr(), entry.add(SLOT), body.len());
@@ -197,7 +198,7 @@ pub fn check_vector_stores() -> Result<()> {
     }
     println!("Memory: translated vector stores matched all 34 write-watch cases.");
     check_clears(&memory)?;
-    Ok(())
+    check_write_backs(&memory)
 }
 
 fn check_clears(memory: &Buffer) -> Result<()> {
@@ -240,6 +241,83 @@ fn check_clears(memory: &Buffer) -> Result<()> {
     }
     println!("Memory: translated cache-line clears matched all 12 write-watch cases.");
     Ok(())
+}
+
+type WriteBack = unsafe extern "system" fn(usize, usize, *mut [usize; 3], usize) -> usize;
+
+fn verify_write_back(run: WriteBack, start: usize, limit: usize, end: usize) -> Result<()> {
+    let mut report = [0; 3];
+    // SAFETY: a translated Win64 leaf. Addresses are only used as integer
+    // inputs. It accesses only the stack and the caller's private report.
+    let after = unsafe { run(start, limit, &mut report, end) };
+    ensure!(
+        after == end && report[1] == limit,
+        "Cache write-back changed the final pointer or limit"
+    );
+    // Compare all status flags set by CMP, including parity and auxiliary carry.
+    ensure!(
+        (report[0] ^ report[2]) & 0x8d5 == 0,
+        "Cache write-back lost comparison flags"
+    );
+    Ok(())
+}
+
+fn check_write_backs(memory: &Buffer) -> Result<()> {
+    let code = functions(2, |ip, i| fixture::write_back(ip, i == 1, 64))?;
+    let line = memory.0 as usize + PAGE - 64;
+    for i in 0..2 {
+        // SAFETY: two checked, translated test functions of the declared ABI.
+        let run: WriteBack = unsafe { std::mem::transmute(code.0.add(i * STRIDE)) };
+        dirty(memory)?;
+        for (offset, last, advance) in [
+            (0, 0, 64),
+            (0, 63, 64),
+            (0, 64, 128),
+            (0, 128, 192),
+            (3, 2, 64),
+            (7, 70, 64),
+            (7, 71, 128),
+            (63, 192, 192),
+        ] {
+            verify_write_back(run, line + offset, line + last, line + offset + advance)?;
+        }
+        // The loop cannot touch either address. Check arithmetic that
+        // crosses the unsigned boundary or spans a very large interval.
+        verify_write_back(run, usize::MAX - 31, 64, 96)?;
+        verify_write_back(run, 17, 1 << 36, (1 << 36) + 17)?;
+        ensure!(
+            dirty(memory)? == (false, false),
+            "Cache write-back dirtied a page"
+        );
+    }
+    println!("Memory: translated write-back loops matched all 20 cases.");
+    Ok(())
+}
+
+#[test]
+fn write_back_matches_the_step_loop_for_every_pair_of_cache_line_offsets() {
+    let code = functions(2, |ip, i| fixture::write_back(ip, i == 1, 64)).unwrap();
+    for i in 0..2 {
+        // SAFETY: same generated functions and ABI as check_write_backs.
+        let run: WriteBack = unsafe { std::mem::transmute(code.0.add(i * STRIDE)) };
+        for x in 0..64 {
+            for y in 0..64 {
+                for (start, limit) in [
+                    (64 + x, y),
+                    (64 + x, 64 + y),
+                    (x, 512 + y),
+                    (usize::MAX - 63 + x, 512 + y),
+                    ((1 << 63) - 64 + x, (1 << 63) + y),
+                ] {
+                    let mut end = start.wrapping_add(64);
+                    while end <= limit {
+                        end = end.wrapping_add(64);
+                    }
+                    verify_write_back(run, start, limit, end).unwrap();
+                }
+            }
+        }
+    }
 }
 
 #[test]

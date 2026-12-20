@@ -238,7 +238,7 @@ test('guest failures retain only typed facts from the current stage', t => {
   const { report } = fixture(home, true, (result, tool, [action, stage]) => {
     if (action !== '--test-layer') return
     const inputs = {
-      memory: { pageBytes: 16384, aliases: true, stores: 34, clears: 12, cpuV3: false },
+      memory: { pageBytes: 16384, aliases: true, stores: 34, clears: 12, writeBacks: 20, cpuV3: false },
       devices: { xinput: true, controllers: 0, mice: 1, keyboards: 0, otherHid: 1, id: home },
       graphics: { mesh: false, shaderModel: '5.1', profile: 'D3DMetal', framePixels: 233576,
         present: true, frames: 4, meshLinked: true, indirectMode: home, wine: 1, driver: home },
@@ -257,7 +257,7 @@ test('guest failures retain only typed facts from the current stage', t => {
   assert.equal(report.steps['Wine devices'], 'pass')
   assert.deepEqual(report.guest.graphics, { mesh: false, shaderModel: '5.1', profile: 'D3DMetal',
     framePixels: 233576, present: true, frames: 4, meshLinked: true })
-  assert.deepEqual(report.guest.memory, { pageBytes: 16384, aliases: true, stores: 34, clears: 12 })
+  assert.deepEqual(report.guest.memory, { pageBytes: 16384, aliases: true, stores: 34, clears: 12, writeBacks: 20 })
   assert.equal(report.guest.devices.controllers, 0)
   assert.ok(!JSON.stringify(report).includes(home))
 })

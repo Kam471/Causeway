@@ -29,6 +29,7 @@ const fields = {
     partialCommit: ['Partial commit', bool],
     stores: ['Vector stores matched', oneOf(34)],
     clears: ['Cache-line clears matched', oneOf(12)],
+    writeBacks: ['Write-back loops matched', oneOf(20)],
   },
   devices: {
     rawInput: ['Raw Input available', bool],

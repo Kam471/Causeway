@@ -1,11 +1,12 @@
 //! Rosetta can fail to resume an AVX masked store across a write-watched
 //! page boundary, or a half conversion into a protected page. Lower these
-//! stores and AMD cache-line clearing loops before starting the guest.
+//! stores and recognized cache-line loops before starting the guest.
 //! See docs/macos.md.
 //!
 //! Based on the issue and translation strategy from vodka-macos ea9df825
 //! (larp-macos c97f36cc and VIctory-macOS). The decoder, control-flow walk
 //! and code generation here use iced-x86 and the existing Causeway loader.
+mod cache_line;
 mod fixture;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod probe;
@@ -15,13 +16,12 @@ mod store;
 mod virtual_cpu;
 #[cfg(windows)]
 mod windows;
-mod zero;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use probe::check_vector_stores;
 #[cfg(windows)]
-pub(super) use windows::translate;
-#[cfg(windows)]
 pub use windows::rosetta_wine;
+#[cfg(windows)]
+pub(super) use windows::translate;
 #[cfg(test)]
 mod tests;
 
@@ -36,8 +36,8 @@ fn lower(site: &scan::Site<'_>, at: u64) -> Option<(Vec<u8>, Vec<u8>)> {
         return None;
     }
     jump.resize(site.original.len(), 0x90); // x86 NOP
-    let body = match site.clear {
-        Some(clear) => clear.body(at)?,
+    let body = match site.cache_loop {
+        Some(loop_) => loop_.body(at)?,
         None => store::body(&site.op, at)?,
     };
     (body.len() <= SLOT).then_some((jump, body))

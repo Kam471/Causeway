@@ -411,6 +411,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Prepare common memory clearing loops before starting under Apple Wine.',
     detail: 'Recognizes complete CLZERO loops, aligns each 64-byte line and uses ordinary stores. A single instruction keeps the exception path. Turn off to handle loops when they first run.',
   },
+  LARP_ROSETTA_CLWB: {
+    fps: 'not measured', risk: 'watch', why: 'Rosetta can fault on every visit to an unsupported CLWB instruction.',
+    speed: 'meh', ...SAME,
+    simple: 'Avoid exceptions when the guest writes back a range of cache lines.',
+    detail: 'This only changes recognized CLWB loops on the virtual Apple CPU under Wine. It preserves the pointer and comparison flags. Turn it off to use the previous exception handler.',
+  },
   LARP_ROSETTA_AVX: {
     fps: 'not measured', risk: 'watch', why: 'Rosetta can run vector code without reporting ordinary x86 state support.',
     speed: 'meh', ...SAME,

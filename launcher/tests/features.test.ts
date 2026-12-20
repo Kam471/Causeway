@@ -370,6 +370,7 @@ const INVERTED = [
   'LARP_ROSETTA_STORES',
   'LARP_WINE_TLS_UNLOAD',
   'LARP_ROSETTA_ZERO',
+  'LARP_ROSETTA_CLWB',
   'LARP_ROSETTA_AVX',
   // larpcity PR #6921 pickup: on in the build, a commented "0" line restores the old map drag-until-button-up
   'LARP_MAP_DRAG_RELEASE',

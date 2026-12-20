@@ -233,7 +233,7 @@ one failure from hiding another.
 | Flag | What to look for |
 |---|---|
 | `--loader` | Map a built-in x64 executable, bind its single test import, run its entry and check independent static TLS with callbacks on four workers. Available with the [guest build](#build-a-test-guest). |
-| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes) and 12 cache-line clears on small anonymous allocations. |
+| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes), 12 cache-line clears and 20 cache write-back cases on synthetic inputs. |
 | `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
@@ -383,6 +383,15 @@ or an unknown limit stays with that handler. Single clears are unchanged. Set
 `LARP_ROSETTA_ZERO=0` to compare the previous path. The existing `LARP_PATCH_CLZERO=0`
 also disables this translation. The memory test checks 12 variants with aligned and
 unaligned pointers, verifying surrounding bytes, dirty pages and final comparison flags.
+
+**Settings → Rosetta → Rosetta cache write-back** handles complete `CLWB` loops
+at load time on the Rosetta virtual CPU in Wine. As in the guest's exception
+handler, this write-back hint needs no memory operation on coherent RAM.
+Causeway computes the final pointer directly and preserves the comparison
+flags. Only an unambiguous loop with a 64-byte step and inclusive upper bound
+qualifies. Single instructions and other loops retain the old behavior. Set
+`LARP_ROSETTA_CLWB=0` to compare. The memory check compares the final address,
+bound, status flags and watched pages for 20 cases.
 
 ### Wine shader helpers
 

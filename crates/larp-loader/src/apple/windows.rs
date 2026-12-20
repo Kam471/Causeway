@@ -1,3 +1,4 @@
+use super::cache_line::Operation;
 use super::virtual_cpu::virtual_apple;
 use super::{SLOT, lower, scan};
 use crate::PreparedImage;
@@ -91,14 +92,14 @@ pub(in crate::apple) unsafe fn install(
     }
     let len = SLOT
         .checked_mul(sites.len())
-        .context("Too many vector stores")?;
+        .context("Too many translated instructions")?;
     let code = Block(crate::tls::near_block(base, size, len)?);
     let mut ready = Vec::new();
     for (i, site) in sites.iter().enumerate() {
         if !mapped_code(base, site.op.ip() as usize, site.original.len()) {
             continue;
         }
-        // SAFETY: one disjoint, initially writable slot per decoded store.
+        // SAFETY: one disjoint, initially writable slot per translated site.
         let at = unsafe { code.0.add(i * SLOT) };
         let Some((jump, body)) = lower(site, at as u64) else {
             continue;
@@ -149,18 +150,31 @@ pub(crate) unsafe fn translate(base: usize, image: &PreparedImage) -> Result<()>
     }
     let stores = larp_core::switch_on("LARP_ROSETTA_STORES");
     let clears = larp_core::switch_on("LARP_ROSETTA_ZERO") && crate::console_insn::patches_clzero();
-    if !stores && !clears {
+    let writebacks = rosetta_wine() && larp_core::switch_on("LARP_ROSETTA_CLWB");
+    if !stores && !clears && !writebacks {
         return Ok(());
     }
     let mut sites = scan::image(image, base as u64);
-    sites.retain(|s| if s.clear.is_some() { clears } else { stores });
-    let clearing = sites.iter().filter(|s| s.clear.is_some()).count();
+    sites.retain(|s| match s.cache_loop.map(|l| l.operation) {
+        None => stores,
+        Some(Operation::Clear) => clears,
+        Some(Operation::WriteBack) => writebacks,
+    });
+    let count = |op| {
+        sites
+            .iter()
+            .filter(|s| s.cache_loop.is_some_and(|l| l.operation == op))
+            .count()
+    };
+    let clearing = count(Operation::Clear);
+    let flushing = count(Operation::WriteBack);
     let size = image.info.size_of_image as usize;
     // SAFETY: the loader supplies the mapping described by image.
     let done = unsafe { install(base, size, &sites) }?;
     tracing::info!(
-        vector_stores = sites.len() - clearing,
+        vector_stores = sites.len() - clearing - flushing,
         clear_loops = clearing,
+        write_back_loops = flushing,
         translated = done,
         skipped = sites.len() - done,
         "Apple guest instructions"

@@ -139,6 +139,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_XMEM_LATE_COMMIT = "0"  # on by default (larpcity PR #6901, ExzoTikStyle): a later partial MEM_COMMIT inside a 64 KiB placeholder reservation replaces the placeholder gaps it spans (mapped views and committed private pages stay, alias-pool views stay reserved; commit-only requests only, failures roll back); uncomment for the old plain host commit that fails there
 # $env:LARP_WINE_XMEM = "0"  # on by default under Wine. Verify split allocations and keep adjacent 64 KiB placeholders usable after replacement.
 # $env:LARP_ROSETTA_ZERO = "0"  # on for Apple Wine. Translate AMD cache-line clearing loops at load time.
+# $env:LARP_ROSETTA_CLWB = "0"  # Leave CLWB loops to the existing exception path on Rosetta
 # $env:LARP_ROSETTA_AVX = "0"  # on for Rosetta. Verify advertised AVX2, FMA and F16C in an isolated process if OSXSAVE is absent.
 # $env:LARP_ROSETTA_STORES = "0"  # on for Apple Wine. Use resumable writes on tracked pages. Set 0 for original stores.
 # $env:LARP_WINE_TLS_UNLOAD = "0"  # Do not restore the original static TLS index on Wine before unloading

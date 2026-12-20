@@ -76,3 +76,32 @@ pub(super) fn clearing(ip: u64, use_rcx: bool, step: i32) -> Result<Vec<u8>, Ice
     asm.ret()?;
     asm.assemble(ip)
 }
+
+/// rcx = start, rdx = inclusive limit, r8 = report, r9 = expected end.
+/// Keep the final comparison flags as well as flags for the reference
+/// result. Only the translated synthetic function will be called.
+pub(super) fn write_back(ip: u64, high: bool, step: i32) -> Result<Vec<u8>, IcedError> {
+    let mut asm = CodeAssembler::new(64)?;
+    let (base, limit) = if high { (r10, r11) } else { (rax, rdx) };
+    asm.mov(base, rcx)?;
+    if high {
+        asm.mov(limit, rdx)?;
+    }
+    let mut again = asm.create_label();
+    asm.set_label(&mut again)?;
+    asm.clwb(byte_ptr(base))?;
+    asm.add(base, step)?;
+    asm.cmp(base, limit)?;
+    asm.jbe(again)?;
+    asm.pushfq()?;
+    asm.pop(qword_ptr(r8))?;
+    asm.mov(qword_ptr(r8 + 8), limit)?;
+    asm.cmp(r9, rdx)?;
+    asm.pushfq()?;
+    asm.pop(qword_ptr(r8 + 16))?;
+    if high {
+        asm.mov(rax, base)?;
+    }
+    asm.ret()?;
+    asm.assemble(ip)
+}

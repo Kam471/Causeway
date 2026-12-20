@@ -169,6 +169,7 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             if action == Action::Memory {
                 assert_eq!(facts["stores"], 34);
                 assert_eq!(facts["clears"], 12);
+                assert_eq!(facts["writeBacks"], 20);
                 assert_eq!(facts["aliases"], true);
                 assert_eq!(facts["partialCommit"], true);
                 assert!(facts["pageBytes"].as_u64().is_some());
@@ -308,6 +309,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_stores
             && !old.legacy_tls
             && !old.legacy_zero
+            && !old.legacy_clwb
             && !old.legacy_avx
     );
     assert_eq!(profile.cache_dir(&dirs), dirs.cache);
@@ -316,6 +318,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         .unwrap();
     assert!(!command.get_envs().any(|(k, v)| (k == "LARP_D3DMETAL"
         || k == "LARP_ROSETTA_ZERO"
+        || k == "LARP_ROSETTA_CLWB"
         || k == "LARP_ROSETTA_AVX"
         || k == "LARP_ROSETTA_STORES"
         || k == "LARP_WINE_TLS_UNLOAD"
@@ -352,6 +355,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_stores: true,
         legacy_tls: true,
         legacy_zero: true,
+        legacy_clwb: true,
         legacy_avx: true,
         shared_limits: true,
         ray_tracing: Some("off".into()),
@@ -394,6 +398,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
         assert_eq!(env["LARP_WINE_TLS_UNLOAD"], "0");
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
+        assert_eq!(env["LARP_ROSETTA_CLWB"], "0");
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
         assert!(!env.contains_key("WINEDLLOVERRIDES"));

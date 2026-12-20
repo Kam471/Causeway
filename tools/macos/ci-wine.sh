@@ -57,13 +57,17 @@ for test in paths runtime loader memory devices audio; do
       for item in 'x86-64-v3 features missing' 'isolated vector check did not pass' \
         'isolated vector check passed' 'arithmetic matched' 'Threads:' 'Exceptions:' \
         'Loader: mapped image' 'Worker TLS' 'Memory: dirty pages' 'Memory: 64 KiB aliases' 'Memory: partial commit' \
-        '34 write-watch cases' '12 write-watch cases' 'WASAPI:' 'Raw Input:' 'XInput:'; do
+        '34 write-watch cases' '12 write-watch cases' 'write-back loops matched all 20 cases' 'WASAPI:' 'Raw Input:' 'XInput:'; do
         if grep -qF "$item" "$logs"/*.log; then echo "Observed $item"; fi
       done
     fi
     exit 1
   fi
   printf '%s\n' "$summary"
+  if [[ $test == memory && $summary != *'"writeBacks":20'* ]]; then
+    echo 'Missing translated write-back results.' >&2
+    exit 1
+  fi
   if [[ $test == devices && $summary == *'"audioOutput":true'* ]]; then endpoint=yes; fi
 done
 "$bin/wineserver" -w

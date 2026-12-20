@@ -11,7 +11,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyViews: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyViews: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
 }
 type Overview = {
@@ -142,6 +142,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('wine-tls').checked = !snapshot.options.legacyTls
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
+  $<HTMLInputElement>('rosetta-clwb').checked = !snapshot.options.legacyClwb
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   select('resolution').value = snapshot.options.resolution ?? ''
   select('rays').value = snapshot.options.rayTracing ?? ''
@@ -326,6 +327,7 @@ function saveOptions(baseline = false) {
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     legacyTls: !$<HTMLInputElement>('wine-tls').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
+    legacyClwb: !$<HTMLInputElement>('rosetta-clwb').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,
