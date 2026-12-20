@@ -76,6 +76,7 @@ impl Expectation {
                 "Memory: 64 KiB aliases",
                 "Memory: partial commit",
                 "Memory: translated vector stores matched all 34 write-watch cases.",
+                "Memory: translated cache-line clears matched all 12 write-watch cases.",
             ]),
             Action::Devices => Self::Check(&["WASAPI:", "Raw Input:", "XInput:"]),
             Action::Audio => Self::Check(&[

@@ -137,7 +137,7 @@ pub(in crate::apple) unsafe fn install(
     let mut code = Some(code);
     let mut done = 0;
     for (site, jump) in ready {
-        // SAFETY: one whole verified instruction per site. The loader
+        // SAFETY: whole verified instructions per site. The loader
         // rechecks it against the prepared file, so a relocation or TLS
         // rewrite that changed the bytes cannot be overwritten here.
         if unsafe { crate::detour::patch(site.op.ip() as usize, site.original, &jump) }.is_ok() {
@@ -153,17 +153,26 @@ pub(in crate::apple) unsafe fn install(
 /// # Safety
 /// Same contract as install. Only the layer's own mapped copy is changed.
 pub(crate) unsafe fn translate(base: usize, image: &PreparedImage) -> Result<()> {
-    if !larp_core::switch_on("LARP_ROSETTA_STORES") || !apple_wine() {
+    if !apple_wine() {
         return Ok(());
     }
-    let sites = scan::image(image, base as u64);
+    let stores = larp_core::switch_on("LARP_ROSETTA_STORES");
+    let clears = larp_core::switch_on("LARP_ROSETTA_ZERO") && crate::console_insn::patches_clzero();
+    if !stores && !clears {
+        return Ok(());
+    }
+    let mut sites = scan::image(image, base as u64);
+    sites.retain(|s| if s.clear.is_some() { clears } else { stores });
+    let clearing = sites.iter().filter(|s| s.clear.is_some()).count();
     let size = image.info.size_of_image as usize;
     // SAFETY: the loader supplies the mapping described by image.
     let done = unsafe { install(base, size, &sites) }?;
     tracing::info!(
+        vector_stores = sites.len() - clearing,
+        clear_loops = clearing,
         translated = done,
         skipped = sites.len() - done,
-        "Apple guest vector stores"
+        "Apple guest instructions"
     );
     Ok(())
 }

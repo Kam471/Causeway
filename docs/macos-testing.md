@@ -89,7 +89,7 @@ live output.
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
-| Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 matching write-watch cases. |
+| Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 matching vector writes and 12 matching cache-line clears. |
 | Devices | Check the default playback endpoint and controller count. No connected pad or playback endpoint is a valid report. No sound is played. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, screen pipeline creation and the indirect argument comparison succeeded. Missing mesh support, enhanced barriers or shader features can block this stage on an otherwise working Mac. |

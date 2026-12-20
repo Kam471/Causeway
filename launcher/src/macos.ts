@@ -10,7 +10,7 @@ type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
-  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean; legacyStores: boolean
+  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean; legacyStores: boolean; legacyZero: boolean
   resolution: string | null; rayTracing: string | null
 }
 type Overview = {
@@ -29,7 +29,7 @@ const jobs: Record<Action, string> = {
 }
 const testNotes = new Map([
   ['runtime', 'Checks x64 arithmetic, the clock, threads and exceptions.'],
-  ['memory', 'Tests dirty pages, remapping, partial commits and translated vector writes.'],
+  ['memory', 'Tests dirty pages, remapping, partial commits and translated writes and clears.'],
   ['devices', 'Reports playback format and input counts. No sound or recording.'],
   ['audio', 'Streams silence and checks that the playback clock advances after restart.'],
   ['graphics', 'Presents four D3D12 frames at two sizes in a temporary window.'],
@@ -128,6 +128,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('wine-memory').checked = !snapshot.options.legacyMemory
   $<HTMLInputElement>('wine-shaders').checked = !snapshot.options.legacyShaders
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
+  $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
   select('resolution').value = snapshot.options.resolution ?? ''
   select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
@@ -281,6 +282,7 @@ function saveOptions(baseline = false) {
     legacyMemory: !$<HTMLInputElement>('wine-memory').checked,
     legacyShaders: !$<HTMLInputElement>('wine-shaders').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
+    legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,
   }

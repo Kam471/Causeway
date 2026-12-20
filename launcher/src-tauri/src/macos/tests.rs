@@ -156,6 +156,7 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             if action == Action::Memory {
                 assert!(status.output.contains("partial commit preserved"));
                 assert!(status.output.contains("34 write-watch cases"));
+                assert!(status.output.contains("12 write-watch cases"));
             }
             if action == Action::Audio {
                 assert!(status.output.contains("before and after restart"));
@@ -274,12 +275,14 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_memory
             && !old.legacy_shaders
             && !old.legacy_stores
+            && !old.legacy_zero
     );
     assert_eq!(profile.cache_dir(&dirs), dirs.cache);
     let command = profile
         .command_with_limits(&dirs, Action::Play, limits)
         .unwrap();
     assert!(!command.get_envs().any(|(k, v)| (k == "LARP_D3DMETAL"
+        || k == "LARP_ROSETTA_ZERO"
         || k == "LARP_ROSETTA_STORES"
         || k == "LARP_WINE_HLSL"
         || k == "ROSETTA_ADVERTISE_AVX"
@@ -302,6 +305,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_memory: true,
         legacy_shaders: true,
         legacy_stores: true,
+        legacy_zero: true,
         shared_limits: true,
         ray_tracing: Some("off".into()),
         resolution: Some("1280x720".into()),
@@ -336,6 +340,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_WINE_XMEM"], "0");
         assert_eq!(env["LARP_WINE_HLSL"], "0");
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
+        assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
         assert!(!env.contains_key("WINEDLLOVERRIDES"));
         assert!(env["LARP_CACHE_DIR"].ends_with(r"\cache\d3dmetal"));

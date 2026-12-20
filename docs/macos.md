@@ -205,7 +205,7 @@ one failure from hiding another.
 
 | Flag | What to look for |
 |---|---|
-| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes) on small anonymous allocations. |
+| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes) and 12 cache-line clears on small anonymous allocations. |
 | `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
@@ -303,6 +303,14 @@ Turn the switch off or set `LARP_ROSETTA_STORES=0` for comparison.
 the bytes, untouched lanes, dirty pages, scratch registers and flags for all ten instruction
 forms. Wine 10 on Linux passed all 34 cases. A passing test there does not confirm that a
 particular Rosetta build resumes writes or that a full game loads.
+
+**Settings → Wine → Rosetta memory clearing** translates complete AMD `CLZERO` loops
+before startup. It follows the same 64-byte alignment and unsigned comparison as the
+existing exception handler. A loop with another known entry point, a different stride,
+or an unknown limit stays with that handler. Single clears are unchanged. Set
+`LARP_ROSETTA_ZERO=0` to compare the previous path. The existing `LARP_PATCH_CLZERO=0`
+also disables this translation. The memory test checks 12 variants with aligned and
+unaligned pointers, verifying surrounding bytes, dirty pages and final comparison flags.
 
 ### Wine shader helpers
 

@@ -74,14 +74,17 @@ fn dirty(memory: &Buffer) -> Result<(bool, bool)> {
     Ok(halves)
 }
 
-fn functions() -> Result<Buffer> {
-    let len = STRIDE * fixture::CASES.len();
+fn functions(
+    count: usize,
+    make: impl Fn(u64, usize) -> Result<Vec<u8>, iced_x86::IcedError>,
+) -> Result<Buffer> {
+    let len = STRIDE * count;
     let code = Buffer::reserve(len, 0)?;
-    for (i, case) in fixture::CASES.iter().enumerate() {
+    for i in 0..count {
         // SAFETY: a separate pair of slots for each case.
         let entry = unsafe { code.0.add(i * STRIDE) };
         let start = entry as u64;
-        let original = fixture::function(start, *case)?;
+        let original = make(start, i)?;
         let mut sites = Vec::new();
         scan::section(&original, start, vec![0], &mut sites);
         ensure!(
@@ -134,7 +137,9 @@ pub fn check_vector_stores() -> Result<()> {
         std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("f16c"),
         "Vector checks require AVX2 and F16C"
     );
-    let code = functions()?;
+    let code = functions(fixture::CASES.len(), |ip, i| {
+        fixture::function(ip, fixture::CASES[i])
+    })?;
     let memory = Buffer::reserve(PAGE * 2, WATCH)?;
     let inputs: [f32; 8] = [0., 1., -2., 65504., 0.5, 64., 4., -0.0];
     let halves: [u16; 8] = [0, 0x3c00, 0xc000, 0x7bff, 0x3800, 0x5400, 0x4400, 0x8000];
@@ -191,6 +196,49 @@ pub fn check_vector_stores() -> Result<()> {
         }
     }
     println!("Memory: translated vector stores matched all 34 write-watch cases.");
+    check_clears(&memory)?;
+    Ok(())
+}
+
+fn check_clears(memory: &Buffer) -> Result<()> {
+    type Clear = unsafe extern "system" fn(usize, usize, *mut [usize; 2]) -> usize;
+    let code = functions(2, |ip, i| fixture::clearing(ip, i == 1, 64))?;
+    // Keep a cache line on either side of all expected writes. Start in
+    // the final line of the first page and cross it for a longer clear.
+    let line = memory.0 as usize + PAGE - 64;
+    for i in 0..2 {
+        // SAFETY: only the translated test functions are executable.
+        let clear: Clear = unsafe { std::mem::transmute(code.0.add(i * STRIDE)) };
+        for (offset, len) in [(0, 0), (0, 64), (0, 128), (3, 1), (7, 65), (63, 192)] {
+            let start = line + offset;
+            let limit = start + len;
+            let bytes = len.max(1).next_multiple_of(64);
+            let mut report = [0; 2];
+            // SAFETY: the range is inside the two adjacent committed
+            // regions, with no live reference while the code runs.
+            unsafe { ptr::write_bytes((line - 64) as *mut u8, 0x5a, 320) };
+            dirty(memory)?;
+            // SAFETY: correct Win64 ABI, bounded loop and writable report.
+            let after = unsafe { clear(start, limit, &mut report) };
+            ensure!(
+                after == start + bytes && report[1] == if i == 1 { limit } else { start },
+                "Cache-line clear changed the pointer or limit"
+            );
+            ensure!(
+                report[0] & 1 == 0 && (report[0] & 64 != 0) == (after == limit),
+                "Cache-line clear lost comparison flags"
+            );
+            // SAFETY: bounded readback including the untouched guards.
+            let actual = unsafe { std::slice::from_raw_parts((line - 64) as *const u8, 320) };
+            let mut expected = [0x5a; 320];
+            expected[64..64 + bytes].fill(0);
+            ensure!(
+                actual == expected && dirty(memory)? == (true, bytes > 64),
+                "Cache-line clear wrote the wrong bytes or pages"
+            );
+        }
+    }
+    println!("Memory: translated cache-line clears matched all 12 write-watch cases.");
     Ok(())
 }
 

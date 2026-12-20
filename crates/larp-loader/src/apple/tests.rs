@@ -178,3 +178,51 @@ fn image_uses_bounded_executable_file_data_and_unwind_entries() {
     image.info.sections[1].file_offset = u32::MAX;
     assert!(scan::image(&image, 0).is_empty());
 }
+
+#[test]
+fn only_a_complete_cache_line_loop_with_one_entry_is_eligible() {
+    for use_rcx in [false, true] {
+        let bytes = fixture::clearing(1024, use_rcx, 64).unwrap();
+        let mut sites = Vec::new();
+        scan::section(&bytes, 1024, vec![0], &mut sites);
+        assert_eq!(sites.len(), 1);
+        let site = &sites[0];
+        assert!(site.clear.is_some());
+        let (jump, body) = lower(site, 4096).unwrap();
+        let ops: Vec<_> = Decoder::with_ip(64, &body, 4096, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        assert!(
+            !ops.iter()
+                .any(|op| op.is_invalid() || op.mnemonic() == Mnemonic::Clzero)
+        );
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.memory_base() == Register::RCX)
+                .count(),
+            8
+        );
+        assert_eq!(
+            ops.last().unwrap().near_branch_target(),
+            site.op.ip() + jump.len() as u64
+        );
+        let pos = (site.op.ip() - 1024) as usize;
+        for start in pos + 1..pos + jump.len() {
+            let mut ambiguous = Vec::new();
+            scan::section(&bytes, 1024, vec![0, start], &mut ambiguous);
+            assert!(ambiguous.is_empty());
+        }
+        let mut truncated = Vec::new();
+        scan::section(
+            &bytes[..pos + jump.len() - 1],
+            1024,
+            vec![0],
+            &mut truncated,
+        );
+        assert!(truncated.is_empty());
+        let shorter = fixture::clearing(1024, use_rcx, 32).unwrap();
+        let mut wrong = Vec::new();
+        scan::section(&shorter, 1024, vec![0], &mut wrong);
+        assert!(wrong.is_empty());
+    }
+}

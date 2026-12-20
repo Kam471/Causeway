@@ -55,3 +55,24 @@ pub(super) fn function(ip: u64, case: (Code, usize, usize)) -> Result<Vec<u8>, I
     asm.ret()?;
     asm.assemble(ip)
 }
+
+/// rcx = start, rdx = limit, r8 = report. Put the limit in either RCX
+/// or RDX to cover the case where the scratch register is also an input.
+pub(super) fn clearing(ip: u64, use_rcx: bool, step: i32) -> Result<Vec<u8>, IcedError> {
+    let mut asm = CodeAssembler::new(64)?;
+    asm.mov(rax, rcx)?;
+    if use_rcx {
+        asm.mov(rcx, rdx)?;
+    }
+    let mut again = asm.create_label();
+    asm.set_label(&mut again)?;
+    asm.clzero()?;
+    asm.add(rax, step)?;
+    asm.cmp(rax, if use_rcx { rcx } else { rdx })?;
+    asm.jb(again)?;
+    asm.pushfq()?;
+    asm.pop(qword_ptr(r8))?;
+    asm.mov(qword_ptr(r8 + 8), rcx)?;
+    asm.ret()?;
+    asm.assemble(ip)
+}

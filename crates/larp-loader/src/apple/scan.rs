@@ -1,7 +1,7 @@
 //! Only walk code reachable from a declared entry, export or unwind
 //! function. No scanning arbitrary data for byte strings. Leave indirect
 //! targets without a known entry and ambiguous instruction starts alone.
-use super::store;
+use super::{store, zero::Clear};
 use crate::PreparedImage;
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction};
 use larp_pe::layout::{self, dir};
@@ -11,6 +11,7 @@ const DISCARDABLE: u32 = 0x0200_0000;
 
 pub(super) struct Site<'a> {
     pub op: Instruction,
+    pub clear: Option<Clear>,
     pub original: &'a [u8],
 }
 
@@ -46,6 +47,14 @@ pub(super) fn section<'a>(
         return;
     }
     let mut seen = Starts(vec![0; bytes.len().div_ceil(64)]);
+    // A loop may contain several instruction starts, but it must not
+    // have any additional entry points after the first instruction.
+    let mut targets = Starts(vec![0; bytes.len().div_ceil(64)]);
+    for &entry in &work {
+        if entry < bytes.len() {
+            targets.mark(entry);
+        }
+    }
     let mut decoder = Decoder::with_ip(64, bytes, start, DecoderOptions::NONE);
     let mut possible = Vec::new();
     while let Some(at) = work.pop() {
@@ -65,7 +74,9 @@ pub(super) fn section<'a>(
                 break;
             }
             if store::supported(&op) {
-                possible.push((pos, op));
+                possible.push((pos, op, None));
+            } else if let Some(clear) = Clear::decode(&op, &bytes[decoder.position()..]) {
+                possible.push((pos, op, Some(clear)));
             }
             match op.flow_control() {
                 FlowControl::Next | FlowControl::IndirectCall => {}
@@ -77,9 +88,11 @@ pub(super) fn section<'a>(
                         || op.flow_control() == FlowControl::ConditionalBranch;
                     if direct
                         && let Some(branch) = offset(op.near_branch_target(), start, bytes.len())
-                        && !seen.contains(branch)
                     {
-                        work.push(branch);
+                        if !seen.contains(branch) && !targets.contains(branch) {
+                            work.push(branch);
+                        }
+                        targets.mark(branch);
                     }
                     if op.flow_control() == FlowControl::UnconditionalBranch {
                         break;
@@ -90,11 +103,14 @@ pub(super) fn section<'a>(
         }
     }
 
-    for (pos, op) in possible {
-        let end = pos + op.len();
+    for (pos, op, clear) in possible {
+        let end = pos + clear.map_or(op.len(), |loop_| loop_.len(op.ip()));
         // A second path must not begin in this instruction or reach it
         // halfway through a different instruction. x86 lengths are <= 15.
-        if (pos + 1..end).any(|i| seen.contains(i)) {
+        if (pos + 1..end).any(|i| {
+            targets.contains(i)
+                || (seen.contains(i) && !clear.is_some_and(|c| c.starts_at(start + i as u64)))
+        }) {
             continue;
         }
         if (pos.saturating_sub(14)..pos).any(|i| {
@@ -109,6 +125,7 @@ pub(super) fn section<'a>(
         }
         sites.push(Site {
             op,
+            clear,
             original: &bytes[pos..end],
         });
     }
