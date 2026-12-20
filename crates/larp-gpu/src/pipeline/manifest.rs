@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 159] = [
+const RUNTIME_ONLY: &[&str] = &[
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -99,6 +99,14 @@ const RUNTIME_ONLY: [&str; 159] = [
     "LARP_ALIAS_HEADROOM",
     // Only changes the search for the same shared heap offsets.
     "LARP_ALIAS_SWEEP",
+    "LARP_SCALE_NAMES",
+    "LARP_PRESENT_GAPS",
+    "LARP_CRASH_RECORD",
+    "LARP_NGX_HANDOFF",
+    // CPU wait policy and its thresholds cannot alter pipeline descriptors.
+    "LARP_REFLEX_SLEEP",
+    "LARP_REFLEX_SLEEP_DEPTH",
+    "LARP_REFLEX_SLEEP_TARGET_MS",
     "LARP_HITCH_MS",
     "LARP_MIPS_READ_POOL",
     "LARP_TEXTURE_ALLOC_INFO_CACHE",
@@ -1171,7 +1179,7 @@ mod tests {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
             assert!(!RUNTIME_ONLY.contains(&input), "{input} is listed as runtime-only");
         }
-        for knob in RUNTIME_ONLY {
+        for &knob in RUNTIME_ONLY {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
         for knob in RUNTIME_ONLY_INPUT {
