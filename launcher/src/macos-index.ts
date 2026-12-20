@@ -28,6 +28,7 @@ export const macKeys: Record<string, string> = {
   'metal-queue': 'METAL_QUEUE_RECOVERY', 'metal-split-unknown': 'METAL_SPLIT_UNKNOWN',
   'metal-tiles': 'METAL_TILES', 'present-max': 'METAL_PRESENT_MAX', 'metal-volume': 'METAL_VOLUME_READS',
   'metal-size': 'METAL_UAV_SIZE', 'metal-offsets': 'METAL_SAMPLE_OFFSETS', 'metal-gradients': 'METAL_GRADIENTS',
+  'metal-gather': 'METAL_GATHER',
   'metal-light-copy': 'METAL_LIGHT_COPY', 'metal-atomics': 'METAL_ATOMIC_LOCKS',
   'metal-ballot': 'METAL_LOCK_BALLOT', 'metal-umax': 'METAL_ATOMIC_UMAX', 'metal-lock-recovery': 'METAL_LOCK_RECOVERY',
   'metal-index': 'METAL_SHADER_INDEX', 'metal-library': 'METAL_PIPELINE_LIBRARY',

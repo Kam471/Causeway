@@ -978,6 +978,9 @@ pub fn check(present: bool) -> Result<()> {
             sampling::gradients(&device, larp_shader::emit::metal_sample_offsets())
                 .context("translated explicit gradients")?;
         }
+        if caps.binding_tier3 && larp_shader::emit::metal_gather() {
+            sampling::gather(&device, true).context("translated gather positions")?;
+        }
         if caps.binding_tier3 && larp_shader::emit::metal_rgb32() {
             rgb::check(&device).context("three-channel buffer reads and writes")?;
         }
@@ -1088,6 +1091,31 @@ fn checks_every_frame_and_ignores_padding() {
 
 #[test]
 #[ignore = "requires Windows WARP"]
+fn warp_checks_translated_gather() -> Result<()> {
+    // SAFETY: the adapter lives through creation and the output slot is valid.
+    let mut device: Option<ID3D12Device> = None;
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+        let warp: IDXGIAdapter1 = factory.EnumWarpAdapter()?;
+        D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device)?;
+    }
+    let device = device.context("no WARP device")?;
+    let caps = crate::hostcaps::of(&device);
+    ensure!(
+        caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3,
+        "WARP lacks Shader Model 6.6 or binding tier 3"
+    );
+    sampling::gather(&device, true).context("WARP translated gather positions")?;
+    // The boundary cases must reject the old f32 rounding path.
+    ensure!(
+        sampling::gather(&device, false).is_err(),
+        "legacy f32 gather unexpectedly matched the exact boundary cases"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Windows WARP"]
 fn warp_checks_translated_mesh() -> Result<()> {
     // SAFETY: the adapter lives through creation and the output slot is
     // valid. A runner with an older WARP can still check translation.
@@ -1114,6 +1142,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
         for offsets in [false, true] {
             sampling::gradients(&device, offsets).context("WARP explicit gradients")?;
         }
+        sampling::gather(&device, true).context("WARP translated gather positions")?;
         ensure!(depth::check(&device)?, "WARP depth readback differs");
         ensure!(lighting::check(&device)?, "WARP packed light readback differs");
         if host::enhanced_barriers(&device).is_ok() {

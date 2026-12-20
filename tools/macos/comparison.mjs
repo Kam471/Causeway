@@ -147,6 +147,8 @@ const fields = {
     rayResults: ['Software ray results matched', oneOf(768)],
     queueRecovery: ['Simulated queue recovery and swap chain', bool],
     sampleValues: ['Offset sample values matched', oneOf(416)],
+  gatherValues: ['Gather position values matched', oneOf(512)],
+  gatherPrograms: ['Gather position programs checked', oneOf(4)],
     gradientValues: ['Explicit gradient values matched', oneOf(256, 384)],
     gradientPrograms: ['Explicit gradient programs', oneOf(8, 12)],
     samplePrograms: ['Offset sample programs checked', oneOf(13)],

@@ -96,7 +96,7 @@ Mac or verify an installed D3DMetal bridge.
 | [UI composition](https://github.com/Kam471/Causeway/actions/runs/50626731743), virtual M1 on macOS 15 | The packaged native app and command line each matched 20,992 pixels over seven Metal passes. The same run passed four Wine memory checks and compared two packaged launcher summaries. |
 | [Wine 11 under Rosetta](https://github.com/Kam471/Causeway/actions/runs/50579981337), virtual M1 on macOS 15.8.3 | The extracted app and Windows guest passed paths, x86-64-v3 arithmetic, clock, exceptions, four loader workers and a fresh thread after unload, 34 store, 12 clear and 20 cache write-back checks, device enumeration and restarting silent playback at 48 kHz. The runner did not test audible playback, a physical controller or D3DMetal. |
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. Both presented four frames across two resizes and matched 233,576 pixels in the runtime shader build. Neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
-| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch and a separate compute and vertex pass each matched all 33,153 pixels. All 12 shader and copy checks for D24 and D32 passed. |
+| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch and a separate compute and vertex pass each matched all 33,153 pixels. All 12 shader and copy checks for D24 and D32 passed. WARP also matched 512 exact gather-position values across four translated programs. |
 | Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
 
 On a hosted Apple Silicon runner with working Rosetta, CI also downloads the
@@ -220,13 +220,13 @@ Keep game files, prefixes and outputs outside the checkout. See the [asset polic
 
 ### Check shader translation offline
 
-On macOS and Linux, `target/release/larp shader-check` creates 63 synthetic
+On macOS and Linux, `target/release/larp shader-check` creates 67 synthetic
 programs in memory. It checks the DXIL containers, stage identifiers and
 pipeline metadata. The set covers linked mesh and depth programs, pixel
 output, direct and batched compute replay, triangle weights, indirect arguments, ray preparation
 and traversal, packed light writes and reads, depth loads, 3D textures, writable mip dimensions,
 signed texture offsets, [independent texture gradient precision](#texture-gradient-precision),
-pixel comparison samples, three-channel buffers
+[exact gather positions](#gather-positions), pixel comparison samples, three-channel buffers
 and native, emulated and grouped 64-bit image updates. It needs no files from a game, Wine,
 graphics driver or external compiler. The [portable kit](macos-kit.md)
 runs this check with `Tools/larp`.
@@ -1267,6 +1267,11 @@ The opt-in path implements workarounds based on
 - [**Texture sample offsets**](#texture-sample-offsets) in **Textures** adds
   support for signed offsets on samples with a level, bias, gradients, a
   minimum mip or a comparison. It has a separate D3DMetal shader cache key.
+- [**Exact gather positions**](#gather-positions) in **Textures** makes gathers
+  at a level choose the same texel footprint as the console, avoiding an early
+  f32 rounding that can read the neighbouring depth texel. It has a separate
+  D3DMetal shader cache key; Windows and ordinary Wine keep their lowering and
+  cache.
 - [**Copy packed lighting**](#packed-lighting) in **Textures** is a fallback
   for incorrect lighting colors when a driver accepts a direct view.
 - **64-bit image updates** in **Image atomics** works around drivers that accept a native 64-bit
@@ -1432,6 +1437,34 @@ layout and D3DMetal cache key. Leave the decoder at its default as well.
 The switch changes only the D3DMetal translation cache. The first run with
 the new layout rebuilds its shaders. Comparison samples with explicit
 gradients are still unsupported.
+
+### Gather positions
+
+A gather at a named level (used by the depth pyramid's occlusion tests) is
+translated into four texel reads. The console rounds each axis to a 1/512
+texel grid using the exact product of coordinate and mip size. The previous
+lowering took `u * size` in f32 and subtracted 0.5 before flooring, so at
+some texel boundaries it selected the neighbouring texel. The D3DMetal path
+now computes the same footprint with 32-bit integer operations, including
+the offset form, without requiring 64-bit shader integers. Windows and
+ordinary Wine keep the previous lowering.
+
+On 1,769,472 deliberately difficult synthetic boundary cases (every
+half-precision bit pattern across 27 sizes), the previous calculation chose
+a different texel footprint from the reference 463,394 times; the 32-bit
+calculation matched every case. These are boundary tests, not an estimate
+of in-play frequency. The translated GFX10 programs are checked offline by
+`shader-check` and exercised on WARP (`warp_checks_translated_gather` and
+the translated-mesh WARP check): four gather programs must match 512 values
+from the [shared oracle](../crates/larp-formats/src/sampling.rs). **D3D12
+frame** also runs them when the D3DMetal profile is selected and reports
+`gatherValues` and `gatherPrograms`. D3DMetal on physical hardware still
+needs verification.
+
+Turn off **Settings → D3DMetal → Textures → Exact gather positions**
+(`LARP_METAL_GATHER=0`) to restore the previous lowering and D3DMetal cache
+key. The switch changes only the D3DMetal translation cache; Windows and
+ordinary Wine keep their existing keys.
 
 ### Packed lighting
 
@@ -1806,12 +1839,12 @@ of x86-64 game code on Arm are separate projects.
 
 | Boundary | Current code and blocker | Next acceptance test |
 | --- | --- | --- |
-| Build and CLI | [Cargo flags](../.cargo/config.toml) target MSVC. [The build script](../apps/larp/build.rs) exports Agility symbols, delay-loads Windows DLLs and runs DXC for Windows only. Native `inspect`, `lib-exports`, `shader-info` and `translate` work offline. | Exercise a synthetic PE and shader corpus on both hosts. Compare decoded structures and DXIL emission with [native validation](#check-shader-translation-offline). Pipeline creation, replacements and view-heap overrides still need Windows. |
-| Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable. The [loader](../crates/larp-loader/src/windows.rs) relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. | Compare `guest-check --loader` on each Mac. The small program exercises the loader separately from game startup, which can also involve imports from other modules and larger memory allocations. |
-| Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file and memory APIs, controller input, HID and WASAPI. Raw mouse packet accounting and co-op log parsing have portable tests. | Probe path, file, clock, allocation and thread semantics. Test keyboard focus, Fn keys, hotkeys, controller reconnects and audio with synthetic events. |
-| Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. The software driver under Wine 10 on Linux passed the synthetic draw, fence, readback, Present and swap chain resizing checks at feature level 11.0. It lacks the required 12.0 device, SM 6.6 and enhanced barriers. | Run the same check through D3DMetal and record the capabilities separately on each Mac. Verify real presentation and resizing on a display. |
-| Shaders | [Translator](../crates/larp-shader/src/emit/mod.rs) emits DXIL. A native Metal pipeline still needs resource layouts, root arguments, wave operations, format mapping and a cache separate from D3D12. | Test original, synthetic DXIL with Apple's [Metal shader converter](https://developer.apple.com/metal/shader-converter/). Compare outputs against CPU references. Key future archives by backend, device, compiler and binding layout. Preserve the Windows shader cache key. |
-| Distribution | [Windows release](../.github/workflows/release.yml) packages NSIS, PowerShell scripts, PE files and Windows runtimes. The [Mac overlay](../launcher/src-tauri/tauri.macos.conf.json) makes a local app. | Validate fresh-profile launch, save backup and recovery, path migration and signed updates. Review redistribution terms, sign and notarize before offering a Mac download. |
+| Build and CLI | Native arm64 CLI, launcher and portable kit build and pass policy, Clippy, Rust, Node and Chromium suites on macOS 15 and 26 CI. [Cargo flags](../.cargo/config.toml) and [the build script](../apps/larp/build.rs) still add MSVC/Windows symbols only for Windows hosts. Native `inspect`, `lib-exports`, `shader-info`, `translate` and 67 `shader-check` programs work offline; a synthetic PE parser fixture covers headers, sections, flags, TLS and truncation. | Compare the synthetic PE and shader corpus output on both hosts and with [native validation](#check-shader-translation-offline) where a trusted validator is supplied. Pipeline creation, replacements and view-heap overrides still need Windows or D3D12. |
+| Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable and the x64 guest builds with Zig or LLVM. The [Windows loader](../crates/larp-loader/src/windows.rs) still relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. `guest-check --loader` maps a synthetic x64 program, binds its import, restores and releases static TLS on four workers, starts a host thread after unload and appends 256 verified reports. Hosted CI has run that guest under Rosetta and Wine 11 on virtual M1s, and Wine 10 on Linux has run the same loader probe. | Repeat `guest-check --loader`, a purpose-built x64 program and `larp.exe config` through a real Wine/CPU translator on a physical Mac. Probe CPU features, TLS and exceptions before any title test; larger modules and the title's own import graph remain unverified. |
+| Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file, memory, controller, HID and WASAPI APIs. Synthetic checks cover paths, runtime detection, Unicode file names and shared writes, memory aliases/partial commits/write-watch, silent playback, spatial audio retries, XInput masks, controller reconnects, Apple gamepad packets, focus release and Rosetta memory writes. The launcher has reviewed settings, launch profiles, save backup/restore, import checks and the F10 editor. | Test physical keyboards, Fn/Option shortcuts, hotkeys, controllers, vibration and audible output on a physical Mac. Exercise live co-op, save compatibility, recovery with a real installation and longer sessions. Raw mouse accounting and co-op log parsing already have portable tests. |
+| Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. Synthetic checks cover draw/fence/readback/Present and swap-chain resizes, interface scaling, indirect arguments, mesh replay and weights, depth copies and reads, packed lighting, RGB32 buffers, mip/volume reads, image atomics, sample offsets, gradients and exact gather positions. Wine 10 on Linux (vkd3d/vkd3d-proton) and Windows WARP run the software checks, including the translated gather shader (512 values across 4 programs); those adapters lack the required 12.0 device, SM 6.6 or enhanced barriers. Native Metal checks cover separate transfer, draw, indexed, composition and texture paths. | Run **D3D12 frame** and **Check Metal** on a physical Mac with a configured D3DMetal runtime and record the reported capabilities, loaded libraries, depth results, `gatherValues`/`gatherPrograms` and queue/Present results separately. Verify real presentation, resizing, HDR and display switching on a display; no physical-Mac D3DMetal result is recorded yet. |
+| Shaders | [Translator](../crates/larp-shader/src/emit/mod.rs) emits DXIL and keeps Windows/ordinary-Wine translation keys and lowering unchanged. D3DMetal options have separate cache tags; exact gather positions uses a 32-bit exact-product/1/512-rounding footprint, and signed sample offsets and independent A16/G16 gradients are covered. `shader-check` covers 67 programs; WARP executes the translated offset, gradient and gather programs. A native Metal pipeline still needs resource layouts, root arguments, wave operations, format mapping and a cache separate from D3D12. | Test original synthetic DXIL with Apple's [Metal shader converter](https://developer.apple.com/metal/shader-converter/), compare outputs against CPU references, and key any future archives by backend, device, compiler and binding layout while preserving the Windows key. |
+| Distribution | [Windows release](../.github/workflows/release.yml) packages NSIS, PowerShell scripts, PE files and Windows runtimes. The [Mac overlay](../launcher/src-tauri/tauri.macos.conf.json) and kit tooling make and verify a local ad hoc signed app; the held-back portable ZIP guide packaging patch remains on `backup/macos-port-wip-with-workflow` and `.git/release-workflow-holdback.patch`. | Validate fresh-profile launch, save backup and recovery, path migration and signed updates on a physical Mac. Review redistribution terms, sign and notarize before offering a Mac download; public Mac distribution and update channels are not set up. |
 
 After these probes, check a private, authorized test save on a fixed route. Keep cold shader
 preparation separate from steady play. Record rendered frame times, displayed frames after

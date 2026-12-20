@@ -142,7 +142,7 @@ live output.
 | Stage | What to check if it fails |
 | --- | --- |
 | Signature or architecture | Rebuild from a native terminal. The local app must be signed and contain an arm64 slice. |
-| Offline shaders | Expect 63 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
+| Offline shaders | Expect 67 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
 | Runtime | Check the x64 CPU features inside Wine. Compare `wineVersion`, `wineHost`, `translationHint` and `rosettaPath`. The Intel helper tests Rosetta separately. Wine can load CrossArch instead. |
@@ -162,6 +162,7 @@ live output.
 | Interface | Expect 2,304 scaled, 4,608 fractional (32∶9), 2,560 centred and 2,304 HDR10 pixels. These [offscreen comparisons](macos.md#wine-shader-helpers) work on an SDR display. Check actual text, window scaling and brightness separately. |
 | [Texture gradients](macos.md#texture-gradient-precision) | With both settings on, compare 384 results in 12 programs. Turn **Texture sample offsets** off for 256 results in eight programs. Turning off **Texture gradient precision** skips the gradient test and restores the previous D3DMetal translation cache. |
 | [Sample offsets](macos.md#texture-sample-offsets) | With the D3DMetal switch on, compare the guest's 416 results from 13 translated programs with the native Metal check. Both check the same texture against a common reference. |
+| [Gather positions](macos.md#gather-positions) | With the D3DMetal profile and **Exact gather positions** on, expect `gatherValues` 512 and `gatherPrograms` 4. The same translated programs run on WARP in Windows CI. |
 | Packed lighting | Expect 24,192 `lightCopyTexels` and, when `lightPath` is `cast`, 24,192 `lightCastTexels`. A [forced copy](macos.md#packed-lighting) can isolate a broken direct view. |
 | [Pipeline libraries](macos.md#pipeline-libraries) | Optional after a successful baseline. Turn on **D3DMetal → Cache → Pipeline libraries**, rerun **D3D12 frame** and look for `libraryWords` 64 and `libraryPixels` 33153. Turn off after any refusal. |
 | [Sparse geometry](macos.md#sparse-geometry) | Optional after a successful baseline. Expect `tileTier` 2 or higher and `tileWords` 262144. Turn it off after any fault or missing geometry. Keep the Wine sparse guard at its default. |
@@ -248,6 +249,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Indirect compute mesh replay, 288 words and 33,153 pixels (D3DMetal) | | |
 | [Texture gradients](macos.md#texture-gradient-precision), 384 values with offsets enabled and 256 with offsets disabled | | |
 | [Texture sample offsets](macos.md#texture-sample-offsets) on D3DMetal, 416 values across 13 compute programs | | |
+| [Gather positions](macos.md#gather-positions) on D3DMetal, 512 values across 4 programs | | |
 | Writable texture sizes (4 mip views) and explicit level setting | | |
 | [Pipeline libraries](macos.md#pipeline-libraries), 64 words and 33,153 pixels after reload (optional) | | |
 | Simulated direct and compute queue recovery and swap chain recreation (D3DMetal) | | |

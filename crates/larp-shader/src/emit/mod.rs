@@ -116,6 +116,7 @@ mod metal;
 pub use lower::intersect::walk::software_ray_program;
 pub use metal::{depth_program, lighting_program, volume_program};
 pub(crate) use metal::diagnostic_gradients;
+pub use metal::{gather_cases, gather_programs, metal_gather, GatherCase};
 pub use metal::{gradient_programs, metal_gradients, metal_sample_offsets, offset_comparisons, offset_programs};
 pub use metal::{RGB32_FLOAT, RGB32_UINT, RGB32_SINT, RGB32_KIND, RGB32_BIAS, rgb32_meta, metal_rgb32, rgb32_program};
 pub use metal::{enable_metal_software_bvh, metal_software_bvh, ray_copy_program, ray_instances_program};

@@ -468,6 +468,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_size
             && !old.legacy_offsets
             && !old.legacy_gradients
+            && !old.legacy_gather
             && old.present_max.is_none()
             && !old.light_copy
             && !old.legacy_atomics
@@ -538,6 +539,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_METAL_UAV_SIZE"
         || k == "LARP_METAL_SAMPLE_OFFSETS"
         || k == "LARP_METAL_GRADIENTS"
+        || k == "LARP_METAL_GATHER"
         || k == "LARP_METAL_PRESENT_MAX"
         || k == "LARP_METAL_LIGHT_COPY"
         || k == "LARP_METAL_ATOMIC_LOCKS"
@@ -581,6 +583,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_size: true,
         legacy_offsets: true,
         legacy_gradients: true,
+        legacy_gather: true,
         light_copy: true,
         legacy_atomics: true,
         legacy_ballot: true,
@@ -673,6 +676,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_UAV_SIZE"], "0");
         assert_eq!(env["LARP_METAL_SAMPLE_OFFSETS"], "0");
         assert_eq!(env["LARP_METAL_GRADIENTS"], "0");
+        assert_eq!(env["LARP_METAL_GATHER"], "0");
         assert_eq!(env["LARP_METAL_LIGHT_COPY"], "1");
         assert_eq!(env["LARP_METAL_ATOMIC_LOCKS"], "0");
         assert_eq!(env["LARP_METAL_LOCK_BALLOT"], "0");

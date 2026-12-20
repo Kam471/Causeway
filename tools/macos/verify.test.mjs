@@ -11,7 +11,7 @@ import { checkKit, writeKit } from './kit.mjs'
 import { compare, filterFacts, readSummary } from './compare.mjs'
 import { hardware, newFolder, summarize, verify } from './verify.mjs'
 
-const offlinePrograms = 63
+const offlinePrograms = 67
 
 test('the checkout and kit guides match the offline shader receipt', () => {
   for (const file of ['README.md', 'docs/macos.md', 'docs/macos-kit.md', 'docs/macos-testing.md']) {
@@ -526,6 +526,9 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   assert.deepEqual(filterFacts('graphics', gradients), gradients)
   assert.deepEqual(filterFacts('graphics', { gradientValues: 256, gradientPrograms: 8 }), { gradientValues: 256, gradientPrograms: 8 })
   assert.deepEqual(filterFacts('graphics', { gradientValues: 383, gradientPrograms: '12' }), {})
+  const gather = { gatherValues: 512, gatherPrograms: 4 }
+  assert.deepEqual(filterFacts('graphics', gather), gather)
+  assert.deepEqual(filterFacts('graphics', { gatherValues: 511, gatherPrograms: '4' }), {})
   const samples = { sampleValues: 416, samplePrograms: 13 }
   assert.deepEqual(filterFacts('graphics', samples), samples)
   assert.deepEqual(filterFacts('graphics', { sampleValues: 415, samplePrograms: '13' }), {})

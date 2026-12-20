@@ -85,6 +85,33 @@ fn explicit_gradients_change_mips_and_preserve_each_coordinate() {
     assert_eq!(gradient_mismatch(&results, false), None);
 }
 
+/// The first texel of a gather footprint along one axis at the console's
+/// hardware rounding: exact product `u * size`, then rounded to 1/512 of a
+/// texel half up (WinMac 9f4adbb9). NaN reads as zero and coordinates clamp
+/// to [-2, 2].
+pub fn gather_first(u: f32, size: u32) -> i32 {
+    let u = if u.is_nan() { 0.0 } else { u.clamp(-2.0, 2.0) };
+    (((f64::from(u) * f64::from(size) * 512.0).floor() as i64 - 255) >> 9) as i32
+}
+
+/// Expected four values of `image_gather4_l` / `image_gather4_l_o` from
+/// the common sampling texture, in the gather's order:
+/// `(u0,v1) (u1,v1) (u1,v0) (u0,v0)`.
+pub fn gather_values(level: u32, u: f32, v: f32, offset: [i32; 2]) -> [f32; 4] {
+    let side = SIDE >> level;
+    let x = gather_first(u, side as u32) + offset[0];
+    let y = gather_first(v, side as u32) + offset[1];
+    let last = side as i32 - 1;
+    let at = |x: i32, y: i32| {
+        texel(
+            level as usize,
+            x.clamp(0, last) as usize,
+            y.clamp(0, last) as usize,
+        )
+    };
+    [at(x, y + 1), at(x + 1, y + 1), at(x + 1, y), at(x, y)]
+}
+
 /// Four mip levels, each padded to a 256-byte row and space for the
 /// level-zero height. Poison the following output region with NaNs.
 pub fn input() -> Vec<u32> {
@@ -119,6 +146,27 @@ fn the_sample_cases_distinguish_level_and_quad_position() {
     assert_ne!(quad(8), quad(2));
     assert_ne!(quad(2)[0], quad(2)[2]);
     assert_ne!(quad(2)[0], quad(2)[1]);
+}
+
+#[test]
+fn gather_positions_use_the_exact_product_and_half_texel_rounding() {
+    // 4.499/16 lands just below 4.5: the old f32 path chose texel 3.
+    let u = f32::from_bits(0x3e8f_f800);
+    let v = f32::from_bits(0x3ecf_f800);
+    assert_eq!(gather_first(u, 16), 4);
+    assert_eq!(((u * 16.0) - 0.5).floor() as i32, 3);
+    assert_eq!(gather_first(f32::NAN, 16), -1);
+    assert_eq!(gather_first(4.0, 16), 31);
+    assert_eq!(gather_first(-4.0, 16), -33);
+    assert_eq!(
+        gather_values(0, u, v, [0, 0]),
+        [
+            texel(0, 4, 7),
+            texel(0, 5, 7),
+            texel(0, 5, 6),
+            texel(0, 4, 6),
+        ]
+    );
 }
 
 #[test]

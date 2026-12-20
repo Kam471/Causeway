@@ -87,15 +87,17 @@ fn views(
     device: &ID3D12Device,
     texture: &ID3D12Resource,
     out: &ID3D12Resource,
+    cases: usize,
+    per_case: usize,
 ) -> Result<ID3D12DescriptorHeap> {
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    let heap = heap(device, kind, 1 + CASES)?;
-    // SAFETY: one full texture and one distinct 32-float range per case.
+    let heap = heap(device, kind, 1 + cases)?;
+    // SAFETY: one full texture and one distinct raw range per case.
     unsafe {
         let step = device.GetDescriptorHandleIncrementSize(kind) as usize;
         let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
         device.CreateShaderResourceView(texture, None, slot);
-        for i in 0..CASES {
+        for i in 0..cases {
             slot.ptr += step;
             device.CreateUnorderedAccessView(
                 out,
@@ -105,8 +107,8 @@ fn views(
                     ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
                     Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                         Buffer: D3D12_BUFFER_UAV {
-                            FirstElement: (i * LANES) as u64,
-                            NumElements: LANES as u32,
+                            FirstElement: (i * per_case) as u64,
+                            NumElements: per_case as u32,
                             Flags: D3D12_BUFFER_UAV_FLAG_RAW,
                             ..Default::default()
                         },
@@ -147,6 +149,161 @@ pub(super) fn gradients(device: &ID3D12Device, offsets: bool) -> Result<()> {
     println!(
         "D3D12: explicit gradients matched {} values in {count} programs.",
         count * LANES
+    );
+    Ok(())
+}
+
+/// Dispatch the translated gather-at-level programs and compare every
+/// texel with the common sampling oracle. `enabled` selects the exact
+/// D3DMetal footprint calculation; its boundary coordinates distinguish it
+/// from the original f32 path.
+pub(super) fn gather(device: &ID3D12Device, enabled: bool) -> Result<()> {
+    let cases = emit::gather_cases();
+    let programs = emit::gather_programs(enabled)?;
+    ensure!(
+        !programs.is_empty() && programs.len() == cases.len(),
+        "wrong gather case count"
+    );
+    let count = cases.len();
+    let per_case = LANES * 4;
+    let bytes = (count * per_case * 4) as u64;
+    let root = root(device)?;
+    let pipelines = programs
+        .into_iter()
+        .map(|program| compute_pipeline(device, &root, program))
+        .collect::<Result<Vec<_>>>()?;
+    let dst = D3D12_RESOURCE_STATE_COPY_DEST;
+    let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    let gpu = D3D12_HEAP_TYPE_DEFAULT;
+    let texture = resource(
+        device,
+        gpu,
+        &D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: SIDE as u64,
+            Height: SIDE as u32,
+            DepthOrArraySize: 1,
+            MipLevels: MIPS,
+            Format: DXGI_FORMAT_R32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            ..Default::default()
+        },
+        dst,
+    )?;
+    let mut words = sampling::input();
+    let need = STRIDE * usize::from(MIPS) + (bytes as usize / 4).max(RESULTS);
+    if words.len() < need {
+        words.resize(need, f32::NAN.to_bits());
+    }
+    let pixels = upload(device, &words)?;
+    let output = buffer(device, gpu, dst, bytes)?;
+    let readback = buffer(device, D3D12_HEAP_TYPE_READBACK, dst, bytes)?;
+    let views = views(device, &texture, &output, count, per_case)?;
+    let samplers = samplers(device)?;
+    let mapping: Vec<u32> = (1..=count as u32).flat_map(|i| [0, 0, i, 0]).collect();
+    let tables = upload(device, &mapping)?;
+    let shifts = upload(device, &vec![0u32; count + 1])?;
+    let direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    // SAFETY: each mip copy has an aligned, disjoint footprint. The heaps
+    // and root SRVs cover all slots. Resources stay live through the fence,
+    // and the results are copied before Unmap.
+    let observed: Vec<u32> = unsafe {
+        let queue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())?;
+        let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let allocator = device.CreateCommandAllocator(direct)?;
+        let list: ID3D12GraphicsCommandList =
+            device.CreateCommandList(0, direct, &allocator, &pipelines[0])?;
+        for mip in 0..u32::from(MIPS) {
+            let side = SIDE as u32 >> mip;
+            let source = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&pixels),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: u64::from(mip) * STRIDE as u64 * 4,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                            Format: DXGI_FORMAT_R32_FLOAT,
+                            Width: side,
+                            Height: side,
+                            Depth: 1,
+                            RowPitch: PITCH as u32 * 4,
+                        },
+                    },
+                },
+            };
+            let mut target = images::texels(&texture);
+            target.Anonymous.SubresourceIndex = mip;
+            list.CopyTextureRegion(&target, 0, 0, 0, &source, None);
+        }
+        list.CopyBufferRegion(
+            &output,
+            0,
+            &pixels,
+            u64::from(MIPS) * STRIDE as u64 * 4,
+            bytes,
+        );
+        list.ResourceBarrier(&[
+            host::transition(
+                &texture,
+                dst,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            ),
+            host::transition(&output, dst, write),
+        ]);
+        list.SetDescriptorHeaps(&[Some(views.clone()), Some(samplers.clone())]);
+        list.SetComputeRootSignature(&root);
+        list.SetComputeRootShaderResourceView(1, tables.GetGPUVirtualAddress());
+        list.SetComputeRootShaderResourceView(2, shifts.GetGPUVirtualAddress());
+        for (i, pipeline) in pipelines.iter().enumerate() {
+            let words = [i as u32 * 128, 0, 0, 0];
+            list.SetPipelineState(pipeline);
+            list.SetComputeRoot32BitConstants(0, 4, words.as_ptr().cast(), 0);
+            list.Dispatch(1, 1, 1);
+        }
+        list.ResourceBarrier(&[host::transition(
+            &output,
+            write,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+        )]);
+        list.CopyBufferRegion(&readback, 0, &output, 0, bytes);
+        let (_, _, _, _, _, _, _, _, _, readback) = submit(
+            queue,
+            fence,
+            allocator,
+            list,
+            (
+                texture, pixels, output, views, samplers, tables, shifts, root, pipelines, readback,
+            ),
+        )?;
+        let mut ptr = std::ptr::null_mut();
+        readback.Map(0, None, Some(&mut ptr))?;
+        ensure!(!ptr.is_null(), "missing gather results");
+        let result = std::slice::from_raw_parts(ptr.cast::<u32>(), count * per_case).to_vec();
+        readback.Unmap(0, Some(&D3D12_RANGE::default()));
+        result
+    };
+    for (case_index, case) in cases.iter().enumerate() {
+        let offset = if case.with_offset {
+            case.offset
+        } else {
+            [0, 0]
+        };
+        let want = sampling::gather_values(case.lod as u32, case.u, case.v, offset);
+        for lane in 0..LANES {
+            let at = case_index * per_case + lane * 4;
+            let got: [f32; 4] = std::array::from_fn(|k| f32::from_bits(observed[at + k]));
+            ensure!(
+                got == want,
+                "gather case {case_index} lane {lane} gave {got:?}, expected {want:?}"
+            );
+        }
+    }
+    println!(
+        "D3D12: gather positions matched {} values in {count} programs.",
+        count * per_case
     );
     Ok(())
 }
@@ -192,7 +349,7 @@ fn dispatch(
     let pixels = upload(device, &sampling::input())?;
     let output = buffer(device, gpu, dst, BYTES)?;
     let readback = buffer(device, D3D12_HEAP_TYPE_READBACK, dst, BYTES)?;
-    let views = views(device, &texture, &output)?;
+    let views = views(device, &texture, &output, CASES, LANES)?;
     let samplers = samplers(device)?;
     // Each address selects two translated descriptors 64 bytes apart.
     // Every texture maps to slot 0 and each buffer to its own UAV slot.

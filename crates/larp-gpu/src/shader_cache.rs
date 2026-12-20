@@ -128,6 +128,9 @@ fn build() -> &'static [u8; 32] { // larp-fast-build
         if larp_shader::emit::metal_gradients() {
             hash.update(b"D3DMetal:gradient-packing-v1\0");
         }
+        if larp_shader::emit::metal_gather() {
+            hash.update(b"D3DMetal:gather-positions-v1\0");
+        }
         if larp_shader::emit::metal_sample_offsets() {
             hash.update(b"D3DMetal:sample-offsets-v1\0");
         }

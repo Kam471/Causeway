@@ -663,6 +663,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Read full and half precision texture gradients in the correct order.',
     detail: 'Use G16 to choose gradient precision and A16 for coordinates, even when a sample has an offset or minimum level. Only D3DMetal needs a new shader cache.',
   },
+  LARP_METAL_GATHER: {
+    fps: 'not measured', risk: 'watch', why: 'A gather reading the neighbouring texel can cull against the wrong depth.',
+    speed: 'meh', picture: 'meh', pictureText: 'can fix shadow and occlusion edges',
+    simple: 'Compute the exact gather texel footprint with the hardware rounding.',
+    detail: 'Use a 32-bit exact product and 1/512 texel rounding instead of f32 subtraction on D3DMetal gathers at a level. Windows keeps its existing lowering. Only D3DMetal needs a new shader cache.',
+  },
   LARP_METAL_PRESENT_MAX: {
     fps: 'not measured', risk: 'watch', why: 'A smaller final image can make text and fine details softer.',
     speed: 'meh', picture: 'meh', pictureText: 'can reduce detail',

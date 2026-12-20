@@ -103,6 +103,7 @@ pub struct Options {
     pub legacy_size: bool,
     pub legacy_offsets: bool,
     pub legacy_gradients: bool,
+    pub legacy_gather: bool,
     pub light_copy: bool,
     pub present_max: Option<u16>,
     pub legacy_atomics: bool,
@@ -520,6 +521,9 @@ impl Profile {
             }
             if self.options.legacy_gradients {
                 command.env("LARP_METAL_GRADIENTS", "0");
+            }
+            if self.options.legacy_gather {
+                command.env("LARP_METAL_GATHER", "0");
             }
             if self.options.light_copy {
                 command.env("LARP_METAL_LIGHT_COPY", "1");

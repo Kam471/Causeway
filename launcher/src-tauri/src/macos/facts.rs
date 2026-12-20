@@ -355,6 +355,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["gradientValues", "gradientPrograms"],
             );
             observe(
+                r"D3D12: gather positions matched (512) values in (4) programs\.",
+                &["gatherValues", "gatherPrograms"],
+            );
+            observe(
                 r"D3D12: packed light copy matched ([0-9]{1,5}) of 24192 texels across 3 mips\.",
                 &["lightCopyTexels"],
             );
@@ -679,6 +683,7 @@ mod tests {
             D3D12: pipeline libraries reloaded 64 words and 33153 pixels.\n\
             D3D12: geometry tiles tier 2 verified 262144 words.\n\
             D3D12: explicit gradients matched 384 values in 12 programs.\n\
+            D3D12: gather positions matched 512 values in 4 programs.\n\
             D3D12: sample offsets matched 416 values in 13 programs.\n\
             D3D12: RGB32 buffers matched 4992 words across 13 cases.\n\
             D3D12: volume reads matched all 16384 texels across 4 writes (split true).\n",
@@ -701,6 +706,8 @@ mod tests {
         assert_eq!(completed["queueRecovery"], true);
         assert_eq!(completed["gradientValues"], 384);
         assert_eq!(completed["gradientPrograms"], 12);
+        assert_eq!(completed["gatherValues"], 512);
+        assert_eq!(completed["gatherPrograms"], 4);
         assert_eq!(completed["sampleValues"], 416);
         assert_eq!(completed["samplePrograms"], 13);
         assert_eq!(completed["libraryWords"], 64);

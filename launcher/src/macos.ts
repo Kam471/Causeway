@@ -33,7 +33,7 @@ export type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; library: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; legacyGradients: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyScroll: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; legacySpatialWait: boolean; spatialRetry: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean; legacyTranslator: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; library: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; legacyGradients: boolean; legacyGather: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyScroll: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; legacySpatialWait: boolean; spatialRetry: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean; legacyTranslator: boolean
   resolution: string | null; borderless: boolean | null; rayTracing: string | null
   presentMax: 720 | 1080 | 1440 | null
   upscaler: 'layer' | 'game' | 'fsrUltraPerformance' | 'fsrPerformance' | 'fsrBalanced' | 'fsrQuality' | 'fsrUltraQuality' | 'fsrNative'
@@ -241,6 +241,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-size').checked = !snapshot.options.legacySize
   $<HTMLInputElement>('metal-offsets').checked = !snapshot.options.legacyOffsets
   $<HTMLInputElement>('metal-gradients').checked = !snapshot.options.legacyGradients
+  $<HTMLInputElement>('metal-gather').checked = !snapshot.options.legacyGather
   $<HTMLInputElement>('metal-light-copy').checked = snapshot.options.lightCopy
   $<HTMLInputElement>('metal-atomics').checked = !snapshot.options.legacyAtomics
   $<HTMLInputElement>('metal-ballot').checked = !snapshot.options.legacyBallot
@@ -668,6 +669,7 @@ function saveOptions(baseline = false) {
     legacySize: !$<HTMLInputElement>('metal-size').checked,
     legacyOffsets: !$<HTMLInputElement>('metal-offsets').checked,
     legacyGradients: !$<HTMLInputElement>('metal-gradients').checked,
+    legacyGather: !$<HTMLInputElement>('metal-gather').checked,
     lightCopy: $<HTMLInputElement>('metal-light-copy').checked,
     legacyAtomics: !$<HTMLInputElement>('metal-atomics').checked,
     legacyBallot: !$<HTMLInputElement>('metal-ballot').checked,

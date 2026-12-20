@@ -120,6 +120,7 @@ pub(super) enum Expectation {
         legacy_rgb32: bool,
         legacy_offsets: bool,
         legacy_gradients: bool,
+        legacy_gather: bool,
         legacy_split_unknown: bool,
         tiles: bool,
         library: bool,
@@ -216,6 +217,7 @@ impl Expectation {
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_offsets: disabled("LARP_METAL_SAMPLE_OFFSETS"),
                 legacy_gradients: disabled("LARP_METAL_GRADIENTS"),
+                legacy_gather: disabled("LARP_METAL_GATHER"),
                 legacy_split_unknown: disabled("LARP_METAL_SPLIT_UNKNOWN"),
                 library: command.get_envs().any(|(k, v)| {
                     k == "LARP_METAL_PIPELINE_LIBRARY" && v.is_some_and(|s| s == "1")
@@ -259,6 +261,7 @@ impl Expectation {
                 legacy_rgb32,
                 legacy_offsets,
                 legacy_gradients,
+                legacy_gather,
                 legacy_split_unknown,
                 tiles,
                 library,
@@ -350,6 +353,12 @@ impl Expectation {
                         || (facts["gradientPrograms"] == gradients
                             && facts["gradientValues"] == gradients * 32),
                     "Incomplete gradient test. Check the guest version and Texture gradient precision."
+                );
+                ensure!(
+                    !metal
+                        || *legacy_gather
+                        || (facts["gatherPrograms"] == 4 && facts["gatherValues"] == 512),
+                    "Incomplete gather position test. Check the guest version and Exact gather positions."
                 );
                 ensure!(
                     !metal
@@ -671,6 +680,7 @@ mod tests {
         legacy
             .env("LARP_METAL_SAMPLE_OFFSETS", "0")
             .env("LARP_METAL_GRADIENTS", "0")
+            .env("LARP_METAL_GATHER", "0")
             .env("LARP_METAL_SPLIT_UNKNOWN", "0")
             .env("LARP_METAL_RGB32", "0")
             .env("LARP_METAL_QUEUE_RECOVERY", "0");
@@ -691,6 +701,21 @@ mod tests {
             "D3D12: verified 259200 indirect groups in 4 parts and restored group zero.\n{metal}"
         );
         assert!(graphics.verify(&metal).is_err());
+        let metal = format!("D3D12: gather positions matched 512 values in 4 programs.\n{metal}");
+        let no_gather = Expectation::new(
+            Command::new("unused").env("LARP_METAL_GATHER", "0"),
+            Action::Graphics,
+        )
+        .unwrap()
+        .unwrap();
+        let no_gather_log = metal.replace("D3D12: gather positions matched 512 values in 4 programs.\n", "");
+        no_gather.verify(&no_gather_log).unwrap();
+        assert!(graphics.verify(&no_gather_log).is_err());
+        assert!(
+            graphics
+                .verify(&metal.replace("512 values", "511 values"))
+                .is_err()
+        );
         let no_gradients = Expectation::new(
             Command::new("unused").env("LARP_METAL_GRADIENTS", "0"),
             Action::Graphics,

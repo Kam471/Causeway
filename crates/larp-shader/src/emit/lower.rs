@@ -14130,6 +14130,25 @@ impl<'a> Lower<'a> {
                         let (mut lo, mut hi) = ([iu; 2], [iu; 2]);
                         for k in 0..2 {
                             let n = self.s.m.extract(c, d, k as u32);
+                            // larp-fast-key-begin
+                            // D3DMetal: exact 32-bit texel footprint with the
+                            // hardware's 1/512-texel rounding. Windows and
+                            // ordinary Wine keep the original f32 path below.
+                            if super::metal::exact_gather() {
+                                let first = super::metal::gather_first(&mut self.s, c, cs[k], n);
+                                let first = self.s.m.bin(c, Bin::Add, first, os[k]);
+                                let one_i = self.s.m.i32(1);
+                                let next = self.s.m.bin(c, Bin::Add, first, one_i);
+                                let last = self.s.m.bin(c, Bin::Sub, n, one_i);
+                                let zero_i = self.s.m.i32(0);
+                                for (slot, x) in [(&mut lo[k], first), (&mut hi[k], next)] {
+                                    let x = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 37, &[x, zero_i]); // IMax
+                                    let x = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 38, &[x, last]); // IMin
+                                    *slot = x;
+                                }
+                                continue;
+                            }
+                            // larp-fast-key-end
                             let n = self.s.m.cast(c, Cast::UiToFp, n, f32t);
                             let last = self.s.m.bin(c, Bin::Sub, n, one);
                             let t = self.s.m.bin(c, Bin::Mul, cs[k], n);

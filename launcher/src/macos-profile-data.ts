@@ -31,6 +31,7 @@ const launchIds = {
   legacySize: 'metal-size',
   legacyOffsets: 'metal-offsets',
   legacyGradients: 'metal-gradients',
+  legacyGather: 'metal-gather',
   lightCopy: 'metal-light-copy',
   legacyAtomics: 'metal-atomics',
   legacyBallot: 'metal-ballot',

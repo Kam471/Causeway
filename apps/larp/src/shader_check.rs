@@ -9,7 +9,7 @@ const VERTEX: u32 = 1;
 const GEOMETRY: u32 = 2;
 const COMPUTE: u32 = 5;
 const MESH: u32 = 13;
-const PROGRAMS: usize = 63;
+const PROGRAMS: usize = 67;
 
 fn check_stage(bytes: &[u8], stage: u32) -> Result<()> {
     let shader = Container::parse(bytes)?;
@@ -44,6 +44,9 @@ fn check(mut validator: Option<Validator>) -> Result<usize> {
     }
     for code in emit::gradient_programs(true)? {
         program("translated explicit gradient", COMPUTE, code)?;
+    }
+    for code in emit::gather_programs(true)? {
+        program("translated gather positions", COMPUTE, code)?;
     }
     for code in emit::offset_comparisons()? {
         program("pixel comparison with offset", PIXEL, code)?;
