@@ -2,7 +2,7 @@
 use super::{
     Desktop, Overview,
     config::{Action, Options, Profile, Selection},
-    prefix, rosetta, saves,
+    gamepads, prefix, rosetta, saves,
     session::Status,
 };
 use std::process::Command;
@@ -60,6 +60,17 @@ async fn mac_choose(
     desktop
         .edit(|p| p.choose(selection, Some(path)))
         .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_gamepads(
+    window: tauri::WebviewWindow,
+    desktop: State<'_, Desktop>,
+) -> Rpc<Option<[Option<gamepads::Sample>; larp_core::apple_pad::SLOTS]>> {
+    if !window.is_focused().map_err(|e| e.to_string())? || desktop.busy() {
+        return Ok(None);
+    }
+    Ok(Some(gamepads::preview()))
 }
 
 #[tauri::command]
@@ -321,6 +332,7 @@ pub fn run() -> Result<()> {
             mac_overview,
             mac_choose,
             mac_new_prefix,
+            mac_gamepads,
             mac_forget,
             mac_options,
             mac_finder,

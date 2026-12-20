@@ -84,8 +84,32 @@
     <section id="mac" aria-labelledby="mac-title" hidden>
       <div class="heading">
         <h1 id="mac-title" tabindex="-1">Mac setup</h1>
-        <button id="rosetta" aria-haspopup="dialog" hidden>Check Rosetta…</button>
+        <div class="mac-checks">
+          <button id="pads-open" aria-haspopup="dialog" disabled>Test controllers…</button>
+          <button id="rosetta" aria-haspopup="dialog" hidden>Check Rosetta…</button>
+        </div>
       </div>
+      <dialog id="pads-dialog" aria-labelledby="pads-title" aria-describedby="pads-status">
+        <div class="pads-top">
+          <h2 id="pads-title">Controller test</h2>
+          <select id="pads-list" aria-label="Controller" hidden></select>
+        </div>
+        <p id="pads-status" role="status"></p>
+        <div id="pads-face" aria-hidden="true" data-active="false">
+          <div class="pads-pair" id="pads-triggers"></div>
+          <div class="pads-keys">
+            <div class="pads-diamond" id="pads-directions"></div>
+            <div class="pads-middle" id="pads-middle"></div>
+            <div class="pads-diamond" id="pads-buttons"></div>
+          </div>
+          <div class="pads-pair" id="pads-sticks"></div>
+        </div>
+        <p id="pads-reading" role="group" aria-live="off"></p>
+        <div class="below">
+          <p>Reads gamepads only while this window is active. No Wine, recording or rumble.</p>
+          <button id="pads-close" class="suggested" autofocus>Done</button>
+        </div>
+      </dialog>
       <dialog id="rosetta-dialog" aria-labelledby="rosetta-title" aria-describedby="rosetta-note">
         <h2 id="rosetta-title">Check Rosetta</h2>
         <p id="rosetta-note">Run an Intel helper to check the x64 instructions needed by the Windows layer. If Rosetta is missing, macOS may offer to install it. This check uses no Wine or game files.</p>

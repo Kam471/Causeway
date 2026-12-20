@@ -103,7 +103,7 @@ live output.
 | Image loader | Use a guest built by `build-guest.sh`. Make sure Wine can create and remove a test file under its temporary directory. Look for four matching workers and a new host thread after unload. |
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 vector stores, 12 cache-line clears and 20 write-back loop cases. |
 | Devices | Check the endpoint and controller count. Zero controllers is a valid result. Confirm `inputMasks` is 16384 and `rosettaFocus` matches the [app switch setting](macos.md#switching-apps-and-reconnecting-a-controller) under Rosetta. No physical controls or playback are needed. |
-| Apple controllers | Check the native snapshot and 32 packets. Compare `nativePads` with `controllers` from the devices test. The bridge works without a paired controller for this check. |
+| Apple controllers | Check the native snapshot and 32 packets. Compare `nativePads` with `controllers` from the devices test. The bridge works without a paired controller for this check. For physical input, open [**Mac setup → Test controllers…**](macos.md#apple-gamepads) and check both sticks, triggers, buttons and reconnection. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), screen pipeline creation, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
 
@@ -150,6 +150,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Playback endpoint and controller count | | |
 | Input masks and release on app switch | | |
 | Apple extended gamepads and controller pipe | | |
+| Physical controls, disconnect and reconnect (if available) | | |
 | D3D12 requirements, draw and Present | | |
 | Mesh linkage and 33,153-pixel native mesh dispatch | | |
 | Direct compute mesh replay, 33,153 pixels (D3DMetal) | | |

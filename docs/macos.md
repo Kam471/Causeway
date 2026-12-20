@@ -422,7 +422,15 @@ and data paths, then runs the CPU, memory and device checks. It leaves the selec
 
 ### Apple gamepads
 
-First pair the pad with macOS. Run **Audio & input** for the XInput count, then
+Pair a controller in macOS and open **Mac setup → Test controllers…**. Pick
+a controller and press each button. Check that the highlighted controls follow
+the **position** of the buttons, even if the printed labels differ. Move each
+stick in a circle and squeeze each trigger. Expect a smooth change from 0% to
+100% and back. Try disconnecting and reconnecting the controller. This check
+uses the native macOS input path. It pauses when you switch apps, stops on
+**Done** or Escape, and never records input or starts Wine.
+
+Run **Audio & input** for the XInput count, then
 **Apple controllers** for the number of macOS extended profiles. The second test
 uses an Apple Game Controller snapshot with known values, then sends 32 generated
 packets to the Windows guest. No game, physical button presses or rumble are needed.

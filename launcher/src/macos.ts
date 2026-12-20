@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import { coastArt } from './coast'
 import { icons } from './icons'
 import { setupSaves } from './macos-saves'
+import { setupGamepads } from './macos-gamepads'
 import './macos.css'
 
 type Page = 'play' | 'mac' | 'saves' | 'settings' | 'console'
@@ -46,6 +47,7 @@ const button = (id: string) => $<HTMLButtonElement>(id)
 const select = (id: string) => $<HTMLSelectElement>(id)
 const pages: Page[] = ['play', 'mac', 'saves', 'settings', 'console']
 const saves = setupSaves(task)
+const padViewer = setupGamepads()
 const prefixDialog = $<HTMLDialogElement>('prefix-dialog')
 const rosettaDialog = $<HTMLDialogElement>('rosetta-dialog')
 const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
@@ -191,6 +193,7 @@ function controls() {
   button('launch').querySelector('span')!.textContent = session.running && session.action === 'play' ? 'Running' : 'Play'
   button('prefix-create').disabled = busy
   button('prefix-cancel').disabled = pending === 'prefix'
+  button('pads-open').disabled = !overview || busy
   button('metal').disabled = busy
   button('rosetta').disabled = button('rosetta-run').disabled = !overview?.rosetta || busy
   button('metal').textContent = pending === 'metal' ? 'Checking…' : 'Check Metal'
@@ -466,7 +469,7 @@ $('follow').addEventListener('change', () => {
 // These events also cover the native menu accelerators. Handling the same
 // Command key combinations in the webview would open two pickers.
 void listen<string>('mac-action', ({ payload }) => {
-  if (saves.confirming() || rosettaDialog.open || prefixDialog.open) return
+  if (saves.confirming() || padViewer.open || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'refresh') {
     if (page === 'saves' && !session.running) saves.refresh()

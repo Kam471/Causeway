@@ -1,0 +1,141 @@
+import { invoke } from '@tauri-apps/api/core'
+import './macos-gamepads.css'
+
+type Pad = { buttons: number; triggers: [number, number]; axes: [number, number, number, number] }
+type Snapshot = (Pad | null)[] | null
+
+const control = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById('pads-' + id) as T
+
+function signal(label: string, bit: number) {
+  const mark = document.createElement('span')
+  mark.className = 'pad-signal'
+  mark.textContent = label
+  mark.dataset.padBit = String(bit)
+  return mark
+}
+
+function side(index: number) {
+  const name = index === 0 ? 'Left' : 'Right'
+  const trigger = document.createElement('div')
+  const level = document.createElement('progress')
+  level.max = 255
+  const value = document.createElement('span')
+  const caption = document.createElement('div')
+  caption.append(name + ' trigger', value)
+  trigger.append(caption, level)
+  control('triggers').append(trigger)
+  const stick = document.createElement('div')
+  const disk = document.createElement('div')
+  disk.className = 'pad-disk'
+  const dot = document.createElement('b')
+  disk.append(dot)
+  const data = document.createElement('div')
+  const position = document.createElement('span')
+  data.append(name + ' stick', position)
+  stick.append(disk, data)
+  control('sticks').append(stick)
+  return (pad?: Pad | null) => {
+    const axis = (i: number) => {
+      const n = pad?.axes[index * 2 + i] ?? 0
+      return n / (n < 0 ? 32768 : 32767)
+    }
+    const x = axis(0)
+    const y = axis(1)
+    const scale = 42 / Math.max(1, Math.hypot(x, y))
+    dot.style.left = (50 + x * scale) + '%'
+    dot.style.top = (50 - y * scale) + '%'
+    position.textContent = x.toFixed(2) + '  ' + y.toFixed(2)
+    level.value = pad?.triggers[index] ?? 0
+    value.textContent = Math.round(level.value * 100 / 255) + '%'
+    return name + ' trigger ' + value.textContent + ', stick ' + position.textContent
+  }
+}
+
+export function setupGamepads() {
+  const dialog = control<HTMLDialogElement>('dialog')
+  const list = control<HTMLSelectElement>('list')
+  const status = control('status')
+  const reading = control('reading')
+  const face = control('face')
+  const sides = [side(0), side(1)]
+  control('directions').append(signal('↑', 1), signal('←', 4), signal('→', 8), signal('↓', 2))
+  control('middle').append(signal('LB', 256), signal('RB', 512), signal('View', 32),
+    signal('Menu', 16), signal('L3', 64), signal('R3', 128))
+  control('buttons').append(signal('Y', 32768), signal('X', 16384), signal('B', 8192), signal('A', 4096))
+  const signals = Array.from(face.querySelectorAll<HTMLElement>('[data-pad-bit]'))
+  let serial = 0
+  let timer: number | undefined
+  let last: Snapshot = null
+  let selected = ''
+
+  function present(snapshot: Snapshot, message?: string) {
+    last = snapshot
+    const slots = (snapshot ?? []).flatMap((pad, i) => pad ? [String(i)] : [])
+    if (slots.join() !== Array.from(list.options, item => item.value).join()) {
+      list.replaceChildren(...slots.map(slot => new Option('Controller ' + (Number(slot) + 1), slot)))
+      if (slots.includes(selected)) list.value = selected
+    }
+    if (slots.length) selected = list.value
+    list.hidden = !slots.length
+    const pad = list.value ? snapshot?.[Number(list.value)] : null
+    face.dataset.active = String(!!pad)
+    const buttons: string[] = []
+    for (const mark of signals) {
+      const down = !!(pad && (pad.buttons & Number(mark.dataset.padBit)))
+      mark.classList.toggle('pressed', down)
+      if (down) buttons.push(mark.textContent ?? '')
+    }
+    const positions = sides.map(draw => draw(pad))
+    const note = message ?? (pad ? 'Move the sticks and try each button. Labels follow the guest layout.'
+      : snapshot ? 'Connect an extended gamepad in macOS. This test checks again automatically.'
+        : 'Paused. Return to this window to continue.')
+    if (status.textContent !== note) status.textContent = note
+    reading.textContent = pad ? buttons.length ? 'Pressed ' + buttons.join('  ·  ') : 'No buttons pressed' : ''
+    reading.setAttribute('aria-label', pad ? [reading.textContent, ...positions].join('. ') : '')
+  }
+
+  function stop() {
+    serial++
+    window.clearTimeout(timer)
+    present(null)
+  }
+
+  async function poll(token: number) {
+    if (token !== serial || !dialog.open || document.hidden || !document.hasFocus()) return
+    let delay = 500
+    try {
+      const next = await invoke<Snapshot>('mac_gamepads')
+      if (token !== serial || !dialog.open) return
+      present(next)
+      if (next?.some(Boolean)) delay = 33
+    } catch {
+      if (token !== serial || !dialog.open) return
+      present(null, 'Could not read gamepads. Retrying…')
+    }
+    timer = window.setTimeout(() => void poll(token), delay)
+  }
+
+  function restart() {
+    if (!dialog.open) return
+    stop()
+    if (!document.hidden && document.hasFocus()) {
+      present(null, 'Looking for gamepads…')
+      void poll(serial)
+    }
+  }
+
+  list.addEventListener('change', () => present(last))
+  dialog.addEventListener('close', () => {
+    stop()
+    selected = ''
+  })
+  window.addEventListener('blur', () => { if (dialog.open) stop() })
+  window.addEventListener('focus', restart)
+  document.addEventListener('visibilitychange', restart)
+  control('close').addEventListener('click', () => dialog.close())
+  control('open').addEventListener('click', () => {
+    dialog.showModal()
+    restart()
+  })
+  return dialog
+}

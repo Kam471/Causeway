@@ -82,7 +82,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **D3D12 frame** | Four frame readbacks, resizing, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
-If macOS sees a controller that Wine misses, try [**Settings → Wine → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Rumble stays on the Wine path.
+Use **Mac setup → Test controllers…** to check the buttons, sticks and triggers before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Rumble stays on the Wine path.
 
 On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → Meshes and rays → [Ray traversal](docs/macos.md#ray-traversal)** on **Auto** for the first test. It selects software traversal if the driver lacks DXR 1.1. This can be slow. The in-game ray tracing setting controls quality separately.
 

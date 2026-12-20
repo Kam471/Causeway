@@ -35,6 +35,7 @@ try {
     let callback
     let session = { id: 0, action: null, running: false, exit: null, output: '' }
     window.mock = {
+      pads: [null, null, null, null],
       calls: [], fail: null, cancel: false, invalid: false,
       saves: { slots: [], copies: [], incomplete: 0, message: '' },
       menu: payload => callback({ event: 'mac-action', payload }),
@@ -50,6 +51,7 @@ try {
           case 'mac_overview': break
           case 'mac_status': return structuredClone(session)
           case 'mac_metal': return { device: 'Test device', summary: 'Synthetic transfers\np95 test result' }
+          case 'mac_gamepads': return structuredClone(window.mock.pads)
           case 'mac_rosetta': return { passed: true, summary: 'Synthetic arithmetic passed.' }
           case 'mac_finder': return
           case 'mac_saves': {
@@ -284,6 +286,59 @@ try {
   assert.equal((await calls('mac_finder')).at(-1).args.folder, 'backups')
 
   await click('[data-page=mac]')
+  assert.equal((await calls('mac_gamepads')).length, 0)
+  await click('#pads-open')
+  await page.waitForFunction(() => document.querySelector('#pads-status').textContent.includes('Connect'))
+  await menu('settings')
+  assert.ok(await page.locator('#pads-dialog').isVisible())
+  const held = { buttons: 0x1001, triggers: [0, 255], axes: [-32768, 0, 0, 32767] }
+  const second = { buttons: 0x2000, triggers: [128, 0], axes: [0, -32768, 0, 0] }
+  await mock({ pads: [held, null, second, null] })
+  await page.waitForSelector('#pads-face[data-active=true]')
+  assert.equal(await page.locator('#pads-list option').count(), 2)
+  assert.equal(await text('#pads-reading'), 'Pressed ↑  ·  A')
+  assert.equal(await page.locator('.pad-signal.pressed').count(), 2)
+  assert.equal(await page.locator('#pads-triggers progress').last().evaluate(el => el.value), 255)
+  assert.equal(await page.locator('#pads-sticks b').first().evaluate(el => el.style.left), '8%')
+  assert.equal(await page.locator('#pads-sticks b').last().evaluate(el => el.style.top), '8%')
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme })
+    assert.ok(await page.locator('#pads-dialog').evaluate(el =>
+      el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+      el.getBoundingClientRect().bottom <= innerHeight && el.getBoundingClientRect().top >= 0))
+  }
+  await page.selectOption('#pads-list', '2')
+  assert.equal(await text('#pads-reading'), 'Pressed B')
+  await mock({ pads: [held, null, { ...second, buttons: 0xf3ff }, null] })
+  await page.waitForFunction(() => document.querySelectorAll('.pad-signal.pressed').length === 14)
+  assert.ok(await page.locator('#pads-dialog').evaluate(el =>
+    el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth))
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  assert.equal(await page.locator('.pad-signal.pressed').count(), 0)
+  await mock({ pads: [held, null, second, null] })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.waitForSelector('#pads-face[data-active=true]')
+  assert.equal(await text('#pads-reading'), 'Pressed B')
+  await mock({ pads: [held, null, null, null] })
+  await page.waitForFunction(() => document.querySelector('#pads-list').value === '0')
+  await mock({ pads: null })
+  await page.waitForSelector('#pads-face[data-active=false]')
+  assert.match(await text('#pads-status'), /Paused/)
+  assert.equal(await page.locator('.pad-signal.pressed').count(), 0)
+  await mock({ fail: 'mac_gamepads' })
+  await page.waitForFunction(() => document.querySelector('#pads-status').textContent.includes('Retrying'))
+  assert.equal(await page.locator('#pads-dialog img').count(), 0)
+  await mock({ fail: null, pads: [held, null, null, null] })
+  await page.waitForSelector('#pads-face[data-active=true]')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#pads-dialog[open]', { state: 'detached' })
+  const stoppedAt = (await calls('mac_gamepads')).length
+  await click('#pads-open')
+  await page.waitForSelector('#pads-face[data-active=true]')
+  assert.ok((await calls('mac_gamepads')).length > stoppedAt)
+  await click('#pads-close')
+  assert.equal(await page.locator('#pads-dialog').isVisible(), false)
+  const closedAt = (await calls('mac_gamepads')).length
   assert.equal((await calls('mac_rosetta')).length, 0)
   await click('#rosetta')
   await page.waitForSelector('#rosetta-dialog[open]')
@@ -408,8 +463,9 @@ try {
   await page.evaluate(() => window.mock.finish())
   await click('#retry')
   await page.waitForSelector('#notice', { state: 'hidden' })
+  assert.equal((await calls('mac_gamepads')).length, closedAt)
   assert.deepEqual(errors, [])
-  console.log('Mac preview passed. Checked layout, native menu events, Metal, settings, saves, paths, launch and session logs.')
+  console.log('Mac preview passed. Checked layout, native menu events, controllers, Metal, settings, saves, paths, launch and session logs.')
 } finally {
   await browser?.close()
   await server.close()

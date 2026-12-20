@@ -40,25 +40,29 @@ impl Monitor {
     }
 
     pub fn sample(&mut self) -> Pads {
-        let inputs = autoreleasepool(|_| {
-            // SAFETY: retain controllers for this iteration. Read axes and
-            // buttons from a single captured snapshot. A connecting or
-            // non-extended device can have no usable profile.
-            unsafe {
-                let all = GCController::controllers();
-                let mut inputs = Vec::with_capacity(all.count());
-                for index in 0..all.count() {
-                    let live = all.objectAtIndex(index);
-                    let id = Retained::as_ptr(&live) as usize;
-                    if let Some(pad) = live.capture().extendedGamepad() {
-                        inputs.push((id, read(&pad)));
-                    }
-                }
-                inputs
-            }
-        });
-        self.slots.assign(&inputs)
+        sample(&mut self.slots)
     }
+}
+
+pub(super) fn sample(slots: &mut Slots) -> Pads {
+    let inputs = autoreleasepool(|_| {
+        // SAFETY: retain controllers for this iteration. Read axes and
+        // buttons from a single captured snapshot. A connecting or
+        // non-extended device can have no usable profile.
+        unsafe {
+            let all = GCController::controllers();
+            let mut inputs = Vec::with_capacity(all.count());
+            for index in 0..all.count() {
+                let live = all.objectAtIndex(index);
+                let id = Retained::as_ptr(&live) as usize;
+                if let Some(pad) = live.capture().extendedGamepad() {
+                    inputs.push((id, read(&pad)));
+                }
+            }
+            inputs
+        }
+    });
+    slots.assign(&inputs)
 }
 
 impl Drop for Monitor {
