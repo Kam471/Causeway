@@ -72,8 +72,37 @@ function plan(): Plan | null {
   const fps = currentCap === String(cap) || !['30', '40', '60'].includes(currentCap) ? null : cap
   if (fps !== null) rows.push({ key: CAP_KEY, label: 'Frame cap', from: currentCap, to: `${cap} FPS`, why: 'Saved in options.ini. Undo restores it together with selected switches.' })
   const revision = host.reviewKey()
+  const base = { ops, fps, rows, revision, currentCap }
+  return { ...base, ...selection(base) }
+}
+
+function selection({ ops, fps, rows, revision, currentCap }: Omit<Plan, 'picked' | 'mark'>) {
   const picked = reviewedChanges(ops, fps, new Set(rows.filter(r => !skipped.has(r.key)).map(r => r.key)))
-  return { ops, fps, rows, revision, currentCap, picked, mark: JSON.stringify([revision, currentCap, picked]) }
+  return { picked, mark: JSON.stringify([revision, currentCap, picked]) }
+}
+
+// Replacing a focused checkbox while Space is being dispatched can lose the
+// keyboard's place. Patch both review surfaces in place for selection-only
+// edits. A different or stale plan still gets a full review before saving.
+function refreshChoices(previous: Plan): void {
+  const { picked, mark } = selection(previous)
+  const rows = previous.rows
+  for (const n of document.querySelectorAll<HTMLElement>('[data-cw-auto-host]')) {
+    const apply = n.querySelector<HTMLButtonElement>('[data-cw-auto="apply"]')
+    const toggle = n.querySelector<HTMLButtonElement>('[data-cw-auto="toggle"]')
+    const count = n.querySelector<HTMLElement>('.cw-auto-count > span')
+    const inputs = Array.from(n.querySelectorAll<HTMLInputElement>('input[data-cw-pick]'))
+    if (!apply || !toggle || !count || apply.dataset.cwReviewed !== previous.mark ||
+        inputs.length !== rows.length || inputs.some((box, i) => box.dataset.cwPick !== rows[i].key || box.disabled)) {
+      redraw()
+      return
+    }
+    for (const input of inputs) input.checked = !skipped.has(input.dataset.cwPick!)
+    count.textContent = `${picked.count} of ${rows.length} changes selected`
+    toggle.textContent = rows.length === picked.count ? 'Clear selection' : 'Select all'
+    apply.disabled = !picked.count
+    apply.dataset.cwReviewed = mark
+  }
 }
 
 function inner(): string {
@@ -169,18 +198,26 @@ async function monitor(): Promise<{ width: number; height: number } | null> {
   }
 }
 
-async function detect(): Promise<void> {
-  if (phase === 'looking') return
-  phase = 'looking'
-  redraw()
-  try {
-    const [d, m] = await Promise.all([invoke<Detected>('autoset_detect'), monitor()])
+// The delayed startup check and a manual review can arrive together. Share
+// one hardware probe, and let the manual review own the displayed controls.
+let scanning: Promise<Detected> | undefined
+function scanPc(): Promise<Detected> {
+  return scanning ??= Promise.all([invoke<Detected>('autoset_detect'), monitor()]).then(([d, m]) => {
     if (m && m.width > 0 && m.height > 0) {
       if (d.width !== m.width || d.height !== m.height) d.refresh = 0
       d.width = m.width
       d.height = m.height
     }
-    found = d
+    return d
+  }).finally(() => { scanning = undefined })
+}
+
+async function detect(): Promise<void> {
+  if (phase === 'looking') return
+  phase = 'looking'
+  redraw()
+  try {
+    found = await scanPc()
     phase = 'ready'
   } catch (e) {
     error = `Could not read this PC: ${String(e)}`
@@ -264,19 +301,20 @@ export async function checkReoffer(version: string, build: string): Promise<void
   if (prev && prev.version === version && prev.build === build) return
   let d: Detected
   try {
-    const [got, m] = await Promise.all([invoke<Detected>('autoset_detect'), monitor()])
-    if (m && m.width > 0 && m.height > 0) {
-      got.width = m.width
-      got.height = m.height
-    }
-    d = got
+    d = found ?? await scanPc()
   } catch {
     return
   }
-  if (!found) found = d
-  if (phase === 'idle') phase = 'ready'
   const names = host.switches().map(s => s.name)
   const now: PickSeen = { version, build, sig: pickSig(pickProfile(d, names, build), pickFrameCap(d)) }
+  // This check runs a little after startup. Do not replace an active list
+  // under a keypress or offer changes the user has already reviewed.
+  if (phase !== 'idle') {
+    if (phase !== 'error') remember(now)
+    return
+  }
+  found = d
+  phase = 'ready'
   const changes = plan()?.rows.length ?? 0
   if (shouldReoffer(prev, now, changes)) {
     reofferNow = now
@@ -315,7 +353,7 @@ function onClick(event: MouseEvent): void {
       if (clear) skipped.add(r.key)
       else skipped.delete(r.key)
     }
-    redraw()
+    refreshChoices(p)
   } else if (what === 're-keep' || what === 'keep') {
     closeReoffer()
     result = ''
@@ -340,8 +378,10 @@ export function initAutoset(h: AutosetHost): void {
   document.addEventListener('change', event => {
     const input = event.target
     if (!(input instanceof HTMLInputElement) || !input.dataset.cwPick || input.disabled || applying) return
+    const p = plan()
+    if (!p || host?.running() || !p.rows.some(row => row.key === input.dataset.cwPick)) return redraw()
     if (input.checked) skipped.delete(input.dataset.cwPick)
     else skipped.add(input.dataset.cwPick)
-    redraw()
+    refreshChoices(p)
   })
 }

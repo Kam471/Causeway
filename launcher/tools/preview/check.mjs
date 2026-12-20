@@ -611,14 +611,25 @@ try {
   assert.equal(await capChoice.isChecked(), false)
   assert.ok(await runChoice.isChecked())
   const toggle = auto.locator('[data-cw-auto="toggle"]')
+  // A selection change keeps the original checkbox in the accessibility tree.
+  await runChoice.evaluate(e => { window.firstRecommendation = e })
   await toggle.click()
   assert.equal(await capChoice.isChecked(), true)
   await toggle.click()
   assert.ok(await saveAuto.isDisabled())
+  assert.ok(await runChoice.evaluate(e => e === window.firstRecommendation))
   const chosen = await runChoice.getAttribute('data-cw-pick')
   await runChoice.focus()
-  await full.keyboard.press('Space')
-  assert.ok(await runChoice.evaluate(e => e === document.activeElement))
+  // The delayed startup check must not remove a user's open review.
+  await full.waitForFunction(() => localStorage.getItem('causeway.autoset.seen') !== null)
+  assert.ok(await runChoice.evaluate(e => e === document.activeElement && e === window.firstRecommendation))
+  for (const checked of [true, false, true]) {
+    await full.keyboard.press('Space')
+    assert.ok(await runChoice.evaluate(e => e === document.activeElement && e === window.firstRecommendation))
+    assert.equal(await runChoice.isChecked(), checked)
+    assert.equal(await saveAuto.isEnabled(), checked)
+    assert.ok((await auto.locator('.cw-auto-count > span').textContent()).startsWith(checked ? '1 of ' : '0 of '))
+  }
   await capChoice.check()
   await saveAuto.click()
   await auto.locator('.cw-auto-err').waitFor()
