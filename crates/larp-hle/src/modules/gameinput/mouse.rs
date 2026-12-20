@@ -632,7 +632,12 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         wheel_scroll_buttons(direction, panels, true)
     };
     buttons |= if precise_wheel() {
-        scroll().buttons(elapsed_ms(), !free && CAPTURED.load(Ordering::Relaxed), resolve)
+        scroll().buttons(
+            elapsed_ms(),
+            !free && CAPTURED.load(Ordering::Relaxed),
+            super::mnk::wheel_release_on(),
+            resolve,
+        )
     } else {
         resolve(wheel)
     };

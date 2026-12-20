@@ -802,7 +802,11 @@ shortcuts while the game has focus. Hold Option first, then tap the number.
 | --- | --- | --- |
 | **Left ⌥2** | **F2** | Free the pointer. Repeat to return it to the window. Click inside again if mouse look needs capture. |
 | **Left ⌥9** | **F9** | Cycle the performance panel. |
-| **Left ⌥0** | **F10** | Open or close in-game settings. |
+| **Left ⌥0** | **F10** or **F6** | Open or close in-game settings. |
+
+**Quick settings key** defaults to **F10**. Choose **F6** to leave F10
+free for another app in Wine. A first-person or photo binding takes
+priority if it uses that key. **Left ⌥0** stays the Mac shortcut.
 
 Try **fn** with a function key if macOS handles it as a media key. **⌥Return**
 toggles fullscreen when Wine delivers Alt+Enter to the picture window.
@@ -816,7 +820,10 @@ system shortcut or event monitor.
 layouts. Set the layout under **Keyboard** before selecting mouse options.
 
 - **Trackpad scrolling** in Automatic and Mouse + keys turns 120 accumulated
-  Windows wheel units into one 70 ms button press. The next press waits 40 ms.
+  Windows wheel units into one 70 ms button press. **Separate scroll steps**
+  waits 40 ms from the actual release, including after a frame stall. This
+  also applies to the PC layout. Turn it off for the previous timing, which
+  measures from the planned release.
   A fast swipe can queue four more notches. Reversing direction, releasing
   capture or 500 ms without wheel movement clears pending motion. Turn it off
   (`LARP_ROSETTA_SCROLL=0`) if a small movement should press a button

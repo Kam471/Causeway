@@ -19,7 +19,7 @@ type Controls = Tuning & {
   layout: 'auto' | 'controller' | 'standard' | 'pc'
   aimSpeed: number | null; vehicleLook: number | null; mapWheel: boolean; fastSwipe: boolean; rawThread: boolean
   throttle: number | null; triggerKeys: boolean; flightMouse: boolean
-  padPoll: number | null; padWake: boolean; deadzone: boolean; hidePointer: boolean; padMenu: boolean
+  menuF6: boolean; legacyWheel: boolean; padPoll: number | null; padWake: boolean; deadzone: boolean; hidePointer: boolean; padMenu: boolean
 }
 type Options = {
   controls: Controls
@@ -251,6 +251,8 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('raw-thread').checked = input.rawThread
   $<HTMLInputElement>('trigger-keys').checked = input.triggerKeys
   $<HTMLInputElement>('flight-mouse').checked = input.flightMouse
+  select('menu-key').value = input.menuF6 ? 'f6' : 'f10'
+  $<HTMLInputElement>('wheel-release').checked = !input.legacyWheel
   select('pad-poll').value = input.padPoll?.toString() ?? ''
   $<HTMLInputElement>('pad-wake').checked = input.padWake
   $<HTMLInputElement>('pad-deadzone').checked = input.deadzone
@@ -329,7 +331,10 @@ function controls() {
     item.disabled = !overview || busy || (item.id === 'pad-deadzone' && !!overview.options.controls.tune)
   }
   const layout = overview?.options.controls.layout
-  if (layout === 'controller') select('aim-speed').disabled = true
+  if (layout === 'controller') {
+    select('aim-speed').disabled = true
+    $<HTMLInputElement>('wheel-release').disabled = true
+  }
   if (layout === 'controller' || layout === 'pc') $<HTMLInputElement>('rosetta-scroll').disabled = true
   if (layout !== 'pc') {
     for (const id of ['trigger-keys', 'flight-mouse', 'throttle', 'vehicle-look', 'map-wheel', 'fast-swipe', 'raw-thread']) {
@@ -567,6 +572,8 @@ function saveOptions(baseline = false) {
       rawThread: $<HTMLInputElement>('raw-thread').checked,
       triggerKeys: $<HTMLInputElement>('trigger-keys').checked,
       flightMouse: $<HTMLInputElement>('flight-mouse').checked,
+      menuF6: select('menu-key').value === 'f6',
+      legacyWheel: !$<HTMLInputElement>('wheel-release').checked,
       padPoll: Number(select('pad-poll').value) || null,
       padWake: $<HTMLInputElement>('pad-wake').checked,
       deadzone: $<HTMLInputElement>('pad-deadzone').checked,

@@ -152,9 +152,9 @@ pre { background: var(--group); border: 1px solid var(--line); padding: 16px; fl
   h2 { margin-top: 15px; margin-bottom: 7px; }
   .heading:has(h2) { margin-top: 8px; }
   .below { margin-top: 9px; }
-  #settings:has(#metal-options:not([hidden])) #launch-heading { display: none; }
+  #settings:has(#metal-options:not([hidden]), #wine-options:not([hidden]) #mouse-options:not([hidden])) #launch-heading { display: none; }
   #metal-options { margin-top: 12px; }
-  #metal-options .row, #mac .row { padding-block: 6px; }
+  #metal-options .row, #mouse-options .row, #mac .row { padding-block: 6px; }
 }
 
 #checks { display: flex; flex-direction: column; height: 100%; min-height: 380px; }

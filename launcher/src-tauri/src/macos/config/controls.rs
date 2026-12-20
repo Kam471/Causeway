@@ -25,6 +25,8 @@ pub struct Controls {
     pub map_wheel: bool,
     pub fast_swipe: bool,
     pub raw_thread: bool,
+    pub menu_f6: bool,
+    pub legacy_wheel: bool,
     pub pad_poll: Option<u8>,
     pub pad_wake: bool,
     pub deadzone: bool,
@@ -128,6 +130,12 @@ impl Controls {
                     command.env("LARP_MOUSE_RAW_THREAD", "1");
                 }
             }
+        }
+        if self.menu_f6 {
+            command.env("LARP_MENU_SHORTCUT", "f6");
+        }
+        if self.legacy_wheel && self.layout != Layout::Controller {
+            command.env("LARP_WHEEL_RELEASE", "0");
         }
         if let Some(ms) = self.pad_poll {
             command.env("LARP_PAD_POLL_MS", ms.to_string());
@@ -326,6 +334,29 @@ mod tests {
         prefs.vibration = Some(101);
         assert!(prefs.validate().is_err());
         assert!(serde_json::from_str::<Controls>(r#"{"face": "other"}"#).is_err());
+    }
+
+    #[test]
+    fn an_alternate_menu_key_is_independent_of_mouse_layout() {
+        for layout in [
+            Layout::Auto,
+            Layout::Standard,
+            Layout::Pc,
+            Layout::Controller,
+        ] {
+            let prefs = Controls {
+                layout,
+                menu_f6: true,
+                legacy_wheel: true,
+                ..Default::default()
+            };
+            let env = profile(&prefs);
+            assert_eq!(env["LARP_MENU_SHORTCUT"], "f6");
+            assert_eq!(
+                env.get("LARP_WHEEL_RELEASE").map(String::as_str),
+                (layout != Layout::Controller).then_some("0")
+            );
+        }
     }
 
     #[test]

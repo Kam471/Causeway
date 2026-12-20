@@ -392,6 +392,13 @@
             <input type="checkbox" role="switch" id="rosetta-keys" aria-describedby="rosetta-keys-note">
           </div>
           <div class="row">
+            <div class="detail"><label for="menu-key">Quick settings key</label><p id="menu-key-note">Use F6 to leave F10 free. Left ⌥0 still works with Mac shortcuts.</p></div>
+            <select id="menu-key" aria-describedby="menu-key-note">
+              <option value="f10">F10</option>
+              <option value="f6">F6</option>
+            </select>
+          </div>
+          <div class="row">
             <div class="detail"><label for="throttle">Time to full throttle</label>
               <p id="throttle-note">PC layout only. Let go of W to cut the throttle immediately.</p></div>
             <select id="throttle" aria-describedby="throttle-note">
@@ -412,6 +419,10 @@
           <div class="row">
             <div class="detail"><label for="rosetta-scroll">Trackpad scrolling</label><p id="rosetta-scroll-note">Wait for a full notch in Automatic and Mouse + keys.</p></div>
             <input type="checkbox" role="switch" id="rosetta-scroll" aria-describedby="rosetta-scroll-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wheel-release">Separate scroll steps</label><p id="wheel-release-note">Release each scroll press before the next one after a stall.</p></div>
+            <input type="checkbox" role="switch" id="wheel-release" aria-describedby="wheel-release-note">
           </div>
           <div class="row">
             <div class="detail"><label for="aim-speed">Aim speed</label><p id="aim-speed-note">Mouse speed while aiming on foot. Off in Controller first.</p></div>
