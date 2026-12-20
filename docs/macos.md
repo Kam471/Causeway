@@ -4,7 +4,7 @@
 Playing still requires the Windows layer. The real x64 guest can check its CPU, runtime and
 graphics path without a game. There is no verified Mac game build or Mac FPS figure.
 
-[Build](#build-on-a-mac) · [First session](macos-testing.md) · [Launcher](#use-the-launcher) · [Metal checks](#measure-a-synthetic-transfer) · [Port plan](#what-still-needs-porting) · [References](#reference-projects)
+[Build](#build-on-a-mac) · [First session](macos-testing.md) · [Launcher](#use-the-launcher) · [Metal checks](#native-metal-checks) · [Port plan](#what-still-needs-porting) · [References](#reference-projects)
 
 ## Build on a Mac
 
@@ -44,6 +44,7 @@ target/release/larp metal-check
 target/release/larp metal-draw
 target/release/larp metal-render
 target/release/larp metal-render --gpu
+target/release/larp metal-render --planes
 target/release/larp metal-textures
 target/release/larp metal-textures --lighting
 ```
@@ -1101,9 +1102,11 @@ without creating pressure on your Mac. Look for `pressureChecks` set to 8.
 Use the guest and launcher from the same build, especially with the
 combined controller and memory stream.
 
-## Measure a synthetic transfer
+## Native Metal checks
 
-The checks answer different questions.
+Use **Checks → Run checks** for a local summary or **Play → Check Metal** for
+details from each stage. Run the commands below individually to isolate a
+failure.
 
 - `metal-draw` checks rendering. Causeway's [rectangle expansion](../crates/larp-gpu/src/primitive.rs)
   converts three corners into two triangles. The [Metal draw](../crates/larp-metal/src/draw.rs)
@@ -1127,6 +1130,15 @@ The checks answer different questions.
   Malformed records are checked separately and never drawn. The test compares
   argument bytes, status words and pixels after the single submission completes.
   This is an offscreen Metal test. It does not switch Wine to a native renderer.
+- `metal-render --planes` checks [Metal UI composition](../crates/larp-metal/src/planes.rs).
+  Two draws put the scene and its translucent interface into a private RGBA8
+  or RGB10A2 texture. Metal blends the layers. The [CPU reference](../crates/larp-formats/src/planes.rs)
+  also checks the separate D3D12 path. Expect 20,992 pixels across seven passes.
+  Both 3× and 1.5× reductions run with area filtering and centre sampling.
+  A 16∶9 overlay must preserve the top and bottom rows of a 16∶10 scene.
+  HDR10 runs both with and without correcting for premultiplied coverage
+  before converting to Rec.2020 and PQ. These are offscreen numbers.
+  Check panel brightness, color profiles and HDR switching on the display.
 - `metal-check` measures a complete transfer and verifies its result. Only this command
   writes timing CSVs. The launcher runs the draw after the last timed transfer.
 - `metal-textures` tests [typed texture transfers](../crates/larp-metal/src/texture.rs)
@@ -1142,6 +1154,8 @@ The checks answer different questions.
   command buffer covers three rounds before comparing all 24,192 results
   with the [guest test's reference](#packed-lighting). A pass here and a
   failure in the guest narrow the investigation to the D3D12 path.
+
+## Measure a synthetic transfer
 
 The [Rust test](../crates/larp-metal/src/device.rs) builds a compute pipeline from a small,
 original Metal shader. Causeway's [texture layout](../crates/larp-formats/src/texture.rs)

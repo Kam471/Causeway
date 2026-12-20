@@ -78,9 +78,9 @@ comparing runs.
 - Run **Check Metal** and open **Results**. Look for matching transfers, render passes,
   indexed render cases and texture subresources. BC checks depend on device support.
   Packed lighting should match all 24,192 texels. The number of GPU-generated
-  cases must match the CPU-prepared run on that Mac. Use
-  `metal-textures --lighting` and `metal-render --gpu` separately to isolate
-  a failure.
+  cases must match the CPU-prepared run on that Mac. **UI composition** must
+  match all 20,992 pixels across seven passes. Run `metal-textures --lighting`,
+  `metal-render --gpu` or `metal-render --planes` separately to isolate a failure.
 - Try **Settings** (⌘,), **Console** (⌘L), dark and light appearance, resizing and **Recheck**
   (⌘R). Change the frame cap, quit with ⌘Q and reopen to confirm the setting persists.
   Restore the previous value.
@@ -194,7 +194,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Observation | M2 Pro | M5 Pro |
 | --- | --- | --- |
 | Commit, OS, RAM, power mode | | |
-| Native signature, draw, CPU and GPU indexed draws, packed light, textures, transfers | | |
+| Native signature, draw, CPU and GPU indexed draws, UI composition, packed light, textures, transfers | | |
 | Rosetta arithmetic, Wine or CrossOver version and graphics runtime | | |
 | Paths, runtime, image loader, file access and memory | | |
 | Playback endpoint and controller count | | |

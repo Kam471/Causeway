@@ -180,7 +180,7 @@ const build = matches(/^[a-f0-9]{40}$/)
 const guest = oneOf('debug', 'release')
 const steps = [
   'App signature', 'App architecture', 'CLI architecture', 'Empty profile',
-  'Packaged Metal checks', 'Offline shaders', 'Hardware', 'Texture transfer', 'Draw', 'Indexed rendering', 'GPU-generated draws', 'Packed lighting', 'Textures',
+  'Packaged Metal checks', 'Offline shaders', 'Hardware', 'Texture transfer', 'Draw', 'Indexed rendering', 'GPU-generated draws', 'UI composition', 'Packed lighting', 'Textures',
   'Transfer 1', 'Transfer 2', 'Transfer 3', 'Transfer 4',
   'Rosetta tool signature', 'Rosetta tool architecture', 'Rosetta arithmetic',
   ...reported.map(stage => 'Wine ' + stage),
@@ -254,6 +254,7 @@ export function compare(a, b) {
   }, Boolean)
   add('Indexed cases matched', r => r.indexedCases, oneOf(4, 8, 12, 16))
   add('GPU-generated cases matched', r => r.generatedCases, oneOf(4, 8, 12, 16))
+  add('Metal UI pixels matched', r => r.compositedPixels, oneOf(20992))
   for (const name of steps) add(name, r => r.steps[name], oneOf('pass', 'fail'))
   for (const [stage, metrics] of Object.entries(fields)) {
     for (const [key, [label, valid]] of Object.entries(metrics)) {

@@ -22,7 +22,9 @@ Keep macOS security protections enabled.
 1. On macOS 13 or newer, open **Causeway.app** and check the system report in **Mac setup**.
 2. Open **Checks → Run checks**. Leave both switches off for the first run. Choose
    **Show summary in Finder** and keep the selected file for comparison with the other
-   Mac. This works without a game, Wine or Node.
+   Mac. This works without a game, Wine or Node. **UI composition** compares
+   SDR and HDR10 pixels offscreen. Run `Tools/larp metal-render --planes`
+   to repeat that step alone. Expect 20,992 matching pixels in seven passes.
 3. For kit integrity, offline shaders and transfer timings, open Terminal in **Causeway Mac**. Use native arm64
    Node 22.18 or later and the Xcode Command Line Tools. Run
 

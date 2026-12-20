@@ -106,7 +106,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
     gamepadsRequested: Boolean(wine && (kit || gamepads)),
     filesRequested: Boolean(wine && (kit || files)),
     loaderRequested: Boolean(wine && (kit || loader)),
-    guestRequested: wine, graphicsRequested: wine, rosettaRequested: rosetta, audioRequested: audio, spatialRequested: spatial, steps: {}, hardware: null, indexedCases: null, generatedCases: null, guest: {},
+    guestRequested: wine, graphicsRequested: wine, rosettaRequested: rosetta, audioRequested: audio, spatialRequested: spatial, steps: {}, hardware: null, indexedCases: null, generatedCases: null, compositedPixels: null, guest: {},
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
   print('Private results in ' + dir)
@@ -136,7 +136,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
     })
     step('Packaged Metal checks', launcher, ['--metal-check'], {
       accept: text => text.includes('Offscreen draw') && text.includes('indexed render cases matched') &&
-        text.includes('Texture uploads and sampling'),
+        text.includes('20992 composited pixels matched across 7 passes.') && text.includes('Texture uploads and sampling'),
     })
   }
   if (armCLI) {
@@ -161,6 +161,11 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
       report.generatedCases = Number(count[1])
       print('Matched ' + report.generatedCases + ' GPU-generated indexed render cases')
       return report.indexedCases === null || report.generatedCases === report.indexedCases
+    } })
+    step('UI composition', cli, ['metal-render', '--planes'], { accept(text) {
+      if (text.trim() !== '20992 composited pixels matched across 7 passes.') return false
+      report.compositedPixels = 20992
+      return true
     } })
     step('Packed lighting', cli, ['metal-textures', '--lighting'], {
       accept: text => text.trim() === '24192 packed light texels matched across 3 mips and 3 writes.',

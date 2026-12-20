@@ -38,7 +38,7 @@ mod helper_container;
 
 #[cfg(target_os = "macos")]
 pub mod metal {
-    pub use larp_metal::{Report, SystemInfo, Timings, check, system_info};
+    pub use larp_metal::{Report, SystemInfo, Timings, check, check_planes, system_info};
     pub use larp_metal::indexed::{check as check_render, check_generated as check_generated_render};
     pub use larp_metal::texture::{check_lighting, check_textures};
 

@@ -224,11 +224,14 @@ enum Command {
     /// Verify a synthetic rectangle across two offscreen Metal render passes.
     MetalDraw,
     #[cfg(target_os = "macos")]
-    /// Verify indirect indexed draws, depth, stencil, blending and MSAA in Metal.
+    /// Verify indirect draws, depth, blending and MSAA or check Metal composition.
     MetalRender {
         /// Produce and validate the count and commands in GPU memory before drawing.
         #[arg(long)]
         gpu: bool,
+        /// Composite SDR and HDR10 images with centred and scaled interface layers.
+        #[arg(long, conflicts_with = "gpu")]
+        planes: bool,
     },
     #[cfg(target_os = "macos")]
     /// Check Metal compute and texture readback using a synthetic tiled image.
@@ -412,8 +415,10 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(target_os = "macos")]
-        Command::MetalRender { gpu } => {
-            let result = if gpu {
+        Command::MetalRender { gpu, planes } => {
+            let result = if planes {
+                larp_gpu::metal::check_planes()?
+            } else if gpu {
                 larp_gpu::metal::check_generated_render()?
             } else {
                 larp_gpu::metal::check_render()?
@@ -508,8 +513,10 @@ mod macos_cli_tests {
         assert!(matches!(Cli::try_parse_from(["larp", "metal-textures", "--lighting"]).unwrap().command, Command::MetalTextures { lighting: true }));
         assert!(Cli::try_parse_from(["larp", "metal-textures", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "metal-draw", "--csv"]).is_err());
-        assert!(matches!(Cli::try_parse_from(["larp", "metal-render"]).unwrap().command, Command::MetalRender { gpu: false }));
-        assert!(matches!(Cli::try_parse_from(["larp", "metal-render", "--gpu"]).unwrap().command, Command::MetalRender { gpu: true }));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-render"]).unwrap().command, Command::MetalRender { gpu: false, planes: false }));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-render", "--gpu"]).unwrap().command, Command::MetalRender { gpu: true, planes: false }));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-render", "--planes"]).unwrap().command, Command::MetalRender { gpu: false, planes: true }));
+        assert!(Cli::try_parse_from(["larp", "metal-render", "--planes", "--gpu"]).is_err());
         assert!(Cli::try_parse_from(["larp", "metal-render", "--samples", "1"]).is_err());
         for (flag, count) in [("--samples", "0"), ("--samples", "100001"), ("--warmup", "10001")] {
             assert!(Cli::try_parse_from(["larp", "metal-check", flag, count]).is_err());

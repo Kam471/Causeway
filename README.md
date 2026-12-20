@@ -54,7 +54,7 @@ open launcher/src-tauri/target/release/bundle/macos/Causeway.app
 
 Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one-build-on-two-macs) with the app, native tools, an [optional Rosetta check](docs/macos.md#test-rosetta-before-wine) and x64 guest.
 
-The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. Choose **Checks → Run checks** to verify the app and GPU, then **Show summary in Finder**. Use **Play → Check Metal** for detailed results. These checks cover texture readback, packed lighting, multiple render passes, CPU and GPU-generated indexed draws, depth, stencil, blending and multisampling. No game, Rosetta or Wine is needed for these steps.
+The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. Choose **Checks → Run checks** to verify the app and GPU, then **Show summary in Finder**. Use **Play → Check Metal** for detailed results. These checks cover texture readback, packed lighting, multiple render passes, CPU and GPU-generated indexed draws, depth, stencil, multisampling and [SDR and HDR10 interface blending](docs/macos.md#native-metal-checks). No game, Rosetta or Wine is needed for these steps.
 
 Run `target/release/larp shader-check` for [36 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
 

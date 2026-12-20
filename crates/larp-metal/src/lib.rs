@@ -17,6 +17,10 @@ mod draw;
 #[cfg(target_os = "macos")]
 pub use draw::draw_rect;
 #[cfg(target_os = "macos")]
+mod planes;
+#[cfg(target_os = "macos")]
+pub use planes::check_planes;
+#[cfg(target_os = "macos")]
 mod target;
 #[cfg(any(target_os = "macos", test))]
 mod info;

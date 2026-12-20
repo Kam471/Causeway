@@ -39,6 +39,7 @@ impl Report {
             "guest": {},
             "indexedCases": null,
             "generatedCases": null,
+            "compositedPixels": null,
         }))
     }
 
@@ -57,6 +58,13 @@ impl Report {
     }
 
     pub fn native_count(&mut self, stage: Stage, line: &str) -> Result<()> {
+        if stage == Stage::Planes {
+            ensure!(
+                line == "20992 composited pixels matched across 7 passes.",
+                "Incomplete Metal composition check"
+            );
+            self.0["compositedPixels"] = 20992.into();
+        }
         if matches!(stage, Stage::Indexed | Stage::Generated) {
             let count = line
                 .split_once(' ')

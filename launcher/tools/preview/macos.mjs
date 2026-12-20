@@ -59,7 +59,7 @@ try {
           case 'mac_run_checks': {
             const { wine, loader, rosetta, audio, graphics } = args.options
             const native = ['App signature', 'Hardware', 'Transfers', 'Offscreen draw',
-              'Indexed rendering', 'GPU-generated draws', 'Packed lighting', 'Texture uploads and sampling']
+              'Indexed rendering', 'GPU-generated draws', 'UI composition', 'Packed lighting', 'Texture uploads and sampling']
             if (rosetta) native.push('Rosetta arithmetic')
             const guest = wine ? ['Startup and paths', 'CPU and threads', ...(loader ? ['Image loader'] : []),
               'File access', 'Memory', 'Audio and input', 'Apple controllers',
@@ -69,9 +69,10 @@ try {
             checks = { ...checks, id: checks.id + 1, saved: false, cancelled: false, stopping: false, rows, options: args.options }
             if (window.mock.holdChecks) {
               checks.running = true
+              const current = rows.findIndex(row => row.label === 'Image loader')
               for (const [i, row] of rows.entries()) {
-                if (i >= 10) row.status = i === 10 ? 'running' : 'waiting'
-                if (i > 10) row.log = false
+                if (i >= current) row.status = i === current ? 'running' : 'waiting'
+                if (i > current) row.log = false
               }
               return new Promise(resolve => { finishChecks = resolve })
             }
@@ -174,7 +175,8 @@ try {
   assert.equal((await calls('mac_run_checks')).length, 0)
   await click('#checks-run')
   await page.waitForSelector('#checks-state[data-result=passed]')
-  assert.match(await text('#checks-state'), /8 passed/)
+  assert.match(await text('#checks-state'), /9 passed/)
+  assert.match(await text('#checks-results'), /UI composition/)
   assert.deepEqual((await calls('mac_run_checks'))[0].args.options,
     { wine: false, rosetta: false, audio: false, graphics: false, loader: false })
   await fits()
@@ -648,7 +650,7 @@ try {
   assert.equal(await page.locator('#checks-results [data-status=skipped]').count(), 7)
   assert.equal(await page.locator('#checks-results button').count(), 3)
   await click('#checks-results [data-status=stopped] button')
-  assert.deepEqual((await calls('mac_reveal_report')).at(-1).args, { id: 3, step: 10 })
+  assert.deepEqual((await calls('mac_reveal_report')).at(-1).args, { id: 3, step: 11 })
   await fits()
   await mock({ holdChecks: false })
   await click('#checks-wine')

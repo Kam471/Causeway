@@ -100,3 +100,62 @@ kernel void indexed_prepare(device const uint *records [[buffer(0)]],
     status[slot] = state;
 }
 #endif
+
+#ifdef CAUSEWAY_PLANE_TEST
+// Two triangles in separate draws, one per layer of the composite. In each
+// draw an oversized triangle covers the target, with top-left pixel centres
+// supplied by the rasterizer rather than interpolated vertex coordinates.
+vertex float4 plane_vertex(uint id [[vertex_id]]) {
+    return float4(id == 1 ? 3.0f : -1.0f, id == 2 ? 3.0f : -1.0f, 0.0f, 1.0f);
+}
+
+// Mirror the guest's coverage filter (VODKA PR #4290, GPL-3.0-or-later).
+// The texel footprint is known from the source and destination dimensions.
+static float4 plane_sample(texture2d<float> image, float2 pixel, float2 outSize, bool area) {
+    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 size = float2(image.get_width(), image.get_height());
+    float2 stepSize = size / outSize;
+    if (!area || all(stepSize <= float2(1.0f))) {
+        return image.sample(linearSampler, pixel / outSize, level(0.0f));
+    }
+    float2 lo = (pixel - 0.5f) * stepSize;
+    float2 hi = (pixel + 0.5f) * stepSize;
+    uint2 first = uint2(max(floor(lo), float2(0.0f)));
+    uint2 end = uint2(min(ceil(hi), size));
+    float4 sum = float4(0.0f);
+    float weight = 0.0f;
+    for (uint y = first.y; y < end.y; ++y) {
+        for (uint x = first.x; x < end.x; ++x) {
+            float2 corner = float2(x, y);
+            float2 span = max(min(hi, corner + 1.0f) - max(lo, corner), float2(0.0f));
+            float w = span.x * span.y;
+            sum += image.read(uint2(x, y)) * w;
+            weight += w;
+        }
+    }
+    return sum / max(weight, 1e-6f);
+}
+
+fragment float4 plane_pixel(float4 position [[position]],
+                            texture2d<float> image [[texture(0)]],
+                            constant float4 &place [[buffer(0)]],
+                            constant uint2 &modes [[buffer(1)]]) {
+    float2 pixel = position.xy - float2(0.0f, place.z);
+    if (pixel.y < 0.0f || pixel.y >= place.y) return float4(0.0f);
+    float4 col = plane_sample(image, pixel, place.xy, modes.x != 0);
+    // SDR overlays over HDR10 convert from Rec.709 to Rec.2020 and use
+    // the same PQ transfer and ONE / ONE_MINUS_SRC_ALPHA blend as Play.
+    if (place.w > 0.0f) {
+        float coverage = modes.y != 0 ? col.a : 1.0f;
+        float3 rgb = pow(saturate(col.rgb / max(coverage, 1e-6f)), float3(2.2f));
+        float3 wide = float3(
+            dot(rgb, float3(0.6274039f, 0.3292830f, 0.0433131f)),
+            dot(rgb, float3(0.0690973f, 0.9195404f, 0.0113623f)),
+            dot(rgb, float3(0.0163914f, 0.0880133f, 0.8955953f)));
+        float3 p = pow(saturate(wide * place.w / 10000.0f), float3(0.1593017578125f));
+        col.rgb = coverage * pow((0.8359375f + 18.8515625f * p)
+                                / (1.0f + 18.6875f * p), float3(78.84375f));
+    }
+    return col;
+}
+#endif

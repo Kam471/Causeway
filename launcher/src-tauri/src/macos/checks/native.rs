@@ -16,6 +16,7 @@ pub(crate) fn metal_stage(stage: Stage, device: &mut String) -> Result<String> {
             .map(|name| format!("Both passes matched the CPU reference on {name}.")),
         Stage::Indexed => metal::check_render(),
         Stage::Generated => metal::check_generated_render(),
+        Stage::Planes => metal::check_planes(),
         Stage::Lighting => metal::check_lighting(),
         Stage::Textures => metal::check_textures(),
         _ => anyhow::bail!("Expected a Metal check"),

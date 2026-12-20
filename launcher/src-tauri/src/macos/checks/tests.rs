@@ -69,6 +69,7 @@ fn every_combination_is_title_free_and_requires_explicit_wine() {
                 assert!(opt.wine);
             }
         }
+        assert!(names.contains("UI composition"));
         assert_eq!(names.contains("Wine loader"), opt.loader);
         assert_eq!(names.contains("Wine audio"), opt.audio);
         assert_eq!(names.contains("Wine spatial"), opt.audio);
@@ -117,6 +118,16 @@ fn a_failed_stage_retains_only_facts_and_keeps_testing() {
                     stage,
                     "4 GPU-generated indexed render cases matched on private device.",
                 )?,
+                Stage::Planes => {
+                    for incomplete in [
+                        "20992 composited pixels matched across 6 passes.",
+                        "11776 composited pixels matched across 7 passes.",
+                    ] {
+                        assert!(report.native_count(stage, incomplete).is_err());
+                    }
+                    report
+                        .native_count(stage, "20992 composited pixels matched across 7 passes.")?;
+                }
                 Stage::Guest(action @ Action::Devices) => {
                     let log = "private name\nXInput: 0 connected slots.\n";
                     return Ok(Trial {
@@ -145,6 +156,8 @@ fn a_failed_stage_retains_only_facts_and_keeps_testing() {
     assert_eq!(data["steps"]["Wine graphics"], "pass");
     assert_eq!(data["guest"]["devices"]["controllers"], 0);
     assert_eq!(data["indexedCases"], 12);
+    assert_eq!(data["compositedPixels"], 20992);
+    assert_eq!(data["steps"]["UI composition"], "pass");
     assert_eq!(data["generatedCases"], 4);
     assert_eq!(data["ok"], false);
     for text in [data.to_string(), serde_json::to_string(&view).unwrap()] {
