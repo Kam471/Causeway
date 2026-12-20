@@ -33,7 +33,7 @@ impl Selection {
         match self {
             Self::Game => "Choose your game folder",
             Self::Package => "Choose the Causeway folder containing play",
-            Self::Wine => "Choose the wine or wine64 executable you trust",
+            Self::Wine => "Choose a trusted Wine app or its wine or wine64 executable",
             Self::Prefix => "Choose a dedicated Wine prefix containing drive_c",
         }
     }
@@ -203,7 +203,7 @@ impl Profile {
         result
     }
 
-    fn slot(&self, selection: Selection) -> &Option<PathBuf> {
+    pub(super) fn slot(&self, selection: Selection) -> &Option<PathBuf> {
         match selection {
             Selection::Game => &self.game,
             Selection::Package => &self.package,
@@ -259,7 +259,7 @@ impl Profile {
             .collect()
     }
 
-    fn validate(&self, selection: Selection) -> Result<&Path> {
+    pub(super) fn validate(&self, selection: Selection) -> Result<&Path> {
         let path = self
             .slot(selection)
             .as_deref()
@@ -499,7 +499,7 @@ impl Profile {
 
 // Check only the DOS and NT header fields needed to reject a wrong executable.
 // Do not load a game image into memory or claim that this verifies its build.
-fn check_pe(path: &Path) -> Result<()> {
+pub(super) fn check_pe(path: &Path) -> Result<()> {
     ensure_outside_repo(path)?;
     ensure!(path.is_file(), "File not found.");
     let mut file = File::open(path)?;

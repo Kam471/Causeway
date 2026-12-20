@@ -106,10 +106,12 @@ dialog::backdrop { background: #0004; }
 dialog h2 { margin: 0; font-size: 17px; }
 #restore-detail { color: var(--ink); font-weight: 550; margin: 12px 0 6px; }
 dialog .below { justify-content: flex-end; margin: 20px 0 0; }
-#rosetta-note, #rosetta-result:not(:empty) { margin-top: 12px; }
+#prefix-wine, #prefix-result { overflow-wrap: anywhere; }
+#prefix-wine { font-family: ui-monospace, monospace; font-size: 11px; }
+#prefix-note, #prefix-wine, #prefix-result:not(:empty), #rosetta-note, #rosetta-result:not(:empty) { margin-top: 12px; }
 #rosetta-result { color: var(--ink); font-weight: 550; }
 #rosetta-result[data-state=passed] { color: var(--ok); }
-#rosetta-result[data-state=failed] { color: var(--problem); }
+#prefix-result[data-state=failed], #rosetta-result[data-state=failed] { color: var(--problem); }
 #notice { gap: 6px; padding: 6px 8px 6px 14px; border: 1px solid currentColor; border-radius: 10px; margin-bottom: 14px; overflow-wrap: anywhere; }
 #message { flex: 1; }
 #notice button { color: inherit; }

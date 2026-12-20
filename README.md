@@ -66,7 +66,7 @@ With [Zig 0.15.2](https://ziglang.org/download/) installed, build a test package
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
 ```
 
-Select that **Causeway folder**, a trusted `wine` or `wine64` executable and a dedicated, initialized **Wine prefix**. Use **D3DMetal + Rosetta** only if that runtime is already configured. Causeway leaves installation of Wine and translation libraries to you. See [Wine setup](docs/macos.md#optional-wine-handoff) for drive mappings and requirements.
+Select that **Causeway folder**, then a trusted Wine app or its `wine` or `wine64` executable. Under **Wine prefix**, choose a dedicated test prefix or use **New…** to create one with standard Wine. For CrossOver, select an existing test bottle. Use **D3DMetal + Rosetta** only if that runtime is already configured. Causeway leaves installation of Wine and translation libraries to you. See [Wine setup](docs/macos.md#optional-wine-handoff) for drive mappings and requirements.
 
 Choose a check and press **Test layer**. Open **Console** with **⌘L** for details.
 

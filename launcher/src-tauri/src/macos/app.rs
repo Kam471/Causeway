@@ -2,7 +2,7 @@
 use super::{
     Desktop, Overview,
     config::{Action, Options, Profile, Selection},
-    rosetta, saves,
+    prefix, rosetta, saves,
     session::Status,
 };
 use std::process::Command;
@@ -52,9 +52,26 @@ async fn mac_choose(
         return desktop.overview().map_err(message);
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
+    let path = if selection == Selection::Wine {
+        prefix::picked_wine(path).map_err(message)?
+    } else {
+        path
+    };
     desktop
         .edit(|p| p.choose(selection, Some(path)))
         .map_err(message)
+}
+
+#[tauri::command]
+async fn mac_new_prefix(app: tauri::AppHandle, wine: std::path::PathBuf) -> Rpc<Overview> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = app.state::<Desktop>();
+        desktop.new_prefix(Some(&wine))?;
+        desktop.overview()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -253,6 +270,15 @@ pub fn run() -> Result<()> {
         dirs: MacDirs::new(&home),
         session: Mutex::default(),
     };
+    if args.first().is_some_and(|a| a == "--create-prefix") {
+        anyhow::ensure!(
+            args.len() == 1,
+            "--create-prefix uses the saved Wine selection and takes no arguments."
+        );
+        desktop.new_prefix(None)?;
+        println!("Selected a new 64-bit Wine prefix.");
+        return Ok(());
+    }
     if args.first().is_some_and(|a| a == "--test-layer") {
         let action = super::probe::parse(&args[1..])?;
         super::probe::run(&desktop.dirs, action, std::time::Duration::from_secs(150))?;
@@ -294,6 +320,7 @@ pub fn run() -> Result<()> {
         .invoke_handler(tauri::generate_handler![
             mac_overview,
             mac_choose,
+            mac_new_prefix,
             mac_forget,
             mac_options,
             mac_finder,

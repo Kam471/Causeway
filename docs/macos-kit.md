@@ -49,10 +49,13 @@ A pass covers this set of instructions. Wine can expose different CPU features.
 
 ## Optional Wine checks
 
-Use a trusted x64-capable Wine installation with a separate initialized test prefix.
+Use a trusted x64-capable Wine installation with a separate test prefix.
 Make sure the prefix can see this directory and the Mac user's Application Support and
 Caches folders for Causeway. Select **Guest** as the **Causeway folder**, then choose
-the Wine executable and prefix. Leave the game folder empty. Choose **D3DMetal + Rosetta**
+the Wine app or its executable. Under **Wine prefix**, select a dedicated prefix or
+use **New…** to have Wine set up a fresh 64-bit prefix. Wine can map your Mac files.
+For CrossOver use an existing test bottle. Leave the game folder empty.
+Choose **D3DMetal + Rosetta**
 only for a runtime already set up with D3DMetal.
 
 Run each test from **Play → Test layer** and read **Console** with ⌘L. To repeat native

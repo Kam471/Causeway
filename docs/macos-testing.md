@@ -63,7 +63,7 @@ the x64 path independently of the arm64 app.
 
 ## 2. Check the guest
 
-This step needs Zig 0.15.2, a trusted Wine installation, an initialized test prefix and x64
+This step needs Zig 0.15.2, a trusted Wine installation, a dedicated test prefix and x64
 translation capable of x86-64-v3. The [guest build](macos.md#build-a-test-guest) uses
 public stubs. Keep it separate from Windows and existing play folders.
 
@@ -71,7 +71,9 @@ public stubs. Keep it separate from Windows and existing play folders.
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
 ```
 
-In **Play**, set **Causeway folder**, **Wine executable** and **Wine prefix**. See the
+In **Play**, set **Causeway folder** and **Wine executable**. Under **Wine prefix**,
+use **New…** for a fresh standard Wine setup or **Choose…** to select a prefix you
+already initialized. For CrossOver, use a dedicated existing test bottle. See the
 [drive mapping instructions](macos.md#optional-wine-handoff). Leave the game folder empty.
 Use **As configured** or, for an existing D3DMetal setup, select **D3DMetal + Rosetta**.
 Do not start a second launcher session during these tests.

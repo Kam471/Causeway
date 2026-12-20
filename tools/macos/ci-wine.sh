@@ -30,18 +30,34 @@ export ROSETTA_ADVERTISE_AVX=1 WINEDEBUG=-all
 export WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe,winegstreamer,winedbg='
 mkdir -p "$HOME/Library/Application Support/Causeway"
 "$wine" --version
-"$wine" cmd /d /c ver
-"$bin/wineserver" -w
-test -f "$WINEPREFIX/system.reg"
-
-# Select the guest, runtime and prefix exactly as the app does. No title
-# selection. The default graphics profile leaves this Wine build alone.
+# Only choose a guest and Wine executable. Have the extracted launcher's
+# own setup path initialize a new prefix and verify the 64-bit registry.
 node - "$kit/Guest" "$wine" <<'NODE'
 const { writeFileSync } = require('node:fs')
 const [pkg, wine] = process.argv.slice(2)
 writeFileSync(process.env.HOME + '/Library/Application Support/Causeway/macos.json',
-  JSON.stringify({ package: pkg, wine, prefix: process.env.WINEPREFIX }), { flag: 'wx', mode: 0o600 })
+  JSON.stringify({ package: pkg, wine }), { flag: 'wx', mode: 0o600 })
 NODE
+if ! "$app" --create-prefix >setup.log 2>&1; then
+  echo 'The packaged launcher could not create its own Wine prefix.' >&2
+  for item in '64-bit Wine registry' 'x64 command interpreter' 'Wine drive C' \
+    'Cannot map the Mac' 'Wine could not initialize' 'timed out' 'Cannot start the selected Wine'; do
+    if grep -qF "$item" setup.log; then echo "Observed $item"; fi
+  done
+  exit 1
+fi
+grep -qF 'Selected a new 64-bit Wine prefix.' setup.log
+test ! -e "$WINEPREFIX"
+profile="$HOME/Library/Application Support/Causeway/macos.json"
+WINEPREFIX=$(node -p 'require(process.argv[1]).prefix' "$profile")
+[[ "$WINEPREFIX" == "$HOME/Library/Application Support/Causeway/Prefixes/Wine-"* ]]
+test -f "$WINEPREFIX/system.reg"
+if "$app" --create-prefix >repeat.log 2>&1; then
+  echo 'A second setup attempt replaced an existing selection.' >&2
+  exit 1
+fi
+grep -qF 'already selected' repeat.log
+echo 'The app initialized a new x64 prefix and refused to replace it.'
 endpoint=no
 for test in paths runtime loader files memory devices audio; do
   if [[ $test == audio && $endpoint != yes ]]; then

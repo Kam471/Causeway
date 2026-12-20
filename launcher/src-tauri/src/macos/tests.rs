@@ -737,3 +737,144 @@ fn truncating_or_removing_a_log_does_not_lose_the_child() {
     }
     assert!(session.status().unwrap().exit.unwrap().contains("code 7"));
 }
+
+#[test]
+fn bundle_picker_uses_only_the_selected_app_and_known_binary_names() {
+    let home = Sandbox::new();
+    let app = home.0.join("Wine Stable.app");
+    let bin = app.join("Contents/Resources/wine/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("wineboot"), b"").unwrap();
+    assert!(prefix::picked_wine(app.clone()).is_err());
+    for name in ["wine", "wine64"] {
+        fs::write(bin.join(name), b"").unwrap();
+        assert_eq!(prefix::picked_wine(app.clone()).unwrap(), bin.join(name));
+        assert_eq!(prefix::picked_wine(bin.join(name)).unwrap(), bin.join(name));
+    }
+}
+
+const WINE_SETUP: &str = r#"#!/bin/sh
+set -eu
+test "$#" -eq 4
+test "$1" = 'C:\windows\system32\cmd.exe'
+test "$2 $3 $4" = '/d /c ver'
+test "$WINEARCH" = win64
+test "$WINEPREFIX" -ef .
+test ! -e system.reg
+mkdir -p drive_c/windows/system32 dosdevices
+cp "$(dirname "$0")/cmd" drive_c/windows/system32/cmd.exe
+ln -s ../drive_c dosdevices/c:
+ln -s / dosdevices/z:
+printf 'WINE REGISTRY Version 2\n;; Machine\n\n#arch=win64\n' > system.reg
+"#;
+
+fn setup_fixture(home: &Sandbox) -> (Desktop, Profile, PathBuf) {
+    let desktop = home.desktop();
+    let mut profile = home.profile();
+    profile.choose(Selection::Prefix, None);
+    profile.save(&desktop.dirs).unwrap();
+    let wine = home.0.join("wine64");
+    fs::write(&wine, WINE_SETUP).unwrap();
+    header(&home.0.join("cmd"), 0x8664);
+    (desktop, profile, wine)
+}
+
+#[test]
+fn initializes_only_a_fresh_prefix_and_never_runs_a_changed_selection() {
+    let home = Sandbox::new();
+    let (desktop, mut expected, wine) = setup_fixture(&home);
+    let dirs = &desktop.dirs;
+    let parent = dirs.support.join("Prefixes");
+    assert!(desktop.new_prefix(Some(&home.0.join("changed"))).is_err());
+    let lock = session::profile_lock(dirs).unwrap();
+    assert!(desktop.new_prefix(Some(&wine)).is_err());
+    assert!(desktop.edit(|p| p.options.intro = true).is_err());
+    drop(lock);
+    assert!(!parent.exists());
+    desktop.new_prefix(Some(&wine)).unwrap();
+    let saved = Profile::load(dirs).unwrap();
+    let prefix = saved.validate(Selection::Prefix).unwrap();
+    assert_eq!(prefix.parent(), Some(parent.as_path()));
+    assert_eq!(
+        prefix.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    expected.choose(Selection::Prefix, Some(prefix.into()));
+    assert_eq!(saved, expected);
+    assert!(desktop.new_prefix(None).is_err());
+    assert_eq!(parent.read_dir().unwrap().count(), 1);
+    assert_eq!(fs::read(home.0.join("prefix/system.reg")).unwrap(), b"");
+    saved.command(dirs, Action::Files).unwrap();
+}
+
+#[test]
+fn failed_wine_setup_keeps_the_original_profile_and_releases_its_lock() {
+    let home = Sandbox::new();
+    let (desktop, original, wine) = setup_fixture(&home);
+    let dirs = &desktop.dirs;
+    for script in [
+        "#!/bin/sh\nexit 7\n".to_owned(),
+        WINE_SETUP.replace("#arch=win64", "#arch=win32"),
+        WINE_SETUP.replace("../drive_c", "/"),
+        WINE_SETUP.replace("ln -s / dosdevices/z:", ":"),
+        WINE_SETUP.replace(
+            "ln -s / dosdevices/z:",
+            "mv dosdevices backup\nln -s backup dosdevices",
+        ),
+    ] {
+        fs::write(&wine, script).unwrap();
+        assert!(prefix::create(dirs, Some(&wine), Duration::from_secs(1)).is_err());
+        assert_eq!(Profile::load(dirs).unwrap(), original);
+    }
+    fs::write(&wine, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    let error = prefix::create(dirs, None, Duration::from_millis(200)).unwrap_err();
+    assert!(format!("{error:#}").contains("timed out"));
+    assert_eq!(Profile::load(dirs).unwrap(), original);
+    assert!(session::profile_lock(dirs).is_ok());
+}
+
+#[test]
+fn setup_does_not_follow_a_prefix_parent_link_or_initialize_a_bottle() {
+    let home = Sandbox::new();
+    let (desktop, mut profile, wine) = setup_fixture(&home);
+    let dirs = &desktop.dirs;
+    let target = home.0.join("existing");
+    fs::create_dir(&target).unwrap();
+    let parent = dirs.support.join("Prefixes");
+    symlink(&target, &parent).unwrap();
+    assert!(desktop.new_prefix(Some(&wine)).is_err());
+    assert_eq!(target.read_dir().unwrap().count(), 0);
+    fs::remove_file(parent).unwrap();
+    let app = home.0.join("CrossOver.app");
+    fs::create_dir(&app).unwrap();
+    symlink(&wine, app.join("wine")).unwrap();
+    profile.choose(Selection::Wine, Some(app.join("wine")));
+    profile.save(dirs).unwrap();
+    assert!(format!("{:#}", desktop.new_prefix(None).unwrap_err()).contains("CrossOver"));
+    assert!(
+        Profile::load(dirs)
+            .unwrap()
+            .slot(Selection::Prefix)
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "requires CAUSEWAY_TEST_PACKAGE and CAUSEWAY_TEST_WINE with a working x64 runtime"]
+fn create_a_clean_wine_prefix_and_check_real_guest_files() {
+    let home = Sandbox::new();
+    let desktop = home.desktop();
+    let mut profile = Profile::default();
+    for (selection, key) in [
+        (Selection::Package, "CAUSEWAY_TEST_PACKAGE"),
+        (Selection::Wine, "CAUSEWAY_TEST_WINE"),
+    ] {
+        profile.choose(selection, Some(std::env::var_os(key).expect(key).into()));
+    }
+    profile.save(&desktop.dirs).unwrap();
+    desktop.new_prefix(None).unwrap();
+    assert!(desktop.new_prefix(None).is_err());
+    for action in [Action::Check, Action::Files, Action::Runtime] {
+        probe::run(&desktop.dirs, action, prefix::TIMEOUT).unwrap();
+    }
+}

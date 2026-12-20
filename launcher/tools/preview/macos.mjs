@@ -68,6 +68,13 @@ try {
             session = { ...session, running: false, exit: 'Test stopped.' }
             return structuredClone(session)
           case 'mac_options': overview.options = args.options; break
+          case 'mac_new_prefix': {
+            const prefix = overview.locations.find(row => row.selection === 'prefix')
+            if (prefix.path || overview.locations.find(row => row.selection === 'wine').path !== args.wine) throw new Error('Wrong profile')
+            prefix.path = '/Private prefix'
+            prefix.problem = null
+            break
+          }
           case 'mac_choose':
           case 'mac_forget': {
             if (window.mock.cancel) break
@@ -312,7 +319,27 @@ try {
   assert.match(await text('#paths .problem'), /Wrong file/)
   assert.equal(await page.locator('#paths b').count(), 0)
   await mock({ invalid: false })
-  for (const field of ['package', 'wine', 'prefix']) await click(`[data-select=${field}]`)
+  assert.equal(await page.locator('#prefix-new').count(), 0)
+  for (const field of ['package', 'wine']) await click(`[data-select=${field}]`)
+  await click('#prefix-new')
+  await page.waitForSelector('#prefix-dialog[open]')
+  assert.match(await text('#prefix-wine'), /Volume with spaces/)
+  await menu('settings')
+  await click('#prefix-cancel')
+  assert.equal((await calls('mac_new_prefix')).length, 0)
+  await mock({ fail: 'mac_new_prefix' })
+  await click('#prefix-new')
+  await click('#prefix-create')
+  await page.waitForSelector('#prefix-result[data-state=failed]')
+  assert.equal(await active('#check'), false)
+  await mock({ fail: null })
+  await click('#prefix-create')
+  await page.waitForSelector('#prefix-dialog[open]', { state: 'detached' })
+  assert.equal((await calls('mac_new_prefix')).length, 2)
+  assert.equal(await page.locator('#prefix-new').count(), 0)
+  assert.equal(await active('#check'), true)
+  await click('[data-forget=prefix]')
+  await click('[data-select=prefix]')
   assert.equal(await active('#launch'), false)
   assert.equal(await active('#check'), true)
   await fits()

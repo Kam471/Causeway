@@ -341,10 +341,13 @@ Use only a Windows package and a Wine installation you trust. The launcher does 
 or patch either one. A file header check cannot establish authenticity or game compatibility.
 
 1. Under **Causeway folder**, select the extracted Windows package containing `play/bin/larp.exe`.
-2. Select an executable named `wine` or `wine64`. In a Mac file picker, ⌘⇧G lets you enter a
-   directory inside an application bundle.
-3. Choose an initialized, dedicated **Wine prefix** containing `drive_c`, `system.reg` and
-   `dosdevices`. Its drive mappings must cover the package, data, cache and any game folder.
+2. Under **Wine executable**, select a trusted Wine app or its `wine` or `wine64` executable.
+   The picker recognizes standard Wine bundles. Use ⌘⇧G to enter a directory inside
+   an application bundle if the picker cannot find the executable.
+3. Under **Wine prefix**, choose a dedicated existing prefix or create one with
+   [**New…**](#create-a-wine-prefix). For CrossOver, use a separate test bottle
+   you have already set up. A prefix needs `drive_c`, `system.reg` and `dosdevices`.
+   Its drive mappings must cover the package, data, cache and any game folder.
    The launcher uses the most specific existing mapping. It works with a standard Z drive
    or separate drives for just those folders. It never creates drive mappings. **Recheck**
    (⌘R) validates them again.
@@ -369,6 +372,23 @@ contains those add-ons. Keep the test guest in a separate folder to avoid loadin
 graphics proxies.
 Keep an independent copy of any saves before testing. The **×** beside a choice forgets its
 path only.
+
+### Create a Wine prefix
+
+With a trusted standard Wine installation selected and no prefix selected, choose
+**New…**. Review the displayed executable and press **Create prefix**. macOS may
+offer Rosetta. Wine starts its own services and creates a 64-bit Windows environment
+under `~/Library/Application Support/Causeway/Prefixes/`. Allow disk space for another
+Windows installation. A separate prefix keeps its own registry and drive C. Wine can
+still expose files on your Mac through its default drives. Only run trusted software.
+
+The launcher checks the x64 executable, registry, drive C and mappings for data and
+cache before saving the selection. It never reuses an existing folder, installs Wine
+or installs D3DMetal. If setup fails, inspect the setup log in **Settings → Folders**
+and the folder shown in the error. Partial folders stay in place so a Wine service
+cannot lose its files. Quit Wine before removing any abandoned test folder yourself.
+The app's `--create-prefix` command uses the same saved Wine selection, creates a
+new prefix and takes no path arguments. Use `--dry-run` afterward to check the package.
 
 ### Back up and restore saves
 

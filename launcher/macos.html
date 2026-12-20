@@ -51,6 +51,16 @@
         <h2>Windows layer</h2>
         <button class="plain" id="refresh" title="Check paths again (⌘R)"><i data-icon="refresh"></i>Recheck</button>
       </div>
+      <dialog id="prefix-dialog" aria-labelledby="prefix-title" aria-describedby="prefix-note prefix-wine">
+        <h2 id="prefix-title">Create a Wine prefix?</h2>
+        <p id="prefix-note">Start the selected Wine installation to set up a new 64-bit prefix in Causeway’s Application Support folder. Wine can map your Mac files and macOS may ask for Rosetta. For CrossOver, choose an existing test bottle instead.</p>
+        <p id="prefix-wine"></p>
+        <p id="prefix-result" role="status"></p>
+        <div class="below">
+          <button id="prefix-cancel" autofocus>Cancel</button>
+          <button id="prefix-create" class="suggested">Create prefix</button>
+        </div>
+      </dialog>
       <div class="group" id="paths" aria-live="polite">
         <div class="row">Checking your setup…</div>
       </div>

@@ -45,12 +45,13 @@ const button = (id: string) => $<HTMLButtonElement>(id)
 const select = (id: string) => $<HTMLSelectElement>(id)
 const pages: Page[] = ['play', 'mac', 'saves', 'settings', 'console']
 const saves = setupSaves(task)
+const prefixDialog = $<HTMLDialogElement>('prefix-dialog')
 const rosettaDialog = $<HTMLDialogElement>('rosetta-dialog')
 const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
   game: ['Game folder', 'Contains MicrosoftGame.Config and the game executable.', 'folder'],
   package: ['Causeway folder', 'The Windows package containing play/bin/larp.exe.', 'stack'],
-  wine: ['Wine executable', 'Select wine or wine64 from a trusted installation.', 'wrench'],
-  prefix: ['Wine prefix', 'Use a dedicated prefix with drives for the selected folders and Mac Library.', 'monitor'],
+  wine: ['Wine executable', 'Choose a trusted Wine app, wine or wine64.', 'wrench'],
+  prefix: ['Wine prefix', 'Choose a dedicated prefix or create one with Wine.', 'monitor'],
 }
 
 let overview: Overview | undefined
@@ -96,6 +97,14 @@ function pathRow({ selection, path, problem }: Location): HTMLElement {
   row.innerHTML = `<i class="${problem ? '' : 'valid'}">${problem ? icons[icon] : icons.check}</i>
     <div class="detail"><strong>${name}</strong><p></p></div>
     <button data-select="${selection}" aria-label="${path ? 'Change' : 'Choose'} ${name}">${path ? 'Change…' : 'Choose…'}</button>`
+  if (selection === 'prefix' && !path && selectedWine()) {
+    const create = document.createElement('button')
+    create.id = 'prefix-new'
+    create.setAttribute('aria-label', 'Create a new Wine prefix')
+    create.setAttribute('aria-haspopup', 'dialog')
+    create.textContent = 'New…'
+    row.insertBefore(create, row.querySelector('button'))
+  }
   if (selection === 'game') row.querySelector('button')!.title = 'Choose game folder (⌘O)'
   const caption = row.querySelector('p')!
   caption.textContent = path || hint
@@ -177,6 +186,8 @@ function controls() {
   button('stop-test').disabled = !!pending
   button('launch').disabled = busy || !canCheck || problems.length > 0
   button('launch').querySelector('span')!.textContent = session.running && session.action === 'play' ? 'Running' : 'Play'
+  button('prefix-create').disabled = busy
+  button('prefix-cancel').disabled = pending === 'prefix'
   button('metal').disabled = busy
   button('rosetta').disabled = button('rosetta-run').disabled = !overview?.rosetta || busy
   button('metal').textContent = pending === 'metal' ? 'Checking…' : 'Check Metal'
@@ -278,6 +289,41 @@ function start(action: Action) {
     showPage('console')
   })
 }
+
+function selectedWine() {
+  const item = overview?.locations.find(row => row.selection === 'wine')
+  return item?.path && !item.problem ? item.path : null
+}
+
+function confirmPrefix() {
+  const wine = selectedWine()
+  if (!wine || session.running || pending || overview?.locations.find(row => row.selection === 'prefix')?.path) return
+  $('prefix-wine').textContent = wine
+  $('prefix-result').textContent = ''
+  prefixDialog.showModal()
+}
+
+function createPrefix() {
+  const wine = selectedWine()
+  if (!prefixDialog.open || !wine || session.running || $('prefix-wine').textContent !== wine) return
+  void task('prefix', async () => {
+    const result = $('prefix-result')
+    result.dataset.state = 'running'
+    result.textContent = 'Waiting for Wine to finish setup. This can take a couple of minutes.'
+    try {
+      render(await invoke<Overview>('mac_new_prefix', { wine }))
+      prefixDialog.close()
+      document.querySelector<HTMLButtonElement>('[data-select=prefix]')?.focus()
+    } catch (error) {
+      result.textContent = String(error)
+      result.dataset.state = 'failed'
+    }
+  })
+}
+
+prefixDialog.addEventListener('cancel', event => {
+  if (pending === 'prefix') event.preventDefault()
+})
 
 function runRosetta() {
   if (!rosettaDialog.open || !overview?.rosetta || session.running) return
@@ -390,6 +436,9 @@ document.addEventListener('click', event => {
     case 'stop-test':
       void task('stop', async () => applyStatus(await invoke<Status>('mac_stop_test', { id: session.id })))
       break
+    case 'prefix-new': confirmPrefix(); break
+    case 'prefix-cancel': prefixDialog.close(); break
+    case 'prefix-create': createPrefix(); break
     case 'rosetta': rosettaDialog.showModal(); break
     case 'rosetta-close': rosettaDialog.close(); break
     case 'rosetta-run': runRosetta(); break
@@ -412,7 +461,7 @@ $('follow').addEventListener('change', () => {
 // These events also cover the native menu accelerators. Handling the same
 // Command key combinations in the webview would open two pickers.
 void listen<string>('mac-action', ({ payload }) => {
-  if (saves.confirming() || rosettaDialog.open) return
+  if (saves.confirming() || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'refresh') {
     if (page === 'saves' && !session.running) saves.refresh()

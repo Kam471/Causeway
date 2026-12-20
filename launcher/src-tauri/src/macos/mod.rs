@@ -4,6 +4,7 @@ mod drives;
 mod facts;
 mod files;
 mod hardware;
+mod prefix;
 mod probe;
 mod rosetta;
 mod saves;
@@ -62,6 +63,18 @@ impl Desktop {
         saves::manage(&self.dirs, request)
     }
 
+    fn new_prefix(&self, expected_wine: Option<&std::path::Path>) -> Result<()> {
+        let mut session = self
+            .session
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Wait for the current operation to finish."))?;
+        anyhow::ensure!(
+            !session.active()?,
+            "Close the game or finish the layer test first."
+        );
+        prefix::create(&self.dirs, expected_wine, prefix::TIMEOUT)
+    }
+
     fn overview(&self) -> Result<Overview> {
         let profile = Profile::load(&self.dirs)?;
         Ok(Overview {
@@ -76,7 +89,11 @@ impl Desktop {
     }
 
     fn edit(&self, change: impl FnOnce(&mut Profile)) -> Result<Overview> {
-        let _lock = self.session.lock().unwrap();
+        let _lock = self
+            .session
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Wait for the current operation to finish."))?;
+        let _guard = session::profile_lock(&self.dirs)?;
         let mut profile = Profile::load(&self.dirs)?;
         change(&mut profile);
         profile.save(&self.dirs)?;

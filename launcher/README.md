@@ -98,7 +98,8 @@ The Mac build uses a native title bar, the system appearance and application men
 | **Check Rosetta** | Available in the test kit or with the `build.sh --rosetta` flag. Runs a signed Intel helper on request, checking the translation and arithmetic separately. |
 | **Saves** | [Back up, verify or restore](../docs/macos.md#back-up-and-restore-saves) a local save folder after closing the game. Restore keeps the old files in a separate backup. |
 | **Check Metal** | Runs the linked native Metal library with synthetic inputs. Neither Wine nor game files are required. |
-| **Test layer** | Runs `config` or one of the [guest checks](../docs/macos.md#build-a-test-guest) through a dedicated prefix. **Image loader** uses the test program built into the Mac guest. No game path is passed. **Stop test** applies only to the current test process. |
+| **Wine prefix → New…** | After confirmation, a selected Wine installation initializes a fresh 64-bit prefix. For CrossOver, use **Choose…** with a dedicated existing bottle. |
+| **Test layer** | Runs `config` or one of the [guest checks](../docs/macos.md#build-a-test-guest) through a dedicated prefix. **Image loader** uses the test program built into the Mac guest. **File access** verifies data and cache writes from both sides. No game path is passed. **Stop test** applies only to the current test process. |
 | **Play** | Starts the guest with the selected game folder. Gameplay on macOS is unverified. |
 
 Run these commands from `launcher` on a Mac with Node 22.18 or newer, Rust and the Xcode Command Line Tools. The UI tests use Chrome or `PW_CHROME` and simulated responses.
