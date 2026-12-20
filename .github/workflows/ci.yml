@@ -45,6 +45,8 @@ jobs:
           $env:CAUSEWAY_HELPER_DXC = $compiler.FullName
           cargo test --locked -p larp-gpu --lib d3dmetal::shaders -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib warp_checks_translated_mesh -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($parts in @('0', '1')) {
             $env:LARP_INDIRECT_SPLIT4 = $parts
             cargo test --locked -p larp-gpu --lib warp_checks_both_indirect_pipelines -- --ignored --nocapture

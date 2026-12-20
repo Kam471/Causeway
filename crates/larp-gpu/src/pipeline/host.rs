@@ -836,12 +836,38 @@ impl HostPipeline {
                 return refuse(why, shaders);
             }
         }
-        if let Some(ms) = mesh
+        // Only a guarded PSO needs a second translation. Its bytecode is
+        // owned for this call, including the blob key. The original
+        // bindings and the shared, single-stage cache remain untouched.
+        let linked = if let Some(ms) = mesh
             && let Some(bytes) = crate::d3dmetal::backend().mesh_overflow(&ms.translated()?.host.dxil)
         {
+            let original = ms.translated()?;
+            let pixel = match stages.get(1) {
+                Some(&(s, _, quad)) => Some(translation(s, quad)?),
+                None => None,
+            };
             tracing::debug!(bytes, "D3DMetal: mesh outputs exceed 32 KiB");
-            return refuse("D3DMetal mesh outputs over 32 KiB can stall the queue, draw skipped", shaders);
-        }
+            let retry = || {
+                if original.replaced || pixel.is_some_and(|ps| ps.replaced) {
+                    return None;
+                }
+                super::catch_translation(ms.stage, &ms.hash, false, || {
+                    Ok(crate::d3dmetal::backend().try_mesh_link(
+                        &ms.container, &original.host, pixel.map(|ps| ps.host.dxil.as_slice()),
+                    ))
+                }).ok().flatten()
+            };
+            let Some(code) = retry() else {
+                return refuse("D3DMetal mesh outputs over 32 KiB can stall the queue, draw skipped", shaders);
+            };
+            if let Some(why) = caps.lacks(crate::hostcaps::features(&code)) {
+                return refuse(why, shaders);
+            }
+            Some(code)
+        } else {
+            None
+        };
         // The root signature the translated shaders' bindings define.
         let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
         // The ranges table parameters point at, alive until the root
@@ -990,9 +1016,15 @@ impl HostPipeline {
         let code = |i: usize| {
             stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
                 D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
+                |t| {
+                    let bytes = match (i, &linked) {
+                        (0, Some(ms)) => ms,
+                        _ => &t.host.dxil,
+                    };
+                    D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: bytes.as_ptr().cast(),
+                        BytecodeLength: bytes.len(),
+                    }
                 },
             )
         };
@@ -1406,6 +1438,27 @@ fn graphics_depth_bounds_pipeline(
         };
         stream_pipeline(device, &mut stream, name, "graphics")
     }
+}
+
+/// Reuse the real mesh pipeline stream in the title-free guest test.
+/// The diagnostic device has no on-disk PSO store.
+pub(crate) fn probe_mesh(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    mesh: &[u8],
+    pixel: &[u8],
+) -> windows::core::Result<ID3D12PipelineState> {
+    let mut g = GraphicsState::default();
+    g.depth.DepthEnable = false.into();
+    g.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    g.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+    g.targets.NumRenderTargets = 1;
+    g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
+        pShaderBytecode: bytes.as_ptr().cast(),
+        BytecodeLength: bytes.len(),
+    };
+    mesh_pipeline(device, root, code(mesh), code(pixel), &g, u32::MAX, false, "synthetic mesh")
 }
 
 /// A mesh pipeline from the title's graphics state: the pipeline-state

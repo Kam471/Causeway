@@ -110,6 +110,12 @@ mod counted;
 #[cfg(any(feature = "host", all(test, windows)))]
 pub mod host;
 mod lower;
+// larp-fast-key-begin
+// PSO-only API. Its result depends on another stage, so it must never
+// enter the single-program cache. Ordinary translate() has no call to it.
+mod mesh_link;
+pub use mesh_link::{fixture::{mesh_probe_pixel, mesh_probe_source}, link_mesh};
+// larp-fast-key-end
 mod made;
 mod meshexact;
 mod own_bits;

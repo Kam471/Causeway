@@ -157,6 +157,7 @@
         <div class="segments" role="group" aria-label="Launch settings">
           <button id="settings-game" aria-pressed="true" aria-controls="options">Game</button>
           <button id="settings-wine" aria-pressed="false" aria-controls="wine-options">Wine</button>
+          <button id="settings-metal" aria-pressed="false" aria-controls="metal-options">D3DMetal</button>
         </div>
       </div>
       <h2>Next launch</h2>
@@ -193,9 +194,19 @@
           <div class="detail"><label for="wine-shaders">Wine shader helpers</label><p id="shaders-note">Use compatible screen and compute shaders. Turn off to compare the Windows path.</p></div>
           <input type="checkbox" role="switch" id="wine-shaders" aria-describedby="shaders-note">
         </div>
+      </div>
+      <div class="group" id="metal-options" hidden>
+        <div class="row">
+          <div class="detail"><strong id="metal-profile-status">D3DMetal profile</strong><p>Choose the graphics profile in Mac setup. Use these settings with a configured D3DMetal runtime.</p></div>
+          <button id="open-mac-setup">Mac setup</button>
+        </div>
         <div class="row">
           <div class="detail"><label for="metal-mesh">D3DMetal mesh limit</label><p id="mesh-note">D3DMetal only. Skip oversized meshes to avoid a stall. Some geometry may disappear.</p></div>
           <input type="checkbox" role="switch" id="metal-mesh" aria-describedby="mesh-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="mesh-link">Link mesh outputs</label><p id="mesh-link-note">Keep the mesh limit on. Retry large meshes with only the outputs needed for this draw.</p></div>
+          <input type="checkbox" role="switch" id="mesh-link" aria-describedby="mesh-link-note">
         </div>
       </div>
       <p class="hint" id="saved" role="status">Changes save on this Mac. Your Windows settings stay separate.</p>

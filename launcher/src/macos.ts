@@ -10,7 +10,7 @@ type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
-  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean; legacyMesh: boolean; legacyStores: boolean; legacyZero: boolean
+  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean; legacyMesh: boolean; legacyLink: boolean; legacyStores: boolean; legacyZero: boolean
   resolution: string | null; rayTracing: string | null
 }
 type Overview = {
@@ -125,6 +125,7 @@ function render(snapshot: Overview) {
     ? `GPU ${limits.cardMib} MiB · Streaming ${limits.streamMib} MiB · ${limits.workers} workers`
     : 'Unified memory limits unavailable. Use the layer defaults.'
   select('backend').value = snapshot.options.d3dMetal ? 'metal' : 'configured'
+  $('metal-profile-status').textContent = snapshot.options.d3dMetal ? 'D3DMetal profile selected' : 'D3DMetal profile off'
   $('backend-note').textContent = snapshot.options.d3dMetal
     ? 'Requires configured D3DMetal. Requests AVX and uses a separate cache.'
     : 'Uses your existing Wine configuration.'
@@ -132,6 +133,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('wine-memory').checked = !snapshot.options.legacyMemory
   $<HTMLInputElement>('wine-shaders').checked = !snapshot.options.legacyShaders
   $<HTMLInputElement>('metal-mesh').checked = !snapshot.options.legacyMesh
+  $<HTMLInputElement>('mesh-link').checked = !snapshot.options.legacyLink
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
   select('resolution').value = snapshot.options.resolution ?? ''
@@ -166,7 +168,7 @@ function controls() {
   button('refresh').disabled = !!pending
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
   button('baseline').disabled = !overview || busy
-  for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#mac-options) :is(select,input)')) {
+  for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#metal-options,#mac-options) :is(select,input)')) {
     item.disabled = !overview || busy
   }
   if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
@@ -306,6 +308,7 @@ function saveOptions(baseline = false) {
     legacyMemory: !$<HTMLInputElement>('wine-memory').checked,
     legacyShaders: !$<HTMLInputElement>('wine-shaders').checked,
     legacyMesh: !$<HTMLInputElement>('metal-mesh').checked,
+    legacyLink: !$<HTMLInputElement>('mesh-link').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
     resolution: select('resolution').value || null,
@@ -328,12 +331,13 @@ document.addEventListener('click', event => {
   if (pick || forget) changePath((pick || forget)!, !!forget)
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
-    case 'settings-game': case 'settings-wine': {
-      const wine = el.id === 'settings-wine'
-      $('options').hidden = wine
-      $('wine-options').hidden = !wine
-      $('settings-game').setAttribute('aria-pressed', String(!wine))
-      $('settings-wine').setAttribute('aria-pressed', String(wine))
+    case 'open-mac-setup': showPage('mac'); break
+    case 'settings-game': case 'settings-wine': case 'settings-metal': {
+      for (const item of document.querySelectorAll<HTMLButtonElement>('#settings .segments button')) {
+        const active = item === el
+        item.setAttribute('aria-pressed', String(active))
+        $(item.getAttribute('aria-controls')!).hidden = !active
+      }
       break
     }
     case 'refresh': case 'retry':
@@ -362,6 +366,7 @@ document.addEventListener('click', event => {
 })
 $('options').addEventListener('change', () => saveOptions())
 $('wine-options').addEventListener('change', () => saveOptions())
+$('metal-options').addEventListener('change', () => saveOptions())
 $('mac-options').addEventListener('change', () => saveOptions())
 $('test-kind').addEventListener('change', controls)
 $('follow').addEventListener('change', () => {

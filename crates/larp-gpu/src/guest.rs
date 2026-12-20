@@ -227,6 +227,50 @@ fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature) -> Result<ID3D12P
     Ok(unsafe { device.CreateGraphicsPipelineState(&desc) }?)
 }
 
+enum Geometry {
+    Vertex,
+    Mesh,
+}
+
+/// Exercise the actual recompilation, signature linkage and D3D12 mesh
+/// pipeline. Only the small linked version can reach a command queue.
+/// The CPU side runs even on adapters without mesh support.
+fn mesh_probe(device: &ID3D12Device, supported: bool) -> Result<()> {
+    use crate::d3dmetal::Backend;
+    let source = larp_shader::emit::mesh_probe_source();
+    let ms = larp_shader::emit::translate(&source).context("translate synthetic mesh")?;
+    let mut ps = larp_shader::emit::mesh_probe_pixel();
+    let metal = Backend::D3DMetal;
+    metal.identify_shader(&mut ps).map_err(anyhow::Error::msg)?;
+    let linked = metal
+        .linked(&source, &ms, Some(&ps))
+        .context("link synthetic mesh")?;
+    println!("D3D12: translated and linked the synthetic mesh.");
+    if !supported {
+        println!("D3D12: mesh dispatch skipped, adapter lacks mesh shaders at shader model 6.6.");
+        return Ok(());
+    }
+    let root = host::root_signature_from_params(device, &[])?;
+    let pipeline = crate::pipeline::host::probe_mesh(device, &root, &linked, &ps)
+        .context("create translated mesh pipeline")?;
+    // SAFETY: device remains live until the queue and frame are released.
+    let queue: ID3D12CommandQueue = unsafe {
+        device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            ..Default::default()
+        })?
+    };
+    draw_frame(
+        device,
+        &queue,
+        &root,
+        &pipeline,
+        Geometry::Mesh,
+        None,
+        FIRST,
+    )
+}
+
 fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
     let root = host::root_signature_from_params(device, &[]).context("empty root signature")?;
     let pipeline = pipeline(device, &root).context("graphics pipeline")?;
@@ -238,7 +282,15 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
         })?
     };
     let Some(window) = window else {
-        return draw_frame(device, &queue, &root, &pipeline, None, FIRST);
+        return draw_frame(
+            device,
+            &queue,
+            &root,
+            &pipeline,
+            Geometry::Vertex,
+            None,
+            FIRST,
+        );
     };
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: FIRST.width,
@@ -275,9 +327,16 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
             .with_context(|| format!("resize swap chain to {}×{}", frame.width, frame.height))?;
             size = frame.size();
         }
-        draw_frame(device, &queue, &root, &pipeline, Some(&swap), frame).with_context(|| {
-            format!("present frame {} ({}×{})", i + 1, frame.width, frame.height)
-        })?;
+        draw_frame(
+            device,
+            &queue,
+            &root,
+            &pipeline,
+            Geometry::Vertex,
+            Some(&swap),
+            frame,
+        )
+        .with_context(|| format!("present frame {} ({}×{})", i + 1, frame.width, frame.height))?;
     }
     println!("DXGI: Present accepted four frames across two buffer resizes.");
     Ok(())
@@ -288,6 +347,7 @@ fn draw_frame(
     queue: &ID3D12CommandQueue,
     root: &ID3D12RootSignature,
     pipeline: &ID3D12PipelineState,
+    geometry: Geometry,
     swap: Option<&IDXGISwapChain3>,
     frame: Frame,
 ) -> Result<()> {
@@ -372,8 +432,15 @@ fn draw_frame(
             right: frame.width as i32,
             bottom: frame.height as i32,
         }]);
-        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list.DrawInstanced(3, 1, 0, 0);
+        match geometry {
+            Geometry::Vertex => {
+                list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                list.DrawInstanced(3, 1, 0, 0);
+            }
+            Geometry::Mesh => list
+                .cast::<ID3D12GraphicsCommandList6>()?
+                .DispatchMesh(1, 1, 1),
+        }
         list.ResourceBarrier(&[host::transition(
             &color,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -438,8 +505,12 @@ fn draw_frame(
         });
         readback.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
         result?;
+        let stage = match geometry {
+            Geometry::Vertex => "draw",
+            Geometry::Mesh => "translated mesh dispatch",
+        };
         println!(
-            "D3D12: draw, fence and readback matched all {} pixels.",
+            "D3D12: {stage}, fence and readback matched all {} pixels.",
             frame.width * frame.height
         );
         if let Some(swap) = swap {
@@ -527,6 +598,7 @@ pub fn check(present: bool) -> Result<()> {
     crate::overlay::blend::check_pipeline(&device).context("overlay blend pipeline")?;
     println!("D3D12: composition and overlay pipelines created.");
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
+    mesh_probe(&device, caps.mesh).context("translated mesh check")?;
     ensure!(
         missing.is_empty(),
         "layer graphics requirements unmet: {}",
@@ -588,4 +660,19 @@ fn checks_every_frame_and_ignores_padding() {
             bytes[index] ^= 1;
         }
     }
+}
+
+#[test]
+#[ignore = "requires Windows WARP"]
+fn warp_checks_translated_mesh() -> Result<()> {
+    // SAFETY: the adapter lives through creation and the output slot is
+    // valid. A runner with an older WARP can still check translation.
+    let mut device: Option<ID3D12Device> = None;
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+        let warp: IDXGIAdapter1 = factory.EnumWarpAdapter()?;
+        D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device)?;
+    }
+    let device = device.context("no WARP device")?;
+    mesh_probe(&device, crate::hostcaps::of(&device).mesh)
 }

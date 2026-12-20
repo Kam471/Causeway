@@ -80,6 +80,41 @@ impl Backend {
         allocation(bytes).filter(|&size| size > OUTPUT_LIMIT)
     }
 
+    /// This retry runs only for a PSO the guard would otherwise reject.
+    /// Never pass an unmeasurable or still oversized result to D3DMetal.
+    pub(crate) fn linked(
+        self,
+        source: &[u8],
+        original: &larp_shader::emit::HostShader,
+        pixel: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
+        let mut code = larp_shader::emit::link_mesh(source, original, pixel)?;
+        let bytes = allocation(&code)?;
+        if bytes > OUTPUT_LIMIT {
+            return None;
+        }
+        self.identify_shader(&mut code).ok()?;
+        #[cfg(windows)]
+        tracing::debug!(bytes, "D3DMetal: linked mesh outputs fit");
+        Some(code)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn try_mesh_link(
+        self,
+        source: &[u8],
+        original: &larp_shader::emit::HostShader,
+        pixel: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if self != Self::D3DMetal
+            || !*ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_MESH_LINK"))
+        {
+            return None;
+        }
+        self.linked(source, original, pixel)
+    }
+
     #[cfg(windows)]
     pub(crate) fn mesh_overflow(self, bytes: &[u8]) -> Option<u32> {
         static SETTING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -180,6 +215,20 @@ mod tests {
         assert_eq!(Backend::D3DMetal.oversized(None, &over), Some(34_816));
         assert_eq!(Backend::D3DMetal.oversized(Some("0"), &over), None);
         assert_eq!(Backend::Default.oversized(Some("1"), &over), None);
+    }
+
+    #[test]
+    fn oversized_mesh_is_retranslated_for_the_actual_consumer() {
+        let ms = larp_shader::emit::mesh_probe_source();
+        let ps = larp_shader::emit::mesh_probe_pixel();
+        let original = larp_shader::emit::translate(&ms).unwrap();
+        let metal = Backend::D3DMetal;
+        assert_eq!(metal.oversized(None, &original.dxil), Some(38 * 1024));
+        let code = metal.linked(&ms, &original, Some(&ps)).unwrap();
+        assert_eq!(allocation(&code), Some(4096));
+        let depth = metal.linked(&ms, &original, None).unwrap();
+        assert_eq!(allocation(&depth), Some(2048));
+        assert!(metal.linked(&ms, &original, Some(&[])).is_none());
     }
 
     #[test]

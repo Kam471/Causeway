@@ -360,6 +360,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Skip meshes that could stall the GPU on a Mac using D3DMetal.',
     detail: 'With the D3DMetal profile, estimate the final mesh output size including driver padding. Draws above 32 KiB may disappear. Disable only to test a driver with a different layout. Native Windows stays unchanged.',
   },
+  LARP_METAL_MESH_LINK: {
+    fps: 'not measured', risk: 'watch', why: 'Removing outputs requires the next stage to declare everything it reads.',
+    speed: 'meh', picture: 'meh', pictureText: 'may recover geometry',
+    simple: 'Keep more geometry visible while guarding against oversized meshes.',
+    detail: 'With the D3DMetal mesh limit on, retry a rejected mesh using the actual pixel inputs. Keep system values, packed outputs and the original resource bindings. A retry can take extra time when a pipeline is created.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

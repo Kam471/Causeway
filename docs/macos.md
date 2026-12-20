@@ -222,6 +222,13 @@ one failure from hiding another.
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
 | `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. An accepted Present does not prove the compositor displayed it. |
 
+Both graphics modes translate and link a synthetic mesh. The original declares 64
+components per vertex and 128 vertices. Its estimated Metal output size falls from
+38 KiB to 4 KiB after linking. Only the smaller version can reach the GPU. If the adapter
+reports mesh support with Shader Model 6.6, a separate offscreen dispatch must draw the
+correct green triangle against a blue clear and match all 33,153 pixels. The test
+selects one green output among red ones to catch an incorrect link.
+
 The frame test reports missing layer requirements together. These include feature level 12.0,
 Shader Model 6.6, enhanced barriers, resource binding tier 3, wave operations, 64-bit integers
 and additional typed UAV loads. It also fails if mesh draws would be dropped. A diagnostic
@@ -381,10 +388,15 @@ The opt-in path implements workarounds based on
 - Check the final mesh shader against the 32 KiB output limit before creating the
   pipeline. The [WinMac measurements](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/crates/winmac-shader/src/emit/mesh_size.rs)
   on one M4 Pro show that alignment and clip distances can take a mesh above this limit
-  even when it passes Direct3D validation. Causeway skips such draws to avoid stalling
-  the GPU. Missing geometry is possible. The layout is an estimate on other drivers.
-  **Settings → Wine → D3DMetal mesh limit** controls this check. Turning it off
+  even when it passes Direct3D validation. The layout is an estimate on other drivers.
+  **Settings → D3DMetal → D3DMetal mesh limit** controls this check. Turning it off
   (`LARP_METAL_MESH_GUARD=0`) risks a hang. Leave it on for the first run.
+- **Link mesh outputs** retries an oversized mesh with the actual pixel shader inputs.
+  This removes unused ordinary exports while retaining system values, packed data,
+  register numbers and bindings. Each retry costs another translation when making
+  the pipeline. The single-program cache and local replacements stay untouched.
+  Causeway skips draws that still exceed the limit, so some geometry can disappear.
+  Turn off linking (`LARP_METAL_MESH_LINK=0`) to skip oversized draws without retrying.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for
   this test. Ordinary depth and stencil testing still apply.
 - Keep indirect counters in the existing mapped buffer so CPU zeroing works even when
