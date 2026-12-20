@@ -370,6 +370,7 @@ mod tests {
             Action::Play,
             Action::Runtime,
             Action::Devices,
+            Action::Preflight,
             Action::Check,
         ] {
             let mut command = Command::new("cat");

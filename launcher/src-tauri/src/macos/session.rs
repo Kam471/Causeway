@@ -67,6 +67,7 @@ pub struct Session {
     action: Option<Action>,
     exit: Option<String>,
     expected: Option<Expectation>,
+    scratch: Option<super::preflight::Scratch>,
     gamepads: Option<Feed>,
     pub(super) passed: bool,
 }
@@ -88,20 +89,27 @@ impl Session {
             self.exit = Some(match status.code() {
                 Some(0) => {
                     // A wrapper can exit successfully without starting the
-                    // requested guest. Verify output only on title-free checks.
-                    let verified = self.expected.as_ref().map_or(Ok(()), |expected| {
+                    // requested guest. Require explicit evidence for every test.
+                    let verified = (|| -> Result<String> {
                         let path = self.log.as_deref().context("Missing test log")?;
-                        expected.verify(&tail(path)?)
-                    });
+                        if self.action == Some(Action::Preflight) {
+                            return super::preflight::summary(&read_log(path, true)?);
+                        }
+                        if let Some(expected) = &self.expected {
+                            expected.verify(&tail(path)?)?;
+                        }
+                        Ok("Finished successfully.".to_owned())
+                    })();
                     self.passed = verified.is_ok();
                     match verified {
-                        Ok(()) => "Finished successfully.".to_string(),
+                        Ok(summary) => summary,
                         Err(e) => format!("Could not verify the guest test. {e}"),
                     }
                 }
                 Some(code) => format!("Exited with code {code}. Check the log below."),
                 None => "Wine stopped before returning an exit code.".to_string(),
             });
+            self.scratch = None;
             self.gamepads = None;
             self.expected = None;
             self.child = None;
@@ -129,6 +137,10 @@ impl Session {
 
     pub fn start(&mut self, dirs: &MacDirs, profile: &Profile, action: Action) -> Result<()> {
         ensure!(!self.active()?, "Wine is already running in Causeway.");
+        let scratch = (action == Action::Preflight)
+            .then(|| super::preflight::Scratch::new(&profile.cache_dir(dirs), dirs))
+            .transpose()?;
+        let dirs = scratch.as_ref().map_or(dirs, |scope| &scope.dirs);
         let mut command = profile.command(dirs, action)?;
         let guard = profile_lock(dirs)?;
         for dir in [&dirs.logs, &dirs.data, &profile.cache_dir(dirs)] {
@@ -160,6 +172,7 @@ impl Session {
             Action::Audio => "audio",
             Action::Spatial => "spatial",
             Action::Graphics => "graphics",
+            Action::Preflight => "preflight",
             Action::Play => "play",
         };
         let path = dirs.logs.join(format!(
@@ -207,6 +220,7 @@ impl Session {
         self.exit = None;
         self.passed = false;
         self.gamepads = gamepads;
+        self.scratch = scratch;
         self.expected = expected;
         Ok(())
     }
@@ -229,6 +243,7 @@ impl Session {
                         | Action::Audio
                         | Action::Spatial
                         | Action::Graphics
+                        | Action::Preflight
                 )
             ),
             "Only a layer test can be stopped."
@@ -239,6 +254,7 @@ impl Session {
             child
                 .wait()
                 .context("Could not wait for the test process")?;
+            self.scratch = None;
             self.gamepads = None;
             self.expected = None;
             self.child = None;
@@ -249,16 +265,22 @@ impl Session {
 }
 
 fn tail(path: &Path) -> Result<String> {
+    read_log(path, false)
+}
+
+fn read_log(path: &Path, complete: bool) -> Result<String> {
     ensure_outside_repo(path)?;
     ensure!(
         path.symlink_metadata()?.is_file(),
         "The log is no longer a regular file."
     );
     let mut file = File::open(path)?;
-    let start = file.metadata()?.len().saturating_sub(LOG_LIMIT);
+    let limit = if complete { 4 * 1024 * 1024 } else { LOG_LIMIT };
+    let start = file.metadata()?.len().saturating_sub(limit);
+    ensure!(!complete || start == 0, "Import log too large to verify.");
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
-    file.take(LOG_LIMIT).read_to_end(&mut bytes)?;
+    file.take(limit).read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(crate::model::strip_ansi(&text).into_owned())
 }

@@ -26,11 +26,11 @@ type Overview = {
   locations: Location[]
   options: Options
 }
-type Action = 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'play'
+type Action = 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'preflight' | 'play'
 type Status = { id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
   check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', gamepads: 'Apple controllers', audio: 'Silent playback', spatial: 'Spatial audio',
-  graphics: 'D3D12 frame', play: 'Game',
+  graphics: 'D3D12 frame', preflight: 'Import check', play: 'Game',
 }
 const testNotes = new Map([
   ['runtime', 'Checks x64 arithmetic, the clock, threads and exceptions.'],
@@ -50,6 +50,7 @@ const select = (id: string) => $<HTMLSelectElement>(id)
 const pages: Page[] = ['play', 'mac', 'saves', 'settings', 'console']
 const saves = setupSaves(task)
 const padViewer = setupGamepads()
+const preflightDialog = $<HTMLDialogElement>('preflight-dialog')
 const prefixDialog = $<HTMLDialogElement>('prefix-dialog')
 const rosettaDialog = $<HTMLDialogElement>('rosetta-dialog')
 const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
@@ -114,7 +115,16 @@ function pathRow({ selection, path, problem }: Location): HTMLElement {
     create.textContent = 'New…'
     row.insertBefore(create, row.querySelector('button'))
   }
-  if (selection === 'game') row.querySelector('button')!.title = 'Choose game folder (⌘O)'
+  if (selection === 'game') {
+    row.querySelector('button')!.title = 'Choose game folder (⌘O)'
+    if (path && !problem) {
+      const check = document.createElement('button')
+      check.id = 'check-imports'
+      check.textContent = 'Check imports…'
+      check.setAttribute('aria-haspopup', 'dialog')
+      row.insertBefore(check, row.querySelector('button'))
+    }
+  }
   const caption = row.querySelector('p')!
   caption.textContent = path || hint
   if (path) {
@@ -213,6 +223,9 @@ function controls() {
   button('metal').textContent = pending === 'metal' ? 'Checking…' : 'Check Metal'
   button('refresh').disabled = !!pending
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
+  const imports = document.getElementById('check-imports') as HTMLButtonElement | null
+  if (imports) imports.disabled = button('launch').disabled
+  button('preflight-start').disabled = button('launch').disabled
   button('baseline').disabled = !overview || busy
   for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#rosetta-options,#metal-options,#mac-options) :is(select,input)')) {
     item.disabled = !overview || busy
@@ -301,16 +314,36 @@ async function updateSession() {
   }
 }
 
-function isTest(kind: string): kind is Exclude<Action, 'play'> {
+function isTest(kind: string): kind is Exclude<Action, 'play' | 'preflight'> {
   return kind === 'check' || testNotes.has(kind)
 }
 
-function start(action: Action) {
+function start(action: Action, confirmed?: string[]) {
   void task(action, async () => {
-    applyStatus(await invoke<Status>('mac_start', { action }))
+    applyStatus(await invoke<Status>('mac_start', { action, confirmed }))
     source = 'wine'
     showPage('console')
   })
+}
+
+let importSelection: string[] | undefined
+
+function confirmImports() {
+  if (!overview || button('launch').disabled) return
+  const path = overview.locations.find(location => location.selection === 'game')?.path
+  if (!path) return
+  importSelection = overview.locations.map(row => row.path ?? '')
+  $('preflight-path').textContent = path
+  preflightDialog.showModal()
+}
+
+function checkImports() {
+  if (!overview || !preflightDialog.open || button('launch').disabled) return
+  const confirmed = importSelection
+  if (!confirmed) return
+  importSelection = undefined
+  preflightDialog.close()
+  start('preflight', confirmed)
 }
 
 function selectedWine() {
@@ -461,6 +494,9 @@ document.addEventListener('click', event => {
       break
     case 'dismiss': $('notice').hidden = true; break
     case 'launch': start('play'); break
+    case 'check-imports': confirmImports(); break
+    case 'preflight-start': checkImports(); break
+    case 'preflight-cancel': preflightDialog.close(); break
     case 'baseline': saveOptions(true); break
     case 'check': {
       const kind = select('test-kind').value
@@ -495,7 +531,7 @@ $('follow').addEventListener('change', () => {
 // These events also cover the native menu accelerators. Handling the same
 // Command key combinations in the webview would open two pickers.
 void listen<string>('mac-action', ({ payload }) => {
-  if (saves.confirming() || padViewer.open || rosettaDialog.open || prefixDialog.open) return
+  if (saves.confirming() || padViewer.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'refresh') {
     if (page === 'saves' && !session.running) saves.refresh()

@@ -96,6 +96,9 @@ The Wine checks can update the test prefix and open a temporary window. They nev
 a game. Failure on a driver requirement can follow a successful drawing test. Record the
 first failing stage and repeat it once. Do not use a personal save folder for testing.
 
+You can leave **Game folder** empty for every kit test. **Check imports…** is a separate
+manual check for a trusted installation. Keep its log private.
+
 ## Results and source
 
 Results stay in `~/Library/Logs/Causeway/`. Review `summary.json` before sharing.

@@ -101,6 +101,7 @@ The Mac build uses a native title bar, the system appearance and application men
 | **Check Metal** | Runs the linked native Metal library with synthetic inputs. Neither Wine nor game files are required. |
 | **Wine prefix → New…** | After confirmation, a selected Wine installation initializes a fresh 64-bit prefix. Selecting CrossOver.app instead offers [**CrossOver bottle**](../docs/macos.md#use-a-crossover-bottle) for an existing private bottle. |
 | **Test layer** | Runs `config` or one of the [guest checks](../docs/macos.md#build-a-test-guest) through a dedicated prefix. **Image loader** uses the test program built into the Mac guest. **File access** verifies data and cache writes from both sides. No game path is passed. **Stop test** applies only to the current test process. |
+| **Check imports…** | After confirmation, [maps your selected installation](../docs/macos.md#check-game-imports) into temporary data and cache directories and reports import counts. Stops before execution. Keep the local log private. |
 | **Play** | Starts the guest with the selected game folder. Gameplay on macOS is unverified. |
 
 Run these commands from `launcher` on a Mac with Node 22.18 or newer, Rust and the Xcode Command Line Tools. The UI tests use Chrome or `PW_CHROME` and simulated responses.

@@ -106,9 +106,10 @@ dialog::backdrop { background: #0004; }
 dialog h2 { margin: 0; font-size: 17px; }
 #restore-detail { color: var(--ink); font-weight: 550; margin: 12px 0 6px; }
 dialog .below { justify-content: flex-end; margin: 20px 0 0; }
-#prefix-wine, #prefix-result { overflow-wrap: anywhere; }
-#prefix-wine { font-family: ui-monospace, monospace; font-size: 11px; }
-#prefix-note, #prefix-wine, #prefix-result:not(:empty), #rosetta-note, #rosetta-result:not(:empty) { margin-top: 12px; }
+#preflight-path { max-height: 6em; overflow-y: auto; }
+#preflight-path, #prefix-wine, #prefix-result { overflow-wrap: anywhere; }
+#preflight-path, #prefix-wine { font-family: ui-monospace, monospace; font-size: 11px; }
+#preflight-note, #preflight-path, #prefix-note, #prefix-wine, #prefix-result:not(:empty), #rosetta-note, #rosetta-result:not(:empty) { margin-top: 12px; }
 #rosetta-result { color: var(--ink); font-weight: 550; }
 #rosetta-result[data-state=passed] { color: var(--ok); }
 #prefix-result[data-state=failed], #rosetta-result[data-state=failed] { color: var(--problem); }

@@ -112,6 +112,9 @@ live output.
 | Depth | Look for six true results each on D32 and D24. Missing or zero copies with a working clear can point to [D3DMetal depth copy support](macos.md#build-a-test-guest). Record the exact version. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), screen pipeline creation, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
 
+If you also have a trusted game installation, the separate [**Check imports…**](macos.md#check-game-imports)
+button lets you test mapping it without playing. Keep that log private and out of the test reports.
+
 ## 3. Compare the results
 
 Each run creates a new `~/Library/Logs/Causeway/check-…/` folder. Nothing is uploaded.

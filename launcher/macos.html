@@ -61,6 +61,15 @@
           <button id="prefix-create" class="suggested">Create prefix</button>
         </div>
       </dialog>
+      <dialog id="preflight-dialog" aria-labelledby="preflight-title" aria-describedby="preflight-note preflight-path">
+        <h2 id="preflight-title">Check game imports?</h2>
+        <p id="preflight-note">Wine will map the selected executable and its libraries and check their imports. This uses temporary data and cache folders. The game won’t start. Keep the local log private.</p>
+        <p id="preflight-path"></p>
+        <div class="below">
+          <button id="preflight-cancel" autofocus>Cancel</button>
+          <button id="preflight-start" class="suggested">Check imports</button>
+        </div>
+      </dialog>
       <div class="group" id="paths" aria-live="polite">
         <div class="row">Checking your setup…</div>
       </div>

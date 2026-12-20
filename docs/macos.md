@@ -83,10 +83,10 @@ for a given OS, Wine build or GPU.
 
 | Environment | What was exercised |
 |---|---|
-| [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes, 12 indexed render cases (1×, 2× and 4×) and 176 texture subresources matched, including BC1 and BC7. |
+| [Apple Silicon CI](https://github.com/Kam471/Causeway/actions/runs/50608645735), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes, 12 indexed cases with CPU arguments, 12 with GPU-generated arguments (1×, 2× and 4×) and 176 texture subresources matched, including BC1 and BC7. The Wine guest also checked 256 report pairs and 32 synthetic motor replies. No physical controller was connected. |
 | [Wine 11 under Rosetta](https://github.com/Kam471/Causeway/actions/runs/50579981337), virtual M1 on macOS 15.8.3 | The extracted app and Windows guest passed paths, x86-64-v3 arithmetic, clock, exceptions, four loader workers and a fresh thread after unload, 34 store, 12 clear and 20 cache write-back checks, device enumeration and restarting silent playback at 48 kHz. The runner did not test audible playback, a physical controller or D3DMetal. |
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. Both presented four frames across two resizes and matched 233,576 pixels in the runtime shader build. Neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
-| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch and a separate compute and vertex pass each matched all 33,153 pixels. |
+| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch and a separate compute and vertex pass each matched all 33,153 pixels. All 12 shader and copy checks for D24 and D32 passed. |
 | Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
 
 On a hosted Apple Silicon runner with working Rosetta, CI also downloads the
@@ -444,6 +444,24 @@ contains those add-ons. Keep the test guest in a separate folder to avoid loadin
 graphics proxies.
 Keep an independent copy of any saves before testing. The **×** beside a choice forgets its
 path only.
+
+### Check game imports
+
+This optional check uses your own trusted installation. After the game-free checks,
+choose **Game folder** and **Check imports…** on Play. Check the path and confirm.
+The guest maps the selected executable and its libraries, binds their imports and
+stops before starting the game. The launcher checks for both the main executable’s
+binding counts and the guest’s explicit stop message. **Stop test** cancels the check.
+
+The summary counts modules, resolved imports and unresolved imports. A missing import
+can cause a failure if the game uses it. Resolving every listed import still leaves
+CPU execution, graphics, audio and gameplay to test.
+
+The launcher uses temporary data and cache folders inside its cache, removes them
+when the check finishes and leaves your usual saves alone. Wine can update its prefix.
+The private `preflight-*.log` in the launcher’s log folder can contain paths and
+details of your installation. Keep it local. The command-line test suite never
+requests this check and the comparison reports exclude its output.
 
 ### Use a CrossOver bottle
 

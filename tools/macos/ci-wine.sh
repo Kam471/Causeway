@@ -7,6 +7,8 @@ if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
   echo 'Only for hosted Apple Silicon CI. For a Mac see docs/macos-testing.md.' >&2
   exit 2
 fi
+checkout=$(cd "$(dirname "$0")/../.." && pwd -P)
+tool_home=$HOME
 kit=$(cd "$1" && pwd -P)
 app="$kit/Causeway.app/Contents/MacOS/causeway"
 [[ -x $app && -f "$kit/Guest/play/bin/larp.exe" ]]
@@ -159,5 +161,17 @@ NODE
     done
   fi
 done
+# Exercise the manual import check with the synthetic loader program
+# from this build. No game selection in the saved kit profile.
+fixtures=("$checkout"/target/guest/x86_64-pc-windows-gnullvm/debug/build/larp-loader-*/out/threads.exe)
+[[ -f ${fixtures[0]} ]]
+(
+  cd "$checkout/launcher/src-tauri"
+  HOME="$tool_home" CAUSEWAY_TEST_PACKAGE="$kit/Guest" CAUSEWAY_TEST_WINE="$wine" \
+    CAUSEWAY_TEST_PREFIX="$WINEPREFIX" CAUSEWAY_TEST_FIXTURE="${fixtures[0]}" \
+    cargo test --locked --offline synthetic_install_maps_into_disposable_directories_without_execution -- --ignored
+) >imports.log 2>&1 || { echo 'The manual import test failed with the synthetic program.' >&2; exit 1; }
+grep -qF 'test result: ok. 1 passed; 0 failed;' imports.log
+echo 'The synthetic install mapped, reported a missing import and stopped without execution.'
 "$bin/wineserver" -w
 echo 'The packaged app, prefix mapping and translated x64 guest passed.'

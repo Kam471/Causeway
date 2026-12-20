@@ -167,9 +167,18 @@ async fn mac_saves(app: tauri::AppHandle, request: saves::Request) -> Rpc<saves:
 }
 
 #[tauri::command]
-async fn mac_start(desktop: State<'_, Desktop>, action: Action) -> Rpc<Status> {
+async fn mac_start(
+    desktop: State<'_, Desktop>,
+    action: Action,
+    confirmed: Option<Vec<String>>,
+) -> Rpc<Status> {
     let mut session = desktop.session.lock().unwrap();
     let profile = Profile::load(&desktop.dirs).map_err(message)?;
+    if action == Action::Preflight
+        && !super::preflight::still_selected(&profile, confirmed.as_deref())
+    {
+        return Err("A selection changed. Recheck the paths before checking game files.".into());
+    }
     session
         .start(&desktop.dirs, &profile, action)
         .map_err(message)?;

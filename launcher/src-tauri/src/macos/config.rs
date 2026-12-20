@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::drives::Drives;
 use super::hardware::{Limits, hardware};
 
-const TITLE: &str = "game_scarlett_master.exe";
+pub(super) const TITLE: &str = "game_scarlett_master.exe";
 const LAYER: &str = "play/bin/larp.exe";
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
 
@@ -52,6 +52,7 @@ pub enum Action {
     Audio,
     Spatial,
     Graphics,
+    Preflight,
     Play,
 }
 
@@ -428,7 +429,9 @@ impl Profile {
                 command.env("LARP_METAL_ATOMIC_UMAX", "1");
             }
         }
-        if self.options.stereo_mix && matches!(action, Action::Play | Action::Spatial) {
+        if self.options.stereo_mix
+            && matches!(action, Action::Play | Action::Preflight | Action::Spatial)
+        {
             command.env("LARP_WINE_PCM", "1");
         }
         if self.options.legacy_memory {
@@ -469,6 +472,8 @@ impl Profile {
         }
         if action != Action::Play {
             command.env("LARP_NO_MESSAGEBOX", "1");
+        }
+        if !matches!(action, Action::Play | Action::Preflight) {
             match action {
                 Action::Check => command.arg("config"),
                 Action::Runtime => command.arg("guest-check"),
@@ -480,7 +485,7 @@ impl Profile {
                 Action::Audio => command.args(["guest-check", "--audio"]),
                 Action::Spatial => command.args(["guest-check", "--spatial"]),
                 Action::Graphics => command.args(["guest-check", "--present"]),
-                Action::Play => unreachable!(),
+                Action::Play | Action::Preflight => unreachable!(),
             };
             return Ok(command);
         }
@@ -510,8 +515,16 @@ impl Profile {
                 drives
                     .path(&game.join(TITLE))
                     .context("Cannot map the game executable")?,
-            )
-            .arg("--execute");
+            );
+        if action == Action::Preflight {
+            // The CLI stops after binding unless --execute is present.
+            // Keep this path separate from all execution and title options.
+            if self.options.series_s {
+                command.args(["--console", "series-s"]);
+            }
+            return Ok(command);
+        }
+        command.arg("--execute");
         if self.options.series_s {
             command.args(["--console", "series-s"]);
         }

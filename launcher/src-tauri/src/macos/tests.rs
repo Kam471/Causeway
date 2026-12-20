@@ -1052,3 +1052,91 @@ fn crossover_rechecks_configuration_parent_and_name_before_launch() {
         bottle = path;
     }
 }
+
+#[test]
+fn install_check_uses_exact_confirmed_paths_and_cannot_inherit_execution_flags() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    let selections: Vec<_> = Selection::ALL
+        .into_iter()
+        .map(|selection| {
+            profile
+                .slot(selection)
+                .as_ref()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert!(preflight::still_selected(&profile, Some(&selections)));
+    assert!(!preflight::still_selected(&profile, Some(&selections[..3])));
+    assert!(!preflight::still_selected(&profile, None));
+    profile.options.series_s = true;
+    profile.options.apple_pads = true;
+    profile.options.apple_rumble = true;
+    let cmd = profile.command(&dirs, Action::Preflight).unwrap();
+    let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+    assert_eq!(args.len(), 5);
+    assert_eq!(args[1], "run");
+    assert!(args[2].ends_with(config::TITLE));
+    assert_eq!(&args[3..], &["--console", "series-s"]);
+    assert!(!args.contains(&"--execute"));
+    for key in ["LARP_VISE", "LARP_MODS_ONLY", "LARP_NATIVE_MODS"] {
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == key && v.is_some_and(|s| s == "0"))
+        );
+    }
+    assert!(probe::run(&dirs, Action::Preflight, Duration::from_secs(1)).is_err());
+    profile.choose(Selection::Game, None);
+    assert!(!preflight::still_selected(&profile, Some(&selections)));
+    assert!(profile.command(&dirs, Action::Preflight).is_err());
+}
+
+#[test]
+#[ignore = "requires a local synthetic loader fixture and dedicated Wine prefix"]
+fn synthetic_install_maps_into_disposable_directories_without_execution() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    for (field, key) in [
+        (Selection::Package, "CAUSEWAY_TEST_PACKAGE"),
+        (Selection::Wine, "CAUSEWAY_TEST_WINE"),
+        (Selection::Prefix, "CAUSEWAY_TEST_PREFIX"),
+    ] {
+        profile.choose(field, Some(std::env::var_os(key).expect(key).into()));
+    }
+    let fixture = PathBuf::from(std::env::var_os("CAUSEWAY_TEST_FIXTURE").expect("threads.exe"));
+    assert_eq!(fixture.file_name().unwrap(), "threads.exe");
+    let game = profile.slot(Selection::Game).as_ref().unwrap();
+    let program = game.join(config::TITLE);
+    fs::copy(&fixture, &program).unwrap();
+    let original = fs::read(&program).unwrap();
+    profile.options.series_s = true;
+    profile.options.d3d_metal = true;
+    let mut session = Session::default();
+    session.start(&dirs, &profile, Action::Preflight).unwrap();
+    let start = Instant::now();
+    while session.active().unwrap() {
+        if start.elapsed() >= Duration::from_secs(60) {
+            let id = session.status().unwrap().id;
+            session.stop_test(id).unwrap();
+            panic!("Install check did not finish");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = session.status().unwrap();
+    assert!(session.passed, "{:?}", status.exit);
+    assert!(
+        status
+            .exit
+            .as_deref()
+            .unwrap()
+            .contains("1 unresolved import.")
+    );
+    assert!(!dirs.data.exists());
+    assert_eq!(profile.cache_dir(&dirs).read_dir().unwrap().count(), 0);
+    assert_eq!(fs::read(program).unwrap(), original);
+}

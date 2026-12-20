@@ -364,7 +364,7 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 }
             }
         }
-        Action::Check | Action::Play => {}
+        Action::Check | Action::Preflight | Action::Play => {}
     }
     Value::Object(facts)
 }
