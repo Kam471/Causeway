@@ -22,6 +22,10 @@ function scenario(kind) {
     }
     if (cmd === 'update_check') {
       window.upgrades.push({ cmd, args })
+      // After a channel change the next idle status poll can immediately
+      // check again. Give that channel the base fixture's up-to-date
+      // response so we never park a second download on resumeTransfer.
+      if (kind === 'channel' && args.tests) return bridge(cmd, args)
       return {
         current: '0.1.0', latest: '0.1.1', tag: 'v0.1.1', available: true,
         setupName: 'causeway-setup.exe', setupSize: 300, note: null,
@@ -89,6 +93,7 @@ export async function verifyUpdateFlow(browser, url, mock) {
           await p.click('#update-advanced summary')
           await p.click('#update-tests')
           await p.evaluate(() => window.resumeTransfer())
+          await p.waitForFunction(() => window.upgrades.some(x => x.cmd === 'update_check' && x.args.tests))
           await p.waitForSelector('#cw-update-row [data-cw-update="check"]')
         } else if (kind === 'changing') {
           await p.click('#update-autoInstall')
@@ -104,6 +109,10 @@ export async function verifyUpdateFlow(browser, url, mock) {
           assert.deepEqual(events.slice(0, 3).map(x => x.cmd), ['update_check', 'update_download', 'update_on_close'])
           assert.equal(events[2].args.path, null)
           assert.ok(events.every(x => x.cmd !== 'update_install' && (x.cmd !== 'update_on_close' || !x.args.path)))
+          if (kind === 'channel') {
+            assert.deepEqual(events.filter(x => x.cmd === 'update_check').map(x => x.args.tests), [false, true])
+            assert.equal(events.filter(x => x.cmd === 'update_download').length, 1)
+          }
         }
       } else if (kind === 'restart') {
         await wait('update_install')
