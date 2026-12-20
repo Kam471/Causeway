@@ -163,6 +163,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_METAL_VIEW_FILLS = "0"  # Allow queue submissions during D3DMetal view heap initialization
 # $env:LARP_METAL_RGB32 = "0"  # D3DMetal: use the old RGB32 reads and drop unsupported writes
 # $env:LARP_METAL_QUEUE_RECOVERY = "0"  # D3DMetal: disable queue health checks and recovery
+# $env:LARP_METAL_SHADER_INDEX = "0"  # keep the complete recorded shader catalog in memory when using D3DMetal
 # $env:LARP_METAL_LOCK_RECOVERY = "0"  # D3DMetal: leave abandoned image locks alone.
 # $env:LARP_METAL_VOLUME_READS = "0"  # D3DMetal: keep writable to readable 3D texture transitions in the original queue call.
 # $env:LARP_METAL_UAV_SIZE = "0"  # Restore implicit writable texture levels on Wine with D3DMetal

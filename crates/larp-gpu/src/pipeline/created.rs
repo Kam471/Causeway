@@ -44,7 +44,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -59,8 +59,8 @@ const FILE: &str = "created-pipelines.bin";
 const TAG: &[u8; 8] = b"VICPSOS1";
 /// The containers of the listed creations' shaders, each behind its length.
 const SHADERS_FILE: &str = "created-shaders.bin";
-const SHADERS_TAG: &[u8; 8] = b"VICPSHD1";
-const CATALOG_BUFFER_CAPACITY: usize = 64 * 1024;
+mod index;
+use index::{CAPACITY as CATALOG_BUFFER_CAPACITY, TAG as SHADERS_TAG};
 /// Key lists, a line each: the pipelines a draw asked a quad mask variant
 /// of ([`QUAD`]), those a draw or dispatch used ([`USED`]), and the graphics
 /// pipelines a draw actually used ([`DRAWN`]).
@@ -489,14 +489,6 @@ fn save_to(
     Some(Ok((count, disk.initial_keys.len() + disk.added)))
 }
 
-fn read_complete(input: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
-    match input.read_exact(bytes) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 /// Hash the saved containers in place in the read buffer. Only complete
 /// records advance the append boundary, even when a length was torn.
 fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
@@ -507,29 +499,9 @@ fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
         Err(error) => return Err(error),
     };
     let mut reader = BufReader::with_capacity(CATALOG_BUFFER_CAPACITY, file);
-    let mut tag = [0; SHADERS_TAG.len()];
-    if !read_complete(&mut reader, &mut tag)? || &tag != SHADERS_TAG {
-        return Ok((shaders, 0));
-    }
-    let mut whole = SHADERS_TAG.len() as u64;
-    let mut length = [0; 4];
-    while read_complete(&mut reader, &mut length)? {
-        let len = u32::from_le_bytes(length);
-        let mut left = len as usize;
-        let mut hash = blake3::Hasher::new();
-        while left > 0 {
-            let bytes = reader.fill_buf()?;
-            let count = left.min(bytes.len());
-            if count == 0 {
-                return Ok((shaders, whole));
-            }
-            hash.update(&bytes[..count]);
-            reader.consume(count);
-            left -= count;
-        }
-        shaders.insert(hash.finalize().to_hex()[..16].to_owned());
-        whole += 4 + u64::from(len);
-    }
+    let whole = index::scan(&mut reader, |record| {
+        shaders.insert(record.full.to_hex()[..16].to_owned());
+    })?;
     Ok((shaders, whole))
 }
 
@@ -547,8 +519,52 @@ fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u
     whole as u64
 }
 
-pub(crate) fn container_bytes() -> Vec<u8> {
-    super::blobs::dir().and_then(|dir| std::fs::read(dir.join(SHADERS_FILE)).ok()).unwrap_or_default()
+/// Keep the Windows path borrowed from a single read, and the D3DMetal
+/// path indexed over an open file. Both return the same shared shaders.
+#[derive(Default)]
+pub(super) struct Catalog {
+    bytes: Vec<u8>,
+    index: Option<index::Index<File, Arc<Shader>>>,
+}
+
+impl Catalog {
+    pub(super) fn open() -> Self {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let Some(dir) = super::blobs::dir() else { return Self::default() };
+        let stream = crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal
+            && crate::perf_flags::env_bool(&ON, "LARP_METAL_SHADER_INDEX", "stream recorded shader containers");
+        Self::read(&dir.join(SHADERS_FILE), stream)
+    }
+
+    fn read(path: &Path, stream: bool) -> Self {
+        if stream {
+            match File::open(path).and_then(index::Index::new) {
+                Ok(index) => return Self { bytes: Vec::new(), index: Some(index) },
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Self::default(),
+                Err(_) => tracing::warn!("shader catalog scan failed, retrying with the full reader"),
+            }
+        }
+        Self { bytes: std::fs::read(path).unwrap_or_default(), index: None }
+    }
+
+    pub(super) fn resolver(&mut self) -> impl FnMut(&'static str, &str) -> Option<Arc<Shader>> + '_ {
+        let mut eager = ListedShaders::new(&self.bytes);
+        let mut warned = false;
+        let index = &mut self.index;
+        move |stage, key| {
+            let Some(index) = index.as_mut() else { return eager.resolve(stage, key) };
+            match index.resolve(key, |full, bytes| super::shader_hashed(stage, bytes, full)) {
+                Ok(shader) => shader,
+                Err(_) => {
+                    if !warned {
+                        warned = true;
+                        tracing::warn!("a saved shader changed or became unreadable, skipping affected recipes");
+                    }
+                    None
+                }
+            }
+        }
+    }
 }
 
 /// The listed thread owns this index. Many recipes name the same shader: a

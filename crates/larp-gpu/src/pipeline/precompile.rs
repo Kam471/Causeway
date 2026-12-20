@@ -357,8 +357,8 @@ pub fn pipelines(
     if list.is_empty() {
         eprintln!("precompile: no pipeline list yet (written by the first run of the game); only translations were made");
     }
-    let bytes = super::created::container_bytes();
-    let mut stored = super::created::ListedShaders::new(&bytes);
+    let mut catalog = super::created::Catalog::open();
+    let mut resolve = catalog.resolver();
     // The quad mask variants: every used graphics pipeline's (as the game's
     // start makes them), and those of the pipelines that draw to the targets
     // variants are asked for on ([`variant_targets`]). Only the variants a
@@ -377,7 +377,7 @@ pub fn pipelines(
     let mut variants = 0usize;
     for &i in &order {
         let l = &list[i];
-        let shaders: Option<Vec<_>> = l.shaders.iter().map(|(stage, hash)| stored.resolve(stage, hash)).collect();
+        let shaders: Option<Vec<_>> = l.shaders.iter().map(|(stage, hash)| resolve(stage, hash)).collect();
         let Some(shaders) = shaders else { continue };
         let p = Arc::new(Pending::new(shaders, l.graphics()));
         let key = &keys[i];
@@ -391,8 +391,8 @@ pub fn pipelines(
         todo.push(p);
     }
     eprintln!("precompile: {variants} of them quad mask variants ({} asked for in runs so far)", with_variant.len());
-    drop(stored);
-    drop(bytes);
+    drop(resolve);
+    drop(catalog);
     let compute = todo.iter().filter(|p| p.computes()).count();
     let listed_graphics = order.iter().filter(|&&i| !computes(&list[i])).count();
     if listed_graphics > 0 {

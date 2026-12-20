@@ -2218,8 +2218,8 @@ fn listed() {
         // Before any listed pipeline is queued: those it names with a blob on
         // disk are passed over undescribed (`Pending::make`).
         super::manifest::load();
-        let bytes = super::created::container_bytes();
-        let mut stored = super::created::ListedShaders::new(&bytes);
+        let mut catalog = super::created::Catalog::open();
+        let mut resolve = catalog.resolver();
         let with_variant = super::created::keys(super::created::QUAD);
         let [mut listed_count, mut queued, mut variants, mut without_shader] = [0u64; 4];
         let mut process = |listed: super::created::Listed| {
@@ -2227,7 +2227,7 @@ fn listed() {
             let shaders: Option<Vec<Arc<Shader>>> = listed
                 .shaders
                 .iter()
-                .map(|(stage, hash)| stored.resolve(stage, hash))
+                .map(|(stage, hash)| resolve(stage, hash))
                 .collect();
             let Some(shaders) = shaders else {
                 without_shader += 1;

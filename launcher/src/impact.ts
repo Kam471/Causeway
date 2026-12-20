@@ -555,6 +555,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Try to recover a frozen picture if the driver stops executing work.',
     detail: 'On D3DMetal, check a small copy between frames and retry a miss. Replace the affected queue only after another failed copy and a successful check on the new queue. Lost work cannot be replayed.',
   },
+  LARP_METAL_SHADER_INDEX: {
+    fps: 'not measured', risk: 'watch', why: 'A second copy of every saved shader can leave less memory for a game.',
+    speed: 'meh', ...SAME,
+    simple: 'Keep the saved shader list small in memory.',
+    detail: 'On D3DMetal, scan the catalog and read a saved shader when a pipeline needs it. Checking every requested record can take longer on slow storage. The cache format stays the same.',
+  },
   LARP_METAL_LOCK_RECOVERY: {
     fps: 'not measured', risk: 'watch', why: 'An interrupted update can leave an image lock held across later frames.',
     speed: 'meh', picture: 'meh', pictureText: 'may restore image updates',

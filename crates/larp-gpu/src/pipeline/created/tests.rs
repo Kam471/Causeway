@@ -90,6 +90,7 @@ fn register_batch() -> Vec<Arc<Shader>> {
 
 #[test]
 fn catalog_shares_registered_shader_payloads() {
+    crate::shader_replace::init_empty_for_tests();
     let dir = TestDir::new();
     super::super::blobs::use_pipeline_cache(dir.0.clone());
     let live = register_batch();
@@ -166,6 +167,29 @@ fn catalog_shares_registered_shader_payloads() {
             "warm save changed the recipe store"
         );
         println!("warm catalog: 0 new containers, {added} new recipes, both files byte-identical");
+    }
+
+    // A warm reader must share live objects even in reverse recipe order.
+    // Compare payload capacity only, apart from the per-entry index.
+    for stream in [false, true, false, true] {
+        let mut catalog = Catalog::read(&shaders_path, stream);
+        {
+            let mut lookup = catalog.resolver();
+            for shader in live.iter().rev().chain(&live) {
+                let resolved = lookup(shader.stage, &shader.hash).unwrap();
+                assert!(Arc::ptr_eq(&resolved, shader));
+            }
+            assert!(lookup("compute", "missing").is_none());
+        }
+        let payload = catalog.bytes.capacity()
+            + catalog.index.as_ref().map_or(0, index::Index::buffer_capacity);
+        if stream {
+            assert!(catalog.bytes.is_empty());
+            assert!(payload <= CONTAINER_SIZE + CATALOG_BUFFER_CAPACITY);
+        } else {
+            assert!(payload >= CONTAINER_COUNT * CONTAINER_SIZE);
+        }
+        println!("warm reader streaming={stream}: {payload} bytes of catalog payload buffers");
     }
 
     let barrier = std::sync::Barrier::new(2);

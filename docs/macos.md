@@ -515,6 +515,30 @@ translation locally. The private `prepare-*.log` can include installation detail
 paths and shader identifiers. Keep it out of reports. Neither **Checks** nor the
 command-line verifier runs this step.
 
+#### Read saved shaders on demand
+
+With the D3DMetal profile, **Settings → D3DMetal → Buffers and queues →
+Read shaders on demand** applies to startup and the two pipeline modes.
+The guest scans the existing catalog through a 64 KiB buffer and keeps
+each complete entry's location and digest. On first request it reads the
+entry into a reusable buffer, verifies the contents and shares the resulting
+shader across pipelines. Later requests reuse that object. A torn final
+entry is ignored. A changed record is skipped for that pass.
+
+This saves a second copy of the catalog while recipes are queued. The
+index and the shaders the layer actually uses still take memory. Slow
+storage can increase preparation time because the guest reads requested
+entries a second time. Turn off this switch (`LARP_METAL_SHADER_INDEX=0`)
+to load the complete catalog into memory as before. The two modes use the
+same cache and translation keys. No extra files are created.
+
+In a warm, synthetic catalog test under Wine 10 on Linux, 128 entries of
+256 KiB each resolved to the same shader objects in both modes. Two
+alternating pairs measured 33,554,952 bytes of catalog payload buffers
+with the full reader and 327,680 bytes with the index. Those sizes exclude
+the index, live shaders and filesystem cache. Startup time, total memory
+and frame rates still need measurements on a Mac.
+
 ### Use a CrossOver bottle
 
 1. In CrossOver, create a dedicated 64-bit test bottle, configure the graphics

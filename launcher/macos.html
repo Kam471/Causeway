@@ -489,6 +489,10 @@
             <div class="detail"><label for="metal-queue">Recover stopped queues</label><p id="metal-queue-note">Check GPU copies between frames. Try one replacement per stopped queue.</p></div>
             <input type="checkbox" role="switch" id="metal-queue" aria-describedby="metal-queue-note">
           </div>
+          <div class="row">
+            <div class="detail"><label for="metal-index">Read shaders on demand</label><p id="metal-index-note">Use less memory for saved shader lists. Slow drives may take longer.</p></div>
+            <input type="checkbox" role="switch" id="metal-index" aria-describedby="metal-index-note">
+          </div>
         </div>
         <div class="group" id="texture-options" hidden>
           <div class="row">
