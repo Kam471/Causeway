@@ -78,9 +78,9 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Memory** | Write tracking, physical page aliases, remapping, partial commits, translated vector writes and cache-line loops. |
 | **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
-| **D3D12 frame** | Four frame readbacks, resizing, indirect draws, mesh rendering, writable textures, image atomics and a ray path chosen from the guest driver’s capabilities. |
+| **D3D12 frame** | Four frame readbacks, resizing, indirect draws, mesh rendering, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
-On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → [Ray traversal](docs/macos.md#ray-traversal)** on **Auto** for the first test. It selects software traversal if the driver lacks DXR 1.1. This can be slow. The in-game ray tracing setting controls quality separately.
+On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → Meshes and rays → [Ray traversal](docs/macos.md#ray-traversal)** on **Auto** for the first test. It selects software traversal if the driver lacks DXR 1.1. This can be slow. The in-game ray tracing setting controls quality separately.
 
 After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alongside the native tests. Add `--loader` with the test guest and `--audio` for silent playback. [Compare two summaries](docs/macos-testing.md#3-compare-the-results) with `node tools/macos/compare.mjs A/summary.json B/summary.json`. Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the game closed. Keep a separate copy before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
 

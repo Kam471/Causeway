@@ -75,7 +75,7 @@ pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Resu
     atomics(device, locked)
 }
 
-fn root(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
+pub(super) fn root(device: &ID3D12Device, constants: bool) -> Result<ID3D12RootSignature> {
     let output = D3D12_ROOT_PARAMETER1 {
         ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
         Anonymous: D3D12_ROOT_PARAMETER1_0 {
@@ -87,12 +87,26 @@ fn root(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         },
         ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
     };
+    let params = [
+        output,
+        D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: 0,
+                    Num32BitValues: 4,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        },
+    ];
     let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
         Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
         Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
             Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
-                NumParameters: 1,
-                pParameters: &output,
+                NumParameters: 1 + u32::from(constants),
+                pParameters: params.as_ptr(),
                 Flags: D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED,
                 ..Default::default()
             },
@@ -170,7 +184,7 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
     Backend::D3DMetal
         .identify_shader(&mut program)
         .map_err(anyhow::Error::msg)?;
-    let root = root(device)?;
+    let root = root(device, false)?;
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
     let src = D3D12_RESOURCE_STATE_COPY_SOURCE;

@@ -212,42 +212,56 @@
           <input type="checkbox" role="switch" id="rosetta-avx" aria-describedby="avx-note">
         </div>
       </div>
-      <div class="group" id="metal-options" hidden>
-        <div class="row">
-          <div class="detail"><strong id="metal-profile-status">D3DMetal profile</strong><p>Select the profile in Mac setup after configuring D3DMetal in Wine.</p></div>
-          <button id="open-mac-setup">Mac setup</button>
+      <div id="metal-options" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="detail"><strong id="metal-profile-status">D3DMetal profile</strong><p>Select the profile in Mac setup after configuring D3DMetal in Wine.</p></div>
+            <button id="open-mac-setup">Mac setup</button>
+          </div>
         </div>
-        <div class="row">
-          <div class="detail"><label for="metal-mesh">D3DMetal mesh limit</label><p id="mesh-note">Skip oversized meshes to avoid stalls. Some geometry may disappear.</p></div>
-          <input type="checkbox" role="switch" id="metal-mesh" aria-describedby="mesh-note">
+        <div class="segments" role="group" aria-label="D3DMetal settings">
+          <button id="metal-geometry" aria-pressed="true" aria-controls="geometry-options">Meshes and rays</button>
+          <button id="metal-textures" aria-pressed="false" aria-controls="texture-options">Textures</button>
         </div>
-        <div class="row">
-          <div class="detail"><label for="mesh-link">Link mesh outputs</label><p id="mesh-link-note">Keep the mesh limit on. Retry large meshes with only the outputs needed for this draw.</p></div>
-          <input type="checkbox" role="switch" id="mesh-link" aria-describedby="mesh-link-note">
+        <div class="group" id="geometry-options">
+          <div class="row">
+            <div class="detail"><label for="metal-mesh">D3DMetal mesh limit</label><p id="mesh-note">Skip oversized meshes to avoid stalls. Some geometry may disappear.</p></div>
+            <input type="checkbox" role="switch" id="metal-mesh" aria-describedby="mesh-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="mesh-link">Link mesh outputs</label><p id="mesh-link-note">Keep the mesh limit on. Retry large meshes with only the outputs needed for this draw.</p></div>
+            <input type="checkbox" role="switch" id="mesh-link" aria-describedby="mesh-link-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="mesh-replay">Compute mesh fallback</label><p id="mesh-replay-note">Use compute when native mesh draws cannot run. May cost frame time.</p></div>
+            <input type="checkbox" role="switch" id="mesh-replay" aria-describedby="mesh-replay-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="ray-walks">Ray traversal</label><p id="ray-walks-note">Auto uses slower software traversal when DXR 1.1 is missing.</p></div>
+            <select id="ray-walks" aria-describedby="ray-walks-note">
+              <option value="auto">Auto</option>
+              <option value="software">Software</option>
+              <option value="requireDxr">Require DXR 1.1</option>
+            </select>
+          </div>
         </div>
-        <div class="row">
-          <div class="detail"><label for="mesh-replay">Compute mesh fallback</label><p id="mesh-replay-note">Use compute when native mesh draws cannot run. May cost frame time.</p></div>
-          <input type="checkbox" role="switch" id="mesh-replay" aria-describedby="mesh-replay-note">
-        </div>
-        <div class="row">
-          <div class="detail"><label for="ray-walks">Ray traversal</label><p id="ray-walks-note">Auto uses slower software traversal when DXR 1.1 is missing.</p></div>
-          <select id="ray-walks" aria-describedby="ray-walks-note">
-            <option value="auto">Auto</option>
-            <option value="software">Software</option>
-            <option value="requireDxr">Require DXR 1.1</option>
-          </select>
-        </div>
-        <div class="row">
-          <div class="detail"><label for="metal-views">Protect view heap fills</label><p id="metal-views-note">Keep queue submissions apart from bulk descriptor copies.</p></div>
-          <input type="checkbox" role="switch" id="metal-views" aria-describedby="metal-views-note">
-        </div>
-        <div class="row">
-          <div class="detail"><label for="metal-size">Writable texture sizes</label><p id="metal-size-note">Use an explicit mip on D3DMetal. Switching rebuilds shaders on first use.</p></div>
-          <input type="checkbox" role="switch" id="metal-size" aria-describedby="metal-size-note">
-        </div>
-        <div class="row">
-          <div class="detail"><label for="metal-atomics">64-bit image updates</label><p id="metal-atomics-note">Use 32-bit locks on D3DMetal. May slow busy draws and rebuild shaders.</p></div>
-          <input type="checkbox" role="switch" id="metal-atomics" aria-describedby="metal-atomics-note">
+        <div class="group" id="texture-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="metal-views">Protect view heap fills</label><p id="metal-views-note">Keep queue submissions apart from bulk descriptor copies.</p></div>
+            <input type="checkbox" role="switch" id="metal-views" aria-describedby="metal-views-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-volume">Separate 3D texture reads</label><p id="metal-volume-note">Start a separate submission after writes to avoid stale texels.</p></div>
+            <input type="checkbox" role="switch" id="metal-volume" aria-describedby="metal-volume-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-size">Writable texture sizes</label><p id="metal-size-note">Use an explicit mip on D3DMetal. Switching rebuilds shaders on first use.</p></div>
+            <input type="checkbox" role="switch" id="metal-size" aria-describedby="metal-size-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-atomics">64-bit image updates</label><p id="metal-atomics-note">Use 32-bit locks on D3DMetal. May slow busy draws and rebuild shaders.</p></div>
+            <input type="checkbox" role="switch" id="metal-atomics" aria-describedby="metal-atomics-note">
+          </div>
         </div>
       </div>
       <p class="hint" id="saved" role="status">Changes save on this Mac. Your Windows settings stay separate.</p>

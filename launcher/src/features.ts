@@ -400,6 +400,7 @@ export const META: Record<string, Meta> = {
   LARP_METAL_MESH_REPLAY: ['Compute mesh fallback', 'display', 'Run supported meshes through compute when D3DMetal cannot draw them natively', INV],
   LARP_METAL_AUTO_RT: ['Automatic ray walks', 'display', 'Run ray walks in software when D3DMetal lacks DXR 1.1', INV],
   LARP_METAL_VIEW_FILLS: ['Protect view heap fills', 'display', 'Keep D3DMetal submissions separate from large descriptor copies', INV],
+  LARP_METAL_VOLUME_READS: ['Separate 3D texture reads', 'display', 'Start a new GPU submission when reading a 3D texture after a compute write', INV],
   LARP_METAL_UAV_SIZE: ['Writable texture sizes', 'display', 'Query the selected mip on D3DMetal using a separate shader cache', INV],
   LARP_METAL_ATOMIC_LOCKS: ['64-bit image updates', 'display', 'Use 32-bit locks for 64-bit image updates on D3DMetal', INV],
   LARP_WINE_HLSL: ['Wine shader helpers', 'display', 'Use compatible screen, compute and ray preparation shaders on Wine', INV],

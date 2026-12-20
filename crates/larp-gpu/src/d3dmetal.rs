@@ -9,6 +9,7 @@ mod mesh;
 pub(crate) use mesh::replay_pixel;
 mod shaders;
 mod views;
+pub(crate) mod volume;
 #[cfg(windows)]
 pub(crate) use views::view_batches;
 

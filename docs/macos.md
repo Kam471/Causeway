@@ -282,6 +282,11 @@ views into one 515 × 259 texture. The GPU must report 515 × 259, 257 × 129,
 identifies the first incorrect level. The report includes the explicit level
 setting and the number of matches on success.
 
+On drivers with enhanced barriers the guest also writes and reads a 32 × 16 × 8
+volume four times, comparing 16,384 texels after one fence. Success requires
+all four different patterns to survive. Check the reported split setting when
+comparing **Separate 3D texture reads** on and off.
+
 A separate 64-bit image test checks both the advertised capabilities and the actual
 texels. In each of eight columns, 32 threads add with a carry, take an unsigned
 maximum across the sign bit and compete to replace zero. A copy back to the CPU must
@@ -408,7 +413,7 @@ bound, status flags and watched pages for 20 cases.
 
 ### Ray traversal
 
-For **D3DMetal + Rosetta**, choose **Settings → D3DMetal → Ray traversal**.
+For **D3DMetal + Rosetta**, choose **Settings → D3DMetal → Meshes and rays → Ray traversal**.
 Leave the game’s ray tracing quality off for your first run. That quality setting
 is separate from the layer’s need to process rays.
 
@@ -504,7 +509,7 @@ The opt-in path implements workarounds based on
   pipeline. The [WinMac measurements](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/crates/winmac-shader/src/emit/mesh_size.rs)
   on one M4 Pro show that alignment and clip distances can take a mesh above this limit
   even when it passes Direct3D validation. The layout is an estimate on other drivers.
-  **Settings → D3DMetal → D3DMetal mesh limit** controls this check. Turning it off
+  **Settings → D3DMetal → Meshes and rays → D3DMetal mesh limit** controls this check. Turning it off
   (`LARP_METAL_MESH_GUARD=0`) risks a hang. Leave it on for the first run.
 - **Link mesh outputs** retries an oversized mesh with the actual pixel shader inputs.
   This removes unused ordinary exports while retaining system values, packed data,
@@ -532,6 +537,13 @@ The opt-in path implements workarounds based on
   concurrently. This can briefly delay submission during initialization. Compare
   `LARP_METAL_VIEW_FILLS=0` only on the same hardware and driver. This race has not
   been reproduced on a physical Mac here.
+- **Separate 3D texture reads** in **Settings → D3DMetal → Textures** starts a new
+  queue submission before a command list that switches a volume from unordered
+  writes to shader reads. WinMac reported missing texels with both lists in
+  the same submission on D3DMetal. The layer keeps the same order, queue
+  and fence waits. This may add CPU overhead. `LARP_METAL_VOLUME_READS=0`
+  restores combined submissions. The per-list GPU timing diagnostic already
+  separates lists.
 - **Writable texture sizes** passes an explicit level of zero when querying a
   writable texture. The view already selects its mip. Some D3DMetal versions
   return a zero size when that operand is omitted. Read-only queries keep their

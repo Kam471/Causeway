@@ -149,11 +149,13 @@ impl Expectation {
                         && facts["atomicTexels"] == 24
                         && facts["atomicReturns"] == 512
                         && facts["mipViews"] == 4
+                        && facts["volumeTexels"] == 16384
+                        && facts["volumeWrites"] == 4
                         && rays
                         && facts["meshLinked"] == true
                         && (!metal || facts["meshFallback"] == false || fallback)
                         && (native || (facts["mesh"] == false && fallback)),
-                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments, writable textures, image atomics, ray traversal and mesh readback."
+                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
                 );
             }
             Self::Check(expected) => {
@@ -223,11 +225,17 @@ mod tests {
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
             D3D12: writable texture sizes matched all 4 mip views.\n\
+            D3D12: volume reads matched all 16384 texels across 4 writes (split false).\n\
             D3D12: 64-bit image atomics matched 24 texels and 512 return values.\n\
             D3D12: translated and linked the synthetic mesh.\n\
             D3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n\
             Guest checks passed.\n";
         graphics.verify(sample).unwrap();
+        assert!(
+            graphics
+                .verify(&sample.replace("16384 texels", "8192 texels"))
+                .is_err()
+        );
         let missing = sample.replace("4781 words", "100 words");
         assert!(graphics.verify(&missing).is_err());
         let no_dxr = missing.replace("DXR tier 1.1 true", "DXR tier 1.1 false");

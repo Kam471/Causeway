@@ -1706,6 +1706,57 @@ impl Read {
     }
 }
 
+/// Include COMMON access with a specific layout: that is how legacy
+/// texture state changes arrive here. Enhanced barriers can instead name
+/// the accesses directly, with queue-specific or common layouts.
+fn volume_read(volume: bool, layout: [u32; 2], access: [u32; 2], flags: u32) -> bool {
+    if !volume || flags & 1 != 0 || access.contains(&ACCESS_NO_ACCESS) {
+        return false;
+    }
+    let written = access[0] & ACCESS_UNORDERED_ACCESS != 0
+        || (access[0] == ACCESS_COMMON && matches!(layout[0], LAYOUT_UNORDERED_ACCESS | 20 | 26));
+    let read = access[1] & ACCESS_SHADER_RESOURCE != 0
+        || (access[1] == ACCESS_COMMON
+            && matches!(layout[1], LAYOUT_GENERIC_READ | LAYOUT_SHADER_RESOURCE | LAYOUT_DIRECT_GENERIC_READ | 21 | 25 | 27));
+    written && read
+}
+
+/// Record the same enhanced transition as the volume diagnostic needs.
+/// Return whether this is a consumer boundary under the Metal policy.
+pub(crate) fn diagnostic_volume(
+    list: &ID3D12GraphicsCommandList7,
+    resource: &ID3D12Resource,
+    read: bool,
+) -> bool {
+    let mut layout = [LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ];
+    let mut access = [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE];
+    if !read {
+        layout.reverse();
+        access.reverse();
+    }
+    let barrier = Texture {
+        layout, access, sync: [SYNC_ALL; 2], resource: resource.as_raw(), sub: WHOLE, flags: 0,
+    };
+    record(list, &[], &[barrier]);
+    volume_read(true, layout, access, 0)
+}
+
+#[test]
+fn volume_cuts_follow_read_transitions_on_direct_and_compute_lists() {
+    let access = [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE];
+    let layout = [LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ];
+    assert!(volume_read(true, layout, access, 0));
+    assert!(volume_read(true, [LAYOUT_COMMON; 2], access, 0));
+    for pair in [layout, [20, 21], [26, 25], [26, 27]] {
+        assert!(volume_read(true, pair, [ACCESS_COMMON; 2], 0));
+    }
+    assert!(!volume_read(false, layout, access, 0));
+    assert!(!volume_read(true, layout, access, 1));
+    assert!(!volume_read(true, layout, [ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE], 0));
+    assert!(!volume_read(true, layout, [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE], 0));
+    assert!(!volume_read(true, [LAYOUT_GENERIC_READ, LAYOUT_UNORDERED_ACCESS], [ACCESS_COMMON; 2], 0));
+}
+
 /// A title call `(count, groups)` on `list`: read, and recorded as one
 /// `Barrier` call of its buffer entries as global barriers (those
 /// ordering execute-indirect widened for the clamp's read,
@@ -1747,6 +1798,13 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         });
         #[cfg(feature = "diagnostics")]
         stated(list, read);
+        if crate::d3dmetal::volume::enabled()
+            && read.textures.iter().zip(&read.says).any(|(t, &(at, _))| {
+                volume_read(read.copies[at].volume, t.layout, t.access, t.flags)
+            })
+        {
+            list.volume_after_write.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if crate::perf_flags::barrier_batch() {
             list.stated_batch(
                 read.textures

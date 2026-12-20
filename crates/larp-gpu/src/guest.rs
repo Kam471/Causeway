@@ -22,6 +22,7 @@ use crate::host;
 
 mod atomic;
 mod images;
+mod volume;
 
 // Odd dimensions on both sides of a 256-byte pitch boundary. Change the
 // scissor even when the size is identical so a stale back buffer fails.
@@ -203,7 +204,31 @@ pub(crate) unsafe fn submit<T>(
     // resources required by the submission through fence completion.
     unsafe {
         list.Close()?;
-        crate::residency::execute(&queue, &[Some(list.cast()?)]);
+        submit_lists(
+            queue,
+            fence,
+            allocator,
+            [Some(list.cast()?)],
+            &crate::d3dmetal::volume::Cuts::default(),
+            keep,
+        )
+    }
+}
+
+/// # Safety
+/// All lists must be closed and use the supplied allocator. The caller
+/// transfers resources needed by the lists and a fresh fence.
+unsafe fn submit_lists<T>(
+    queue: ID3D12CommandQueue,
+    fence: ID3D12Fence,
+    allocator: ID3D12CommandAllocator,
+    lists: impl AsRef<[Option<ID3D12CommandList>]>,
+    cuts: &crate::d3dmetal::volume::Cuts,
+    keep: T,
+) -> Result<T> {
+    // SAFETY: same queue for all lists, one signal behind the final list.
+    unsafe {
+        cuts.execute(&queue, 0, lists.as_ref());
         // This is a one-shot CLI. On timeout or a failed signal the GPU
         // might still reference our resources. Leave cleanup to process
         // teardown in that case instead of releasing in-flight objects.
@@ -216,7 +241,7 @@ pub(crate) unsafe fn submit<T>(
                 break;
             }
             if signal.is_err() || start.elapsed() >= Duration::from_secs(15) {
-                std::mem::forget((queue, fence, allocator, list, keep));
+                std::mem::forget((queue, fence, allocator, lists, keep));
                 signal.context("signal D3D12 fence")?;
                 anyhow::bail!("D3D12 fence timed out");
             }
@@ -667,6 +692,10 @@ pub fn check(present: bool) -> Result<()> {
     mesh_probe(&device, caps, replay).context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 {
+        if barriers.is_ok() && caps.binding_tier3 {
+            volume::check(&device, crate::d3dmetal::volume::enabled())
+                .context("volume read after compute writes")?;
+        }
         match rays {
             crate::rt::choice::Path::Software => crate::rt::probe::software(&device)?,
             crate::rt::choice::Path::Hardware => crate::rt::probe::check(&device)?,
@@ -750,6 +779,10 @@ fn warp_checks_translated_mesh() -> Result<()> {
     let device = device.context("no WARP device")?;
     let caps = crate::hostcaps::of(&device);
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
+        if host::enhanced_barriers(&device).is_ok() {
+            volume::check(&device, false)?;
+            volume::check(&device, true)?;
+        }
         crate::rt::probe::warp(&device)?;
         images::dimensions(&device, false)?;
         images::dimensions(&device, true)?;

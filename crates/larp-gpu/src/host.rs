@@ -2507,6 +2507,9 @@ pub(crate) struct HostList {
     /// texture the list names alive until it is reset, even if the title
     /// releases the resource first.
     named: Mutex<FastMap<usize, Named>>,
+    /// A UAV-to-SRV transition on a volume. Keep this across resubmission
+    /// of a closed list, then clear it for the next recording.
+    pub(crate) volume_after_write: std::sync::atomic::AtomicBool,
     /// The layouts the list's title barriers leave their textures in, in
     /// recorded order: host copy, subresource range, host layout. Applied
     /// to the textures when the list is submitted
@@ -7048,6 +7051,7 @@ impl Host {
                 scratch: Mutex::default(),
                 named: Mutex::default(),
                 entries: Mutex::default(),
+                volume_after_write: std::sync::atomic::AtomicBool::new(false),
                 away: Mutex::default(),
                 has_away: std::sync::atomic::AtomicBool::new(false),
                 dirty: std::sync::atomic::AtomicBool::new(lease.is_some()),
@@ -10088,6 +10092,8 @@ impl Host {
         queue: usize,
         lists: &[Option<ID3D12CommandList>],
         present: bool,
+        cuts: &crate::d3dmetal::volume::Cuts,
+        first: usize,
     ) -> windows::core::Result<u64> {
         // (None where every list of the submission was left out: then only
         // the signal is sent.)
@@ -10097,8 +10103,9 @@ impl Host {
                 debug_assert_eq!(queue, crate::queues::GRAPHICS);
                 d.plain(&self.queues[queue], lists)?;
             } else {
-                // SAFETY: closed lists and our queue.
-                unsafe { crate::residency::execute(&self.queues[queue], lists) };
+                // SAFETY: closed lists and our queue. One signal still
+                // covers the entire group, including any earlier cuts.
+                unsafe { cuts.execute(&self.queues[queue], first, lists) };
             }
         }
         #[cfg(feature = "diagnostics")]
@@ -10129,20 +10136,21 @@ impl Host {
         lists: &[Option<ID3D12CommandList>],
         ends: &[usize],
         present: bool,
+        cuts: &crate::d3dmetal::volume::Cuts,
     ) -> windows::core::Result<(Vec<u64>, u64)> {
         let mut marks = Vec::with_capacity(ends.len());
         let mut start = 0;
         for &end in ends {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
-            unsafe { crate::residency::execute(&self.queues[queue], &lists[start..end]) };
+            unsafe { cuts.execute(&self.queues[queue], start, &lists[start..end]) };
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
             start = end;
         }
         // The single presentation list is always last (after helper
         // lists), with no trailing copyback.
-        let last = self.send_lists(submitted, queue, &lists[start..], present)?;
+        let last = self.send_lists(submitted, queue, &lists[start..], present, cuts, start)?;
         Ok((marks, last))
     }
 
@@ -10900,6 +10908,7 @@ impl Host {
         // Where groups of `lists` end ([`Host::send_groups`]), and per run
         // the group its list is in.
         let mut ends: Vec<usize> = Vec::new();
+        let mut volume_cuts = crate::d3dmetal::volume::Cuts::default();
         let mut groups_of: Vec<usize> = Vec::with_capacity(runs.len());
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
         for (i, list) in runs.iter().enumerate() {
@@ -10959,6 +10968,9 @@ impl Host {
                 // Its title barriers run, in this order: the layouts they
                 // leave are the textures' from here.
                 list.layouts_submitted();
+                if list.volume_after_write.load(Ordering::Relaxed) {
+                    volume_cuts.before(lists.len());
+                }
                 lists.push(list.list.cast().ok());
             }
             // A list that ends at a bottom-of-pipe value write a queue may
@@ -11141,6 +11153,7 @@ impl Host {
                 });
                 // Coalesced helper lists go first, in this call.
                 if let Some(prelude) = &mut prelude_sends {
+                    volume_cuts.prepend(prelude.lists.len());
                     prelude.prepend_into(&mut lists, &mut ends);
                 }
                 // A group that would end with the submission's last list
@@ -11150,7 +11163,7 @@ impl Host {
                 // thread queued it: the lists may read what any of them
                 // copies.
                 self.behind_copies(queue);
-                self.send_groups(&mut submitted, queue, &lists, &ends, own)
+                self.send_groups(&mut submitted, queue, &lists, &ends, own, &volume_cuts)
             });
             self.card_sent(queue);
             crate::submitzones::to(crate::submitzones::Place::After);
@@ -11238,7 +11251,7 @@ impl Host {
             let started = std::time::Instant::now();
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
-                let waited = self.send_lists(&mut submitted, crate::queues::GRAPHICS, group, own).and_then(|value| {
+                let waited = self.send_lists(&mut submitted, crate::queues::GRAPHICS, group, own, &volume_cuts, 0).and_then(|value| {
                     self.card_sent(crate::queues::GRAPHICS);
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)
                 });
@@ -11760,6 +11773,7 @@ impl HostList {
             }
         }
         self.entries.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.volume_after_write.store(false, Ordering::Relaxed);
         self.away.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_away.store(false, Ordering::Relaxed);
         self.dirty.store(false, Ordering::Relaxed);

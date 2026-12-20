@@ -1544,6 +1544,9 @@ pub(crate) struct HostTexture {
     layouts: std::sync::Mutex<Layouts>,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
+    /// Cache the dimension beside shape. A volume and an ordinary 2D
+    /// texture can both have one slice in a barrier's subresource range.
+    pub(crate) volume: bool,
     /// The bytes the host gives it.
     bytes: u64,
     /// The host texture's resource flags, as made (a description never
@@ -2316,6 +2319,7 @@ impl HostTexture {
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
             shape: shape_of(&texture, &desc),
+            volume: desc.Dimension == windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D,
             texture,
             bytes,
             flags: desc.Flags.0 as u32,
@@ -4071,6 +4075,7 @@ pub(crate) mod copyback_tests {
             texture: resource_interface(),
             layouts: std::sync::Mutex::new(Layouts { all: 0, each: Vec::new() }),
             shape: [1; 3],
+            volume: false,
             bytes: 0,
             flags: 0,
             filled: false,

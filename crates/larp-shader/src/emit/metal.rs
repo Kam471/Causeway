@@ -3,6 +3,8 @@ use super::bitcode::{Attr, Term, V};
 use super::shader::Shader;
 
 mod atomic;
+mod volume;
+pub use volume::volume_program;
 pub(super) mod ray;
 pub use ray::{ray_copy_program, ray_instances_program};
 pub(super) mod locks;

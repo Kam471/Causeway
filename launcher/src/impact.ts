@@ -465,6 +465,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Avoid missing texture data while D3DMetal fills a descriptor heap.',
     detail: 'Keep native command submission separate from shader-visible view heap creation and bulk null copies. Other queues can still submit together.',
   },
+  LARP_METAL_VOLUME_READS: {
+    fps: 'not measured', risk: 'watch', why: 'Some D3DMetal drivers can return stale texels if a read shares a submission with its writer.',
+    speed: 'meh', picture: 'meh', pictureText: 'may fix texture reads',
+    simple: 'Starts a separate submission for 3D textures changing from writable to readable.',
+    detail: 'Keeps the original list order and waits. Splitting native queue calls can add CPU overhead. Other Wine profiles and native Windows keep the original batches.',
+  },
   LARP_METAL_UAV_SIZE: {
     fps: 'not measured', risk: 'watch', why: 'D3DMetal can report zero width and height for writable textures.',
     speed: 'meh', picture: 'meh', pictureText: 'may fix missing detail',

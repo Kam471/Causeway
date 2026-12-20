@@ -11,7 +11,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -139,6 +139,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('mesh-link').checked = !snapshot.options.legacyLink
   $<HTMLInputElement>('mesh-replay').checked = !snapshot.options.legacyReplay
   $<HTMLInputElement>('metal-views').checked = !snapshot.options.legacyViews
+  $<HTMLInputElement>('metal-volume').checked = !snapshot.options.legacyVolume
   $<HTMLInputElement>('metal-size').checked = !snapshot.options.legacySize
   $<HTMLInputElement>('metal-atomics').checked = !snapshot.options.legacyAtomics
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
@@ -326,6 +327,7 @@ function saveOptions(baseline = false) {
     legacyLink: !$<HTMLInputElement>('mesh-link').checked,
     legacyReplay: !$<HTMLInputElement>('mesh-replay').checked,
     legacyViews: !$<HTMLInputElement>('metal-views').checked,
+    legacyVolume: !$<HTMLInputElement>('metal-volume').checked,
     legacySize: !$<HTMLInputElement>('metal-size').checked,
     legacyAtomics: !$<HTMLInputElement>('metal-atomics').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
@@ -355,12 +357,13 @@ document.addEventListener('click', event => {
   if (folder) void task('finder', () => invoke('mac_finder', { folder }))
   switch (el.id) {
     case 'open-mac-setup': showPage('mac'); break
+    case 'metal-geometry': case 'metal-textures':
     case 'settings-game': case 'settings-wine': case 'settings-rosetta': case 'settings-metal':
     case 'settings-folders': {
       const folders = el.id === 'settings-folders'
       $('launch-heading').hidden = folders
       $('saved').hidden = folders
-      for (const item of document.querySelectorAll<HTMLButtonElement>('#settings .segments button')) {
+      for (const item of el.closest('.segments')!.querySelectorAll<HTMLButtonElement>('button')) {
         const active = item === el
         item.setAttribute('aria-pressed', String(active))
         $(item.getAttribute('aria-controls')!).hidden = !active

@@ -306,6 +306,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_replay
             && old.ray_walks == RayWalks::Auto
             && !old.legacy_views
+            && !old.legacy_volume
             && !old.legacy_size
             && !old.legacy_atomics
             && !old.legacy_stores
@@ -330,6 +331,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_SOFT_RT"
         || k == "LARP_METAL_AUTO_RT"
         || k == "LARP_METAL_VIEW_FILLS"
+        || k == "LARP_METAL_VOLUME_READS"
         || k == "LARP_METAL_UAV_SIZE"
         || k == "LARP_METAL_ATOMIC_LOCKS"
         || k == "LARP_WINE_HLSL"
@@ -357,6 +359,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_replay: true,
         ray_walks: RayWalks::RequireDxr,
         legacy_views: true,
+        legacy_volume: true,
         legacy_size: true,
         legacy_atomics: true,
         legacy_stores: true,
@@ -403,6 +406,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_AUTO_RT"], "0");
         assert!(!env.contains_key("LARP_SOFT_RT"));
         assert_eq!(env["LARP_METAL_VIEW_FILLS"], "0");
+        assert_eq!(env["LARP_METAL_VOLUME_READS"], "0");
         assert_eq!(env["LARP_METAL_UAV_SIZE"], "0");
         assert_eq!(env["LARP_METAL_ATOMIC_LOCKS"], "0");
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
