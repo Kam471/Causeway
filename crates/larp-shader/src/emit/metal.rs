@@ -3,11 +3,25 @@ use super::bitcode::{Attr, Term, V};
 use super::shader::Shader;
 
 mod atomic;
-mod ray;
+pub(super) mod ray;
 pub use ray::{ray_copy_program, ray_instances_program};
 pub(super) mod locks;
 pub use atomic::image_atomic_probe;
 pub use locks::{LOCK_BYTES, metal_lock_slot};
+
+/// Selected by the actual host device before the first translation, even
+/// during offline precompilation. Windows and other Wine profiles never
+/// enable this. Reading here avoids changing the process environment while
+/// worker threads are running.
+static SOFTWARE_BVH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn enable_metal_software_bvh() {
+    SOFTWARE_BVH.store(true, std::sync::atomic::Ordering::Release);
+}
+
+pub fn metal_software_bvh() -> bool {
+    SOFTWARE_BVH.load(std::sync::atomic::Ordering::Acquire)
+}
 
 /// A writable view already selects a single mip. D3DMetal can return a
 /// zero size when the nominally unused level operand is undefined.

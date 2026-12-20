@@ -541,15 +541,13 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
     Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, plan: OnceLock::new() }
 }
 
-/// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
-/// ones with a spilled user-data table) never runs: its calls are answered by host structures
-/// (`crate::bvh`), so its stages are dispatched only when those calls are not hooked. Its
-/// pipelines are created by the DLL as any other; none gets a host pipeline, and a dispatch of
-/// one is dropped (`draw.rs`).
-/// Whether `shaders` are a pipeline of the structure builder.
+/// Identify compute stages to suppress when host ray tracing replaces the
+/// structure builder. Its programs have a spilled user-data table. On the
+/// D3DMetal software path the original builder needs their stores to
+/// populate its nodes, so they follow the normal compute pipeline.
 fn of_builder(shaders: &[Arc<Shader>]) -> bool {
     let [shader] = shaders else { return false };
-    shader.is_builder_spilled()
+    !larp_shader::emit::metal_software_bvh() && shader.is_builder_spilled()
 }
 
 /// Whether the title's pipeline `this` is one of the structure builder's.

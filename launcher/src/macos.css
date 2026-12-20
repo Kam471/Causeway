@@ -135,6 +135,7 @@ select { min-width: 142px; }
 pre { background: var(--group); border: 1px solid var(--line); padding: 16px; flex: 1; min-height: 104px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 10px; margin: 12px 0 0; font: 12px/1.55 ui-monospace, Menlo, monospace; }
 @media (max-height: 660px) {
   main { padding-block: 16px; }
+  #metal-options .row { padding-block: 6px; }
   .hero { min-height: 100px; padding: 18px 22px; }
   .row, .folders button { min-height: 44px; padding: 8px 13px; }
   h2 { margin-top: 15px; margin-bottom: 7px; }

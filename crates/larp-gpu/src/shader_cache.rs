@@ -122,6 +122,9 @@ fn build() -> &'static [u8; 32] { // larp-fast-build
         }
         // Empty on Windows, ordinary Wine and the original lowering.
         hash.update(larp_shader::emit::metal_cache_tag());
+        if larp_shader::emit::metal_software_bvh() {
+            hash.update(b"D3DMetal:software-bvh-v1\0");
+        }
         // larp-fast-key-end
         *hash.finalize().as_bytes()
     })

@@ -260,7 +260,11 @@ impl Caps {
             ),
             (
                 self.rt_tier >= D3D12_RAYTRACING_TIER_1_1.0,
-                "ray tracing tier 1.1: host ray tracing is off, the programs that trace rays are not run",
+                if larp_shader::emit::metal_software_bvh() {
+                    "ray tracing tier 1.1: using the original acceleration structures and software ray walks"
+                } else {
+                    "ray tracing tier 1.1: host ray tracing is off, the programs that trace rays are not run"
+                },
             ),
             (
                 self.barycentrics,

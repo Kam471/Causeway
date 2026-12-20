@@ -254,6 +254,9 @@ fn no_rt_refusal(below_1_1: bool, soft_rt: bool, allow_no_rt: bool) -> bool {
 }
 
 fn soft_rt() -> bool {
+    if larp_shader::emit::metal_software_bvh() {
+        return true;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = soft_rt_flag(std::env::var("LARP_SOFT_RT").ok().as_deref());
@@ -5256,6 +5259,7 @@ const INSTANCES_ROOT: RootShape = RootShape { constants: 4, srvs: 3, uavs: 3 };
 const TRIANGLES_ROOT: RootShape = RootShape { constants: 16, srvs: 3, uavs: 1 };
 const COPY_ROOT: RootShape = RootShape { constants: 4, srvs: 0, uavs: 1 };
 
+pub(crate) mod choice;
 mod helpers;
 pub(crate) mod probe;
 use helpers::Kernel;

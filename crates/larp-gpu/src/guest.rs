@@ -629,7 +629,14 @@ pub fn check(present: bool) -> Result<()> {
         caps.stencil_ref,
         caps.upload_heaps
     );
+    let rays = crate::rt::choice::configure(caps);
+    println!("D3D12: ray walk mode {}.", rays.label());
     let mut missing = caps.missing();
+    if rays == crate::rt::choice::Path::Missing
+        && crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal
+    {
+        missing.push("DXR tier 1.1 or software ray walks");
+    }
     if !full {
         missing.push("feature level 12.0");
     }
@@ -659,8 +666,12 @@ pub fn check(present: bool) -> Result<()> {
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
     mesh_probe(&device, caps, replay).context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
-    if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.rt_tier >= D3D12_RAYTRACING_TIER_1_1.0 {
-        crate::rt::probe::check(&device)?;
+    if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 {
+        match rays {
+            crate::rt::choice::Path::Software => crate::rt::probe::software(&device)?,
+            crate::rt::choice::Path::Hardware => crate::rt::probe::check(&device)?,
+            _ => {}
+        }
     }
     ensure!(
         missing.is_empty(),
@@ -754,5 +765,5 @@ fn warp_checks_translated_mesh() -> Result<()> {
             }
         }
     }
-    mesh_probe(&device, &caps, true)
+    mesh_probe(&device, caps, true)
 }

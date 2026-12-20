@@ -376,6 +376,10 @@ pub fn run(
 /// as it was), and nothing builds the title's structures.
 fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
     use larp_hle::bvh;
+    if bvh::original_builder() {
+        tracing::info!("D3DMetal software ray walks: keeping the original builder and its allocator");
+        return Ok(());
+    }
     const DLL: &str = "xboxbvhbuilder";
     const PREBUILD: &str = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@";
     let imports = [

@@ -113,7 +113,8 @@ mod lower;
 // larp-fast-key-begin
 // D3DMetal-only output is keyed by metal_cache_tag in shader_cache::build.
 mod metal;
-pub use metal::{ray_copy_program, ray_instances_program};
+pub use lower::intersect::walk::software_ray_program;
+pub use metal::{enable_metal_software_bvh, metal_software_bvh, ray_copy_program, ray_instances_program};
 pub use metal::{LOCK_BYTES, image_atomic_probe, image_dimensions_probe, metal_atomic_locks, metal_cache_tag, metal_lock_slot, metal_uav_size};
 // PSO-only API. Its result depends on another stage, so it must never
 // enter the single-program cache. Ordinary translate() has no call to it.
@@ -497,6 +498,13 @@ pub fn mad64_carry_dwords() -> bool {
 /// default on AMD cards ([`amd_default`]; VIctory-Belobug-AMD 72e748ea, Darner
 /// `builder_fences`, homie amd-test 63a8adf4b).
 pub fn bvh_fences() -> bool {
+    // larp-fast-key-begin
+    // Other groups can inspect the node after an atomic publishes it.
+    // This setting is independently keyed in shader_cache::build.
+    if metal_software_bvh() && std::env::var_os("LARP_BVH_FENCES").is_none() {
+        return true;
+    }
+    // larp-fast-key-end
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     amd_switch(&ASKED, "LARP_BVH_FENCES")
 }

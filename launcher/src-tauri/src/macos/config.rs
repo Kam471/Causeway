@@ -52,6 +52,17 @@ pub enum Action {
     Play,
 }
 
+/// How translated shaders walk acceleration structures. Independent of
+/// the game's user-facing ray tracing quality setting.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RayWalks {
+    #[default]
+    Auto,
+    Software,
+    RequireDxr,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Options {
@@ -66,6 +77,7 @@ pub struct Options {
     pub legacy_mesh: bool,
     pub legacy_link: bool,
     pub legacy_replay: bool,
+    pub ray_walks: RayWalks,
     pub legacy_views: bool,
     pub legacy_size: bool,
     pub legacy_atomics: bool,
@@ -354,6 +366,15 @@ impl Profile {
             }
             if self.options.legacy_replay {
                 command.env("LARP_METAL_MESH_REPLAY", "0");
+            }
+            match self.options.ray_walks {
+                RayWalks::Auto => {}
+                RayWalks::Software => {
+                    command.env("LARP_SOFT_RT", "1");
+                }
+                RayWalks::RequireDxr => {
+                    command.env("LARP_METAL_AUTO_RT", "0");
+                }
             }
             if self.options.legacy_views {
                 command.env("LARP_METAL_VIEW_FILLS", "0");

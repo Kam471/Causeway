@@ -146,6 +146,7 @@ pub(crate) fn at_device(device: &ID3D12Device) {
 
     // The features, from the one query of `crate::hostcaps` (less what LARP_PRETEND_GPU hides).
     let caps = crate::hostcaps::of(device);
+    crate::rt::choice::configure(caps);
     let asked = std::env::var("LARP_HOST_MAX_WAVE").ok();
     let wave = effective_max_wave(caps.waves.0, caps.waves.1, asked.as_deref());
     larp_shader::emit::set_host_max_wave(wave);

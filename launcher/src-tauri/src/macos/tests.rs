@@ -1,7 +1,7 @@
 //! Default tests launch only a temporary argument recorder. Neither PE
 //! fixture contains code. The ignored integration test requires a real
 //! Wine installation, a dedicated prefix and a locally built test guest.
-use super::config::{Action, Selection};
+use super::config::{Action, RayWalks, Selection};
 use super::*;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -304,6 +304,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_mesh
             && !old.legacy_link
             && !old.legacy_replay
+            && old.ray_walks == RayWalks::Auto
             && !old.legacy_views
             && !old.legacy_size
             && !old.legacy_atomics
@@ -326,6 +327,8 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_METAL_MESH_GUARD"
         || k == "LARP_METAL_MESH_LINK"
         || k == "LARP_METAL_MESH_REPLAY"
+        || k == "LARP_SOFT_RT"
+        || k == "LARP_METAL_AUTO_RT"
         || k == "LARP_METAL_VIEW_FILLS"
         || k == "LARP_METAL_UAV_SIZE"
         || k == "LARP_METAL_ATOMIC_LOCKS"
@@ -352,6 +355,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_mesh: true,
         legacy_link: true,
         legacy_replay: true,
+        ray_walks: RayWalks::RequireDxr,
         legacy_views: true,
         legacy_size: true,
         legacy_atomics: true,
@@ -396,6 +400,8 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_MESH_GUARD"], "0");
         assert_eq!(env["LARP_METAL_MESH_LINK"], "0");
         assert_eq!(env["LARP_METAL_MESH_REPLAY"], "0");
+        assert_eq!(env["LARP_METAL_AUTO_RT"], "0");
+        assert!(!env.contains_key("LARP_SOFT_RT"));
         assert_eq!(env["LARP_METAL_VIEW_FILLS"], "0");
         assert_eq!(env["LARP_METAL_UAV_SIZE"], "0");
         assert_eq!(env["LARP_METAL_ATOMIC_LOCKS"], "0");
@@ -427,6 +433,40 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             assert!(!env.contains_key("LARP_RAY_TRACING"));
             assert!(!env.contains_key("LARP_PIPELINE_WORKERS"));
             assert!(!command.get_args().any(|a| a == "--stream-budget"));
+        }
+    }
+}
+
+#[test]
+fn ray_walk_mode_is_metal_only_and_independent_of_game_quality() {
+    assert!(serde_json::from_str::<Options>(r#"{"rayWalks":"anything"}"#).is_err());
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    profile.options.ray_tracing = Some("off".into());
+    for mode in [RayWalks::Auto, RayWalks::Software, RayWalks::RequireDxr] {
+        profile.options.ray_walks = mode;
+        for metal in [false, true] {
+            profile.options.d3d_metal = metal;
+            for action in [Action::Play, Action::Graphics] {
+                let command = profile.command_with_limits(&dirs, action, None).unwrap();
+                let env: std::collections::BTreeMap<_, _> = command
+                    .get_envs()
+                    .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
+                    .collect();
+                assert_eq!(
+                    env.get("LARP_SOFT_RT").copied(),
+                    (metal && mode == RayWalks::Software).then_some("1")
+                );
+                assert_eq!(
+                    env.get("LARP_METAL_AUTO_RT").copied(),
+                    (metal && mode == RayWalks::RequireDxr).then_some("0")
+                );
+                assert_eq!(
+                    env.get("LARP_RAY_TRACING").copied(),
+                    (action == Action::Play).then_some("off")
+                );
+            }
         }
     }
 }

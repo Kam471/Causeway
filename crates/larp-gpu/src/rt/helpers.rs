@@ -115,32 +115,7 @@ impl Kernel {
     pub(super) fn pipeline(self, device: &ID3D12Device, mode: Mode) -> Result<Pass> {
         let shape = self.shape();
         let (bytes, space) = self.compile(mode).context("compile ray tracing helper")?;
-        let mut params = vec![crate::host::root_param_constants(0, shape.constants)];
-        for (kind, count) in [
-            (D3D12_ROOT_PARAMETER_TYPE_SRV, shape.srvs),
-            (D3D12_ROOT_PARAMETER_TYPE_UAV, shape.uavs),
-        ] {
-            for r in 0..count {
-                let mut param = crate::host::root_param_descriptor(kind, r);
-                param.Anonymous.Descriptor.RegisterSpace = space;
-                params.push(param);
-            }
-        }
-        let root = crate::host::root_signature_from_params(device, &params)
-            .context("create ray tracing helper root")?;
-        // SAFETY: borrowed signature and bytes outlive synchronous creation.
-        let pso = unsafe {
-            device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                pRootSignature: std::mem::transmute_copy(&root),
-                CS: D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: bytes.as_ptr().cast(),
-                    BytecodeLength: bytes.len(),
-                },
-                ..Default::default()
-            })
-        }
-        .context("create ray tracing helper pipeline")?;
-        Ok(Pass { root, pso })
+        create(device, shape, &bytes, space)
     }
 
     pub(super) fn preferred(self, device: &ID3D12Device) -> Result<Pass> {
@@ -162,4 +137,38 @@ impl Kernel {
             tracing::warn!(kernel = ?self, error = %format!("{error:#}"), "host ray tracing: helper unavailable")
         }).ok()
     }
+}
+
+pub(super) fn create(
+    device: &ID3D12Device,
+    shape: &RootShape,
+    bytes: &[u8],
+    space: u32,
+) -> Result<Pass> {
+    let mut params = vec![crate::host::root_param_constants(0, shape.constants)];
+    for (kind, count) in [
+        (D3D12_ROOT_PARAMETER_TYPE_SRV, shape.srvs),
+        (D3D12_ROOT_PARAMETER_TYPE_UAV, shape.uavs),
+    ] {
+        for r in 0..count {
+            let mut param = crate::host::root_param_descriptor(kind, r);
+            param.Anonymous.Descriptor.RegisterSpace = space;
+            params.push(param);
+        }
+    }
+    let root = crate::host::root_signature_from_params(device, &params)
+        .context("create ray tracing helper root")?;
+    // SAFETY: borrowed signature and bytes outlive synchronous creation.
+    let pso = unsafe {
+        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::transmute_copy(&root),
+            CS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: bytes.as_ptr().cast(),
+                BytecodeLength: bytes.len(),
+            },
+            ..Default::default()
+        })
+    }
+    .context("create ray tracing helper pipeline")?;
+    Ok(Pass { root, pso })
 }

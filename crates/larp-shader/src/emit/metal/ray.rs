@@ -4,14 +4,14 @@
 use super::super::bitcode::{Attr, Bin, Term, V, pred};
 use super::super::shader::Shader;
 
-fn compute() -> Shader {
+pub(in crate::emit) fn compute() -> Shader {
     let mut s = Shader::new(false);
     s.threads = Some([64, 1, 1]);
     s.user_data = 4;
     s
 }
 
-fn params(s: &mut Shader) -> ([V; 4], V) {
+pub(in crate::emit) fn params(s: &mut Shader) -> ([V; 4], V) {
     let b = s.entry;
     let handle = s.user_data_handle();
     let zero = s.m.i32(0);
@@ -30,7 +30,7 @@ fn params(s: &mut Shader) -> ([V; 4], V) {
     )
 }
 
-fn load<const N: usize>(s: &mut Shader, b: usize, handle: V, at: V) -> [V; N] {
+pub(in crate::emit) fn load<const N: usize>(s: &mut Shader, b: usize, handle: V, at: V) -> [V; N] {
     assert!((1..=4).contains(&N));
     let ret = s.m.named_struct("dx.types.ResRet.i32", vec![s.t.i32; 5]);
     let undef = s.m.undef(s.t.i32);
@@ -47,7 +47,7 @@ fn load<const N: usize>(s: &mut Shader, b: usize, handle: V, at: V) -> [V; N] {
     std::array::from_fn(|i| s.m.extract(b, words, i as u32))
 }
 
-fn store(s: &mut Shader, b: usize, handle: V, at: V, words: &[V]) {
+pub(in crate::emit) fn store(s: &mut Shader, b: usize, handle: V, at: V, words: &[V]) {
     assert!((1..=4).contains(&words.len()));
     let undef = s.m.undef(s.t.i32);
     let mask = s.m.i8((1 << words.len()) - 1);
@@ -69,7 +69,7 @@ fn scale(s: &mut Shader, b: usize, value: V, bytes: u32) -> V {
     s.m.bin(b, Bin::Mul, value, stride)
 }
 
-fn offset(s: &mut Shader, b: usize, at: V, bytes: u32) -> V {
+pub(in crate::emit) fn offset(s: &mut Shader, b: usize, at: V, bytes: u32) -> V {
     let n = s.m.i32(bytes);
     s.m.bin(b, Bin::Add, at, n)
 }

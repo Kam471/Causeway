@@ -9,8 +9,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 const GUARD: u32 = 0xabad_cafe;
 
-struct Case {
-    kernel: Kernel,
+struct Case<K = Kernel> {
+    kernel: K,
     constants: Vec<u32>,
     groups: [u32; 2],
     inputs: Vec<Vec<u32>>,
@@ -287,6 +287,10 @@ fn run(device: &ID3D12Device, case: &Case, mode: Option<Mode>) -> Result<usize> 
         Some(mode) => case.kernel.pipeline(device, mode)?,
         None => case.kernel.preferred(device)?,
     };
+    dispatch(device, case, pass)
+}
+
+fn dispatch<K>(device: &ID3D12Device, case: &Case<K>, pass: super::Pass) -> Result<usize> {
     let direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -364,6 +368,9 @@ fn run(device: &ID3D12Device, case: &Case, mode: Option<Mode>) -> Result<usize> 
     Ok(total)
 }
 
+mod walk;
+pub(crate) use walk::software;
+
 pub(crate) fn check(device: &ID3D12Device) -> Result<()> {
     suite(device, None)
 }
@@ -384,6 +391,7 @@ fn suite(device: &ID3D12Device, mode: Option<Mode>) -> Result<()> {
 
 #[cfg(test)]
 pub(crate) fn warp(device: &ID3D12Device) -> Result<()> {
+    software(device)?;
     suite(device, Some(Mode::Windows))?;
     suite(device, Some(Mode::Wine))?;
     #[cfg(larp_helper_dxc)]

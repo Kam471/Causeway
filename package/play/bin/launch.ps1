@@ -146,6 +146,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_METAL_MESH_GUARD = "0"  # on with D3DMetal. Skip oversized meshes to avoid a GPU stall (WinMac 9f4adbb9).
 # $env:LARP_METAL_MESH_LINK = "0"  # on with the D3DMetal mesh limit. Keep only needed outputs on oversized meshes (WinMac 9f4adbb9).
 # $env:LARP_METAL_MESH_REPLAY = "0"  # D3DMetal: skip mesh draws that require the compute fallback.
+# $env:LARP_METAL_AUTO_RT = "0"  # D3DMetal: restore the DXR 1.1 requirement and original builder hooks.
 # $env:LARP_METAL_VIEW_FILLS = "0"  # Allow queue submissions during D3DMetal view heap initialization
 # $env:LARP_METAL_UAV_SIZE = "0"  # Restore implicit writable texture levels on Wine with D3DMetal
 # $env:LARP_METAL_ATOMIC_LOCKS = "0"  # Restore native 64-bit image atomics on Wine with D3DMetal

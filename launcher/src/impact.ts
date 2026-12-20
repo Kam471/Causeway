@@ -453,6 +453,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Recover mesh draws on drivers without native mesh support.',
     detail: 'In the D3DMetal profile, run triangle meshes in batches. The GPU stores their outputs in a temporary buffer, then reads the corners through a vertex shader. The original pixel stage stays in use.',
   },
+  LARP_METAL_AUTO_RT: {
+    fps: 'not measured', risk: 'watch', why: 'A D3DMetal driver may lack inline ray queries.',
+    speed: 'meh', picture: 'meh', pictureText: 'may restore lighting',
+    simple: 'Lets D3DMetal run ray walks in software if the driver lacks DXR 1.1.',
+    detail: 'Keeps the original builder and translates its compute stages so the software ray tests can read the resulting nodes. Uses a separate shader cache key. It can be slower. Disable to restore the original DXR requirement.',
+  },
   LARP_METAL_VIEW_FILLS: {
     fps: 'not measured', risk: 'watch', why: 'Waiting for large view heaps can briefly delay submissions.',
     speed: 'meh', picture: 'meh', pictureText: 'may avoid missing textures',

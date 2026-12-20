@@ -161,6 +161,14 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["dxr11", "barycentrics", "stencilRef", "gpuUpload"],
             );
             observe(
+                r"D3D12: ray walk mode (hardware|software|reduced|unavailable)\.",
+                &["rayMode"],
+            );
+            observe(
+                r"D3D12: software ray traversal matched all (64) rays and (768) results\.",
+                &["softwareRays", "rayResults"],
+            );
+            observe(
                 r"D3D12: Wine shader helpers (true|false)\.",
                 &["wineShaders"],
             );
@@ -265,6 +273,7 @@ mod tests {
             D3D12: 64-bit atomics on typed resources false, on heap resources true.\r\n\
             D3D12: 64-bit image atomic emulation true.\r\n\
             D3D12: explicit writable texture level false.\r\n\
+            D3D12: ray walk mode software.\r\n\
             D3D12: Wine shader helpers true.\r\n\
             D3D12: composition and overlay pipelines created.\r\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\r\n\
@@ -293,6 +302,7 @@ mod tests {
         assert_eq!(result["explicitMip"], false);
         assert_eq!(result["emulatedAtomics64"], true);
         assert_eq!(result["typedAtomics64"], false);
+        assert_eq!(result["rayMode"], "software");
         assert_eq!(result["heapAtomics64"], true);
         assert!(result.get("atomicTexels").is_none());
         log.push_str("D3D12: compute mesh replay, fence and readback matched all 33153 pixels.\n");
@@ -316,6 +326,11 @@ mod tests {
         let ray = extract(Action::Graphics, &log);
         assert_eq!(ray["rayWords"], 4781);
         assert_eq!(ray["rayPasses"], 7);
+        assert!(ray.get("softwareRays").is_none());
+        log.push_str("D3D12: software ray traversal matched all 64 rays and 768 results.\n");
+        let walked = extract(Action::Graphics, &log);
+        assert_eq!(walked["softwareRays"], 64);
+        assert_eq!(walked["rayResults"], 768);
         assert_eq!(completed["mipViews"], 4);
         assert_eq!(completed["meshPixels"], 33153);
         assert_eq!(completed["present"], true);

@@ -13,6 +13,7 @@ type Options = {
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
   legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
+  rayWalks: 'auto' | 'software' | 'requireDxr'
 }
 type Overview = {
   version: string
@@ -146,6 +147,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('rosetta-clwb').checked = !snapshot.options.legacyClwb
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   select('resolution').value = snapshot.options.resolution ?? ''
+  select('ray-walks').value = snapshot.options.rayWalks
   select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
   const field = focused?.dataset.select || focused?.dataset.forget
@@ -333,6 +335,7 @@ function saveOptions(baseline = false) {
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,
+    rayWalks: select('ray-walks').value as Options['rayWalks'],
   }
   if (baseline) Object.assign(options, { seriesS: true, resolution: '1280x720', frameRate: 30, rayTracing: 'off' })
   void task('options', async () => {

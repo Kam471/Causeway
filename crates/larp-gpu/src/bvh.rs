@@ -14,6 +14,10 @@
 //! console, and the calls make nothing. The imports and the two detours are placed together
 //! or not at all (`apps/larp` `bvh_builder`); without them nothing builds the title's
 //! structures, and the builder's own programs never run (`crate::pipeline`, `of_builder`).
+//!
+//! The D3DMetal software path is different. The original DLL still receives
+//! the calls, its compute stages run, and the translated ray walks consume
+//! the resulting console-format nodes.
 
 #[cfg(feature = "diagnostics")]
 use std::sync::Mutex;
@@ -32,6 +36,16 @@ static HOOKED: AtomicBool = AtomicBool::new(false);
 
 /// The DLL's `GetRaytracingAccelerationStructurePrebuildInfo`, as the title's import was bound.
 static CONSOLE_PREBUILD: AtomicUsize = AtomicUsize::new(0);
+
+/// Decide before replacing imports or detouring either allocator. Creating
+/// the same host the translator uses sets the device policy exactly once.
+/// Other profiles retain their existing device creation order.
+pub fn original_builder() -> bool {
+    crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal
+        && crate::switch_on("LARP_METAL_AUTO_RT")
+        && crate::host::host().is_some()
+        && larp_shader::emit::metal_software_bvh()
+}
 
 /// Whether the calls are hooked: only then are host structures built.
 pub(crate) fn hooked() -> bool {

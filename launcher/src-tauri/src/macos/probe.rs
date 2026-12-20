@@ -125,8 +125,18 @@ impl Expectation {
                     && facts["meshReplayPixels"] == 33153
                     && facts["meshArgumentWords"] == 288
                     && facts["indirectMeshPixels"] == 33153;
-                let rays = facts["dxr11"] == false
-                    || (facts["dxr11"] == true
+                if facts["rayMode"] == "unavailable" {
+                    bail!(
+                        "DXR 1.1 is unavailable. With a D3DMetal runtime, select the D3DMetal profile and set Ray traversal to Auto."
+                    );
+                }
+                let rays = (facts["rayMode"] == "software"
+                    && metal
+                    && facts["dxr11"].is_boolean()
+                    && facts["softwareRays"] == 64
+                    && facts["rayResults"] == 768)
+                    || (facts["rayMode"] == "hardware"
+                        && facts["dxr11"] == true
                         && facts["rayWords"] == 4781
                         && facts["rayPasses"] == 7);
                 let native = facts["mesh"] == true && facts["meshPixels"] == 33153;
@@ -143,7 +153,7 @@ impl Expectation {
                         && facts["meshLinked"] == true
                         && (!metal || facts["meshFallback"] == false || fallback)
                         && (native || (facts["mesh"] == false && fallback)),
-                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments, writable textures, image atomics, ray tracing helpers and mesh readback."
+                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments, writable textures, image atomics, ray traversal and mesh readback."
                 );
             }
             Self::Check(expected) => {
@@ -208,6 +218,7 @@ mod tests {
             D3D12: draw, fence and readback matched all 33153 pixels.\n\
             DXGI: Present accepted four frames across two buffer resizes.\n\
             D3D12: DXR tier 1.1 true, barycentrics true, stencil reference output true, GPU upload heaps false.\n\
+            D3D12: ray walk mode hardware.\n\
             D3D12: ray tracing helpers matched all 4781 words across 7 passes.\n\
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
@@ -219,9 +230,13 @@ mod tests {
         graphics.verify(sample).unwrap();
         let missing = sample.replace("4781 words", "100 words");
         assert!(graphics.verify(&missing).is_err());
-        graphics
-            .verify(&missing.replace("DXR tier 1.1 true", "DXR tier 1.1 false"))
-            .unwrap();
+        let no_dxr = missing.replace("DXR tier 1.1 true", "DXR tier 1.1 false");
+        assert!(graphics.verify(&no_dxr).is_err());
+        assert!(
+            graphics
+                .verify(&no_dxr.replace("mode hardware", "mode software"))
+                .is_err()
+        );
         assert!(
             graphics
                 .verify(&sample.replace("DXR tier 1.1", "unknown"))
@@ -236,6 +251,23 @@ mod tests {
              D3D12: indirect mesh batches matched all 288 words.\n{metal}"
         );
         graphics.verify(&metal).unwrap();
+        let software = metal
+            .replace("mode hardware", "mode software")
+            .replace("4781 words", "missing");
+        assert!(graphics.verify(&software).is_err());
+        let software = format!(
+            "D3D12: software ray traversal matched all 64 rays and 768 results.\n{software}"
+        );
+        graphics.verify(&software).unwrap();
+        let automatic = software.replace("DXR tier 1.1 true", "DXR tier 1.1 false");
+        graphics.verify(&automatic).unwrap();
+        for mode in ["unavailable", "reduced", "hardware", "missing"] {
+            assert!(
+                graphics
+                    .verify(&automatic.replace("mode software", &format!("mode {mode}")))
+                    .is_err()
+            );
+        }
         let fallback = metal
             .replace("mesh shaders true", "mesh shaders false")
             .replace("translated mesh dispatch", "missing");

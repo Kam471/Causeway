@@ -297,7 +297,7 @@ The frame test reports missing layer requirements together. These include featur
 Shader Model 6.6, enhanced barriers, resource binding tier 3, wave operations, 64-bit integers
 and additional typed UAV loads. It also requires a working mesh path. A diagnostic
 fallback can still draw on an 11.0 device, then exits with an error. DXR support is reported
-separately. The test leaves Play's requirements unchanged. None of these checks measures FPS.
+separately. The launcher requires a working ray path. None of these checks measures FPS.
 
 **Settings → Wine → Wine memory checks** is on by default. Wine 10 can report just one part
 of an allocation when pages have different protections. The layer checks the allocation's
@@ -406,6 +406,36 @@ qualifies. Single instructions and other loops retain the old behavior. Set
 `LARP_ROSETTA_CLWB=0` to compare. The memory check compares the final address,
 bound, status flags and watched pages for 20 cases.
 
+### Ray traversal
+
+For **D3DMetal + Rosetta**, choose **Settings → D3DMetal → Ray traversal**.
+Leave the game’s ray tracing quality off for your first run. That quality setting
+is separate from the layer’s need to process rays.
+
+| Setting | What happens |
+|---|---|
+| Auto | The D3D12 device selected for Play reports its DXR tier. Tier 1.1 or higher uses inline ray queries. A lower or unreported tier selects software traversal. |
+| Software | Try the original geometry builder and translated node tests even if the driver advertises DXR 1.1. Useful if the hardware path reports errors or misses geometry. |
+| Require DXR 1.1 | Restore the original builder hooks and DXR requirement. Without it, the graphics check fails and Play can exit with code 78. |
+
+Software traversal runs compute work on the GPU. It preserves the original structure
+builder and allocator, translates the builder’s compute stages and uses the resulting
+nodes for ray tests. Writes are ordered before publishing nodes to other groups by
+default. This can cost substantial frame time. Switching paths can trigger a shader
+rebuild. The layer keeps their keys separate, including when precompiling.
+
+Run **D3D12 frame** after changing modes. In software mode, check for 64 rays and
+768 results. The test compares half- and full-precision boxes in storage and distance
+order, and four triangle layouts across three axes, both directions, hits and misses.
+It exercises translated node tests on synthetic nodes. Building a full scene and
+lighting it correctly still need a game test. In hardware mode, check the seven
+[preparation passes](#wine-shader-helpers). A driver claiming support can still fail
+to execute a shader. Record the selected mode with any failing layer check.
+
+The command-line equivalents are `LARP_SOFT_RT=1` for Software and
+`LARP_METAL_AUTO_RT=0` for Require DXR 1.1, with `LARP_D3DMETAL=1` on Wine.
+The launcher never sets `LARP_ALLOW_NO_RT`, which allows missing ray programs.
+
 ### Wine shader helpers
 
 Keep **Settings → Wine → Wine shader helpers** on for the built-in Wine compiler. The guest
@@ -416,7 +446,7 @@ This does not supply an upscaler or enable NVIDIA features on a Mac. Turn the se
 off (`LARP_WINE_HLSL=0`) to compare the Windows compilation path in the same prefix.
 Wine also skips the NVIDIA working-set scan by default. See [switches](switches.md).
 
-For drivers reporting DXR tier 1.1 and Shader Model 6.6, **D3D12 frame** now compares
+When using DXR tier 1.1 with Shader Model 6.6, **D3D12 frame** compares
 all 4,781 words across seven geometry preparation passes. It decodes packed indices and
 quantized vertices, writes single and paired triangles, copies a strided buffer, and checks
 instance lookups with and without invalid-transform cleanup. This exercises the same
