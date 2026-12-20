@@ -48,6 +48,9 @@ Returning players see four highlights. Fresh installations also get PC checks, s
 | Change the tour | `src/onboarding.ts`, `src/welcome.ts`, `src/shoreline.ts` and `src/welcome.css` | `tools/preview/welcome.mjs` |
 | Check controller output | `src/controller-status.ts` and `tests/controller-status.test.ts` | Keep the last recognized log event separate from the Bluetooth preference. Clear it when the log changes. |
 | Change live metrics | `src/monitor-data.ts`, `src/monitor.ts` and `src-tauri/src/recap.rs` | Check stale data, sparse logs and a new session. Preserve the distinction between rendered FPS and reported generation. |
+| Edit the in-game panel | `src/panel-layout.ts`, `src/panel-editor.ts` and `../crates/larp-gpu/src/overlay/panels.rs` | Check keyboard and pointer movement, preview bounds, rejection and undo with `tools/preview/panel.mjs`. |
+| Compare runs | `src-tauri/src/session_perf.rs`, `src/run-health.ts` and `src/session-tools.ts` | Replay samples across focus loss, low GPU load and trailing pauses. Keep private labels and hidden runs out of exports. |
+| Edit a profile | `src-tauri/src/profiles.rs` and `src/main.ts` | Exercise old profiles without caps, guarded writes, failure rollback and undo. |
 | Change updates | `src/update.ts` and `src-tauri/src/update/` | `tools/preview/updates.mjs` and the native replace, rollback and running-copy tests |
 | Change co-op | `src/main.ts`, `src-tauri/src/coop_recap.rs` and `../package/play/bin/multiplayer.ps1` | `tools/preview/coop.mjs` and the [offline Windows helper tests](../docs/multiplayer.md#maintainer-checks) |
 | Change Mac controls or menus | `macos.html`, `src/macos.ts`, `src/macos.css` and `src-tauri/src/macos/app.rs` | Run `npm run build:macos` and `npm run test:ui:macos`. Verify the native picker and shortcuts on Mac. |

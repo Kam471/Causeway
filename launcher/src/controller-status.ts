@@ -8,6 +8,23 @@ const sink = 'larp_hle::modules::gameinput::playstation::host'
 const mixer = 'larp_hle::modules::gameinput::haptics'
 const player = mixer + '::player'
 
+export type MotionReport = 'none' | 'ready' | 'missing'
+export function motionReport(previous: MotionReport, entries: readonly Entry[], reset: boolean): MotionReport {
+  let state: MotionReport = reset ? 'none' : previous
+  for (const { target, text } of entries) {
+    if (target !== 'larp_hle::modules::gameinput::sdl') continue
+    if (text.startsWith('gyro aim: SDL motion ready')) return 'ready'
+    if (text.startsWith('gyro aim: no SDL motion sensor') && state !== 'ready') state = 'missing'
+  }
+  return state
+}
+
+export function motionDetails(value: MotionReport) {
+  if (value === 'ready') return 'The game log confirms SDL enabled a motion sensor. Hold L2 or LT on foot to use it.'
+  if (value === 'missing') return 'SDL did not find a motion sensor on the connected pad. The right stick still works.'
+  return 'No motion sensor report in the game log. Enable Gyro aim and start with an SDL3 motion pad.'
+}
+
 export function padReport(previous: PadReport, entries: readonly Entry[], reset: boolean): PadReport {
   let state: PadReport = reset ? 'none' : previous
   for (const { target, text } of entries) {

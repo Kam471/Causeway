@@ -182,6 +182,30 @@ try {
     $env:LARP_SIXM_UI = '1'
     Start-TestGame
     Assert-Case ((Read-Plain $data 'bindings.json') -eq '{"causeway":true,"rows":[]}' -and (Read-Plain $data 'no-update.txt') -eq 'manual') 'switching to raw sixm preserves user settings'
+    # A fresh managed profile has all 21 actions. Raw mode removes only our
+    # exact seed, including the old layout without the optional voice rows.
+    $bindings = Join-Path $data 'bindings.json'
+    Remove-Item -LiteralPath $bindings
+    Reset-Launch
+    $env:LARP_NATIVE_MODS = '1'
+    Start-TestGame
+    $seed = Read-Plain $data 'bindings.json'
+    $layout = $seed | ConvertFrom-Json
+    Assert-Case ($layout.layout -eq 3 -and $layout.rows.Count -eq 21 -and @($layout.rows.id | Sort-Object -Unique).Count -eq 21) 'current sixm bindings'
+    Assert-Case ($layout.rows[0].key -eq 45 -and $layout.rows[1].key -eq 35) 'Insert and End leave layer hotkeys free'
+    foreach ($id in 'hotmic', 'radio', 'radio2') {
+        $voice = $layout.rows | Where-Object { $_.id -ceq $id }
+        Assert-Case ($null -ne $voice -and $voice.key -eq 0 -and $voice.pad -eq 0) 'voice shortcuts unbound'
+    }
+    $oldSeed = $seed.Substring(0, $seed.IndexOf(',{"id":"hotmic"')) + ']}'
+    foreach ($original in $seed, $oldSeed) {
+        Put $data 'bindings.json' $original
+        Reset-Launch
+        $env:LARP_NATIVE_MODS = '1'
+        $env:LARP_SIXM_UI = '1'
+        Start-TestGame
+        Assert-Case (-not (Test-Path -LiteralPath $bindings)) 'retire exactly the default Causeway bindings in raw mode'
+    }
     Reset-Launch 'example.com:30120'
     $env:LARP_COOP_SESSION = '0'
     Start-TestGame

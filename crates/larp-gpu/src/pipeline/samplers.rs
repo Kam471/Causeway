@@ -13,12 +13,18 @@
 //! blob read 0.800 for 0.500 with one to thirty other samplers made before
 //! its own, and 0.500 with its samplers made first in a fixed order.
 //!
-//! So the title's samplers ([`TITLE`]) are made right after the device, in
+//! So every listed sampler ([`LISTED`]) is made right after the device, in
 //! the table's order, and kept ([`prime`]). The places are part of a blob's
 //! name ([`places`]): blobs written before this are not read.
 //!
 //! The same idea as Darner's static sampler order (TrustNo1/Darner,
 //! GPL-3.0-or-later) and its Wine version in larpcity/larp #1008.
+//!
+//! The player's anisotropic filtering ([`anisotropy`], `LARP_ANISOTROPY=16` or
+//! `16x`) raises the title's anisotropic samplers (filter 0x55) and its
+//! repeating trilinear ones ([`raises`]) when pipelines are made; their raised
+//! forms are listed after [`TITLE`] ([`ANISOTROPIC_16`]), never in its place,
+//! so the title's places and its blobs' names stay as they are when it is off.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -69,6 +75,93 @@ const TITLE: [Words; 27] = [
     [0x0, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
+/// The title's samplers raised at 16x ([`raised`]), each once, in [`TITLE`]'s
+/// order: 1 and 10 (one at 16x), 14, 16 and 17 (one), 18, 20. Listed after
+/// [`TITLE`] ([`LISTED`]); append only, as it.
+const ANISOTROPIC_16: [Words; 5] = [
+    [0x55, 0x1, 0x1, 0x1, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x4, 0x4, 0x4, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x3, 0x3, 0x3, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x1, 0x1, 0x1, 0xbfc00000, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x1, 0x1, 0x1, 0xbf000000, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+];
+
+/// Every sampler made first, by place: [`TITLE`], then [`ANISOTROPIC_16`].
+const LISTED: [Words; TITLE.len() + ANISOTROPIC_16.len()] = {
+    let mut out = [[0; 10]; TITLE.len() + ANISOTROPIC_16.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = if i < TITLE.len() { TITLE[i] } else { ANISOTROPIC_16[i - TITLE.len()] };
+        i += 1;
+    }
+    out
+};
+
+/// The run's anisotropy from `LARP_ANISOTROPY` (`16` or `16x`): 0 is the
+/// title's own, 16 raises the samplers [`raises`] takes. Fixed at the first
+/// read, for the run. Part of the warm manifest's identity
+/// (`super::manifest`): it changes blobs' names.
+pub(crate) fn anisotropy() -> u32 {
+    static RUN: OnceLock<u32> = OnceLock::new();
+    *RUN.get_or_init(|| {
+        let most = asked(std::env::var("LARP_ANISOTROPY").ok().as_deref());
+        if most != 0 {
+            tracing::info!(most, "static samplers: the title's anisotropic ones raised");
+        }
+        most
+    })
+}
+
+/// `LARP_ANISOTROPY`: `16` or `16x` raises; unset, `0`, `off` and anything
+/// else leave the title's own.
+fn asked(raw: Option<&str>) -> u32 {
+    let Some(text) = raw.map(str::trim) else { return 0 };
+    let value = text.strip_suffix(['x', 'X']).unwrap_or(text);
+    if value == "16" { 16 } else { 0 }
+}
+
+/// The static samplers of a stage as pipelines are made with them this run
+/// ([`raised`]). A replacement shader's (`shaders/replace`) stay as written.
+pub(crate) fn applied(samplers: &[StaticSampler], replaced: bool) -> Vec<StaticSampler> {
+    applied_at(samplers, replaced, anisotropy())
+}
+
+/// [`applied`] at `most`.
+fn applied_at(samplers: &[StaticSampler], replaced: bool, most: u32) -> Vec<StaticSampler> {
+    let most = if replaced { 0 } else { most };
+    samplers.iter().map(|s| raised(*s, most)).collect()
+}
+
+/// Whether `most` raises `s` ([`raised`]): an anisotropic sampler (filter
+/// 0x55) below it, whatever its address modes, or a trilinear one (0x15) on a
+/// surface texture: repeating in U and V, comparing never or always, with at
+/// least one mip to filter. The trilinear rule is adapted from hodenbaer's
+/// (#1578); point, comparison and other samplers stay.
+fn raises(s: &StaticSampler, most: u32) -> bool {
+    most != 0
+        && match s.filter {
+            0x55 => s.max_anisotropy < most,
+            0x15 => {
+                s.address[..2] == [1, 1]
+                    && matches!(s.comparison, 1 | 8)
+                    && s.min_lod.is_finite()
+                    && s.max_lod.is_finite()
+                    && s.max_lod - s.min_lod >= 1.0
+            }
+            _ => false,
+        }
+}
+
+/// `s` made anisotropic at `most` where it [`raises`] it, its other fields
+/// (mip bias, LODs) kept; others, and all at `most` 0, as they are.
+fn raised(mut s: StaticSampler, most: u32) -> StaticSampler {
+    if raises(&s, most) {
+        s.filter = 0x55;
+        s.max_anisotropy = most;
+    }
+    s
+}
+
 /// The samplers made, by place, and their root signatures: kept, so that the
 /// driver keeps the places.
 struct Made {
@@ -88,8 +181,8 @@ pub(crate) fn prime(device: &ID3D12Device) {
     if crate::host::on_wine() || !nvidia(device) {
         return;
     }
-    let mut roots = Vec::with_capacity(TITLE.len());
-    for w in &TITLE {
+    let mut roots = Vec::with_capacity(LISTED.len());
+    for w in &LISTED {
         match root_with(device, w) {
             Ok(root) => roots.push(root),
             Err(e) => {
@@ -102,12 +195,12 @@ pub(crate) fn prime(device: &ID3D12Device) {
         }
     }
     tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order (NVIDIA)");
-    let _ = MADE.set(Mutex::new(Made { samplers: TITLE.to_vec(), _roots: roots }));
+    let _ = MADE.set(Mutex::new(Made { samplers: LISTED.to_vec(), _roots: roots }));
 }
 
 /// What the name of a blob takes besides its root signature: the places of
 /// its samplers. Empty without samplers and where the order does not matter.
-/// For a sampler not in [`TITLE`] the place is this run's own, and so is the
+/// For a sampler not in [`LISTED`] the place is this run's own, and so is the
 /// name: a later run never reads the blob. Call before the root signature is
 /// made.
 pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
@@ -115,22 +208,42 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
         return Vec::new();
     };
     let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
+    let Made { samplers: list, _roots: roots } = &mut *made;
+    places_in(
+        list,
+        samplers,
+        || {
+            RUN_OWN.set(true);
+            run()
+        },
+        |w| match root_with(device, w) {
+            Ok(root) => roots.push(root),
+            Err(e) => tracing::warn!(error = %e, "static samplers: refused"),
+        },
+    )
+}
+
+fn places_in(
+    made: &mut Vec<Words>,
+    samplers: &[StaticSampler],
+    run: impl Fn() -> u128,
+    mut unlisted: impl FnMut(&Words),
+) -> Vec<u8> {
+    if samplers.is_empty() {
+        return Vec::new();
+    }
     let mut name = b"sampler places".to_vec();
     for s in samplers {
         let w = words(s);
-        let place = made.samplers.iter().position(|m| *m == w).unwrap_or_else(|| {
+        let place = made.iter().position(|m| *m == w).unwrap_or_else(|| {
             tracing::warn!(sampler = ?w, "static samplers: one not in the list, its pipelines are compiled at every start");
-            match root_with(device, &w) {
-                Ok(root) => made._roots.push(root),
-                Err(e) => tracing::warn!(error = %e, "static samplers: refused"),
-            }
-            made.samplers.push(w);
-            made.samplers.len() - 1
+            unlisted(&w);
+            made.push(w);
+            made.len() - 1
         });
         name.extend((place as u32).to_le_bytes());
-        if TITLE.get(place) != Some(&w) {
+        if LISTED.get(place) != Some(&w) {
             name.extend(run().to_le_bytes());
-            RUN_OWN.set(true);
         }
     }
     name
@@ -151,14 +264,14 @@ pub(crate) fn take_run_own() -> bool {
 
 /// What [`places`] puts in this run's names, for the identity of the
 /// pipelines' warm manifest (`super::manifest`): nothing where the order does
-/// not matter, the places of [`TITLE`] when [`prime`] made it whole, or this
+/// not matter, the places of [`LISTED`] when [`prime`] made it whole, or this
 /// run's own places when it refused one or a sampler is not in the list.
 pub(crate) fn identity() -> &'static [u8] {
     let Some(made) = MADE.get() else {
         return b"unordered";
     };
     let made = made.lock().unwrap_or_else(|e| e.into_inner());
-    if made.samplers.starts_with(&TITLE) {
+    if made.samplers.starts_with(&LISTED) {
         b"title places"
     } else {
         b"this run's places"
@@ -255,7 +368,7 @@ mod tests {
     #[ignore = "needs an NVIDIA card"]
     fn places_are_the_lists() {
         let device = &crate::host::host().expect("a device").device;
-        for (i, w) in TITLE.iter().enumerate() {
+        for (i, w) in LISTED.iter().enumerate() {
             let name = places(device, &[sampler(w)]);
             assert_eq!(name, [b"sampler places".as_slice(), &(i as u32).to_le_bytes()].concat());
         }
@@ -265,5 +378,74 @@ mod tests {
         assert_eq!(name.len(), 14 + 4 + 16);
         assert_eq!(name, places(device, &[sampler(&other)]));
         assert!(places(device, &[]).is_empty());
+    }
+
+    #[test]
+    fn raised_samplers_are_listed_after_the_titles_whose_places_stay() {
+        // The title's places are its own, first; the raised forms follow, each once.
+        assert_eq!(LISTED[..TITLE.len()], TITLE);
+        let mut expected: Vec<Words> = Vec::new();
+        for w in TITLE.iter().map(|w| words(&raised(sampler(w), 16))).filter(|w| !TITLE.contains(w)) {
+            if !expected.contains(&w) {
+                expected.push(w);
+            }
+        }
+        assert_eq!(expected, ANISOTROPIC_16);
+        let distinct: std::collections::HashSet<_> = LISTED.iter().collect();
+        assert_eq!(distinct.len(), LISTED.len());
+        // Which of the title's are raised: its anisotropic ones, and its
+        // trilinear ones that repeat in U and V; all stay at 0.
+        let raised_at: Vec<usize> = (0..TITLE.len()).filter(|&i| raises(&sampler(&TITLE[i]), 16)).collect();
+        assert_eq!(raised_at, [1, 10, 14, 16, 17, 18, 20]);
+        for (i, w) in TITLE.iter().enumerate() {
+            let mut expected = *w;
+            if raised_at.contains(&i) {
+                (expected[0], expected[5]) = (0x55, 16);
+            }
+            assert_eq!(words(&raised(sampler(w), 16)), expected, "{i}");
+            assert_eq!(words(&raised(sampler(w), 0)), *w);
+        }
+        // A trilinear one without a mip to filter, or comparing, stays.
+        let mut short = sampler(&TITLE[1]);
+        short.max_lod = 0.5;
+        let mut comparing = sampler(&TITLE[1]);
+        comparing.comparison = 4;
+        assert!(!raises(&short, 16) && !raises(&comparing, 16));
+        // At 16x a replacement shader's stay as written, the title's do not.
+        let all = TITLE.map(|w| sampler(&w));
+        assert_eq!(applied_at(&all, true, 16), all);
+        assert_ne!(applied_at(&all, false, 16), all);
+        // Every raised sampler has a listed place: no run's own number, nothing made.
+        let mut made = LISTED.to_vec();
+        for (i, w) in TITLE.iter().enumerate() {
+            let up = raised(sampler(w), 16);
+            let name = places_in(&mut made, &[up], || unreachable!(), |_| unreachable!());
+            let place = LISTED.iter().position(|l| *l == words(&up)).unwrap();
+            assert_eq!(place == i, !raised_at.contains(&i));
+            assert!(name.ends_with(&(place as u32).to_le_bytes()));
+            assert_eq!(name.len(), b"sampler places".len() + 4);
+        }
+        assert_eq!(made.len(), LISTED.len());
+    }
+
+    #[test]
+    fn anisotropy_is_16_for_16_or_16x_only() {
+        for raw in ["16", "16x", "16X", " 16 ", " 16x "] {
+            assert_eq!(asked(Some(raw)), 16, "{raw:?}");
+        }
+        for raw in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("off"),
+            Some("2"),
+            Some("4"),
+            Some("8"),
+            Some("32"),
+            Some("16xx"),
+            Some("auto"),
+        ] {
+            assert_eq!(asked(raw), 0, "{raw:?}");
+        }
     }
 }

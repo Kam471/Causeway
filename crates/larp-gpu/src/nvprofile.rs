@@ -360,7 +360,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
         SETTING_NOT_FOUND => 0,
         _ => return Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
     };
-    let now = before | BIT;
+    let now = heap_value_after(before, preserve_heap());
     if now != before {
         let mut setting = zeroed::<Setting>();
         setting.version = crate::reflex::version::<Setting>();
@@ -374,6 +374,42 @@ fn write(api: &Api) -> Result<Done, Refused> {
         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
     }
     Ok(Done { added, before, now, matched })
+}
+
+/// `LARP_NVPROFILE_PRESERVE_HEAP` (default on; `0`/`off`/`false`/`no`
+/// restores the old `before | BIT`): keep an already-enlarged heap value
+/// (>= [`BIT`], e.g. 1024 or 2048 MiB) as it is instead of ORing another bit
+/// into it, which turned a valid 2048 MiB value into an invalid combined
+/// one. From VIctory-MA b3816bd1 (GPL-3.0-or-later), adapted; the unset
+/// target stays 1024 MiB.
+fn preserve_heap_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn preserve_heap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = preserve_heap_from(std::env::var("LARP_NVPROFILE_PRESERVE_HEAP").ok().as_deref());
+        crate::said_switch(
+            "LARP_NVPROFILE_PRESERVE_HEAP",
+            on,
+            "NVIDIA driver profile: an already-enlarged shader heap value is preserved",
+        )
+    })
+}
+
+/// The shader-heap setting value after an apply: with `preserve` on, an
+/// existing value at or above [`BIT`] is kept and a smaller/unset one gets
+/// [`BIT`]; off is the old `before | BIT` exactly.
+fn heap_value_after(before: u32, preserve: bool) -> u32 {
+    if preserve {
+        if before >= BIT { before } else { BIT }
+    } else {
+        before | BIT
+    }
 }
 
 /// What [`ensure`] found or did.
@@ -534,5 +570,23 @@ mod tests {
         let fits = format!("C:\\{}🦀.exe", "a".repeat(2038)); // 2047 UTF-16 units
         assert_eq!(lookup_name(&fits).unwrap(), fits);
         assert!(lookup_name(&format!("{fits}x")).is_err());
+    }
+
+    #[test]
+    fn preserve_heap_keeps_1024_and_2048_values_and_never_corrupts_them() {
+        // Unset/512 get the 1024 MiB bit; 1024 and 2048 (0x80000000) stay as they are.
+        assert_eq!(super::heap_value_after(0, true), super::BIT);
+        assert_eq!(super::heap_value_after(512 << 20, true), super::BIT);
+        assert_eq!(super::heap_value_after(super::BIT, true), super::BIT);
+        assert_eq!(super::heap_value_after(0x8000_0000, true), 0x8000_0000);
+        // Old behaviour ORs the bit, which turns 2048 into an invalid combined value.
+        assert_eq!(super::heap_value_after(super::BIT, false), super::BIT);
+        assert_eq!(super::heap_value_after(0x8000_0000, false), 0xC000_0000);
+        for off in ["0", "off", " OFF ", "false", "no"] {
+            assert!(!super::preserve_heap_from(Some(off)), "{off:?}");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("yes"), Some("junk")] {
+            assert!(super::preserve_heap_from(on), "{on:?}");
+        }
     }
 }

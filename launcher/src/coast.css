@@ -18,6 +18,7 @@
   text-shadow: none;
 }
 .coast-mark { color: var(--accent); width: 32px; height: 32px; flex-shrink: 0; }
+.coast-mark * { pointer-events: none; }
 #app-frame.rail-collapsed .wordmark-name { display: none; }
 #app-frame.rail-collapsed .wordmark { justify-content: center; }
 #app-frame .rail-nav { gap: 3px; overflow-y: auto; scrollbar-width: thin; }

@@ -59,20 +59,21 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 88] = [
+const RUNTIME_ONLY: [&str; 155] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
     "LARP_RETIRE_GROUPS",
     "LARP_FG_REPORT",
     "LARP_FPS_MONITOR",
+    "LARP_F9_GUIDE",
+    // Which entries to queue. Pipeline descriptions are unchanged.
+    "LARP_WARM",
     "LARP_XMA_BLOCK_COPY",
     // Only changes which manifest file holds the unchanged identity.
     "LARP_WARM_PROFILES",
     // Direct presentation scheduling never changes a pipeline or shader.
     "LARP_NGX_PACING",
-    // The floor applies when creating a dynamic sampler, never to shaders or static samplers.
-    "LARP_ANISOTROPY",
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -91,6 +92,11 @@ const RUNTIME_ONLY: [&str; 88] = [
     "LARP_UPLOAD_ARENA_SHARED",
     "LARP_UPLOAD_ARENA_AHEAD",
     "LARP_ALIAS_FLOAT_SPLIT",
+    // Alias-pool own-format isolation and its VRAM headroom gate
+    // (LARP_ALIAS_OWN, LARP_ALIAS_HEADROOM): host-copy heap placement only;
+    // no pipeline description follows from them.
+    "LARP_ALIAS_OWN",
+    "LARP_ALIAS_HEADROOM",
     "LARP_HITCH_MS",
     "LARP_MIPS_READ_POOL",
     "LARP_TEXTURE_ALLOC_INFO_CACHE",
@@ -160,6 +166,9 @@ const RUNTIME_ONLY: [&str; 88] = [
     // Ray tracing update revalidation (LARP_RT_UPDATE_REVALIDATE, larpcity PR #6887):
     // build-record bookkeeping only; no pipeline description follows from it.
     "LARP_RT_UPDATE_REVALIDATE",
+    // Reusing decoded RT input pages (LARP_RT_DECODE_POOL, larpcity #340): transient
+    // buffer pooling only; no pipeline description follows from it.
+    "LARP_RT_DECODE_POOL",
     // DXGI non-local memory pressure (LARP_CARD_NONLOCAL_PRESSURE, larpcity PR #6911):
     // placement and log bookkeeping only; no pipeline description follows from it.
     "LARP_CARD_NONLOCAL_PRESSURE",
@@ -241,6 +250,158 @@ const RUNTIME_ONLY: [&str; 88] = [
     // release (LARP_DS_HAPTICS_FLAGS, larpcity #3116 / funk-larp 50bc6834):
     // input report bookkeeping only; no pipeline description follows.
     "LARP_DS_HAPTICS_FLAGS",
+    // Faint quad-mask fades are hidden with empty scissors while their mask
+    // variant is made (LARP_QUAD_FAINT_HIDE, Tequila 0.4.2): draw scissors
+    // only; no pipeline description follows.
+    "LARP_QUAD_FAINT_HIDE",
+    // Kept mip textures do not credit texheap holes as free VRAM below 16 GiB
+    // cards (LARP_KEPT_HOLE_CREDIT, larp-more-better v0.7.0 / Tequila 0.4.0):
+    // memory bookkeeping only; no pipeline description follows.
+    "LARP_KEPT_HOLE_CREDIT",
+    // A mip slot's drop waits after a raise of it (LARP_DROP_HOLD_MS, ryuki-v1
+    // v1.3.2): mip streaming request timing only; no pipeline description follows.
+    "LARP_DROP_HOLD_MS",
+    // The swap chain prefers the title's own window over other windows of the
+    // process (LARP_TITLE_WINDOW, VODKA #3996 via J-BOX v1.6.0): window choice
+    // only; no pipeline description follows.
+    "LARP_TITLE_WINDOW",
+    // Linear HDR DLSS output gets the highlight-preserving RCAS pass instead
+    // of no sharpening while LARP_SHARPEN_HDR_SAFE is on
+    // (LARP_SHARPEN_HDR_HIGHLIGHTS, VODKA v0.8.0): a present-time pass only;
+    // no pipeline description follows.
+    "LARP_SHARPEN_HDR_HIGHLIGHTS",
+    // Released shared pager slots with a pending storage write stay out of
+    // reuse until it settles (LARP_PAGER_SLOT_REST, VODKA PR #4232 via J-BOX
+    // v1.6.0): allocator bookkeeping only; no pipeline description follows.
+    "LARP_PAGER_SLOT_REST",
+    // SDR UI plane over an HDR10 PQ back buffer weights its PQ output by the
+    // plane's alpha (LARP_HDR_UI_PREMULT, larpcity #240): the layer's own
+    // runtime-compiled plane shader changes; no pipeline description follows.
+    "LARP_HDR_UI_PREMULT",
+    // A complete 2D read may extend a change to the full mip chain
+    // (LARP_MIPS_COMPLETE_REPAIR, VODKA PR #4020): streaming bookkeeping
+    // only; no pipeline description follows.
+    "LARP_MIPS_COMPLETE_REPAIR",
+    // Level 0 of a CPU-readable read is detiled once into the CPU image and
+    // copied into the upload footprint (LARP_MIPS_CPU_DETILE_ONCE, funk-larp
+    // f6b054d): streaming bookkeeping only; no pipeline description follows.
+    "LARP_MIPS_CPU_DETILE_ONCE",
+    // Watch write notifications move after the write completes
+    // (LARP_WATCH_AFTER_WRITE, larpcity #207): ordering of our own memory
+    // notifications only; no pipeline description follows.
+    "LARP_WATCH_AFTER_WRITE",
+    // Piece creation overlap scans follow diagnostics unless overridden
+    // (LARP_PIECES_OVERLAP_REPORT, larpcity #320): diagnostics bookkeeping
+    // only; no pipeline description follows.
+    "LARP_PIECES_OVERLAP_REPORT",
+    // Planning budget fit to card headroom, and its cap in MiB
+    // (LARP_BUDGET_FIT, LARP_BUDGET_FIT_CAP_MB, VODKA PR #4269): memory
+    // planning only; no pipeline description follows.
+    "LARP_BUDGET_FIT",
+    "LARP_BUDGET_FIT_CAP_MB",
+    // Normalized texture layouts cached in bounded shards
+    // (LARP_LAYOUT_CACHE, VODKA a389ba2b / PengVIn): layout sizing cache
+    // only; no pipeline description follows.
+    "LARP_LAYOUT_CACHE",
+    // Card-copy slab low-stock classification fixed (LARP_COPY_SLABS_LATE_FIX,
+    // Causeway): telemetry only; no pipeline description follows.
+    "LARP_COPY_SLABS_LATE_FIX",
+    // A transient smaller G-buffer bind falls back to a short history of
+    // usable guides, and its log is rate-limited (LARP_RR_KEEP_USABLE_GBUFFER,
+    // LARP_RR_GBUFFER_LOG_MS, Causeway): guide selection/logging only.
+    "LARP_RR_KEEP_USABLE_GBUFFER",
+    "LARP_RR_GBUFFER_LOG_MS",
+    // INFO card-memory account every 30 s and on passing the budget
+    // (LARP_CARDMEM_REPORT, Causeway): logging only.
+    "LARP_CARDMEM_REPORT",
+    // A hitch whose every slot is under 5 ms is marked unattributed
+    // (LARP_HITCH_UNATTRIBUTED, Causeway): logging only.
+    "LARP_HITCH_UNATTRIBUTED",
+    // Streamline frame tokens cached by frame index (LARP_SL_TOKEN_CACHE,
+    // VODKA PR #3905): Streamline call bookkeeping only.
+    "LARP_SL_TOKEN_CACHE",
+    // A short Ray Reconstruction guide miss holds the last RR picture
+    // (LARP_RR_HOLD_FRAMES, VODKA PR #4202): dispatch skipping only.
+    "LARP_RR_HOLD_FRAMES",
+    // UI planes larger than the output are area-filtered (LARP_UI_AREA_FILTER,
+    // VODKA PR #4290): the layer's own runtime-compiled plane shader changes;
+    // no pipeline description follows.
+    "LARP_UI_AREA_FILTER",
+    // A silent one-frame-a-present DLSS-G stall is retried after 90 presents
+    // (LARP_SL_STALL_RESTART, larpcity #124): frame-generation recovery only.
+    "LARP_SL_STALL_RESTART",
+    "LARP_SL_FRESH_OPTIONS",
+    "LARP_PRESSURE_RELIEF",
+    "LARP_DESCRIPTOR_FAST",
+    "LARP_BUFFER_GUARD",
+    "LARP_LIVE_MOUSE",
+    "LARP_KEYBOARD",
+    "LARP_BUILTIN_BINDINGS",
+    "LARP_MENU",
+    "LARP_MENU_COAST",
+    "LARP_OVERLAY_DIRECT",
+    "LARP_OVERLAY_FIT",
+    "LARP_PROXY_REPORT",
+    "LARP_MENU_KEYS",
+    "LARP_MENU_PAD",
+    "LARP_PERF_PAD",
+    "LARP_PAD_LOST_NOTICE",
+    "LARP_CARD_COPY_INDEX",
+    "LARP_DLSS_RR_PRESET",
+    "LARP_GYRO_AIM",
+    "LARP_PANEL_ROWS",
+    "LARP_NS_XML",
+    "LARP_NS_LIVE",
+    // A 1450 file read splits above 64 KiB and backs off bounded
+    // (LARP_DSTORAGE_SPLIT_RETRY, larpcity #255): HLE read path only.
+    "LARP_DSTORAGE_SPLIT_RETRY",
+    // A plain file read into a mip buffer reads straight into it
+    // (LARP_DSTORAGE_DIRECT_MIP, LMB #219 / VODKA 7971c019 via funk-larp
+    // 269de6f): HLE read path only.
+    "LARP_DSTORAGE_DIRECT_MIP",
+    // The driver's shader cache is warmed at loading end (LARP_DRIVER_CACHE_WARM,
+    // clancy-larp 36fe69f): a background probe pipeline of its own; no title
+    // pipeline description follows.
+    "LARP_DRIVER_CACHE_WARM",
+    // An already-enlarged NVIDIA shader-heap profile value is preserved
+    // (LARP_NVPROFILE_PRESERVE_HEAP, VIctory-MA b3816bd1): driver profile only.
+    "LARP_NVPROFILE_PRESERVE_HEAP",
+    // Draw memos key on buffer changes alone (LARP_BUFFER_SEQ_ISOLATE,
+    // Tequila 0.3.0): CPU cache bookkeeping only; no pipeline description
+    // follows from it.
+    "LARP_BUFFER_SEQ_ISOLATE",
+    // Redundant input assembler buffer sets are skipped (LARP_IA_DEDUP,
+    // Tequila 0.3.0): recording bookkeeping only; no pipeline description
+    // follows from it.
+    "LARP_IA_DEDUP",
+    // Where some render targets' memory comes from (crate::placedrt): a
+    // texture is made with the same description either way.
+    "LARP_PLACED_RT",
+    // A freshly made Ray Reconstruction feature resets its history on its
+    // first evaluation (LARP_RR_FEATURE_RESET, Vertex 3.1.2 G3): runtime
+    // dispatch argument only; no pipeline description follows.
+    "LARP_RR_FEATURE_RESET",
+    // Invalid RT instance transforms become identity with no BLAS
+    // (LARP_RT_INSTANCE_SANITIZE, VIvidia 3.0.0): internal runtime pass text
+    // only; no title pipeline description follows.
+    "LARP_RT_INSTANCE_SANITIZE",
+    // NGX feature teardown runs on a worker and replaced features retire
+    // past in-flight lists (LARP_NGX_RELEASE_ASYNC, VIctory-MA b3816bd1):
+    // teardown scheduling only; no pipeline description follows.
+    "LARP_NGX_RELEASE_ASYNC",
+    // Ultrawide/UI-plane switches change layout, tagging and the layer's
+    // runtime plane shader, not title pipeline descriptions (larpcity #6610
+    // pattern, GPL-3.0-or-later): toggling them keeps the warm manifest.
+    "LARP_ULTRAWIDE_HUD",
+    "LARP_MENU_SIDES",
+    "LARP_SL_PICTURE_EXTENT",
+    "LARP_FW_UI_PLANE",
+    "LARP_LEGACY_UI",
+    // Weather/rain fix patches title memory only; they do not change a
+    // pipeline description, so toggling them keeps the warm manifest.
+    "LARP_RAIN_FIX",
+    "LARP_WEATHER_FIX",
+    "LARP_RAIN_ATMOSPHERE_SYNC",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -702,6 +863,9 @@ struct Parts {
     /// What the static samplers' places in a name are this run
     /// (`super::samplers::identity`): the list's, none, or this run's own.
     samplers: &'static [u8],
+    /// The run's anisotropy (`super::samplers::anisotropy`): a raised sampler
+    /// is another root signature, so another name. 0 is the title's own.
+    anisotropy: u32,
     /// The loaded D3D12 runtime's modules: path, size and time.
     modules: [Vec<u8>; 2],
     /// The `LARP_` and `VKD3D_` variables that may change a description.
@@ -725,6 +889,11 @@ impl Parts {
         driver.extend_from_slice(&self.driver.unwrap_or(0).to_le_bytes());
         part(&driver);
         part(self.samplers);
+        // Only a raised level is part of it, so the title's own keeps the
+        // identity of runs before the option.
+        if self.anisotropy != 0 {
+            part(&self.anisotropy.to_le_bytes());
+        }
         for module in &self.modules {
             part(module);
         }
@@ -759,6 +928,7 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
         driver: host.and_then(|h| h.nvidia_driver_version()),
         // After the host is made: its device primes the samplers.
         samplers: super::samplers::identity(),
+        anisotropy: super::samplers::anisotropy(),
         modules: [module("d3d12.dll"), module("D3D12Core.dll")],
         env: blob_env(std::env::vars_os()),
     };
@@ -855,6 +1025,7 @@ mod tests {
             replacements: [3; 32],
             driver: Some(61664),
             samplers: b"title places",
+            anisotropy: 0,
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
             env: vec![(b"LARP_X".to_vec(), b"1".to_vec())],
         }
@@ -891,7 +1062,7 @@ mod tests {
     #[test]
     fn every_part_changes_the_identity() {
         type Flip = fn(&mut Parts);
-        let flips: [(&str, Flip); 14] = [
+        let flips: [(&str, Flip); 15] = [
             ("dir", |p| p.dir.push(b'2')),
             ("exe", |p| p.exe[31] ^= 1),
             ("translation settings", |p| p.translation[0] ^= 1),
@@ -902,6 +1073,7 @@ mod tests {
             // The static samplers' places: a refused list, or no order kept.
             ("samplers refused", |p| p.samplers = b"this run's places"),
             ("samplers unordered", |p| p.samplers = b"unordered"),
+            ("anisotropy raised", |p| p.anisotropy = 16),
             ("d3d12", |p| p.modules[0].push(b'!')),
             ("d3d12core", |p| p.modules[1] = b"D3D12Core.dll: C:/w/D3D12Core.dll".to_vec()),
             ("env value", |p| p.env[0].1 = b"2".to_vec()),
@@ -928,10 +1100,18 @@ mod tests {
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
             "LARP_FENCE_NO_INIT", "LARP_TEX_BLOCK_STREAMING", "LARP_TEX_BLOCK_MB", "LARP_UPLOAD_ARENA_SHARED",
-            "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL", "LARP_ANISOTROPY",
+            "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_ALIAS_OWN", "LARP_ALIAS_HEADROOM", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL",
             "LARP_NGX_PACING", "LARP_FG_REPORT", "LARP_WARM_PROFILES", "LARP_XMA_BLOCK_COPY",
-            "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
+            "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_F9_GUIDE", "LARP_WARM", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
+            "LARP_BUFFER_GUARD", "LARP_LIVE_MOUSE", "LARP_KEYBOARD", "LARP_BUILTIN_BINDINGS",
+            "LARP_MENU", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_NS_XML", "LARP_NS_LIVE",
+            "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE",
+            "LARP_CARD_COPY_INDEX", "LARP_DLSS_RR_PRESET", "LARP_GYRO_AIM", "LARP_PANEL_ROWS",
             "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_TEXHEAP_RETRY", "LARP_DESCRIPTOR_HEAP_RETRY", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",
+            "LARP_MIPS_CPU_DETILE_ONCE", "LARP_DSTORAGE_DIRECT_MIP",
+            "LARP_RR_FEATURE_RESET", "LARP_RT_INSTANCE_SANITIZE", "LARP_NGX_RELEASE_ASYNC",
+            "LARP_ULTRAWIDE_HUD", "LARP_MENU_SIDES", "LARP_SL_PICTURE_EXTENT", "LARP_FW_UI_PLANE", "LARP_LEGACY_UI",
+            "LARP_RAIN_FIX", "LARP_WEATHER_FIX", "LARP_RAIN_ATMOSPHERE_SYNC",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
@@ -1016,6 +1196,22 @@ mod tests {
         // A patch of the title's camera code: an A/B of it keeps the manifest.
         assert!(!affects_blobs(OsStr::new("LARP_FAST_TURN_MV")));
         assert!(affects_blobs(OsStr::new("LARP_CAPTURE_WORLD")));
+        // Raising the title's static samplers changes the root signatures and blobs.
+        assert!(affects_blobs(OsStr::new("LARP_ANISOTROPY")));
+        assert!(!RUNTIME_ONLY.contains(&"LARP_ANISOTROPY"));
+    }
+
+    #[test]
+    fn raised_anisotropy_changes_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        let mut raised = base.clone();
+        raised.anisotropy = 16;
+        assert!(decode(&bytes, &raised.identity()).is_none());
+        let mut env = base.clone();
+        env.env.extend(blob_env([(OsString::from("LARP_ANISOTROPY"), OsString::from("16"))].into_iter()));
+        assert_ne!(env.identity(), base.identity());
+        assert_eq!(base.identity(), parts().identity());
     }
 
     /// The launcher/menu start options and host fast paths (larpcity

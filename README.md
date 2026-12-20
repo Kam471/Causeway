@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2
+# Causeway 2.2
 
 **A launcher and compatibility layer for the Xbox Series build**
 
@@ -32,6 +32,8 @@ Use an x86-64-v3 CPU with AVX2 and FMA, a Direct3D 12 GPU and several GB free fo
 4. Review the settings suggested for your PC and press **Play**. Shader preparation can take several minutes. Check **More → Console** for progress before restarting.
 
 [Portable ZIP](docs/install.md#the-zip-no-installer) · [Quick start in nine languages](docs/quick-start.md) · [Release notes](docs/release-notes.md) · [Switch reference](docs/switches.md)
+
+Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. **Settings → Appearance** lets you replay the V2 tour. See [what changed in 2.2](docs/release-notes.md) for the new controls and layer fixes.
 
 ![Windows Play page with a profile, frame cap and recent session. All values are examples.](docs/images/launcher-home.png)
 
@@ -76,7 +78,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Memory** | Write tracking, physical page aliases, remapping and partial commits. |
 | **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
-| **D3D12 frame** | Device requirements, pixel readback, presentation, resizing, screen pipelines and bounds on synthetic indirect draws. A simple draw can succeed on a driver missing required features. |
+| **D3D12 frame** | Capabilities, four frame readbacks, resizing, indirect draws, a translated mesh and four writable mip sizes. A simple draw can succeed on a driver missing required features. |
 
 After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alongside the native tests. Add `--loader` with the test guest and `--audio` for silent playback. [Compare two summaries](docs/macos-testing.md#3-compare-the-results) with `node tools/macos/compare.mjs A/summary.json B/summary.json`. Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the game closed. Keep a separate copy before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
 
@@ -86,13 +88,17 @@ After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alo
 
 | To do this | Open or press |
 | --- | --- |
-| Find a setting or pin it to Play | **Ctrl+K** searches by name. Star a row in **Switches** to see it in **Play → Game settings → Favorites**. |
-| Review suggestions | **PC setup** lets you choose individual changes. |
-| Inspect a hitch | **More → FPS monitor** or the live FPS value on Play. Freeze the graph at the spike. |
-| Compare runs | **Session history** on Play shows base FPS, hitches and changed settings. |
-| Move a save | Check the source, slot and date in the import preview. Causeway backs up the destination first. |
-| Add a runtime | **Settings → Add-ons** verifies managed downloads against pinned checksums. |
-| Share settings | Preview a code in **Support**. A full code can reset unlisted choices. JSON and switch lines only change named settings. |
+| Find a setting quickly | Press **Ctrl+K** and type a name, such as `NGX` or `frame cap`. |
+| Keep a few settings on Play | Star a row in **Switches**. Open **Play → Game settings → Favorites**. |
+| Try a recommendation | Open **PC setup** and review the changes. Check only the ones you want. |
+| See a hitch as it happens | Open **More → FPS monitor**, or click the live FPS value on Play. Freeze the graph to inspect a spike. |
+| Move the in-game panel | Under **FPS monitor → Design the F9 panel**, drag the preview or use arrow keys. Choose a tint, size and layout, then save for the next run. |
+| Compare two runs | In **Play → Session history**, label each run. Select two to compare pacing, generation, latency and settings. Hide false starts without deleting logs. |
+| Save a frame cap with a profile | Pick **Cap and multiplier** in **Play → Game settings → Graphics**. Include the cap when saving the profile. Older profiles keep your current cap. |
+| Rule out a mod issue | Open the menu next to **Play** and choose **Play once without VISE or native mods**. This starts solo with the same graphics settings. External graphics add-ons can still load. |
+| Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |
+| Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. |
+| Share a setup | Preview a settings code in **Support**. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
 | Replay the tour or make a shortcut | **Settings → Appearance** includes the V2 welcome and [Quick Play](launcher/README.md#desktop-shortcut-quick-play). |
 
 With automatic updates enabled, Causeway downloads and verifies a release while idle. **Quit normally** to install it. Closing to the tray keeps the launcher open. Layer updates have a separate switch and custom play scripts keep their existing layer. [Updates and rollback](docs/install.md#automatic-updates)
@@ -100,9 +106,13 @@ With automatic updates enabled, Causeway downloads and verifies a release while 
 <details>
 <summary><strong>Graphics, frame generation and displays</strong></summary>
 
-Start in **Play → Game settings → Graphics**. For lower frame rates, try a lower render scale, the Fast ray tracing preset or Series S. Try FSR on AMD or Intel. On supported RTX hardware, DLSS Super Resolution and Ray Reconstruction are available. **Streamline** supports Frame Warp with frame generation. **NGX** runs generation directly. Try 2× generation on RTX 40 or 50. RTX 50 can also use 3× and 4×. Restart after changing provider.
+Start in **Play → Game settings → Graphics**. On supported RTX hardware, **Streamline** supports Frame Warp with frame generation. **NGX** runs generation directly. NGX uses a dedicated presentation queue to space generated frames more evenly. You can change the provider without losing your multiplier. Restart the game to apply it.
 
-**Rendered FPS** counts frames the game produced. **Reported output** includes generated frames when available. At 30 rendered FPS, a 4× reading can show 120 FPS even if frames arrive in bursts. Press **F9 twice** from Off on layer v46 to inspect frame times. Compare the same route with the game focused and a warm shader cache. Alternate A, B, A, B, changing one setting at a time.
+**Rendered FPS** measures frames the game produced. **Reported output** includes generation when available. At 30 rendered FPS, a 4× reading can say 120 FPS even if the frames arrive in bursts. Look at frame time as well. A long spike can explain a hitch that the average hides. Keep the game in focus when comparing runs. Menus and lost focus can make Streamline report 1×.
+
+On supported RTX 50 cards, **30 × 4** and **40 × 3** both aim for 120 FPS. Switching to 40 × 3 alone can lower output if the GPU cannot render 40 FPS. A lighter DLSS mode helped on our test route, at a cost in image quality. Enable **Reflex PC latency** in the launcher’s FPS monitor to see the time from simulation start to GPU completion. Repeat the same stretch of road after a warm start. [Read the comparison and its limits](docs/performance.md).
+
+If rendered FPS is low, try a lower render scale, the Fast ray tracing preset or Series S. Try FSR on AMD or Intel. On supported RTX hardware, DLSS Super Resolution and Ray Reconstruction are available. Start with 2× generation on RTX 40 or 50. RTX 50 also supports 3× and 4×. Alternate A, B, A, B with a warm cache, changing one setting at a time.
 
 For 16∶9 or 16∶10, start with native resolution and HDR where supported. For 21∶9 or 32∶9, try the HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). Disabling it keeps `uw-options.ini`. For sharper textures try anisotropic filtering from 2× to 16×. [Optional files and providers](docs/install.md#optional-files)
 
@@ -115,15 +125,20 @@ For 16∶9 or 16∶10, start with native resolution and HDR where supported. For
 
 | Control | Action |
 | --- | --- |
-| **F10** | In-game settings. Use arrows and Enter or the d-pad and A. Escape or B goes back. |
+| **F10** | Open in-game settings. Use arrows and Enter, or the d-pad and A. In **Controls**, adjust look and aim independently. Escape or B goes back. |
+| **Backspace**, **X** on Xbox or **Square** on PlayStation | Reset an editable F10 row. Press again on that row to undo. |
 | **F9** | Cycle through compact, monitor, detailed and off. Older layers may have fewer views. |
+| **Shift+F9** | Hide the panel and bring the last view back. |
+| **Ctrl+F9** | Restart the live graph and lows after loading. The log stays intact. |
 | **F8** | First person. Raw sixm uses **F12** instead. |
 | **F2** | Release or recapture the mouse. |
 | On foot | **WASD** to move, mouse to look, **Shift** to sprint, **Space** to jump, **R** to reload and **C** or **Ctrl** to crouch. |
 | Driving | **WASD** to drive, **Space** for the handbrake, **G** for the horn, **Q** for radio and **H** for lights. |
 | Flying | **W/S** for throttle, **A/D** for yaw, **I J K L** for pitch and roll and **G** for landing gear. |
 
-Windows supports Xbox controllers and DualSense. DualSense includes adaptive triggers, haptics, light bar and the touchpad map. Layer v46 adds **Play → Game settings → Controls → Controller → Bluetooth**. Wireless haptics are experimental and on by default with haptics and rumble. USB audio takes priority. Turn Bluetooth off there and restart to keep standard wireless rumble.
+Xbox controllers and DualSense are supported. DualSense features include adaptive triggers, haptics, light bar and the touchpad map. In the launcher, **Play → Game settings → Controls → Controller** includes **Bluetooth**. Wireless haptics are experimental and on by default with haptics and rumble. USB audio takes priority. To keep standard rumble over Bluetooth, turn the Bluetooth switch off and restart the game.
+
+Hold both stick buttons to cycle F9. **Gyro aim** is optional. Pick a strength under game controls, then hold the left trigger on foot to fine-tune a shot with a motion-capable controller. This feature is experimental.
 
 **Settings → Controls → Controller check** distinguishes an available wireless output from a packet sent. Confirm the effect on the controller itself.
 
@@ -134,7 +149,7 @@ Windows supports Xbox controllers and DualSense. DualSense includes adaptive tri
 
 Use the same game build, layer and FasterMP release on both Windows PCs. In **Play → Game settings → Co-op**, turn on **Experimental multiplayer**. The host chooses **Host**, presses **Play** and shares the full invite privately. The guest chooses **Join**, pastes the code and presses **Play**. Turn the switch off for solo play.
 
-[FasterMP](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) handles the server, voice and synchronization. Expect shared free roam. Mission progress stays local. A fresh invite takes priority and the helper restores your sixm preferences on exit. [Hosting, rejoining and troubleshooting](docs/multiplayer.md)
+Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/releases/tag/p11.201) handles the server, voice and synchronization. Expect shared free roam. Mission progress stays local. A fresh invite takes priority over a previous session, and the helper restores your sixm preferences on exit. [Hosting, rejoining and troubleshooting](docs/multiplayer.md)
 
 </details>
 

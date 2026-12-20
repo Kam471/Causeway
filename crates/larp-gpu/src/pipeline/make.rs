@@ -228,7 +228,9 @@ impl Pending {
         // Asked for by a run of its own or the whole graphics set kept: no
         // commit guard (as before), and what the guard counts is the
         // candidates below.
-        let always_keep = compute || self.used.load(Ordering::Relaxed) || keep_graphics_pipelines() || keep_preload;
+        let used = self.used.load(Ordering::Relaxed);
+        let keep_used = used && retain_selected(warm(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+        let always_keep = compute || keep_used || keep_graphics_pipelines() || keep_preload;
         // One the title created during its world's load (`LARP_KEEP_WORLD_LOAD`)
         // is made and kept too, as if a draw had asked for it, under the same
         // commit guard as the drawn ones and the quad mask variants.
@@ -2333,44 +2335,99 @@ mod stuck_tests {
     }
 }
 
-/// What the start makes before the title's world (`LARP_WARM`), as DILIH's
-/// `warm --used` did: unset, every compute pipeline and the graphics
-/// pipelines a draw of an earlier run used (`used-pipelines.txt`), the
-/// latter kept rather than released for their blobs, so the world's first
-/// frames load none on the title's threads; the others are made at their
-/// first draw, and listed as used from then on (a first run, with no list,
-/// holds for the compute pipelines only and makes its world's at their
-/// first draws). `all`: every listed one, released (as before). `0`: none.
-///
-/// With every listed one, a start after a translator switch held the menu
-/// for some 40,000 new compiles (about an hour); runs draw with a few
-/// thousand.
+/// Auto shortens a repeat start using the local history. A first start,
+/// sparse history or explicitly resident full set keeps the full queue.
+/// This only picks the starting set. The usual first-draw, world-load,
+/// device, translation and blob identity checks remain in force.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Warm {
+    Recent,
     Used,
     All,
     Off,
 }
 
-fn warm() -> Warm {
-    static WARM: OnceLock<Warm> = OnceLock::new();
-    *WARM.get_or_init(|| match std::env::var("LARP_WARM").unwrap_or_default().trim() {
-        "0" | "off" => Warm::Off,
-        // GIMZZY: every listed pipeline by default (the first run compiles them all, later starts
-        // load them from their blobs); "used" for the shorter list.
-        "used" => Warm::Used,
-        _ => Warm::All,
+struct WarmPlan {
+    mode: Warm,
+    selected: Option<HashSet<String>>,
+}
+
+// Avoid treating a handful of menu requests from an aborted first launch
+// as a useful world history. A player can still request "used" explicitly.
+const HISTORY_FLOOR: usize = 1024;
+
+fn history_key(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn choose_warm(value: &str, all_resident: bool, history: impl FnOnce() -> HashSet<String>) -> WarmPlan {
+    let (mode, selected) = match value.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" => (Warm::Off, None),
+        "used" => (Warm::Used, Some(history())),
+        "" | "auto" if !all_resident => {
+            let mut keys = history();
+            // A truncated or unrelated list must not qualify as a warm
+            // history. The on-disk cache writes 128-bit lowercase hex keys.
+            keys.retain(|k| history_key(k));
+            if keys.len() < HISTORY_FLOOR {
+                (Warm::All, None)
+            } else {
+                (Warm::Recent, Some(keys))
+            }
+        }
+        _ => (Warm::All, None),
+    };
+    WarmPlan { mode, selected }
+}
+
+fn warm_plan() -> &'static WarmPlan {
+    static PLAN: OnceLock<WarmPlan> = OnceLock::new();
+    PLAN.get_or_init(|| {
+        let value = std::env::var("LARP_WARM").unwrap_or_default();
+        // Precompile, preload and explicit residency policies own the full
+        // list. Never shorten an offline rebuild.
+        let full = keep_graphics_pipelines() || !keep_drawn_pipelines_enabled();
+        let mut plan = choose_warm(&value, full, || super::created::keys(super::created::USED));
+        if plan.mode == Warm::Recent && let Some(keys) = plan.selected.as_mut() {
+            // Last requested and actually drawn lists are not interchangeable.
+            keys.extend(super::created::drawn().into_iter().filter(|k| history_key(k)));
+        }
+        plan
     })
 }
 
-/// The keys of the used list under [`Warm::Used`]; `None` (every pipeline
-/// queued, as before) otherwise.
-///
-/// A first start held for every listed one when no list was written yet:
-/// after a translator change, 39,000 translations at about 20 a second.
+fn warm() -> Warm {
+    warm_plan().mode
+}
+
+fn retain_selected(mode: Warm, commit_low: bool) -> bool {
+    mode != Warm::Recent || !commit_low
+}
+
 fn used_keys() -> Option<&'static HashSet<String>> {
-    static USED: OnceLock<Option<HashSet<String>>> = OnceLock::new();
-    USED.get_or_init(|| (warm() == Warm::Used).then(|| super::created::keys(super::created::USED))).as_ref()
+    warm_plan().selected.as_ref()
+}
+
+#[test]
+fn repeat_warmup_needs_history_respects_memory_and_leaves_overrides_alone() {
+    let keys = |n: usize| (0..n).map(|k| format!("{k:032x}")).collect::<HashSet<_>>();
+    for (value, expected) in [("0", Warm::Off), ("off", Warm::Off), ("all", Warm::All), ("other", Warm::All)] {
+        let plan = choose_warm(value, false, || panic!("unnecessary history read"));
+        assert_eq!(plan.mode, expected);
+        assert!(plan.selected.is_none());
+    }
+    assert_eq!(choose_warm("", true, || panic!()).mode, Warm::All);
+    assert_eq!(choose_warm("", false, || keys(HISTORY_FLOOR - 1)).mode, Warm::All);
+    let mut partial = keys(HISTORY_FLOOR - 1);
+    partial.extend(["a".repeat(31), "g".repeat(32), "0".repeat(33), "A".repeat(32)]);
+    assert_eq!(choose_warm("auto", false, || partial).mode, Warm::All);
+    assert_eq!(choose_warm("used", false, HashSet::new).mode, Warm::Used);
+    let plan = choose_warm("auto", false, || keys(HISTORY_FLOOR));
+    assert_eq!(plan.mode, Warm::Recent);
+    assert_eq!(plan.selected.unwrap().len(), HISTORY_FLOOR);
+    assert!(!retain_selected(Warm::Recent, true));
+    assert!(retain_selected(Warm::Recent, false));
+    assert!(retain_selected(Warm::Used, true));
 }
 
 /// Whether `p` is to be queued under the used list ([`used_keys`]), and
@@ -2443,6 +2500,7 @@ pub fn wait_until_all_made() {
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     PHASES_DONE.store(true, Ordering::Relaxed);
+    crate::drivercache::warm_after_phases();
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
@@ -3053,16 +3111,21 @@ fn wait_for_commit_headroom(worker: usize) {
 /// The host driver compiles on these threads: under Wine, vkd3d-proton's
 /// DXIL to SPIR-V translation recurses deep enough to pass 2 MiB on some of
 /// the title's programs (taken from the Darner fork, `0a7cc751e`).
-/// `LARP_WORKER_STACK_MB=<n>` sets it (`0`: the default); unset, 64 MiB
-/// under Wine, the default elsewhere. Reserved, not committed: it costs
+/// `LARP_WORKER_STACK_MB=<n>` sets it (`0`: the default); unset is 8 MiB on
+/// native Windows (LarpRTX/Clancy: translator recursion overflows 2 MiB on
+/// large programs) and 64 MiB under Wine. Reserved, not committed: it costs
 /// address space, not memory.
-fn worker_stack() -> Option<usize> {
-    let mb = std::env::var("LARP_WORKER_STACK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
-    match mb {
+fn worker_stack_from(value: Option<&str>, wine: bool) -> Option<usize> {
+    match value.and_then(|v| v.trim().parse::<usize>().ok()) {
         Some(0) => None,
         Some(mb) => Some(mb.min(1024) << 20),
-        None => crate::host::on_wine().then_some(64 << 20),
+        None if wine => Some(64 << 20),
+        None => Some(8 << 20),
     }
+}
+
+fn worker_stack() -> Option<usize> {
+    worker_stack_from(std::env::var("LARP_WORKER_STACK_MB").ok().as_deref(), crate::host::on_wine())
 }
 
 /// `LARP_MESH_WARM=1` (off by default; from bandaid 1.0.4, dasidk/bandaid, GPL-3.0): see
@@ -4151,6 +4214,21 @@ mod commit_guard_resume_tests {
         assert!(!commit_sample_wanted(false, false, false));
         assert!(commit_sample_wanted(true, false, false));
         assert!(commit_sample_wanted(false, true, false));
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::worker_stack_from;
+
+    #[test]
+    fn worker_stack_defaults_to_8_mib_native_and_64_mib_wine() {
+        assert_eq!(worker_stack_from(None, false), Some(8 << 20));
+        assert_eq!(worker_stack_from(None, true), Some(64 << 20));
+        assert_eq!(worker_stack_from(Some("0"), false), None);
+        assert_eq!(worker_stack_from(Some(" 16 "), false), Some(16 << 20));
+        assert_eq!(worker_stack_from(Some("5000"), false), Some(1024 << 20));
+        assert_eq!(worker_stack_from(Some("junk"), false), Some(8 << 20));
     }
 }
 

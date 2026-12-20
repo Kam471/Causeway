@@ -1,0 +1,279 @@
+// Player-facing guidance for switches without a measured FPS effect.
+// Keep these descriptions separate from heuristic parsing of old script
+// comments. An isolated CPU test cannot establish a game FPS change.
+import type { Impact, Risk } from './impact.ts'
+
+function note(simple: string, detail: string, why: string, risk: Risk = 'safe', pictureText = 'same'): Impact {
+  return {
+    simple, detail, why, risk, pictureText,
+    speed: 'meh', fps: 'not measured', picture: pictureText === 'same' || risk === 'safe' ? 'good' : 'meh',
+  }
+}
+
+export const layerNotes: Record<string, Impact> = {
+  LARP_PANEL_CORNER: note(
+    "Drag the F9 panel clear of the map or subtitles.",
+    "The position uses the space left after the panel and margins. A panel dragged to the right stays there when you change resolution. In Switches a custom position appears as two percentages, such as 80x20.",
+    "Choose a corner to return to a fixed edge.",
+  ),
+  LARP_PANEL_COLOR: note(
+    "Choose the background color of the compact strip and monitor.",
+    "The theme affects the overlay. It leaves game colors alone. Try Navy or Midnight on bright scenes. Turn up the shade if the background is hard to see.",
+    "Black is the original tint.",
+  ),
+  LARP_PANEL_OPACITY: note(
+    "Balance text contrast against the view behind the overlay.",
+    "Zero removes the tinted backdrop. The monitor has more small labels, so the same setting produces a darker background than the compact strip. The text stays opaque.",
+    "A middle setting keeps both views readable.",
+  ),
+  LARP_PANEL_SCALE: note(
+    "Make the F9 readings larger or smaller.",
+    "The compact and monitor views scale with screen height. The monitor also limits the largest and smallest sizes to fit. The full text diagnostics keep their original font size.",
+    "Use the layout preview to check placement.",
+  ),
+  LARP_PANEL_SMALL_DETAIL: note(
+    "Keep the compact strip to FPS alone, or include extra timing detail.",
+    "When enabled, the strip adds frame time and the 1% low once enough frames arrive. Turn off to make room for HUD elements or a narrow window.",
+    "The monitor and its log keep all their measurements.",
+  ),
+  LARP_PANEL_ROWS: note(
+    "Choose how much the F9 monitor covers.",
+    "Full includes hardware gauges. Graph keeps the frame trace and lows. Rates leaves the two FPS readings and any enabled footer. The smaller layouts also skip the overlay CPU and GPU load queries.",
+    "The log and the launcher still collect their usual data.",
+  ),
+  LARP_CONTROLS: note(
+    "Choose when the mouse controls the camera.",
+    "Auto hands control back to the mouse when the pad rests. Mouse + keys selects a PC layout. Pad first releases the pointer and leaves launcher shortcuts available.",
+    "Use Pad first if another app needs the pointer.",
+  ),
+  LARP_NS_LIVE: note(
+    "Apply supported pause menu actions while the game is running.",
+    "With VISE and NativeSettings, the layer checks the saved choices about once per second. Mouse speed and meter controls can change immediately. Settings marked for restart still need one.",
+    "F10 works separately.",
+  ),
+  LARP_MENU_KEYS: note(
+    "Reset one unlocked F10 setting, then press the same key to undo.",
+    "Press Backspace, X on an Xbox pad or Square on a PlayStation pad. Press it again on the same item to restore the previous change. Leaving F10 or editing another item ends the undo.",
+    "Settings fixed by the launcher stay locked.",
+  ),
+  LARP_MENU_PAD: note(
+    "Open F10 with View and Menu on the same controller.",
+    "On a PlayStation pad, try Create and Options. The first press may reach the game before the two buttons register together. F10 on the keyboard works either way.",
+    "Leave off if either button interferes with your layout.", 'watch',
+  ),
+  LARP_PERF_PAD: note(
+    "Hold L3 and R3 for a second to change the frame meter.",
+    "Both stick clicks can reach the game. Turn this off if a click triggers another action. The F9 key still works.",
+    "Handy when the keyboard is out of reach.",
+  ),
+  LARP_PAD_LOST_NOTICE: note(
+    "Show a notice when the controller in use disconnects.",
+    "The message leaves gameplay running. If a controller drops out, check battery and connection before changing bindings.",
+    "Turn this off for a quieter display.",
+  ),
+  LARP_CARD_COPY_INDEX: note(
+    "Spend less CPU time checking large lists of GPU copies.",
+    "Short lists keep up to 24 entries together. Longer lists can look up conflicting reads and writes directly. A synthetic copy test was quicker, but the effect on a full game frame is unknown.",
+    "Turn off to compare with the earlier list search.",
+  ),
+  LARP_DLSS_RR_PRESET: note(
+    "Compare reconstruction models without changing regular DLSS.",
+    "Choose Default to let the runtime pick a model. To compare D, E and F, keep Ray Reconstruction on and look at moving reflections and thin edges in the same scene. Support depends on the installed runtime.",
+    "Leave on Default if the model has no visible benefit.", 'watch', 'varies by scene',
+  ),
+  LARP_GYRO_AIM: note(
+    "Hold L2 or LT on foot and move the pad to fine-tune your aim.",
+    "Start with Gentle. A firm right-stick turn takes priority. Release the trigger to stop adjusting. Look in Settings under Controls for the sensor report. An XInput-only connection cannot supply motion.",
+    "Off until you choose a sensitivity.", 'watch',
+  ),
+  LARP_PLACED_RT: note(
+    "Let suitable render targets use dedicated heaps.",
+    "Auto uses this path on RTX 50 cards. On requests it elsewhere too. If you see allocation errors or a new visual fault, compare Off after restarting with the same scene and output size.",
+    "Auto avoids forcing the new layout on other GPUs.", 'watch',
+  ),
+  LARP_ALIAS_OWN: note(
+    "Give scene colors separate storage when texture copies share memory.",
+    "With Pack alias copies enabled, Auto separates scene color when there is room. Always requests separate storage even under pressure. Try Auto if that produces memory errors.",
+    "Auto can fall back to sharing.", 'watch', 'check color',
+  ),
+  LARP_ALIAS_HEADROOM: note(
+    "Check available VRAM before separating scene color.",
+    "Applies to automatic scene color isolation. Without the check the layer can try the larger layout even when memory is tight. Forced isolation follows its own rule.",
+    "Keep on when you are close to the Windows video memory budget.",
+  ),
+  LARP_RT_DECODE_POOL: note(
+    "Keep reusable geometry buffers for ray tracing.",
+    "Keeps up to eight spare pages and reduces the pool under pressure. Only idle pages can be released. Try Off if memory stays high after changing scenes.",
+    "Reusing buffers trades some spare VRAM for fewer allocations.",
+  ),
+  LARP_MIPS_CPU_DETILE_ONCE: note(
+    "Unpack the largest level of a texture only once.",
+    "During streaming the layer can reuse work for the highest detail level. If a texture looks wrong on arrival, compare the same route with this off.",
+    "Fewer duplicate texture conversions on the CPU.",
+  ),
+  LARP_DSTORAGE_DIRECT_MIP: note(
+    "Read an uncompressed texture directly into its destination.",
+    "Eligible file reads skip an intermediate CPU copy. Compressed textures still take their usual path. Turn off if new texture faults coincide with loading.",
+    "Reduces temporary copying during streaming.",
+  ),
+  LARP_BUFFER_SEQ_ISOLATE: note(
+    "Track buffer changes separately from texture updates.",
+    "A texture update alone no longer makes the layer check every unchanged buffer again. If a model flickers during streaming, use Off to compare the original tracking.",
+    "Useful in scenes where many textures change.",
+  ),
+  LARP_IA_DEDUP: note(
+    "Skip repeated vertex and index buffer settings during a draw.",
+    "If the required buffer views are already active, the layer avoids setting them again. A different binding still needs a real update. Turn off if geometry goes missing.",
+    "Reduces redundant graphics commands.",
+  ),
+  LARP_RR_FEATURE_RESET: note(
+    "Clear old reconstruction history after a mode change.",
+    "A new Ray Reconstruction session starts without images from the previous setup. It may take a few frames to regain detail. Compare with Off if a transition looks worse.",
+    "Helps avoid trails from the previous mode.", 'safe', 'cleaner transitions',
+  ),
+  LARP_RT_INSTANCE_SANITIZE: note(
+    "Keep invalid scene transforms away from the ray tracing hardware.",
+    "A bad object transform can disrupt a whole ray tracing pass. The guard filters invalid input before submitting the scene. Turn it off only to diagnose a missing reflection or shadow.",
+    "Helps protect the rest of the scene.", 'watch', 'invalid geometry filtered',
+  ),
+  LARP_NGX_RELEASE_ASYNC: note(
+    "Move cleanup of old NVIDIA features away from the render thread.",
+    "Replacing a DLSS feature can require a slow release. The layer lets eligible cleanup finish in the background. Try Off to compare transition delays or memory use.",
+    "Only affects replaced features.",
+  ),
+  LARP_RAIN_ATMOSPHERE_SYNC: note(
+    "Match haze and sky color to the current rainfall.",
+    "Works with Rain Fix. When rain changes, the layer uses the corresponding atmosphere settings as well as precipitation. Disable if another weather add-on already handles this.",
+    "Applies to rainy conditions.", 'safe', 'changes the sky',
+  ),
+  LARP_MENU_SIDES: note(
+    "Extend menu effects into the margins on a wide display.",
+    "With a centered 16:9 interface, the extra areas can follow the blur, darkening or fade. Turn off if another ultrawide add-on already handles those margins.",
+    "Check the edges of pause screens and cutscenes.", 'safe', 'wider menu effects',
+  ),
+  LARP_COPY_SLABS_LATE_FIX: note(
+    "Avoid waiting indefinitely for a background upload buffer.",
+    "The layer watches whether the requested pool can actually be refilled. A slow response can recover without treating every overlapping upload as a missed refill. Try Off to isolate a new upload issue.",
+    "Helps keep rare upload sizes from blocking a load.",
+  ),
+  LARP_RR_KEEP_USABLE_GBUFFER: note(
+    "Keep full-size surface information during a brief switch to a smaller pass.",
+    "Ray Reconstruction needs depth and material information. A small temporary pass can replace the last usable set. The layer holds the valid set until the main view returns.",
+    "If moving surfaces leave trails, compare with Off.", 'watch', 'check moving surfaces',
+  ),
+  LARP_RR_GBUFFER_LOG_MS: note(
+    "Space out repeated messages about reconstruction inputs.",
+    "The normal wait is five seconds for each repeated size change. Set zero for every change while diagnosing a flicker, then restore the default to limit log growth.",
+    "Only changes the log.",
+  ),
+  LARP_CARDMEM_REPORT: note(
+    "Include graphics memory pressure in the game log.",
+    "The report separates local video memory from shared memory and tracks retained textures. Look for a rising total across comparable scenes before blaming a particular add-on.",
+    "Useful when a long session behaves differently.",
+  ),
+  LARP_HITCH_UNATTRIBUTED: note(
+    "Flag slow frames that none of the measured stages explain.",
+    "The log flags a gap when each timed layer stage stayed under five milliseconds. It leaves the cause unknown. Compare with a system trace before changing CPU or GPU settings.",
+    "Helps tell which stalls still need investigation.",
+  ),
+  LARP_SL_TOKEN_CACHE: note(
+    "Keep each Streamline frame paired with its own tracking token.",
+    "Several frames can be in progress at the same time. This keeps a recently issued token available to later work on that frame. Try Off to compare with a fresh lookup.",
+    "Applies on the Streamline path.",
+  ),
+  LARP_RR_HOLD_FRAMES: note(
+    "Set how long reconstruction can reuse missing surface information.",
+    "The normal limit is eight reconstruction passes. Longer holds can hide a brief gap but leave trails. Zero disables the hold. For a fair test, repeat the same turn with the same reconstruction model.",
+    "Use the smallest hold that restores a stable picture.", 'watch', 'can leave trails',
+  ),
+  LARP_UI_AREA_FILTER: note(
+    "Filter the interface when it is larger than the displayed picture.",
+    "Downsampling can make thin lines or text sparkle. This averages the covered area when shrinking the interface. Turn it off if small text looks too soft.",
+    "Only affects interface planes that need shrinking.", 'safe', 'smoother small text',
+  ),
+  LARP_SL_STALL_RESTART: note(
+    "Try to restart silent Streamline stalls sooner.",
+    "After 90 consecutive single-frame presents the layer can retry up to three times. Off waits for 600 presents and makes one early attempt. Both then wait 6,000 presents between attempts. VRAM refusals follow separate rules.",
+    "Check focus and VRAM if 1× persists.",
+  ),
+  LARP_DSTORAGE_SPLIT_RETRY: note(
+    "Retry a large file read in smaller pieces when Windows is busy.",
+    "If Windows reports insufficient resources during a large read, the layer halves the request. Small requests get a brief bounded retry. Persistent errors still end the read.",
+    "Only affects reads that would otherwise have failed.",
+  ),
+  LARP_DRIVER_CACHE_WARM: note(
+    "Prepare the NVIDIA driver cache during loading.",
+    "Auto starts a tiny test pipeline near the end of loading on native Windows with NVIDIA. This moves work earlier. Try Off if loading slows down or the driver reports a problem.",
+    "Auto leaves other platforms alone.", 'watch',
+  ),
+  LARP_NVPROFILE_PRESERVE_HEAP: note(
+    "Respect an existing enlarged shader heap in the NVIDIA profile.",
+    "If profile updates are enabled and the heap already has a recognized larger size, the layer leaves it alone. This option does not request a profile update by itself.",
+    "Keeps an existing driver choice.",
+  ),
+  LARP_WORKER_STACK_MB: note(
+    "Choose how much stack space each worker can use.",
+    "Auto uses 8 MiB on native Windows or 64 MiB under Wine. Zero asks the operating system to choose. A large value multiplies across workers and a very small value can cause a crash.",
+    "Keep Auto unless diagnosing stack space.", 'watch',
+  ),
+  LARP_HDR_UI_PREMULT: note(
+    "Blend translucent interface edges correctly over an HDR image.",
+    "HDR and standard interface colors use different brightness ranges. The layer handles transparency during conversion. Compare a bright menu on a dark background if the edges look wrong.",
+    "Used for the HDR interface path.", 'safe', 'check text edges',
+  ),
+  LARP_MIPS_COMPLETE_REPAIR: note(
+    "Restore missing detail after a texture finishes loading.",
+    "A complete texture read can replace levels left incomplete during streaming. This helps textures recover after a partial load. Compare with Off if a surface changes unexpectedly.",
+    "Keeps available detail when a full read arrives.", 'safe', 'restores texture detail',
+  ),
+  LARP_WATCH_AFTER_WRITE: note(
+    "Notify texture tracking only after a write finishes.",
+    "This keeps another part of streaming from treating a write as complete too early. Turn off to compare the old ordering if texture updates look delayed.",
+    "Avoids reading a partially updated texture.",
+  ),
+  LARP_PIECES_OVERLAP_REPORT: note(
+    "Check the pieces of a texture upload for overlapping regions.",
+    "This is an extra diagnostic scan. Enable it only while collecting a log for a suspected texture fault. It adds CPU work while creating pieces.",
+    "Leave off when measuring frame times.", 'watch',
+  ),
+  LARP_BUDGET_FIT: note(
+    "Allow a small planning margin above the Windows video memory budget.",
+    "The extra allowance is capped at 768 MiB. It changes planning and creates no physical memory. Disable it to compare a stricter limit if frame generation drops or textures reload often.",
+    "The live Windows budget is still the pressure threshold.", 'watch',
+  ),
+  LARP_LAYOUT_CACHE: note(
+    "Remember how each texture is laid out in memory.",
+    "Repeated requests for the same layout can reuse an earlier calculation. Texture content still comes from the current load. Compare with Off if texture placement looks incorrect.",
+    "Avoids repeating layout calculations.",
+  ),
+  LARP_SHARPEN_HDR_HIGHLIGHTS: note(
+    "Experiment with extra detail in the brightest parts of HDR.",
+    "Bright window frames can develop halos with this enabled. Try a dark interior with a bright view outside and leave it off if an outline appears. Standard sharpening is separate.",
+    "Off because halos appeared in testing.", 'watch', 'can create halos',
+  ),
+  LARP_PAGER_SLOT_REST: note(
+    "Wait for the previous upload before reusing its slot.",
+    "Reusing a slot while the GPU still needs its data can corrupt an upload. The layer waits until the slot is free. Compare with Off only if you suspect extra stalls while loading.",
+    "Helps keep uploads separate.",
+  ),
+  LARP_QUAD_FAINT_HIDE: note(
+    "Hide tiny stray shapes during fades.",
+    "A mostly hidden draw can leave an isolated pixel on screen. The cleanup suppresses that fragment while preserving required writes. Turn off to compare a missing effect.",
+    "Applies only to a narrow class of faded draws.", 'safe', 'cleaner fades',
+  ),
+  LARP_KEPT_HOLE_CREDIT: note(
+    "Avoid counting unusable texture gaps as free VRAM on smaller cards.",
+    "Below 15 GiB, empty spaces between retained textures may be too small to reuse. The planner discounts them. Turning the guard off lets those spaces count as available again.",
+    "Conservative accounting can release fine detail sooner.", 'watch', 'detail can load later',
+  ),
+  LARP_DROP_HOLD_MS: note(
+    "Hold texture detail briefly to reduce flicker when changing views.",
+    "Auto holds detail for two seconds with at least 15 GiB of dedicated memory. Other cards get no hold unless you set one. Zero disables it. Pressure relief can release detail sooner at the Windows budget.",
+    "Longer holds save reloading but cost more VRAM.", 'watch', 'steadier texture detail',
+  ),
+  LARP_TITLE_WINDOW: note(
+    "Prefer the actual game window over helper windows.",
+    "This reduces the chance that a transparent tool window or an add-on receives the picture. Try Off if the wrong window stays active with a custom setup.",
+    "Useful with overlays and multiple windows.",
+  ),
+}

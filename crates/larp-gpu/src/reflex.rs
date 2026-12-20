@@ -1104,6 +1104,28 @@ static REPORTED: AtomicU64 = AtomicU64::new(0);
 /// mode's second trigger (`LARP_REFLEX_SLEEP_TARGET_MS`).
 static LAST_PC_US: AtomicU64 = AtomicU64::new(0);
 
+/// The overlay is a reader of the existing reports. Never ask the
+/// driver for timing on a paint, or wait for the thread writing it.
+/// Keep this separate from the sleep controller's last good value.
+static PANEL_TIMING: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+
+fn useful_window(n: usize, us: u64) -> bool {
+    (16..=64).contains(&n) && (1..=1_000_000).contains(&us)
+}
+
+fn panel_window(value: Option<(Instant, u64)>, now: Instant) -> Option<f64> {
+    let (at, us) = value?;
+    (now.checked_duration_since(at)?.as_millis() <= 7500).then_some(us as f64 / 1000.)
+}
+
+pub(crate) fn panel_ms() -> Option<f64> {
+    if !report_enabled() {
+        return None;
+    }
+    let value = *PANEL_TIMING.try_lock().ok()?;
+    panel_window(value, Instant::now())
+}
+
 /// How long from `from` to `to`, in microseconds: `None` where the driver
 /// did not mark that time (0) or marked them in that frame's order no more
 /// (a report of a frame not yet presented, or one ten seconds or more long,
@@ -1342,7 +1364,13 @@ pub(crate) fn latency_line() {
         REPORTED.store(newest, Relaxed);
     }
     if games != 0 {
-        LAST_PC_US.store(median_p95(game, games).0, Relaxed);
+        let median = median_p95(game, games).0;
+        LAST_PC_US.store(median, Relaxed);
+        if let Ok(mut view) = PANEL_TIMING.try_lock() {
+            *view = useful_window(games, median).then(|| (Instant::now(), median));
+        }
+    } else if let Ok(mut view) = PANEL_TIMING.try_lock() {
+        *view = None;
     }
     let at = |values: [u64; 64], count: usize| {
         if count == 0 {
@@ -1369,6 +1397,19 @@ pub(crate) fn latency_line() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pc_window_clears_stale_or_incomplete_driver_readings() {
+        let now = Instant::now();
+        let reading = Some((now, 49_500));
+        assert!(useful_window(64, 49_500));
+        assert!(!useful_window(8, 49_500));
+        assert!(!useful_window(64, 0));
+        assert!(!useful_window(64, 1_000_001));
+        assert_eq!(panel_window(None, now), None);
+        assert_eq!(panel_window(reading, now), Some(49.5));
+        assert_eq!(panel_window(reading, now + std::time::Duration::from_secs(8)), None);
+    }
 
     /// 1, 2, .., `count` in an array of 64.
     fn up_to(count: usize) -> [u64; 64] {

@@ -28,10 +28,12 @@ use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
 
+mod copy_plan;
 mod small_fast;
 mod removal;
 mod removal_diag;
 mod retirement;
+mod title_window;
 
 pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
 
@@ -5807,16 +5809,8 @@ fn plan_card_order(runs: &[&HostList]) {
     let mut plan: FastMap<usize, Planned> = PLANNED.with(|p| std::mem::take(&mut *p.borrow_mut()));
     // The buffers the card copies read and write: one list does them all,
     // and a buffer is not both (each stays in one state there).
-    let mut reads: Vec<usize> = Vec::new();
-    let mut writes: Vec<usize> = Vec::new();
-    fn take(reads: &mut Vec<usize>, writes: &mut Vec<usize>, from: &[usize], to: usize) -> bool {
-        if from.iter().any(|f| writes.contains(f) || *f == to) || reads.contains(&to) {
-            return false;
-        }
-        reads.extend(from.iter().copied());
-        writes.push(to);
-        true
-    }
+    static INDEX: OnceLock<bool> = OnceLock::new();
+    let mut access = copy_plan::Access::new(*INDEX.get_or_init(|| larp_core::switch_on("LARP_CARD_COPY_INDEX")));
     for (n, t) in items.iter().enumerate() {
         match t.kind {
             1 if fill_late() => {
@@ -5907,12 +5901,9 @@ fn plan_card_order(runs: &[&HostList]) {
                     }
                     // One list does the card copies: the source is read
                     // there, each destination written, none both.
-                    let tos: Vec<usize> = std::iter::once(key(&dest)).chain(extra.iter().map(|e| key(&e.0))).collect();
-                    if tos.iter().any(|&to| to == key(&source) || reads.contains(&to)) || writes.contains(&key(&source)) {
+                    let tos = std::iter::once(key(&dest)).chain(extra.iter().map(|e| key(&e.0)));
+                    if !access.scatter(key(&source), tos) {
                         return Err("its copies meet another card copy of the list");
-                    }
-                    for &to in &tos {
-                        take(&mut reads, &mut writes, &[key(&source)], to);
                     }
                     Ok(Planned::Copy(source, dest, src, len, extra))
                 })();
@@ -5961,7 +5952,7 @@ fn plan_card_order(runs: &[&HostList]) {
                         sources.push(o);
                         pieces.push((source, a, b));
                     }
-                    if !take(&mut reads, &mut writes, &sources, mine) {
+                    if !access.gather(&sources, mine) {
                         return Err("its copies meet another card copy of the list");
                     }
                     Ok(Planned::Refresh(pieces))
@@ -15159,7 +15150,7 @@ impl Host {
         height: u32,
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
-        let hwnd = match title_window() {
+        let hwnd = match title_window::title_window() {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
@@ -15421,29 +15412,6 @@ mod altenter_tests {
         assert!(!wants_fullscreen_check(0, 0, WM_SIZE));
         assert!(!wants_fullscreen_check(7, 0, WM_ACTIVATE));
     }
-}
-
-/// A visible top-level window of this process: the one the title made, if
-/// it made one.
-fn title_window() -> Option<HWND> {
-    extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
-        let mut process = 0;
-        // SAFETY: a window handle from the enumeration; `found` is ours.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut process));
-            if process == windows::Win32::System::Threading::GetCurrentProcessId()
-                && IsWindowVisible(hwnd).as_bool()
-            {
-                *(found.0 as *mut Option<HWND>) = Some(hwnd);
-                return false.into();
-            }
-        }
-        true.into()
-    }
-    let mut found: Option<HWND> = None;
-    // SAFETY: the callback only writes `found`, which outlives the call.
-    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
-    found
 }
 
 /// The window the swap chain shows the picture in; 0 before there is one.

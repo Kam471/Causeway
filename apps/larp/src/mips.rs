@@ -63,8 +63,8 @@
 //! bits 0-2, one more when the class key is 0x10000000 or above); a count of
 //! `k` levels starts at entry `E - k`. The branches follow the title's functions in order.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use larp_game::hooks::Function;
@@ -498,11 +498,56 @@ fn unreached(address: u64, what: &str) -> ! {
     std::process::abort()
 }
 
+fn init_entries<V>() -> Mutex<HashMap<u64, V>> {
+    Mutex::new(HashMap::new())
+}
+
+/// Mutex-guarded handle table paired with an atomic entry count so callers skip
+/// locking when no handles are tracked (larp #307, via J-BOX v1.6.0, GPL-3.0-or-later).
+struct TrackedHandles<V> {
+    len: AtomicUsize,
+    entries: LazyLock<Mutex<HashMap<u64, V>>>,
+}
+
+impl<V> TrackedHandles<V> {
+    const fn new() -> Self {
+        Self { len: AtomicUsize::new(0), entries: LazyLock::new(init_entries::<V>) }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len.load(Ordering::Acquire) == 0
+    }
+
+    fn insert(&self, handle: u64, value: V) {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(handle, value);
+        self.len.store(map.len(), Ordering::Release);
+    }
+
+    fn remove(&self, handle: u64) -> Option<V> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = map.remove(&handle);
+        self.len.store(map.len(), Ordering::Release);
+        removed
+    }
+
+    fn contains(&self, handle: u64) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&handle)
+    }
+}
+
 /// The size each small whole handle was counted at.
-static SMALL: LazyLock<Mutex<HashMap<u64, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SMALL: TrackedHandles<u32> = TrackedHandles::new();
 
 /// The handles handed out for the title's CPU reader.
-static CPU_READ: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static CPU_READ: TrackedHandles<()> = TrackedHandles::new();
 
 /// The title's test at a release: a rounded size that is not a multiple
 /// of 64 KiB is a small range (`(u16)size != 0`).
@@ -546,7 +591,7 @@ fn hand_out(t: &At, kind: Kind, texinfo: usize, class: Class, first: u32, size: 
     };
     let handle = layer::hand_out(&range);
     if cpu_read {
-        CPU_READ.lock().unwrap_or_else(|e| e.into_inner()).insert(handle);
+        CPU_READ.insert(handle, ());
     }
     handle
 }
@@ -556,7 +601,7 @@ fn hand_out(t: &At, kind: Kind, texinfo: usize, class: Class, first: u32, size: 
 fn hand_out_whole(t: &At, texinfo: usize, class: Class, first: u32, size: u32, hash: u64, counter: &mut i32) -> u64 {
     let handle = hand_out(t, Kind::Whole, texinfo, class, first, size, hash);
     if small(size) {
-        SMALL.lock().unwrap_or_else(|e| e.into_inner()).insert(handle, size);
+        SMALL.insert(handle, size);
         *counter = counter.wrapping_add(size as i32);
     }
     handle
@@ -570,8 +615,8 @@ fn release_whole(handle: u64, size: u32) -> Option<u32> {
         warn(Warn::NotHandle, || format!("a whole range given back is no handle ({handle:#x})"));
         return None;
     }
-    let counted = SMALL.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
-    CPU_READ.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
+    let counted = SMALL.remove(handle);
+    CPU_READ.remove(handle);
     layer::release(handle);
     match counted {
         Some(bytes) if bytes != size => {
@@ -593,7 +638,7 @@ fn release_in_place(handle: u64) {
         warn(Warn::NotHandle, || format!("an in-place range given back is no handle ({handle:#x})"));
         return;
     }
-    CPU_READ.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
+    CPU_READ.remove(handle);
     layer::release(handle);
 }
 
@@ -1472,7 +1517,7 @@ extern "system" fn readback_once() -> u64 {
             warn(Warn::Reader, || format!("the CPU reader's texture's memory is no handle ({handle:#x})"));
             return 0;
         }
-        if !CPU_READ.lock().unwrap_or_else(|e| e.into_inner()).contains(&handle) {
+        if !CPU_READ.contains(handle) {
             warn(Warn::Reader, || format!("the CPU reader's texture's handle {handle:#x} was not handed out for it"));
         }
         let Some(image) = layer::cpu_image(handle) else {
@@ -2670,5 +2715,31 @@ mod row_tests {
         let recovered = rows_memory(handle, 32);
         layer::field_names(handle, false);
         assert_eq!(&*recovered, bytes.as_slice());
+    }
+}
+
+#[cfg(test)]
+mod tracked_handles_tests {
+    use super::TrackedHandles;
+
+    #[test]
+    fn tracked_handles_skip_the_lock_when_empty_and_report_membership() {
+        let table: TrackedHandles<u32> = TrackedHandles::new();
+        assert!(table.is_empty());
+        assert!(!table.contains(7));
+        assert_eq!(table.remove(7), None);
+        table.insert(7, 64);
+        assert!(!table.is_empty());
+        assert!(table.contains(7));
+        assert!(!table.contains(8));
+        assert_eq!(table.remove(7), Some(64));
+        assert!(table.is_empty());
+        assert_eq!(table.remove(7), None);
+        table.insert(9, 1);
+        table.insert(10, 2);
+        assert!(table.contains(10));
+        assert_eq!(table.remove(9), Some(1));
+        assert!(!table.contains(9));
+        assert!(table.contains(10));
     }
 }

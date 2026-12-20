@@ -546,12 +546,23 @@ struct Block {
     committed: u32,
 }
 
-/// A small page: whether it holds GPU chunks, and which of its 16 slots are
-/// handed out.
+/// A small page: whether it holds GPU chunks, which of its 16 slots are
+/// handed out (`used`), and which released slots still have pending storage
+/// writes (`resting`) so they are not reused prematurely (VODKA PR #4232,
+/// GPL-3.0-or-later). Runs, allocation and wakeups see only `used`; a
+/// resting slot returns to the free runs once its write has finished.
 #[derive(Clone, Copy, Debug)]
 struct Small {
     gpu: bool,
     used: u16,
+    resting: u16,
+}
+
+impl Small {
+    #[inline]
+    fn occupied(self) -> u16 {
+        self.used | self.resting
+    }
 }
 
 /// The longest run of free slots in a small page's bitmap: its start and
@@ -660,6 +671,8 @@ struct State {
     /// run (1 to 16) the pages that have it.
     small: BTreeMap<u32, Small>,
     runs: [[BTreeSet<u32>; 17]; 2],
+    /// Shared small pages with at least one resting slot, once per page.
+    resting_small: Vec<u32>,
     /// Blocks given back while a storage read still wrote them (first
     /// page, order and committed pages): free again once it does not
     /// ([`State::settle`]).
@@ -730,6 +743,7 @@ impl State {
             blocks: BTreeMap::new(),
             small: BTreeMap::new(),
             runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
+            resting_small: Vec::new(),
             resting: Vec::new(),
             counted: 0,
             kept_bits: vec![0; (pages as usize).div_ceil(64)],
@@ -811,10 +825,15 @@ impl State {
     }
 
     fn written_at(base: usize, page: u32, order: usize) -> bool {
-        let Some(f) = IN_FLIGHT.get() else { return false };
-        let started = std::time::Instant::now();
         let at = base.saturating_add((page as usize).saturating_mul(PAGE));
         let len = u32::try_from(order).ok().and_then(|o| PAGE.checked_shl(o)).unwrap_or(usize::MAX);
+        Self::written_range(at, len)
+    }
+
+    /// Whether a storage read still writes the range `[at, at + len)`.
+    fn written_range(at: usize, len: usize) -> bool {
+        let Some(f) = IN_FLIGHT.get() else { return false };
+        let started = std::time::Instant::now();
         let written = f(at, len);
         add(IN_FLIGHT_ASKS, 1);
         add(IN_FLIGHT_NS, started.elapsed().as_nanos() as u64);
@@ -988,7 +1007,8 @@ impl State {
     }
 
     fn index(&mut self, page: u32, s: Small, on: bool) {
-        let run = if s.used == u16::MAX { 0 } else { longest_free(s.used).1 } as usize;
+        let occupied = s.occupied();
+        let run = if occupied == u16::MAX { 0 } else { longest_free(occupied).1 } as usize;
         if run == 0 {
             return;
         }
@@ -1007,17 +1027,77 @@ impl State {
         self.index(page, s, true);
     }
 
+    /// Only split an overlapping range so unrelated slots stay reusable.
+    fn written_slots_with(&self, page: u32, mask: u16, mut written: impl FnMut(usize, usize) -> bool) -> u16 {
+        debug_assert_ne!(mask, 0);
+        let base = self.address(page);
+        let first = mask.trailing_zeros() as usize;
+        let end = 16 - mask.leading_zeros() as usize;
+        if !written(base + first * SLOT, (end - first) * SLOT) {
+            return 0;
+        }
+        if end == first + 1 {
+            return mask;
+        }
+        let mut kept = 0;
+        for i in first..end {
+            let bit = 1 << i;
+            if mask & bit != 0 && written(base + i * SLOT, SLOT) {
+                kept |= bit;
+            }
+        }
+        kept
+    }
+
+    fn written_slots(&self, page: u32, mask: u16) -> u16 {
+        self.written_slots_with(page, mask, Self::written_range)
+    }
+
+    /// Rechecks the resting slots of pages of class `gpu` (through `written`),
+    /// keeping in the resting list only those still written. With `written`
+    /// answering false everywhere (no read in flight, or a test) all resting
+    /// slots of the class return to the free runs.
+    fn settle_slots_with(&mut self, gpu: bool, mut written: impl FnMut(usize, usize) -> bool) {
+        let mut pages = std::mem::take(&mut self.resting_small);
+        pages.retain(|&page| {
+            let mut s = self.small[&page];
+            if s.gpu == gpu && s.resting != 0 {
+                let still = self.written_slots_with(page, s.resting, &mut written);
+                if still != s.resting {
+                    s.resting = still;
+                    self.set_small(page, s);
+                }
+            }
+            s.resting != 0
+        });
+        self.resting_small = pages;
+    }
+
+    fn settle_slots(&mut self, gpu: bool) {
+        self.settle_slots_with(gpu, Self::written_range);
+    }
+
+    fn slot_rest_on() -> bool {
+        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::portswitch::env_on("LARP_PAGER_SLOT_REST"));
+        *ON
+    }
+
     /// `n` slots (1 to 16) in a small page of the class, from an existing
     /// page if one has them; a new page adds 64 KiB to the title's count,
     /// unless it stands at the budget.
     fn slots(&mut self, t: &Locked, n: u32, gpu: bool) -> Result<usize, Refusal> {
         if n <= 15 {
+            // Recheck shared pages whose released slots still have pending
+            // storage writes before handing any slot of them out again.
+            if !self.resting_small.is_empty() {
+                self.settle_slots(gpu);
+            }
             let found = (n as usize..=16)
                 .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
                 .min();
             if let Some(page) = found {
                 let mut s = self.small[&page];
-                let slot = first_fit(s.used, n).expect("a page indexed by its longest free run has it");
+                let slot = first_fit(s.occupied(), n).expect("a page indexed by its longest free run has it");
                 s.used |= (((1u32 << n) - 1) as u16) << slot;
                 self.set_small(page, s);
                 return Ok(self.address(page) + slot as usize * SLOT);
@@ -1039,7 +1119,7 @@ impl State {
         }
         t.set_used(t.used().saturating_add(PAGE as u64));
         self.counted = self.counted.saturating_add(PAGE as u64);
-        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16 });
+        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16, resting: 0 });
         add(SMALL_PAGES, 1);
         Ok(self.address(page))
     }
@@ -1071,7 +1151,7 @@ impl State {
                     let gpu = b.kind == Kind::Gpu;
                     self.blocks.remove(&page);
                     // Its 64 KiB stay counted, as the small page's.
-                    self.set_small(page, Small { gpu, used: u16::MAX });
+                    self.set_small(page, Small { gpu, used: u16::MAX, resting: 0 });
                     add(MADE_SMALL, 1);
                 }
                 _ => {
@@ -1097,9 +1177,24 @@ impl State {
         // released, and the ray-tracing structures named in them end.
         crate::pieces::released(address, (n as usize) << 12);
         crate::rt::released(address, (n as usize) << 12);
+        if Self::slot_rest_on() {
+            let written = self.written_slots(page, mask);
+            if written != 0 {
+                if s.resting == 0 {
+                    self.resting_small.push(page);
+                }
+                s.resting |= written;
+                RESTED_SLOTS.fetch_add(u64::from(written.count_ones()), Relaxed);
+            }
+        }
         if s.used != 0 {
             self.set_small(page, s);
-            return FreedSlots::single(s.gpu, longest_free(s.used).1);
+            return FreedSlots::single(s.gpu, longest_free(s.occupied()).1);
+        }
+        // The whole page empties: drop it from the shared resting list, then
+        // the usual whole-page give handles any pending writes.
+        if s.resting != 0 {
+            self.resting_small.retain(|&p| p != page);
         }
         self.index(page, self.small[&page], false);
         self.small.remove(&page);
@@ -1841,6 +1936,8 @@ const REFUSED_COMMIT: usize = 27;
 const COUNTS: usize = 28;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
+/// Slots held back from reuse for pending storage writes since the last line.
+static RESTED_SLOTS: AtomicU64 = AtomicU64::new(0);
 static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
@@ -1902,6 +1999,10 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
+    let rested_slots = RESTED_SLOTS.swap(0, Relaxed);
+    if rested_slots != 0 {
+        tracing::info!(slots = rested_slots, "streamed memory: held shared slots for pending storage writes");
+    }
     // A budget asked for at launch that refuses the title's loads by the
     // thousands is a warning, in every build; the line below is debug.
     budget_starved(c[REFUSED_BUDGET] * frames);
@@ -1962,6 +2063,55 @@ pub(crate) fn line(frames: f64) {
         mb(crate::mips::given_up_bytes()),
         BREACHES.load(Relaxed),
     );
+}
+
+#[cfg(test)]
+mod resting_slot_tests {
+    use super::{PAGE, SLOT, State, Small, longest_free};
+
+    #[test]
+    fn resting_slots_are_indexed_out_then_return_once_written() {
+        let mut st = State::new(0, 4);
+        // Page 2: slot 0 live, slot 15 resting; the free run is 15 slots, not 16.
+        let s = Small { gpu: false, used: 1, resting: 1 << 15 };
+        st.set_small(2, s);
+        assert_eq!(longest_free(s.occupied()).1, 14);
+        assert_eq!(st.runs[0][14].first().copied(), Some(2), "slots 1..14 are the longest free run");
+        assert!(st.runs[0][15].is_empty(), "a resting slot is not free yet");
+        // A pending write on slot 15 keeps it resting after settling.
+        let slot15 = 2 * PAGE as usize + 15 * SLOT as usize;
+        st.resting_small.push(2);
+        st.settle_slots_with(false, |at, len| at < slot15 + SLOT as usize && slot15 < at + len);
+        let after = st.small[&2];
+        assert_eq!((after.used, after.resting), (1, 1 << 15));
+        assert_eq!(st.resting_small, vec![2]);
+        assert_eq!(st.runs[0][14].first().copied(), Some(2));
+        // Once no write is in flight all resting slots return to the free runs.
+        st.settle_slots_with(false, |_, _| false);
+        let done = st.small[&2];
+        assert_eq!((done.used, done.resting), (1, 0));
+        assert!(st.resting_small.is_empty());
+        assert_eq!(st.runs[0][15].first().copied(), Some(2));
+    }
+
+    #[test]
+    fn written_slots_splits_only_the_part_still_written() {
+        let st = State::new(0, 4);
+        // Page 1 covers [PAGE, PAGE + 16 * SLOT); mask covers slots 2..6.
+        let mask = 0b0011_1100u16;
+        let base = PAGE as usize;
+        let slot = SLOT as usize;
+        // The storage queue says some write overlaps the range: check slots.
+        assert_eq!(st.written_slots_with(1, mask, |_, _| true), mask);
+        // Only slots 2 and 5 are written: those two bits remain resting.
+        let written = [base + 2 * slot, base + 5 * slot];
+        let overlaps = |at: usize, len: usize| written.iter().any(|&w| at < w + slot && w < at + len);
+        assert_eq!(st.written_slots_with(1, mask, overlaps), (1 << 2) | (1 << 5));
+        // Nothing written: no slot rests (whole-range peek false).
+        assert_eq!(st.written_slots_with(1, mask, |_, _| false), 0);
+        // A single-slot range short-circuits to the mask when written.
+        assert_eq!(st.written_slots_with(1, 1 << 7, |_, _| true), 1 << 7);
+    }
 }
 
 #[cfg(test)]

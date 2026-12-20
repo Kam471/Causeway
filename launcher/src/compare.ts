@@ -1,5 +1,6 @@
 import type { SessionRecap } from './recap.ts'
 import { formatDuration, formatWhen, singleShare } from './recap.ts'
+import { reflexTiming, slowShare } from './run-health.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
@@ -7,14 +8,14 @@ type Metric = { label: string; a: Value; b: Value; digits: number }
 const valid = (v: Value) => v != null && Number.isFinite(v) && v >= 0 ? v : null
 
 export function sessionId(r: SessionRecap): string {
-  return JSON.stringify([r.sourceName, r.started, r.ended])
+  return JSON.stringify([r.sourceName.trim().toLowerCase(), r.started, r.ended])
 }
 
 /** A log can rotate as a new session starts. Preserve the picks by identity, never by row number. */
 export function comparisonRuns(sessions: SessionRecap[], live: boolean) {
   const seen = new Set<string>()
   return sessions.filter(r => {
-    if (!r.exists || !r.started || (live && r.sourceName === 'play.log')) return false
+    if (!r.exists || r.partial || !r.started || (live && r.sourceName.trim().toLowerCase() === 'play.log')) return false
     const key = sessionId(r)
     if (seen.has(key)) return false
     seen.add(key)
@@ -43,6 +44,18 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
     metrics.push({ label: 'Longest hitch (ms)', a: valid(a.longestHitchMs ?? null), b: valid(b.longestHitchMs ?? null), digits: 0 })
   }
   const oneA = singleShare(a), oneB = singleShare(b)
+  if (a.perf || b.perf) {
+    const share = (r: SessionRecap) => r.perf?.generatingTargetMs ? 100 * r.perf.singleMs / r.perf.generatingTargetMs : null
+    if (slowShare(a.perf) !== null || slowShare(b.perf) !== null) {
+      metrics.push({ label: 'Loaded frames over 50 ms (%)', a: slowShare(a.perf), b: slowShare(b.perf), digits: 2 })
+    }
+    metrics.push(
+      { label: 'Base FPS under load', a: valid(a.perf?.baseFps ?? null), b: valid(b.perf?.baseFps ?? null), digits: 1 },
+      { label: 'Loaded p95 (ms)', a: valid(a.perf?.p95Ms ?? null), b: valid(b.perf?.p95Ms ?? null), digits: 1 },
+      { label: 'Loaded p99 (ms)', a: valid(a.perf?.p99Ms ?? null), b: valid(b.perf?.p99Ms ?? null), digits: 1 },
+      { label: 'Loaded time at 1× (%)', a: valid(share(a)), b: valid(share(b)), digits: 1 },
+    )
+  }
   if (oneA !== null || oneB !== null) {
     metrics.push({ label: 'Streamline 1× samples (%)', a: oneA, b: oneB, digits: 2 })
   }
@@ -56,6 +69,19 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   ]
   const changed = fields.filter(([, x, y]) => x && y && x !== y)
   const notes: string[] = []
+  const rtA = reflexTiming(a.perf), rtB = reflexTiming(b.perf)
+  if (rtA || rtB) {
+    metrics.push(
+      { label: 'Reflex median (ms)', a: rtA?.median ?? null, b: rtB?.median ?? null, digits: 1 },
+      { label: 'Reflex p95 (ms)', a: rtA?.p95 ?? null, b: rtB?.p95 ?? null, digits: 1 },
+    )
+    notes.push('Reflex covers simulation start to GPU completion. Values average ' +
+      (rtA?.windows ?? 0) + ' and ' + (rtB?.windows ?? 0) + ' driver windows under load. Device and display delay are excluded.')
+  }
+  if (a.perf || b.perf) {
+    notes.push('Loaded figures use focused samples at 85% GPU or higher after one minute. 1× share counts only time with generation requested.')
+    if (Math.min(a.perf?.busyMs ?? 0, b.perf?.busyMs ?? 0) < 60000) notes.push('Limited high-load coverage. Repeat the same route before drawing conclusions.')
+  }
   if (a.fgBackgroundReports || b.fgBackgroundReports) notes.push('The game was in the background at some Streamline checks.')
   if (!a.cleanEnd || !b.cleanEnd) notes.push('One or both runs ended unexpectedly.')
   if (Math.min(a.seconds, b.seconds) < 60) notes.push('At least one run is shorter than a minute.')
@@ -102,7 +128,8 @@ function runDetail(r: SessionRecap): string {
   return parts.join(' · ')
 }
 
-export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: Pair | undefined, esc: (v: unknown) => string): string {
+export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: Pair | undefined, esc: (v: unknown) => string,
+  localName: (r: SessionRecap) => string = () => ''): string {
   const runs = comparisonRuns(sessions, live)
   const pair = resolvePair(runs, picked)
   if (!pair) return '<p class="cw-ro">Run comparison needs two logs with FPS samples. The active run is excluded.</p>'
@@ -110,7 +137,7 @@ export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: 
   const { metrics, changed, notes } = comparison(a, b)
   const picker = (side: keyof Pair, title: string, selected: SessionRecap, other: SessionRecap) =>
     `<label><span>${title}</span><select class="input" id="compare-${side}" data-compare="${side}">
-      ${runs.map((r, i) => `<option value="${esc(sessionId(r))}"${selected === r ? ' selected' : ''}${other === r ? ' disabled' : ''}>${i + 1}. ${esc(label(r))}</option>`).join('')}
+      ${runs.map((r, i) => `<option value="${esc(sessionId(r))}"${selected === r ? ' selected' : ''}${other === r ? ' disabled' : ''}>${i + 1}. ${esc([localName(r), label(r)].filter(Boolean).join(' · '))}</option>`).join('')}
     </select><small>${runDetail(selected)}</small></label>`
   const meter = (v: Value, max: number, digits: number) =>
     `<td><span>${number(v, digits)}</span><div aria-hidden="true"><i style="width:${max && v !== null ? 100 * v / max : 0}%"></i></div></td>`

@@ -33,6 +33,24 @@ pub const INTEL: u32 = 0x8086;
 static VENDOR: AtomicU32 = AtomicU32::new(0);
 /// The line [`at_device`] wrote.
 static LINE: OnceLock<String> = OnceLock::new();
+/// Whether the host card is an RTX 50 (NVIDIA Blackwell on native Windows);
+/// set when the device is made (`at_device`).
+static BLACKWELL: OnceLock<bool> = OnceLock::new();
+
+/// The largest dedicated video memory among the DXGI adapters, in bytes; 0
+/// when no adapter answers (for choices made before the host device exists,
+/// as `LARP_DROP_HOLD_MS`'s automatic default).
+pub fn dedicated_memory_bytes() -> u64 {
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return 0 };
+    let mut most = 0u64;
+    for i in 0.. {
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else { break };
+        if let Ok(desc) = unsafe { adapter.GetDesc1() } {
+            most = most.max(desc.DedicatedVideoMemory as u64);
+        }
+    }
+    most
+}
 
 /// The maker's name for vendor id `id`.
 pub fn name(id: u32) -> &'static str {
@@ -49,6 +67,12 @@ pub fn name(id: u32) -> &'static str {
 /// The host card's PCI vendor id (0: not known).
 pub fn vendor() -> u32 {
     VENDOR.load(Relaxed)
+}
+
+/// Whether the host card is an RTX 50 (NVIDIA Blackwell on native Windows):
+/// `None` until the host device is made (`at_device`).
+pub(crate) fn blackwell() -> Option<bool> {
+    BLACKWELL.get().copied()
 }
 
 /// Ok where NVIDIA's features may be tried: an NVIDIA card, a card not
@@ -129,6 +153,11 @@ pub(crate) fn at_device(device: &ID3D12Device) {
     // wave-size pin out (`crate::pipeline::host`).
     larp_shader::emit::set_host_min_wave(caps.waves.0);
     let card = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
+    let _ = BLACKWELL.set(
+        desc.VendorId == NVIDIA
+            && !crate::host::on_wine()
+            && crate::placedrt::is_nvidia_blackwell_description(&card),
+    );
     let sm = caps.shader_model;
     let line = format!(
         "{} {card} (vendor {:#06x}, device {:#06x}), driver {}; SM {}.{}, waves {}-{} lanes{}, mesh shaders {}, ray \

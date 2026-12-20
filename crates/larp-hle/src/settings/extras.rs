@@ -7,7 +7,8 @@
 //! native-settings only writes `settings.ini`. With `LARP_NS_LIVE` (on; `0`
 //! or `off` = nothing here runs, as before) a thread looks at the file's
 //! time once a second, and when it changed reads these keys: a new
-//! `perf_panel` value sets the performance panel's size; `support_zip = now`
+//! `perf_panel` value sets the performance panel's size; mouse scales are
+//! applied through the same targets as F10; `support_zip = now`
 //! makes a support zip and `copy_invite = now` copies the co-op invite code,
 //! each then written back as `default` so that the row can be used again.
 
@@ -84,6 +85,38 @@ pub(crate) fn asked(text: &str, perf_before: &mut Option<String>) -> Asked {
     }
 }
 
+/// Only the two relative mouse scales can be applied here. In particular,
+/// importing a settings file must not change a title setting mid-frame.
+fn mouse_edit(def: &larp_game::settings::Setting, text: &str) -> Option<super::Pick> {
+    if !matches!(def.target, larp_game::settings::Target::MouseSpeed { .. }) {
+        return None;
+    }
+    // Missing or partial lines are not resets. The Default choice is.
+    super::parse(def, &value(text, def.key)?)
+}
+
+fn sync_mouse(path: &Path, text: &str, stamp: SystemTime) {
+    if !crate::modules::gameinput::tuning::enabled() {
+        return;
+    }
+    let mut state = super::state();
+    let Some(s) = state.as_mut().filter(|s| s.path == path) else { return };
+    // A concurrent F10 save may have finished between the read and this lock.
+    if std::fs::metadata(path).and_then(|m| m.modified()).ok() != Some(stamp) {
+        return;
+    }
+    for opt in &mut s.opts {
+        if let Some(pick) = mouse_edit(opt.def, text)
+            && opt.wanted != pick
+        {
+            opt.wanted = pick;
+            opt.running = pick;
+            super::ours(opt.def, opt.written());
+            s.file.set(opt.def.key, pick.map_or("default", |i| opt.def.choices[i].text), opt.def.page);
+        }
+    }
+}
+
 /// Starts the watch of `path` (`LARP_NS_LIVE`).
 pub(super) fn start(path: PathBuf) {
     if !larp_core::switch_on("LARP_NS_LIVE") {
@@ -99,12 +132,16 @@ pub(super) fn start(path: PathBuf) {
         let mut seen: Option<SystemTime> = None;
         loop {
             let time = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            if time.is_some() && time != seen {
+            if let Some(stamp) = time
+                && time != seen
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && std::fs::metadata(&path).and_then(|m| m.modified()).ok() == time
+            {
+                // Remember only what we read. A write during a slow action
+                // must be noticed on the next poll. Retry transient failures.
                 seen = time;
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    act(&path, &text, asked(&text, &mut perf));
-                    seen = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-                }
+                sync_mouse(&path, &text, stamp);
+                act(&path, &text, asked(&text, &mut perf));
             }
             std::thread::sleep(EVERY);
         }
@@ -249,6 +286,20 @@ fn support_zip(settings: &Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use larp_gpu::overlay::perf::Size;
+
+    #[test]
+    fn live_mouse_edits_accept_the_last_complete_value_and_an_explicit_reset() {
+        let def = |key| larp_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+        let speed = def("mouse_speed");
+        let text = "mouse_speed = 50%\r\nmouse_speed = 95% ; fine\r\nmouse_aim_speed = default\n";
+        let Some(Some(index)) = mouse_edit(speed, text) else { panic!("valid scale missing") };
+        assert_eq!(speed.choices[index].value, 0.95);
+        assert_eq!(mouse_edit(def("mouse_aim_speed"), text), Some(None));
+        for incomplete in ["", "mouse_speed = ", "# mouse_speed = default", "mouse_speed = nan"] {
+            assert_eq!(mouse_edit(speed, incomplete), None);
+        }
+        assert_eq!(mouse_edit(def("frame_rate"), "frame_rate = 60"), None);
+    }
 
     #[test]
     fn values_are_read_as_the_file_is() {

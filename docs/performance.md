@@ -1,18 +1,39 @@
-# Frame delivery in Causeway 2.1
+# Frame delivery in Causeway
+
+## 2.2 · 30 × 4 or 40 × 3 on Streamline?
+
+A higher cap helps when the GPU can render frames fast enough. **Changing the cap and multiplier alone** on a 5120×1440 RTX 5070 Ti setup raised the base rate from 29.1 to 31.2 FPS. Streamline output fell from 116.4 to 93.7 FPS. Those results come from two matched pairs with Ray Reconstruction (RR) at 50% render scale.
+
+**Trading some detail for faster response** made a larger difference. The following tests switch between RR at 50% and Super Resolution (SR) at 40%. These are whole profiles, so the results cannot isolate the effect of any one setting.
+
+| Profile | Rendered FPS | Reported FPS | Render time p95 | Reflex PC | Rendered frames over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 30 × 4, RR at 2560×720 | 29.30 | 117.18 | 39.7 ms | 62.0 ms | 18 |
+| 40 × 3, SR at 2048×576 | 36.47 | 109.41 | 34.4 ms | 52.8 ms | 1 |
+
+Choose RR if the cleaner picture matters more. Try SR if you prefer quicker response and can accept softer reflections and detail. Neither profile sustained its 120 FPS target throughout the pass. To compare your own setup, save a profile with its cap, repeat a familiar route and compare the sessions. Keep the game in front and use **Ctrl+F9** after loading to start a fresh measurement on the panel.
+
+### How to read these results
+
+- Two v52 development builds each contributed one matched pair. One ran SR first and the other ran RR first. The same 30-second daytime city flight ran with a warm cache, fast ray tracing, Streamline, two buffers and Reflex. The test excluded pairs with a failed route or detected background interference. Two clean pairs out of seven leave considerable uncertainty. A longer drive or a different GPU can give different results.
+- The rates and p95 values average the two runs per setting. Render time p95 is the interval that 95% of **rendered frames** stayed at or below. The last column sums both runs. The Reflex figure averages each run’s median of complete 64-report window medians after the first four seconds. It covers simulation start through GPU completion. Mouse, controller and display delays are outside that interval.
+- Reported FPS is the output rate seen by the provider. The test desktop was remote and a display trace was unavailable. This test cannot establish the spacing of frames on a physical monitor. The earlier v46 display captures below measured a different quantity.
+
+## 2.1 · Direct NGX compared with Streamline
 
 **Keep Streamline if it works well on your PC.** It delivered the steadiest frame spacing on the heavier night drive here and supports Frame Warp. Layer v46 brings direct NGX much closer, especially downtown.
 
-## What changed in v46
+### What changed in v46
 
 A fast counter can hide an uneven sequence of pictures. The original direct NGX path could present a burst of generated pictures and then leave one on screen for most of a rendered frame. At a 30 FPS cap, a single frame takes about 33 ms. A perfectly even 4× sequence would show one picture every 8.3 ms.
 
 On the supported path, a dedicated queue delivers the finished pictures. A GPU signal anchors the first picture. The pacer spaces the rest using the recent time between groups. At 4× it limits how much a late frame can move the next group. This switch affects direct NGX. Streamline keeps its own scheduling.
 
-## Results on one PC
+### Results on one PC
 
 Each row combines two warm 30-second passes. **Rendered** measures the game’s own frame rate. **Displayed** measures all pictures that reached the display, including generated ones. **p99** gives the interval that 99% of displayed frames stayed at or below. **Change** measures how much the interval typically moved from one picture to the next. Both are in milliseconds. Smaller values indicate steadier delivery. The final column counts gaps across the two passes together.
 
-### 4× generation
+#### 4× generation
 
 | Route | Path | Rendered FPS | Displayed FPS | p99 | Change | Over 25 ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -25,7 +46,7 @@ Each row combines two warm 30-second passes. **Rendered** measures the game’s 
 
 In the night drive, direct NGX reduced the 99th-percentile gap from 53.6 to 22.6 ms. Streamline recorded 14.3 ms. Across the two passes the longest single gap was 37.5 ms on paced NGX and 31.9 ms on Streamline.
 
-### 2× and 3× generation
+#### 2× and 3× generation
 
 | Route | Path | Rendered FPS | Displayed FPS | p99 | Change | Over 25 ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -94,7 +115,7 @@ With Frame Warp on, Streamline refused to restart generation on both returns (re
 - With fixed experimental timing, two and three swap-chain buffers both produced 28 gaps over 25 ms across two night passes. The release keeps two buffers by default.
 - In an earlier v45 test with Streamline at 4×, the baseline city runs recorded 115.7 and 114.9 displayed FPS. With VI-Ultrawide 0.1.11, they recorded 116.2 and 115.8. These four runs show no clear penalty on this display.
 
-## Isolated code measurements
+### Isolated code measurements
 
 These synthetic tests isolate CPU work. They do not establish a change in game FPS or loading time.
 

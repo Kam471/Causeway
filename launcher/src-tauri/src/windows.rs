@@ -14,7 +14,10 @@ mod online;
 mod payload;
 mod pcsetup;
 mod precompile;
+mod profiles;
+mod local_edit;
 mod recap;
+mod session_perf;
 mod rig;
 mod saveimport;
 mod saveshare;
@@ -96,6 +99,8 @@ struct SwitchView {
 #[serde(rename_all = "camelCase")]
 struct ProfileView {
     name: String,
+    frame_rate: Option<u32>,
+    revision: String,
     /// switches it changes, and how many of those the daily script does not have now
     count: usize,
     missing: usize,
@@ -106,17 +111,20 @@ struct ProfileView {
     names: Vec<String>,
 }
 
-fn profile_views(daily: &model::Daily, state: &model::State) -> Vec<ProfileView> {
+fn profile_views(daily: &model::Daily, state: &model::State, fps: &str) -> Vec<ProfileView> {
     state
         .profiles
         .iter()
         .map(|(name, p)| ProfileView {
             name: name.clone(),
+            frame_rate: p.frame_rate,
+            revision: p.revision(),
             count: p.overrides.len(),
             missing: p.overrides.keys().filter(|k| !daily.contains(k) && !model::is_optional_switch(k)).count(),
             series_s: p.series_s,
             intro: p.intro,
-            active: state.profile_active(daily, name),
+            active: state.profile_active(daily, name)
+                && p.frame_rate.is_none_or(|cap| cap.to_string() == fps),
             names: p.overrides.keys().cloned().collect(),
         })
         .collect()
@@ -235,6 +243,7 @@ struct Snapshot {
 
 fn snapshot(app: &App) -> Snapshot {
     let p = &app.paths;
+    let frame_rate = p.frame_rate();
     let stamp = p.src_stamp();
     let build = app.build();
     let (switches, state, profiles, ini_shadows, error, state_note, review_key) = match p.read_daily() {
@@ -261,8 +270,8 @@ fn snapshot(app: &App) -> Snapshot {
             // Optional switches may have no line in a customized daily script. Show
             // them anyway so the launcher can opt in without editing the user's launch script;
             // their choices are written into the generated run copy only.
-            let layer = update::layer_version_of(&build).unwrap_or(0);
-            for opt in model::OPTIONAL_SWITCHES {
+            let layer = daily.layer;
+            for opt in model::optional_switches() {
                 if !opt.visible(layer, state.overrides.contains_key(opt.name)) {
                     continue;
                 }
@@ -281,7 +290,7 @@ fn snapshot(app: &App) -> Snapshot {
                     });
                 }
             }
-            let profiles = profile_views(&daily, &state);
+            let profiles = profile_views(&daily, &state, &frame_rate);
             let ini_shadows = rig::ini_shadows(p, &daily, &state);
             let review_key = state.review_key(&daily);
             (views, state, profiles, ini_shadows, None, state_note, review_key)
@@ -297,7 +306,7 @@ fn snapshot(app: &App) -> Snapshot {
         series_s: state.series_s,
         intro: state.intro,
         profiles,
-        frame_rate: p.frame_rate(),
+        frame_rate,
         rollbacks: rig::rollbacks(p),
         shader_packs: rig::shader_packs(p),
         src_stamp: stamp,
@@ -398,16 +407,24 @@ struct Op {
 }
 
 #[tauri::command(async)]
-fn set_switches(app: State<'_, App>, ops: Vec<Op>, expected: Option<String>) -> Reply<Snapshot> {
+fn set_switches(
+    app: State<'_, App>,
+    ops: Vec<Op>,
+    expected: Option<String>,
+    frame_cap: Option<profiles::CapChange>,
+) -> Reply<Snapshot> {
     // Read and validate against the same script we edit. Until every op
     // has succeeded, the only copy we change is this local state.
     {
         let _lock = app.io.lock().unwrap();
         let daily = reply(app.paths.read_daily())?;
         let mut state = reply(app.paths.load_state_for_edit(&daily))?;
+        if frame_cap.is_some() && expected.is_none() {
+            return Err("Review the current switches before changing the frame cap.".into());
+        }
         if let Some(key) = expected {
             if rig::game_running() {
-                return Err("Close the game before applying recommendations.".into());
+                return Err("Close the game before changing these settings.".into());
             }
             state.check_review(&daily, &key)?;
         }
@@ -418,7 +435,7 @@ fn set_switches(app: State<'_, App>, ops: Vec<Op>, expected: Option<String>) -> 
                 return Err(format!("That value can't go in the script: {}", op.name));
             }
         }
-        reply(app.paths.save_state(&state))?;
+        reply(profiles::save_pair(&app.paths, &state, frame_cap))?;
     }
     Ok(snapshot(&app))
 }
@@ -445,6 +462,7 @@ fn apply_settings_code(
     switches: std::collections::BTreeMap<String, CodeSwitch>,
     series_s: Option<bool>,
     intro: Option<bool>,
+    restore_cap: Option<profiles::CapChange>,
 ) -> Reply<AppliedSettings> {
     let map: std::collections::BTreeMap<String, model::Value> = switches
         .into_iter()
@@ -460,7 +478,10 @@ fn apply_settings_code(
             Err(e) => anyhow::bail!("{e}"),
         };
         let kept = state.overrides.len();
-        app.paths.save_state(&state)?;
+        if restore_cap.is_some() && rig::game_running() {
+            anyhow::bail!("Close the game first to restore a frame cap.");
+        }
+        profiles::save_pair(&app.paths, &state, restore_cap)?;
         Ok(AppliedSettings { snapshot: snapshot(&app), kept, skipped })
     })();
     reply(result)
@@ -501,20 +522,24 @@ fn back_to_daily(app: State<'_, App>) -> Reply<Snapshot> {
 }
 
 #[tauri::command(async)]
-fn save_profile(app: State<'_, App>, name: String) -> Reply<Snapshot> {
-    if model::profile_name(&name).is_none() {
-        return Err("Give the profile a name".to_owned());
+fn save_profile(app: State<'_, App>, name: String, expected: String, revision: Option<String>, frame_rate: Option<String>) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        reply(profiles::save(&app.paths, &name, &expected, revision.as_deref(), frame_rate.as_deref()))?;
     }
-    reply(edit(&app, |_, s| {
-        s.save_profile(&name);
-    }))
+    Ok(snapshot(&app))
 }
 
 #[tauri::command(async)]
-fn apply_profile(app: State<'_, App>, name: String) -> Reply<Snapshot> {
-    reply(edit(&app, |d, s| {
-        s.apply_profile(d, &name);
-    }))
+fn apply_profile(app: State<'_, App>, name: String, expected: String, revision: String, expected_frame_rate: String) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        if rig::game_running() || precompile::active() {
+            return Err("Close the game or finish shader preparation first.".into());
+        }
+        reply(profiles::apply(&app.paths, &name, &expected, &revision, &expected_frame_rate))?;
+    }
+    Ok(snapshot(&app))
 }
 
 #[tauri::command(async)]
@@ -801,12 +826,21 @@ fn status(app: State<'_, App>) -> Status {
 /// safe start: series s, no frame generation, fast ray tracing, for this run only
 #[tauri::command(async)]
 fn launch_safe(app: State<'_, App>) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
     update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
         payload::ensure_payload(&app.paths)?;
         rig::launch_safe(&app.paths)
     })())
+}
+
+#[tauri::command(async)]
+fn launch_solo(app: State<'_, App>) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
+    update::yield_to_play();
+    let _lock = app.io.lock().unwrap();
+    reply(payload::ensure_payload(&app.paths).and_then(|_| rig::launch_solo(&app.paths)))
 }
 
 /// what the game's causeway tab asked for the next start: "safe", "tested" or null
@@ -832,6 +866,7 @@ fn coop_recap(app: State<'_, App>, mods_dir: Option<String>, sixm_ui: Option<boo
 
 #[tauri::command(async)]
 fn launch_rejoin(app: State<'_, App>) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
     update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
@@ -853,8 +888,9 @@ struct PrepLine {
 /// prepare shaders: blocks until the precompile ends; its lines come as "precompile-line" events
 #[tauri::command(async)]
 fn precompile_run(app: State<'_, App>, handle: tauri::AppHandle, if_needed: bool, used_only: bool, translate_only: bool, start: Option<String>) -> Reply<precompile::Done> {
+    let _files = reply(deps::exclusive())?;
     update::yield_to_play();
-    let start = start.filter(|m| m == "safe" || m == "tested");
+    let start = start.filter(|m| m == "safe" || m == "tested" || m == "solo");
     reply(precompile::run(&app.paths, if_needed, used_only, translate_only, start, move |line| {
         let _ = handle.emit("precompile-line", PrepLine { line: line.to_owned() });
     }))
@@ -936,7 +972,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "show", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
-    let mut tray = TrayIconBuilder::with_id(TRAY).tooltip("causeway").menu(&menu).on_menu_event(|app, event| match event.id.as_ref() {
+    let mut tray = TrayIconBuilder::with_id(TRAY).tooltip("Causeway").menu(&menu).on_menu_event(|app, event| match event.id.as_ref() {
         "show" => show_main(app),
         "quit" => app.exit(0),
         _ => {}
@@ -956,6 +992,7 @@ fn set_show_console(on: bool) {
 
 #[tauri::command(async)]
 fn launch(app: State<'_, App>) -> Reply<()> {
+    let _files = reply(deps::exclusive())?;
     update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
@@ -1044,6 +1081,7 @@ fn open_folder(app: State<'_, App>, which: String) -> Reply<()> {
     let dir = match which.as_str() {
         "logs" => p.play.join("logs"),
         "play" => p.play.clone(),
+        "vise" if p.bin.join("vise").is_dir() => p.bin.join("vise"),
         "backups" => rig::backups_dir(p),
         "cache" => match rig::cache_dir(p) {
             // only a folder that is there: opening must not create one
@@ -1280,6 +1318,26 @@ fn addons_list(app: State<'_, App>) -> Vec<deps::DepView> {
 }
 
 #[tauri::command(async)]
+fn ultrawide_read(app: State<'_, App>) -> Reply<deps::uw_options::View> {
+    reply(deps::uw_options::read(&app.paths))
+}
+
+#[tauri::command(async)]
+fn ultrawide_edit(app: State<'_, App>, change: deps::uw_options::Change) -> Reply<deps::uw_options::View> {
+    reply(deps::uw_options::edit(&app.paths, change))
+}
+
+#[tauri::command(async)]
+fn vise_mods(app: State<'_, App>) -> Reply<deps::vise::Shelf> {
+    reply(deps::vise::scan(&app.paths))
+}
+
+#[tauri::command(async)]
+fn vise_toggle(app: State<'_, App>, kind: deps::vise::Kind, name: String, enabled: bool) -> Reply<deps::vise::Shelf> {
+    reply(deps::vise::toggle(&app.paths, kind, &name, enabled))
+}
+
+#[tauri::command(async)]
 fn addon_install(app: State<'_, App>, handle: tauri::AppHandle, id: String) -> Reply<String> {
     let pid = id.clone();
     reply(deps::install(&app.paths, &id, |done, total| {
@@ -1441,6 +1499,16 @@ fn dry_run() -> i32 {
 }
 
 fn main() {
+    // Keep game-side proxies out of late system loads too. This setting
+    // belongs to this process and does not change child DLL searches.
+    #[cfg(all(windows, feature = "system-dlls"))]
+    {
+        use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+        // SAFETY: the call takes only a documented flag. No paths or handles.
+        if let Err(e) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+            eprintln!("Could not isolate launcher library loading: {e}");
+        }
+    }
     // a launcher staged under %LOCALAPPDATA%\Causeway\app by an earlier no-UAC update takes over
     update::handoff_if_newer();
     update::cleanup_old_exes();
@@ -1546,6 +1614,7 @@ fn main() {
             pc_fix_all,
             clear_cache,
             launch_safe,
+            launch_solo,
             next_start,
             coop_crash,
             coop_recap,
@@ -1564,6 +1633,10 @@ fn main() {
             update_on_close,
             update_install,
             addons_list,
+            ultrawide_read,
+            ultrawide_edit,
+            vise_mods,
+            vise_toggle,
             addon_install,
             addon_remove,
             weather_state,
@@ -1576,6 +1649,7 @@ fn main() {
             sixm_options,
             set_sixm_option,
             autoset::autoset_detect,
+            autoset::primary_screen,
             // friends (src/online.rs)
             online::online_state,
             online::online_enable,

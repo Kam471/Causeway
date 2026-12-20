@@ -2010,6 +2010,9 @@ mod tests {
     /// is refused.
     #[test]
     fn an_overlap_buffer_carries_a_voice_into_its_next_context() {
+        // Releasing the shared contexts clears CARRIES, even when the
+        // overlap buffer in this test was allocated independently.
+        let _serial = lock(&CONTEXT_TESTS);
         let (mut buffer, mut buffer_apu) = (std::ptr::null_mut(), 0);
         assert_eq!(ApuAlloc(&mut buffer, &mut buffer_apu, 4096, 0x100, 2), S_OK);
         // SAFETY: the buffer just allocated; anything past the marker stays.
@@ -2032,6 +2035,7 @@ mod tests {
         assert!(resume_carry(snapshot(), 2, 48_000).is_none(), "gone on from once");
         assert!(save_carry(snapshot(), &decoder));
         assert!(resume_carry(snapshot(), 1, 48_000).is_none(), "another channel count");
+        assert!(resume_carry(snapshot(), 2, 48_000).is_some(), "mismatch leaves the carry available");
         ApuFree(buffer);
     }
 
@@ -2144,7 +2148,7 @@ mod tests {
         assert_eq!((context.field(2, 26, 5), context.field(2, 31, 1)), (0, 0));
     }
 
-    /// Tests that allocate the shape contexts share the one global array.
+    /// The shape context array and the decoder carry store are both global.
     static CONTEXT_TESTS: Mutex<()> = Mutex::new(());
 
     fn allocate_xma_contexts(count: u32) -> ShapeContexts {

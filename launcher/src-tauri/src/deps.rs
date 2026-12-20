@@ -8,7 +8,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,9 @@ use crate::net;
 use crate::rig::Paths;
 
 mod ultrawide;
+pub mod uw_options;
+pub mod vise;
+mod deploy;
 
 /// The pinned list. The rig fills in the sha256 values after checking each file itself.
 pub const MANIFEST: &str = r#"[
@@ -95,15 +98,15 @@ pub const MANIFEST: &str = r#"[
   },
   {
     "id": "vise",
-    "name": "VISE 0.7.1",
+    "name": "VISE 0.9.1",
     "why": "Runs the scripts used by in-game menus.",
-    "url": "https://github.com/letilav0/VISE/releases/download/v0.7.1/VISE-Runner-Bundle-0.7.1-windows-x64.zip",
-    "sha256": "fe435141e72282498aea1e2e82fd5a4058b3642964179a5935f323ef9100d2ad",
-    "size": 6509257,
+    "url": "https://github.com/letilav0/VISE/releases/download/v0.9.1/VISE-Runner-Bundle-0.9.1-windows-x64.zip",
+    "sha256": "22237d6acde43eb4e04fc2fcad8d23ce2191569620d764fead37f52ffe84a0b9",
+    "size": 15568918,
     "required_when": "menu",
-    "install": { "kind": "unzip", "target": "bin/vise", "prefix": "VISE-Runner-Bundle-0.7.1-windows-x64", "remove": ["xinput1_4.dll"], "present": ["vise_core.dll"],
+    "install": { "kind": "unzip", "target": "bin/vise", "prefix": "VISE-Runner-Bundle-0.9.1-windows-x64", "remove": ["xinput1_4.dll"], "present": ["vise_core.dll"],
       "keep": ["vise.ini", "vise-mnk.ini", "plugins/NativeSettings.xml", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini", "plugins/locales"],
-      "files": { "vise_core.dll": "f7773f6b41f012008325a9302d549e5e1e6465d2221fd6c7cbc540e8d0dd6688" } }
+      "files": { "vise_core.dll": "b461c2d9bac32926d1c7d84f6119f20c34b70f283b6fb844102ea81044ece710" } }
   },
   {
     "id": "native-settings",
@@ -120,24 +123,24 @@ pub const MANIFEST: &str = r#"[
   {
     "id": "sixm",
     "name": "Multiplayer add-on (FasterMP / sixm)",
-    "why": "Build 194. Hosts and guests need the same version. Co-op checks it on launch.",
-    "url": "https://github.com/traidy2222/FasterMP/releases/download/p11.199/sixm-mod-p11.zip",
-    "sha256": "f8d3cfe8d60cf4f65c0f9e6a70e43d6afccf7da4d9bcc475830fefec9fe9ead9",
-    "size": 13051880,
+    "why": "Build 196. Hosts and guests need the same version. Co-op checks it on launch.",
+    "url": "https://github.com/traidy2222/FasterMP/releases/download/p11.201/sixm-mod-p11.zip",
+    "sha256": "10090a539220ce4fe82d163e5b7599e10845274868eec575f301d0141d3964c8",
+    "size": 13920522,
     "required_when": "multiplayer",
     "install": { "kind": "game", "target": "bin/mods", "present": ["sixm_host.dll", "sixm.dll"] }
   },
   {
     "id": "variable-weather",
-    "name": "VarIable Weather Everywhere 0.1.1",
+    "name": "VarIable Weather Everywhere 0.2.2",
     "why": "More varied storms by Adstar123. Runs in solo play with Variable weather on.",
-    "url": "https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/download/v0.1.1/VarIable-Weather-Everywhere-0.1.1.zip",
-    "sha256": "7c6d96a7f056d9ace4f82d54a8d4f2e0f00cdf68ddd7accde417e7edf1d09d7f",
-    "size": 181911,
+    "url": "https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/download/v0.2.2/VarIable-Weather-Everywhere-0.2.2.zip",
+    "sha256": "227399be54e886dd4c35cc80538c72b5fa0945bb59bdd7e61a9931d707eb2a80",
+    "size": 199926,
     "required_when": "weather",
     "install": { "kind": "unzip", "target": "mods-weather", "present": ["VarIableWeather.dll"],
       "only": ["VarIableWeather.dll", "VarIableWeather.ini"], "keep": ["VarIableWeather.ini"],
-      "files": { "VarIableWeather.dll": "89e4a1c916178b8c8a8065964de0eee759e78b3104462e2cc222c21ccbb8738c" } },
+      "files": { "VarIableWeather.dll": "553ebdde8fcbc2792728445fdda45360d74466e8a03a41b9655c07162f3d2c1a" } },
     "uninstall": ["VarIableWeather.dll", "VarIableWeather.ini", "VarIableWeather.log"]
   }
 ]"#;
@@ -455,7 +458,7 @@ fn present_pins_match(paths: &Paths, dep: &Dep) -> Option<bool> {
     let dir = paths.play.join(rel_path(target).ok()?);
     let mut ok = true;
     for (f, want) in files {
-        let p = dir.join(rel_path(f).ok()?);
+        let p = vise::destination(paths, &dir.join(rel_path(f).ok()?)).ok()?;
         if !p.is_file() {
             return Some(false);
         }
@@ -500,7 +503,10 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
     manifest()
         .into_iter()
         .map(|d| {
-            let is_present = present(paths, &d);
+            let mut is_present = present(paths, &d);
+            let native_disabled = d.id == "native-settings" && !is_present &&
+                paths.bin.join("vise/plugins/.disabled/NativeSettings.asi").is_file();
+            is_present |= native_disabled;
             let status = if d.id == ultrawide::ID {
                 ultrawide::status(&paths.bin, &d)
             } else if d.id == "sixm" {
@@ -512,7 +518,7 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
                 status_at(paths, &d, is_present, records.installed.get(&d.id).map(String::as_str))
             };
             DepView {
-                needed: needed(&d, multiplayer, menu, weather),
+                needed: !native_disabled && needed(&d, multiplayer, menu, weather),
                 optional: d.required_when == RequiredWhen::Optional,
                 by_game: matches!(d.install, Install::Game { .. }),
                 removable: if d.id == ultrawide::ID { status == Status::Installed } else { is_present && !d.uninstall.is_empty() },
@@ -520,6 +526,8 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
                 name: d.name,
                 why: if status == Status::DxgiInUse {
                     "A different dxgi.dll, a second copy or a loader install is present. Causeway leaves those files alone.".into()
+                } else if native_disabled {
+                    "Disabled in VISE mods. Updating keeps it off.".into()
                 } else { d.why },
                 size: d.size,
                 status,
@@ -528,20 +536,27 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
         .collect()
 }
 
-static BUSY: AtomicBool = AtomicBool::new(false);
+static FILES: Mutex<()> = Mutex::new(());
+
+/// Serialize add-on changes with each other and game start. Never queue a
+/// click behind a long download and then launch after the player has left.
+pub fn exclusive() -> Result<MutexGuard<'static, ()>> {
+    FILES.try_lock().map_err(|_| anyhow::anyhow!("Finish the current add-on change or game start first."))
+}
+
+fn edit_guard() -> Result<MutexGuard<'static, ()>> {
+    let guard = exclusive()?;
+    if crate::rig::game_running() || crate::precompile::active() {
+        bail!("Close the game and finish shader preparation before changing add-ons.");
+    }
+    Ok(guard)
+}
 
 /// Downloads, checks and installs one add-on. `progress(done, total)` while downloading.
 /// On any failure what was there stays.
 pub fn install(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Result<String> {
-    if crate::rig::game_running() {
-        bail!("Close the game first: add-ons are never installed while it runs");
-    }
-    if BUSY.swap(true, Ordering::SeqCst) {
-        bail!("Another download is running");
-    }
-    let result = install_inner(paths, id, progress);
-    BUSY.store(false, Ordering::SeqCst);
-    result
+    let _guard = edit_guard()?;
+    install_inner(paths, id, progress)
 }
 
 fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Result<String> {
@@ -587,6 +602,10 @@ fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Res
             return Err(e);
         }
     }
+    // Play might also have been started outside the launcher during a download.
+    if crate::rig::game_running() || crate::precompile::active() {
+        bail!("The game started. Close it and try the download again.");
+    }
     let result = match &dep.install {
         Install::Unzip { target, prefix, remove, empty, files, only, keep, .. } => {
             // the whole zip was checked (its sha256 or its signature): every file in it is known
@@ -607,15 +626,8 @@ fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Res
 /// Deletes the files an add-on lists under `uninstall` (and its folder once empty), then its
 /// record. Never while the game runs, never a protected file.
 pub fn remove(paths: &Paths, id: &str) -> Result<String> {
-    if crate::rig::game_running() {
-        bail!("Close the game first: add-ons are never removed while it runs");
-    }
-    if BUSY.swap(true, Ordering::SeqCst) {
-        bail!("Another download is running");
-    }
-    let result = remove_inner(paths, id);
-    BUSY.store(false, Ordering::SeqCst);
-    result
+    let _guard = edit_guard()?;
+    remove_inner(paths, id)
 }
 
 fn remove_inner(paths: &Paths, id: &str) -> Result<String> {
@@ -770,11 +782,9 @@ pub fn unzip_picked(
     let kept: Vec<PathBuf> = keep.iter().map(|k| rel_path(k)).collect::<Result<_>>()?;
     // a plain relative folder inside the zip (no traversal, drive or root), or none
     let prefix_dir: Option<PathBuf> = prefix.map(rel_path).transpose()?;
-    let stage = target_dir.with_file_name(format!(
-        "{}.causeway-new",
-        target_dir.file_name().and_then(|n| n.to_str()).unwrap_or("addon")
-    ));
-    let _ = fs::remove_dir_all(&stage);
+    let mut transaction = deploy::Stage::new(&paths.play)?;
+    let stage = transaction.incoming();
+    let managed_vise = target_dir == paths.bin.join("vise");
     let staged = (|| -> Result<Vec<PathBuf>> {
         let f = fs::File::open(zip_path).context("Opening the download")?;
         let mut zip = zip::ZipArchive::new(f).context("The download is not a ZIP")?;
@@ -816,6 +826,13 @@ pub fn unzip_picked(
             }
             if rel.as_os_str().is_empty() {
                 continue;
+            }
+            if managed_vise && !vise::runtime_file(&rel) { continue; }
+            if rel.iter().any(|p| {
+                let name = p.to_string_lossy();
+                name.contains(':') || name.ends_with([' ', '.'])
+            }) {
+                bail!("The ZIP has an unsafe name.");
             }
             let out = stage.join(&rel);
             if !picked.is_empty() && (is_dir || !picked.iter().any(|p| same_rel(p, &rel))) {
@@ -866,51 +883,24 @@ pub fn unzip_picked(
         }
         Ok(files)
     })();
-    let files = match staged {
-        Ok(f) => f,
-        Err(e) => {
-            let _ = fs::remove_dir_all(&stage);
-            return Err(e);
+    let files = staged?;
+    deploy::apply(&mut transaction, paths, &target_dir, &files, &kept, remove)?;
+    for e in empty {
+        let p = target_dir.join(rel_path(e)?);
+        if protected(paths, &p) {
+            continue;
         }
-    };
-    let copied = (|| -> Result<()> {
-        for rel in &files {
-            let to = target_dir.join(rel);
-            if protected(paths, &to) {
-                bail!("The ZIP has a file Causeway never writes");
+        deploy::plain(&paths.play, &p)?;
+        if p.is_dir() {
+            for item in fs::read_dir(&p)?.flatten() {
+                let ip = item.path();
+                if ip.is_dir() { fs::remove_dir_all(&ip)? } else { fs::remove_file(&ip)? }
             }
-            if to.is_file() && kept.iter().any(|k| keep_covers(k, rel)) {
-                continue;
-            }
-            if let Some(d) = to.parent() {
-                fs::create_dir_all(d)?;
-            }
-            fs::copy(stage.join(rel), &to).with_context(|| format!("Writing {}", to.display()))?;
+        } else {
+            fs::create_dir_all(&p)?;
         }
-        for r in remove {
-            let p = target_dir.join(rel_path(r)?);
-            if p.is_file() && !protected(paths, &p) {
-                fs::remove_file(&p).with_context(|| format!("Deleting {}", p.display()))?;
-            }
-        }
-        for e in empty {
-            let p = target_dir.join(rel_path(e)?);
-            if protected(paths, &p) {
-                continue;
-            }
-            if p.is_dir() {
-                for item in fs::read_dir(&p)?.flatten() {
-                    let ip = item.path();
-                    if ip.is_dir() { fs::remove_dir_all(&ip)? } else { fs::remove_file(&ip)? }
-                }
-            } else {
-                fs::create_dir_all(&p)?;
-            }
-        }
-        Ok(())
-    })();
-    let _ = fs::remove_dir_all(&stage);
-    copied
+    }
+    Ok(())
 }
 
 /// The one top folder every entry sits in, when there is one and at least one entry under it.
@@ -1061,7 +1051,7 @@ mod tests {
         let vise = deps.iter().find(|d| d.id == "vise").unwrap();
         assert_eq!(vise.required_when, RequiredWhen::Menu);
         assert!(matches!(&vise.install, Install::Unzip { target, prefix, remove, empty, .. }
-            if target == "bin/vise" && prefix.as_deref() == Some("VISE-Runner-Bundle-0.7.1-windows-x64")
+            if target == "bin/vise" && prefix.as_deref() == Some("VISE-Runner-Bundle-0.9.1-windows-x64")
                 && remove == &["xinput1_4.dll"] && empty.is_empty()));
         assert!(matches!(&deps[0].install, Install::Installer { args, .. } if args == &["/install", "/quiet", "/norestart"]));
         assert!(matches!(deps.iter().find(|d| d.id == "sixm").unwrap().install, Install::Game { .. }));
@@ -1109,12 +1099,12 @@ mod tests {
     fn statuses() {
         let mut dep = manifest().into_iter().find(|d| d.id == "vise").unwrap();
         // pinned by the whole zip (every file in it is then known)
-        assert!(pin_of(&dep).starts_with("fe435141"));
+        assert!(pin_of(&dep).starts_with("22237d6a"));
         assert_eq!(status_of(&dep, false, None), Status::Missing);
         assert_eq!(status_of(&dep, true, Some(&pin_of(&dep))), Status::Installed);
         assert_eq!(status_of(&dep, true, Some("vise_core.dll=old")), Status::Update);
         assert_eq!(status_of(&dep, true, Some("b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae")), Status::Update);
-        // a 0.3.2 install recorded by the old pin (zip hash, or file pin) reads as Update on 0.7.1
+        // a 0.3.2 install recorded by the old pin (zip hash, or file pin) reads as Update on 0.9.1
         assert_eq!(status_of(&dep, true, Some("0041315ed9634add93ee2ebeb27105f3e9d0e62cf5c114d355ac969be8e21c42")), Status::Update);
         assert_eq!(status_of(&dep, true, Some("vise_core.dll=731b0ae52c22bad6e3ff7e26ab197dabdb270aedfc12dbc8c501d362eeebc274")), Status::Update);
         assert_eq!(status_of(&dep, true, None), Status::Installed);
@@ -1220,15 +1210,15 @@ mod tests {
     #[test]
     fn variable_weather_is_pinned_and_unpacks_only_its_two_files() {
         let d = manifest().into_iter().find(|d| d.id == crate::varweather::ADDON).unwrap();
-        // the whole release zip and the DLL inside it, both checked by hand on 2026-12-14
-        assert_eq!(d.sha256, "7c6d96a7f056d9ace4f82d54a8d4f2e0f00cdf68ddd7accde417e7edf1d09d7f");
+        // the whole release zip and the DLL inside it, both checked on 2026-12-19
+        assert_eq!(d.sha256, "227399be54e886dd4c35cc80538c72b5fa0945bb59bdd7e61a9931d707eb2a80");
         assert_eq!(pin_of(&d), d.sha256);
-        assert_eq!(d.url, "https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/download/v0.1.1/VarIable-Weather-Everywhere-0.1.1.zip");
+        assert_eq!(d.url, "https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/download/v0.2.2/VarIable-Weather-Everywhere-0.2.2.zip");
         assert_eq!(d.required_when, RequiredWhen::Weather);
         assert!(needed(&d, false, true, true) && !needed(&d, true, true, false));
         let Install::Unzip { target, files, only, keep, present, .. } = &d.install else { panic!("not an unzip") };
         assert_eq!(target, "mods-weather");
-        assert_eq!(files.get("VarIableWeather.dll").map(String::as_str), Some("89e4a1c916178b8c8a8065964de0eee759e78b3104462e2cc222c21ccbb8738c"));
+        assert_eq!(files.get("VarIableWeather.dll").map(String::as_str), Some("553ebdde8fcbc2792728445fdda45360d74466e8a03a41b9655c07162f3d2c1a"));
         assert_eq!(only, &["VarIableWeather.dll", "VarIableWeather.ini"]);
         assert_eq!(keep, &["VarIableWeather.ini"]);
         assert_eq!(present, &["VarIableWeather.dll"]);
@@ -1290,6 +1280,10 @@ mod tests {
         fs::create_dir_all(dir.join("plugins")).unwrap();
         fs::write(dir.join("vise.ini"), "keep settings").unwrap();
         fs::write(dir.join("plugins/NativeSettings.asi"), "keep plugin").unwrap();
+        fs::create_dir_all(dir.join("plugins/.disabled")).unwrap();
+        fs::write(dir.join("plugins/.disabled/vise-mnk.asi"), "old disabled").unwrap();
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+        fs::write(dir.join("scripts/own.luau"), "my script").unwrap();
         let Install::Unzip { target, prefix, remove, empty, only, files, keep, .. } = &d.install else { panic!("expected bundle") };
         for _ in 0..2 {
             unzip_picked(&paths, &archive, target, remove, empty, files, true, only, keep, prefix.as_deref()).unwrap();
@@ -1297,6 +1291,14 @@ mod tests {
             assert!(!dir.join("xinput1_4.dll").exists());
             assert!(dir.join("ViceHook.dll").is_file());
             assert!(dir.join("plugins/vise-menu.asi").is_file());
+            assert!(dir.join("plugins/vise-textures.asi").is_file());
+            assert!(!dir.join("plugins/vise-mnk.asi").exists());
+            assert!(dir.join("plugins/.disabled/vise-mnk.asi").metadata().unwrap().len() > 1000);
+            assert_eq!(fs::read_to_string(dir.join("scripts/own.luau")).unwrap(), "my script");
+            assert!(!dir.join("optional").exists() && !dir.join("Install-VISE.cmd").exists());
+            let shelf = vise::scan(&paths).unwrap();
+            assert!(shelf.packages && shelf.version.as_deref() == Some("0.9.1"));
+            assert!(shelf.items.iter().any(|m| m.name == "vise-mnk.asi" && !m.enabled));
             assert_eq!(fs::read_to_string(dir.join("vise.ini")).unwrap(), "keep settings");
             assert_eq!(fs::read_to_string(dir.join("plugins/NativeSettings.asi")).unwrap(), "keep plugin");
         }
@@ -1304,23 +1306,46 @@ mod tests {
     }
 
     #[test]
-    fn vise_071_is_pinned_with_a_prefix_and_no_empty() {
+    #[ignore = "set CAUSEWAY_WEATHER_TEST_ZIP to the published optional archive"]
+    fn published_weather_keeps_an_edited_ini() {
+        let d = manifest().into_iter().find(|dep| dep.id == "variable-weather").unwrap();
+        let archive = PathBuf::from(std::env::var_os("CAUSEWAY_WEATHER_TEST_ZIP").unwrap());
+        assert_eq!(fs::metadata(&archive).unwrap().len(), d.size);
+        assert_eq!(net::sha256_file(&archive, |_| {}, &|| false).unwrap(), d.sha256);
+        let root = std::env::temp_dir().join(format!("causeway-weather-release-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let paths = Paths::at(root.clone());
+        let Install::Unzip { target, prefix, remove, empty, only, files, keep, .. } = &d.install else { panic!("expected bundle") };
+        let ini = paths.play.join("mods-weather/VarIableWeather.ini");
+        for i in 0..2 {
+            unzip_picked(&paths, &archive, target, remove, empty, files, true, only, keep, prefix.as_deref()).unwrap();
+            assert_eq!(present_pins_match(&paths, &d), Some(true));
+            let content = fs::read_to_string(&ini).unwrap();
+            if i == 0 { assert!(content.contains("fair_share")); }
+            else { assert_eq!(content, "own"); }
+            fs::write(&ini, "own").unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vise_091_is_pinned_with_a_prefix_and_no_empty() {
         let d = manifest().into_iter().find(|d| d.id == "vise").unwrap();
-        // VISE v0.7.1 release bundle and the core inside it, both pinned as published
-        assert_eq!(d.name, "VISE 0.7.1");
-        assert_eq!(d.url, "https://github.com/letilav0/VISE/releases/download/v0.7.1/VISE-Runner-Bundle-0.7.1-windows-x64.zip");
-        assert_eq!(d.sha256, "fe435141e72282498aea1e2e82fd5a4058b3642964179a5935f323ef9100d2ad");
-        assert_eq!(d.size, 6509257);
+        // VISE v0.9.1 release bundle and the core inside it, both pinned as published
+        assert_eq!(d.name, "VISE 0.9.1");
+        assert_eq!(d.url, "https://github.com/letilav0/VISE/releases/download/v0.9.1/VISE-Runner-Bundle-0.9.1-windows-x64.zip");
+        assert_eq!(d.sha256, "22237d6acde43eb4e04fc2fcad8d23ce2191569620d764fead37f52ffe84a0b9");
+        assert_eq!(d.size, 15568918);
         assert_eq!(d.required_when, RequiredWhen::Menu);
         assert_eq!(pin_of(&d), d.sha256);
         let Install::Unzip { target, prefix, remove, empty, present: present_list, files, keep, .. } = &d.install else { panic!("not an unzip") };
         assert_eq!(target, "bin/vise");
-        assert_eq!(prefix.as_deref(), Some("VISE-Runner-Bundle-0.7.1-windows-x64"));
+        assert_eq!(prefix.as_deref(), Some("VISE-Runner-Bundle-0.9.1-windows-x64"));
         assert_eq!(remove, &["xinput1_4.dll"]);
         // no empty: an update must not wipe plugins (NativeSettings.asi and the rest stay)
         assert!(empty.is_empty());
         assert_eq!(present_list, &["vise_core.dll"]);
-        assert_eq!(files.get("vise_core.dll").map(String::as_str), Some("f7773f6b41f012008325a9302d549e5e1e6465d2221fd6c7cbc540e8d0dd6688"));
+        assert_eq!(files.get("vise_core.dll").map(String::as_str), Some("b461c2d9bac32926d1c7d84f6119f20c34b70f283b6fb844102ea81044ece710"));
         // the user files the bundle would otherwise overwrite are spared on an update
         for k in ["vise.ini", "vise-mnk.ini", "plugins/NativeSettings.xml", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini", "plugins/locales"] {
             assert!(keep.iter().any(|x| x == k), "keep is missing {k}");
@@ -1375,7 +1400,7 @@ mod tests {
         }
         let zip_path = root.join("v060.zip");
         fs::create_dir_all(&root).unwrap();
-        let top = "VISE-Runner-Bundle-0.7.1-windows-x64";
+        let top = "VISE-Runner-Bundle-0.9.1-windows-x64";
         {
             let mut z = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
             let o = zip::write::SimpleFileOptions::default();

@@ -6,6 +6,7 @@
  * switch the script does not have right now is left out. */
 
 import type { Op } from './features'
+import { availableModes, supportsWide1080 } from './display-modes.ts'
 import type { SwitchValue } from './types'
 
 export type Vendor = 'nvidia' | 'amd' | 'intel' | 'other'
@@ -110,12 +111,12 @@ const set = (name: string, val: string): Op => ({ name, on: true, val: `"${val}"
 const off = (name: string): Op => ({ name, on: false })
 
 /** the switch changes for this pc. Only names in `available` (the daily script's switches) */
-export function pickProfile(d: Detected, available: Iterable<string>): Op[] {
+export function pickProfile(d: Detected, available: Iterable<string>, build?: string): Op[] {
   const has = new Set(available)
   const nvidia = d.gpu.vendor === 'nvidia'
   const rtx = nvidia && d.gpu.series !== 'gtx' && d.gpu.series !== ''
   const ops: Op[] = []
-  if (d.width > 0 && d.height > 0) {
+  if (availableModes(supportsWide1080(build, has.has('LARP_CARD_COPY_INDEX'))).includes(`${d.width}x${d.height}`)) {
     ops.push(set('LARP_RESOLUTION', `${d.width}x${d.height}`))
     ops.push(d.width / d.height >= 2.2 ? set('LARP_ULTRAWIDE_HUD', '1') : off('LARP_ULTRAWIDE_HUD'))
   }

@@ -8,6 +8,7 @@ import { parse } from '../../tests/switch-fixture.ts'
 import { verifyUpdateFlow } from './updates.mjs'
 import { verifyWelcome } from './welcome.mjs'
 import { verifyCoop } from './coop.mjs'
+import { verifyPanel } from './panel.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const mock = readFileSync(new URL('./mock.js', import.meta.url), 'utf8')
@@ -42,7 +43,19 @@ try {
     }))
     window.writes = []
     let ultrawide = 'installed'
+    const uwOriginal = { revision: '1', fields: { safezone_min_x: '0.5625', loading_art: 'fit' }, canUndo: false }
+    let uw = uwOriginal
+    window.uwWrites = []
     api.invoke = async (command, args) => {
+      if (command === 'ultrawide_read') return structuredClone(uw)
+      if (command === 'ultrawide_edit') {
+        window.uwWrites.push(args.change)
+        if (window.rejectWide || args.change.revision !== uw.revision) throw Error('Reload before saving.')
+        uw = args.change.op === 'undo' ? uwOriginal : {
+          revision: '2', fields: { ...uw.fields, ...args.change.edits }, canUndo: true,
+        }
+        return structuredClone(uw)
+      }
       if (command === 'addons_list') {
         return [...await invoke(command, args), {
           id: 'vi-ultrawide', name: 'VI-Ultrawide', why: 'Keeps uw-options.ini', size: 433152, optional: true,
@@ -99,7 +112,60 @@ try {
   await page.waitForSelector('[data-cw-addon="remove"][data-id="vi-ultrawide"]:enabled')
   assert.equal(await wideButton.innerText(), 'Disable')
   assert.ok(await wideButton.evaluate(button => document.activeElement === button), 'Return focus to Disable')
+  const uw = op => page.locator('[data-uw="' + op + '"]').first()
+  await uw('toggle').click()
+  const safeX = page.locator('#uw-safezone_min_x')
+  await safeX.waitFor()
+  assert.equal(await safeX.inputValue(), '56.25')
+  assert.equal(await uw('apply').isDisabled(), true)
+  await uw('center').click()
+  await page.locator('[data-uw-art]').selectOption('fill')
+  assert.equal(await safeX.inputValue(), '50')
+  await safeX.press('ArrowLeft')
+  assert.equal(await safeX.inputValue(), '49')
+  await safeX.press('ArrowRight')
+  assert.equal(await safeX.inputValue(), '50')
+  await page.evaluate(() => { window.rejectWide = true })
+  await uw('apply').click()
+  await page.locator('#uw-editor [role="alert"]').waitFor()
+  await uw('toggle').click()
+  await uw('toggle').click()
+  assert.equal(await safeX.inputValue(), '50')
+  await page.evaluate(() => { window.rejectWide = false })
+  await uw('apply').click()
+  await uw('undo').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.uwWrites[1]), {
+    op: 'apply', revision: '1', edits: { safezone_min_x: '0.5', loading_art: 'fill' },
+  })
+  await uw('undo').click()
+  await page.locator('#uw-editor .uw-note', { hasText: 'Restored' }).waitFor()
+  assert.equal(await safeX.inputValue(), '56.25')
+  assert.deepEqual(await page.evaluate(() => window.uwWrites[2]), { op: 'undo', revision: '2' })
+  await fits()
+  await uw('toggle').click()
   assert.ok(await page.locator('#cw-addons .cw-addon-group').count() >= 2)
+  const mods = page.locator('#cw-vise')
+  await mods.locator('[data-vm="open"]').click()
+  const luau = mods.getByRole('switch', { name: 'Luau', exact: true })
+  await luau.click()
+  await mods.getByText(/Luau is off/).waitFor()
+  assert.equal(await luau.getAttribute('aria-checked'), 'false')
+  await luau.click()
+  await mods.locator('[data-vm="cancel"]').click()
+  assert.equal(await luau.getAttribute('aria-checked'), 'false')
+  await luau.press('Enter')
+  await mods.locator('[data-vm="confirm"]').click()
+  await mods.locator('[data-id="plugin/vise-luau.asi"][aria-checked="true"]').waitFor()
+  assert.ok(await luau.evaluate(e => e === document.activeElement))
+  const modSearch = mods.getByRole('searchbox')
+  await modSearch.fill('scenic')
+  assert.equal(await mods.getByRole('switch').count(), 1)
+  await modSearch.fill('')
+  assert.equal(await mods.getByRole('switch').count(), 10)
+  await page.setViewportSize({ width: 820, height: 560 })
+  await fits()
+  await mods.locator('[data-vm="open"]').click()
+  await page.setViewportSize({ width: 1040, height: 700 })
   await fits()
   for (const id of ['appearance', 'addons', 'storage', 'controls', 'activity', 'about']) {
     await page.click('#section-' + id)
@@ -139,6 +205,56 @@ try {
   await input.fill('{}')
   await apply.click()
   assert.equal(await page.evaluate(() => window.writes.length), 3)
+  await tab('profiles')
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    window.capWrites = []
+    window.rejectProfile = true
+    api.invoke = async (cmd, args) => {
+      if (cmd === 'save_profile' || cmd === 'apply_profile') {
+        window.capWrites.push([cmd, args])
+        if (window.rejectProfile) throw Error('Cannot write launcher.json')
+        const state = structuredClone(await invoke('load'))
+        state.profiles.push({ ...state.profiles[0], name: 'City', active: cmd === 'apply_profile',
+          frameRate: 40, revision: 'city-id' })
+        if (cmd === 'apply_profile') {
+          state.profiles[0].active = false
+          state.frameRate = '40'
+          state.reviewKey = 'city-active'
+        }
+        return state
+      }
+      return invoke(cmd, args)
+    }
+  })
+  const nameField = page.locator('#profile-name')
+  const capSwitch = page.locator('#remember-profile-cap')
+  assert.equal(await capSwitch.isChecked(), true)
+  await nameField.fill('Retry')
+  await action('save-profile').click()
+  await page.waitForFunction(() => window.capWrites.length === 1)
+  assert.equal(await nameField.inputValue(), 'Retry')
+  assert.equal(await page.evaluate(() => window.capWrites[0][1].frameRate), '30')
+  await page.evaluate(() => { window.rejectProfile = false })
+  await capSwitch.uncheck()
+  await action('save-profile').click()
+  const choose = page.locator('[data-profile-apply="City"]')
+  await choose.waitFor()
+  assert.equal(await page.evaluate(() => window.capWrites[1][1].frameRate), null)
+  assert.equal(await nameField.inputValue(), '')
+  assert.match(await page.innerText('.cw-profile:last-child'), /40 FPS cap/)
+  await fits()
+  await choose.click()
+  await action('undo-last').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.capWrites[2][1]), {
+    name: 'City', revision: 'city-id', expected: 'test-revision', expectedFrameRate: '30',
+  })
+  await action('undo-last').click()
+  await action('undo-last').waitFor({ state: 'hidden' })
+  const undo = await page.evaluate(() => window.writes.at(-1))
+  assert.equal(undo.expected, 'city-active')
+  assert.deepEqual(undo.restoreCap, { expected: '40', fps: 30 })
   await tab('play')
   await action('sessions').click()
   await page.waitForSelector('#run-comparison svg')
@@ -147,6 +263,24 @@ try {
   assert.match(await page.innerText('.run-metrics'), /-8\.0/)
   await page.selectOption('#compare-baseline', { index: 2 })
   assert.match(await page.innerText('.run-metrics'), /\+4\.0/)
+  const names = page.locator('[data-session-label]')
+  await action('history-toggle').first().click()
+  await names.first().fill('City 30×4 <b>local</b>')
+  await names.first().press('Enter')
+  await page.waitForSelector('.cw-session-name')
+  assert.equal(await page.innerText('.cw-session-name'), 'City 30×4 <b>local</b>')
+  assert.equal(await page.locator('.cw-session-name b').count(), 0)
+  assert.match(await page.innerText('#compare-baseline'), /City 30×4/)
+  await action('session-hide').click()
+  assert.equal(await page.locator('.cw-history-row').count(), 2)
+  assert.doesNotMatch(await page.innerText('#compare-baseline'), /City 30×4/)
+  await action('history-refresh').click()
+  await action('history-restore').click()
+  assert.equal(await page.locator('.cw-history-row').count(), 3)
+  assert.equal(await page.innerText('.cw-session-name'), 'City 30×4 <b>local</b>')
+  await names.first().fill('')
+  await action('session-label').click()
+  assert.equal(await page.locator('.cw-session-name').count(), 0)
   await tab('switches')
   await star.click()
   assert.equal(await star.getAttribute('aria-pressed'), 'true')
@@ -165,6 +299,7 @@ try {
   // Exercise the actual release catalog, including the guarded assignments missing from
   // the short demo fixture. Use a fresh page so the fixtures have no shared local state.
   const shipped = parse(readFileSync(new URL('../../../package/play/bin/launch.ps1', import.meta.url), 'utf8'))
+  await verifyPanel(browser, url, mock, shipped)
   const full = await browser.newPage({ viewport: { width: 820, height: 560 }, reducedMotion: 'reduce' })
   full.on('pageerror', e => errors.push(e.message))
   await full.route('**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort())
@@ -179,16 +314,51 @@ try {
   }, shipped)
   await full.goto(url)
   await full.waitForSelector('#tab-play')
+  assert.equal(await full.locator('.coast-mark title').textContent(), 'Causeway')
+  assert.equal(await full.locator('#cw-mark-sun').count(), 1)
+  const iconURL = await full.locator('link[rel="icon"]').evaluate(link => link.href)
+  const iconResponse = await full.request.get(iconURL)
+  assert.ok(iconResponse.ok())
+  const iconData = await iconResponse.body()
+  assert.deepEqual(iconData, readFileSync(new URL('../../src-tauri/icons/icon.ico', import.meta.url)))
+  const dimensions = Array.from({ length: iconData.readUInt16LE(4) }, (_, i) => {
+    const pos = 6 + 16 * i
+    assert.equal(iconData[pos], iconData[pos + 1])
+    assert.equal(iconData.readUInt16LE(pos + 6), 32)
+    return iconData[pos] || 256
+  })
+  assert.deepEqual(dimensions, [16, 24, 32, 48, 64, 256])
   await full.evaluate(() => {
     const api = window.__TAURI_INTERNALS__
     const invoke = api.invoke
     window.shaderEdits = []
     window.frameEdits = []
     window.padEdits = []
+    window.pairEdits = []
     api.invoke = async (cmd, args) => {
+      if (cmd === 'apply_settings_code' && args.restoreCap) {
+        window.pairUndo = args
+        return { snapshot: structuredClone(await invoke('load')), skipped: 0 }
+      }
       if (cmd !== 'set_switches' && cmd !== 'reset_switch') return invoke(cmd, args)
-      if (args.ops?.[0]?.name === 'LARP_DS_BT_HAPTICS') {
-        window.padEdits.push(args.ops)
+      if (args.ops?.[0]?.name === 'LARP_FRAME_GENERATION') {
+        window.pairEdits.push(args)
+        const state = structuredClone(await invoke('load'))
+        state.switches.find(s => s.name === 'LARP_FRAME_GENERATION').eff = { on: true, val: args.ops[0].val }
+        if (args.frameCap) state.frameRate = String(args.frameCap.fps)
+        state.reviewKey = 'pair-revision'
+        return state
+      }
+      if (args.ops?.[0]?.name === 'LARP_KEYBOARD' || args.ops?.[0]?.name === 'LARP_RESOLUTION') {
+        for (const op of args.ops) {
+          const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
+          row.eff = { on: op.on, val: op.val ?? row.def.val }
+          row.overridden = row.eff.on !== row.def.on
+        }
+        return structuredClone(await invoke('load'))
+      }
+      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM'].includes(args.ops?.[0]?.name)) {
+        if (args.ops[0].name === 'LARP_DS_BT_HAPTICS') window.padEdits.push(args.ops)
         const op = args.ops[0]
         const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
         row.eff = { on: op.on, val: op.val ?? row.def.val }
@@ -214,7 +384,25 @@ try {
   })
   await full.click('[data-action="home-more"]')
   await full.click('#game-input')
+  await full.click('#game-keys summary')
+  await full.click('[data-seg="input"][data-val="kbm"]')
+  await full.waitForSelector('[data-seg="input"][data-val="kbm"][aria-pressed="true"]')
+  assert.ok(await full.locator('#game-keys').evaluate(el => el.open && el.innerText.includes('Mouse 4')))
+  assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
+  await full.click('[data-seg="input"][data-val="pad"]')
+  await full.waitForSelector('[data-seg="input"][data-val="pad"][aria-pressed="true"]')
+  assert.ok(!(await full.innerText('#game-keys')).includes('Mouse 4'))
+  await full.click('[data-seg="input"][data-val="auto"]')
+  await full.waitForSelector('[data-seg="input"][data-val="auto"][aria-pressed="true"]')
+  await full.click('#game-keys summary')
   const padToggle = '[data-pill="LARP_DS_BT_HAPTICS"]'
+  const gyro = '[data-feat-pick="LARP_GYRO_AIM"]'
+  await full.click(gyro + '[data-val="2"]')
+  await full.waitForSelector(gyro + '[data-val="2"][aria-pressed="true"]')
+  await full.click(gyro + '[data-val="0"]')
+  await full.waitForSelector(gyro + '[data-val="0"][aria-pressed="true"]')
+  assert.ok(await full.locator('.quick-hint:visible').evaluateAll(rows =>
+    rows.length > 0 && rows.every(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)))
   assert.equal(await full.getAttribute(padToggle, 'aria-pressed'), 'true')
   await full.click(padToggle)
   await full.waitForSelector(padToggle + '[aria-pressed="false"]')
@@ -225,6 +413,30 @@ try {
   ])
   assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
   await full.click('#game-graphics')
+  const outputSize = full.locator('[data-display-mode]')
+  assert.ok(await outputSize.locator('option[value="5120x1440"]').innerText().then(x => x.includes('Desktop')))
+  await outputSize.selectOption('3840x1080')
+  await full.waitForSelector('.quick-hint:has-text("56%")')
+  await outputSize.selectOption('')
+  await full.waitForSelector('.quick-hint:has-text("Using the game")')
+  assert.equal(await outputSize.inputValue(), '')
+  const pair = full.locator('[data-frame-pair]')
+  await pair.selectOption('40x3')
+  await full.waitForSelector('#notice:has-text("40 FPS base cap")')
+  assert.deepEqual(await full.evaluate(() => window.pairEdits[0]), {
+    expected: 'test-revision', frameCap: { expected: '30', fps: 40 },
+    ops: [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"3"' }],
+  })
+  assert.equal(await pair.inputValue(), '40x3')
+  await full.locator('[data-action="undo-last"]').first().click()
+  await full.waitForSelector('[data-action="undo-last"]', { state: 'hidden' })
+  const pairUndo = await full.evaluate(() => window.pairUndo)
+  assert.deepEqual(pairUndo.restoreCap, { expected: '40', fps: 30 })
+  assert.equal(pairUndo.expected, 'pair-revision')
+  await full.locator('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"]').click()
+  await full.waitForSelector('[data-seg="val:LARP_FRAME_GENERATION"][data-val="0"][aria-pressed="true"]')
+  assert.deepEqual(await full.evaluate(() => window.pairEdits.at(-1).ops), [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"0"' }])
+  assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
   const frames = full.locator('[data-seg="fg"]')
   assert.deepEqual(await frames.allTextContents(), ['Streamline', 'NGX'])
   assert.equal(await frames.first().getAttribute('aria-pressed'), 'true')
@@ -373,6 +585,7 @@ try {
   await saveAuto.click()
   await auto.locator('.cw-auto-err').waitFor()
   assert.deepEqual(await full.evaluate(() => window.autoWrites.map(w => w.cmd)), ['set_switches'])
+  assert.deepEqual(await full.evaluate(() => window.autoWrites[0].args.frameCap), { fps: 60, expected: '30' })
   await full.evaluate(() => { window.failAuto = false })
   await capChoice.uncheck()
   await saveAuto.click()
@@ -380,6 +593,7 @@ try {
   const writes = await full.evaluate(() => window.autoWrites)
   assert.deepEqual(writes.map(w => w.cmd), ['set_switches', 'set_switches'])
   assert.equal(writes[1].args.expected, 'test-revision')
+  assert.equal(writes[1].args.frameCap, undefined)
   assert.deepEqual(writes[1].args.ops.map(o => o.name), [chosen])
   await auto.locator('[data-cw-auto="show"]').click()
   await capChoice.check()
@@ -395,7 +609,9 @@ try {
       + '  INFO larp_gpu::monitor: v1 render=30.00 output=' + fps + '.00 path=Streamline target=4 focus=' + focus
       + ' gpu=91 vram=' + (n === 2 ? '11333/11269' : '12000/15100') + ' us=33333,33000,54000'
     window.logBatches = [{ lines: [line(1, 120, 1), line(2, 30, 0)], reset: true }]
-    window.nextSample = () => window.logBatches.push({ lines: [line(3, 117, 1)], reset: false })
+    const timing = new Date(stamp + 2800).toISOString() +
+      "  INFO larp_gpu::reflex: Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 49900 us, p95 56800 us; sim start to present start median 40000 us, p95 50000 us; present end to GPU render end no samples"
+    window.nextSample = () => window.logBatches.push({ lines: [timing, line(3, 117, 1)], reset: false })
     window.imported = []
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.summary = text } } })
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
@@ -437,15 +653,21 @@ try {
   assert.match(summary, /Reported output 30.0 FPS/)
   assert.match(summary, /64 MiB over/)
   assert.match(summary, /over 50 ms 2/)
+  assert.doesNotMatch(summary, /Reflex/)
   await monitor('freeze').click()
   assert.match(await full.innerText('#monitor-metrics'), /117\.0/)
   assert.doesNotMatch(await full.innerText('#monitor-details'), /MiB over/)
+  assert.match(await full.innerText('#monitor-details'), /49\.9 ms/)
+  assert.equal(await full.locator('#monitor-reflex').count(), 1)
+  await monitor('copy').click()
+  await full.waitForFunction(() => window.summary?.includes('p95 56.8 ms'))
   await full.evaluate(() => window.logBatches.push({ reset: true, lines: [
     new Date().toISOString() + '  INFO larp_gpu::host::meter: 28.4 fps, 35.2 ms/frame (1.1 ms preparing)',
   ] }))
   await full.waitForFunction(() => document.querySelector('#monitor-state').textContent.includes('Meter averages'))
   assert.match(await full.innerText('#monitor-metrics'), /28\.4/)
   assert.doesNotMatch(await full.innerText('#monitor-metrics'), /117\.0/)
+  assert.doesNotMatch(await full.innerText('#monitor-details'), /49\.9 ms/)
   await full.evaluate(() => window.logBatches.push({ reset: true, lines: [] }))
   await full.waitForSelector('.monitor-blank')
   assert.ok(await monitor('copy').isDisabled())
@@ -463,8 +685,14 @@ try {
   await padNote.filter({ hasText: 'sent a Bluetooth actuator report' }).waitFor()
   await outputLine('haptics::player', "haptics: playing on the controller's channels 3 and 4")
   await padNote.filter({ hasText: 'wired output takes priority' }).waitFor()
+  const motionNote = full.locator('#motion-output')
+  await outputLine('sdl', 'gyro aim: no SDL motion sensor, using the stick')
+  await motionNote.filter({ hasText: 'right stick still works' }).waitFor()
+  await outputLine('sdl', 'gyro aim: SDL motion ready, hold LT on foot')
+  await motionNote.filter({ hasText: 'enabled a motion sensor' }).waitFor()
   await full.evaluate(() => window.logBatches.push({ reset: true, lines: [] }))
   await padNote.filter({ hasText: 'No output report' }).waitFor()
+  await motionNote.filter({ hasText: 'No motion sensor report' }).waitFor()
   await full.click('#section-storage')
   await full.click('[data-action="import-pick"]')
   const bring = full.locator('[data-import="a"]')

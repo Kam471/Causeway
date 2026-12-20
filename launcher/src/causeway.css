@@ -576,6 +576,33 @@
  * settings: keys
  * ------------------------------------------------------------------------ */
 
+.cw-game-keys {
+  margin: 0 0 12px;
+  padding: 0 14px;
+  border-left: 2px solid var(--raise);
+  font-size: 13px;
+}
+
+.cw-game-keys summary {
+  width: fit-content;
+  padding: 7px 0;
+  color: var(--fg);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cw-game-keys .cw-keys {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 258px), 1fr));
+  margin-top: 10px;
+  gap: 10px 20px;
+}
+
+.cw-game-keys .cw-key kbd {
+  min-width: 90px;
+  max-width: 42%;
+  overflow-wrap: anywhere;
+}
+
 .cw-keys {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -855,9 +882,9 @@
 }
 
 .cw-home .quick-hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.36;
 }
 
 .cw-home .quick-pair {
@@ -2540,6 +2567,7 @@
 }
 
 #news-sheet.is-expanded {
+  width: min(540px, calc(100vw - 48px));
   max-height: min(72vh, calc(100vh - var(--footer-height, 72px) - 80px));
   overflow-y: auto;
 }
@@ -4185,6 +4213,36 @@ input[type='range'] {
   margin: 0;
   line-height: 1.45;
 }
+.cw-session-name {
+  max-width: 25ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.cw-session-edit {
+  display: flex;
+  gap: 7px 10px;
+  flex-wrap: wrap;
+  align-items: end;
+  margin: 6px 0 12px;
+}
+.cw-session-edit label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 190px;
+  max-width: 36ch;
+}
+.cw-session-edit input {
+  min-width: 0;
+  width: 100%;
+}
+.cw-session-edit > span {
+  flex: 1 0 100%;
+  line-height: 1.5;
+  font-size: 12px;
+}
 .cw-history-sparkwrap {
   display: flex;
   align-items: center;
@@ -4427,3 +4485,14 @@ input[type='range'] {
   border-radius: 8px;
 }
 #cw-addons-section { scroll-margin-top: 16px; }
+.cw-remember-cap {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  color: var(--fg-muted);
+  font-size: 13px;
+  padding: 8px 0 14px;
+  cursor: pointer;
+}
+.cw-remember-cap input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.cw-profile-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

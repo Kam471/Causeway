@@ -270,6 +270,8 @@ fn guest_config_needs_no_game_and_play_keeps_paths_literal() {
     assert_eq!(env["LARP_FRAME_RATE"], "40");
     assert_eq!(env["LARP_LANGUAGE"], "en");
     assert_eq!(env["LARP_NATIVE_MODS"], "0");
+    assert_eq!(env["LARP_MODS_ONLY"], "0");
+    assert_eq!(env["LARP_VISE"], "0");
     assert_eq!(env["LARP_SHADER_REPLACE"], "0");
     assert!(env["LARP_DATA_DIR"].ends_with(r"\Library\Application Support\Causeway\data"));
     assert!(env["LARP_CACHE_DIR"].ends_with(r"\Library\Caches\Causeway\cache"));

@@ -641,13 +641,63 @@ fn apply_env(b: &mut Bindings) {
     b.key_strength = strength::current();
 }
 
-/// The bindings, read once (`LARP_MNK_BINDINGS`); `None`: off.
+/// An explicit bindings file always wins. The launcher's keyboard choice
+/// otherwise selects a complete layout without writing a file or consuming
+/// the separate controls.ini used by the standard input path.
+const PC_KEYS: &str = "\
+Menu=Esc,P,M
+View=V
+A=Enter
+B=R,Backspace
+X=Space
+Y=F
+DpadUp=Up,1
+DpadDown=Down,2
+DpadLeft=Left,3
+DpadRight=Right,4,E
+LB=Tab
+RB=Q
+LS=Ctrl
+RS=C,Mouse3
+LT=Mouse2,Z
+RT=Mouse1,X
+MoveLeft=A
+MoveRight=D
+MoveUp=W
+MoveDown=S
+LookLeft=Num4
+LookRight=Num6
+LookUp=Num8
+LookDown=Num2
+Sprint=Shift
+SprintMode=HoldA
+NativeAim=1
+MenuMouse=1
+";
+
+fn use_pc_keys(keyboard: &str, builtin: &str, pad: bool) -> bool {
+    !pad && flag(keyboard) == Some(true) && flag(builtin) != Some(false)
+}
+
+/// Read the selected bindings once. With neither choice the standard
+/// controls.ini and controller fallback continue to own input.
 fn config() -> Option<&'static Bindings> {
     static CONFIG: OnceLock<Option<Bindings>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let file = std::env::var_os("LARP_MNK_BINDINGS")?;
-            match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|s| parse(&s)) {
+            let file = std::env::var_os("LARP_MNK_BINDINGS").filter(|p| !p.is_empty());
+            let bindings = if let Some(path) = &file {
+                std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| parse(&s))
+            } else if use_pc_keys(
+                &std::env::var("LARP_KEYBOARD").unwrap_or_default(),
+                &std::env::var("LARP_BUILTIN_BINDINGS").unwrap_or_default(),
+                super::mouse::controls_mode() == super::mouse::ControlsMode::Pad,
+            ) {
+                parse(PC_KEYS)
+            } else {
+                return None;
+            };
+            match bindings {
                 Ok(mut b) => {
                     apply_env(&mut b);
                     // The launcher's rows over bindings.ini, as its other mouse rows are.
@@ -658,7 +708,7 @@ fn config() -> Option<&'static Bindings> {
                         b.aim.aircraft = v;
                     }
                     tracing::info!(
-                        file = %std::path::Path::new(&file).display(),
+                        profile = if file.is_some() { "bindings.ini" } else { "built-in PC" },
                         buttons = b.buttons.len(),
                         sensitivity = b.sensitivity,
                         sprint = ?b.sprint_mode,
@@ -669,12 +719,12 @@ fn config() -> Option<&'static Bindings> {
                         vehicle = b.aim.vehicle,
                         aircraft = b.aim.aircraft,
                         key_strength = %strength::text(b.key_strength),
-                        "mouse and keyboard: on, as bindings.ini binds them"
+                        "mouse and keyboard: direct layout active"
                     );
                     Some(b)
                 }
                 Err(e) => {
-                    tracing::warn!("mouse and keyboard: off, bindings.ini does not read: {e}");
+                    tracing::warn!("mouse and keyboard: using standard controls, could not load direct layout: {e}");
                     None
                 }
             }
@@ -831,10 +881,11 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     // Where the player sits, read only when a seat feature is on: the pedals
     // and the flight keys (`LARP_KEYBOARD_DRIVING`, `LARP_FLIGHT_KEYS`), the
     // walk key, the weapon's extras.
+    let speed = super::tuning::scale(b.ads_sens);
     let need_seat = b.driving
         || b.flight
         || b.lmb_melee
-        || b.ads_sens != 1.0
+        || speed.aim != 1.0
         || !b.walk.is_empty()
         || b.aim.vehicle != 1.0
         || b.aim.aircraft != 1.0;
@@ -963,13 +1014,13 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         // so does the seat: a car's or an aircraft's multiplier
         // (`VehicleSensitivity`, `AircraftSensitivity`). `seat` is read above
         // only when a multiplier asks for it.
-        let ads = if ARMED_AIMING.load(Relaxed) { b.ads_sens } else { 1.0 };
+        let scale = speed.factor(ARMED_AIMING.load(Relaxed));
         let seat_scale = match seat {
             crate::vehicle::Seat::AircraftPilot => b.aim.aircraft,
             crate::vehicle::Seat::Driver | crate::vehicle::Seat::Passenger => b.aim.vehicle,
             crate::vehicle::Seat::None => 1.0,
         };
-        m.update_look(delta, now, elapsed, b.sensitivity * ads * seat_scale);
+        m.update_look(delta, now, elapsed, b.sensitivity * scale * seat_scale);
         m.last = Some(now);
     }
     // The mouse buttons held now, a bit per virtual key.
@@ -1128,7 +1179,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     // The weapon-aware extras (`LARP_LMB_MELEE`, `LARP_ADS_SENS`; both off by
     // default): on foot, the left mouse button melees when the player is
     // unarmed, and the look is scaled while aiming (larpcity `mouse.rs`).
-    let extras = b.lmb_melee || b.ads_sens != 1.0;
+    let extras = b.lmb_melee || speed.aim != 1.0;
     let on_foot = extras && !in_vehicle;
     let unarmed = if on_foot { crate::vehicle::is_unarmed() } else { None };
     if b.lmb_melee && on_foot && !wheel_open && unarmed == Some(true) && held(1) {
@@ -1138,7 +1189,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     // under half (Darner 7ddf6d7 changed its aim check the same way).
     let aiming = on_foot && !wheel_open && unarmed == Some(false) && left_trigger > 0.0;
     ARMED_AIMING.store(aiming, Relaxed);
-    crate::mouselook::set_look_scale(if aiming { b.ads_sens } else { 1.0 });
+    crate::mouselook::set_look_scale(speed.factor(aiming));
     // The walk key shortens the left stick on foot, its direction kept.
     if !in_vehicle && b.walk.iter().copied().any(held) {
         (left_x, left_y) = walk_stick(left_x, left_y, b.walk_scale);
@@ -1337,13 +1388,18 @@ fn walk_stick(x: f32, y: f32, scale: f32) -> (f32, f32) {
 /// Whether the weapon-aware extras are asked for (`LARP_LMB_MELEE`,
 /// `LARP_ADS_SENS`): `crate::vehicle` then reads the equipped weapon.
 pub(crate) fn weapon_extras_wanted() -> bool {
-    config().is_some_and(|b| b.lmb_melee || b.ads_sens != 1.0)
+    config().is_some_and(|b| b.lmb_melee || super::tuning::scale(b.ads_sens).aim != 1.0)
 }
 
 /// Whether anything needs where the player sits (`LARP_KEYBOARD_DRIVING`,
 /// `LARP_FLIGHT_KEYS`, the walk key, the weapon's extras): `crate::vehicle`
 /// then sets the image up even with the camera auto-centre left to the title.
 pub(crate) fn vehicle_seat_wanted() -> bool {
+    // F10 can enable separate aim speed later. Retain a way to tell the
+    // brake from the aim trigger even when starting at 100%.
+    if super::tuning::enabled() && (enabled() || super::mouse::controls_mode() != super::mouse::ControlsMode::Pad) {
+        return true;
+    }
     config().is_some_and(|b| {
         b.driving || b.flight || !b.walk.is_empty() || b.lmb_melee || b.ads_sens != 1.0 || b.aim.vehicle != 1.0 || b.aim.aircraft != 1.0
     })
@@ -1518,6 +1574,25 @@ mod tests {
         assert!(!FLIGHT.claims(b'X'));
         assert_eq!(stronger(0.2, -0.7), -0.7);
         assert_eq!(stronger(0.6, -0.2), 0.6);
+    }
+
+    #[test]
+    fn launcher_keyboard_choice_has_a_complete_opt_in_layout() {
+        assert!(use_pc_keys("1", "", false));
+        assert!(!use_pc_keys("", "", false));
+        assert!(!use_pc_keys("1", "off", false));
+        assert!(!use_pc_keys("1", "1", true));
+        let b = parse(PC_KEYS).unwrap();
+        for &(_, button) in BUTTONS {
+            assert!(b.buttons.iter().any(|&(_, bit)| bit == button));
+        }
+        assert!(b.axes.iter().all(|keys| !keys.is_empty()));
+        assert!(b.axes[0].contains(&2) && b.axes[1].contains(&1));
+        assert_eq!(b.axes[2..6], [vec![b'A'], vec![b'D'], vec![b'S'], vec![b'W']]);
+        assert!(b.axes.iter().all(|keys| !keys.contains(&b'L')), "L is the packaged walk binding");
+        assert!(b.aim.native && b.aim.menus);
+        assert_eq!(b.sprint, [16]);
+        assert_eq!(b.sprint_mode, SprintMode::HoldA);
     }
 
     /// `LARP_KEY_STRENGTH` (Darner 7ddf6d7, de4dd7a): which keys and mouse

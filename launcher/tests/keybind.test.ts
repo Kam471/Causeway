@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { installedHighlights } from '../src/whatsnew.ts'
 
 import { isKeySwitch, isTypingTarget, keyValue, mouseValue, padIgnoredWhileTyping } from '../src/keybind.ts'
 import { newsSince, readSeen, recentHighlights } from '../src/whatsnew.ts'
@@ -65,6 +66,13 @@ test('a pad press never types into or acts on a field', () => {
   // A, Y, LB and RB are ignored in a field; B and the d-pad are not
   for (const b of [0, 3, 4, 5]) assert.ok(padIgnoredWhileTyping(b), String(b))
   for (const b of [1, 12, 13, 14, 15]) assert.ok(!padIgnoredWhileTyping(b), String(b))
+})
+
+test('the installed launcher has its own notes even with a different layer', () => {
+  assert.match(installedHighlights('v2.2.0+test').join(' '), /CSV/)
+  assert.doesNotMatch(installedHighlights('2.1.0').join(' '), /p11.201/)
+  assert.deepEqual(installedHighlights('2.2.0-preview'), [])
+  assert.deepEqual(installedHighlights('unknown'), [])
 })
 
 test('recent highlights name 1.4.5 and 1.4.4 for those versions, newest first', () => {

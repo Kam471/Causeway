@@ -1200,6 +1200,108 @@ fn cover(landed: &mut BTreeMap<usize, usize>, from: usize, to: usize) -> (usize,
     (end - start - before, twice)
 }
 
+/// `LARP_MIPS_CPU_DETILE_ONCE` (default on, `0` or `off` restores the old
+/// double detile): level 0 of a CPU-readable read is detiled once into the
+/// cached CPU image and its rows are copied into the upload footprint. From
+/// funk-larp f6b054d (GPL-3.0-or-later).
+fn cpu_detile_once_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_MIPS_CPU_DETILE_ONCE",
+            crate::switch_on("LARP_MIPS_CPU_DETILE_ONCE"),
+            "mips: level 0 of a CPU-readable read is detiled once into the CPU image and copied to the upload footprint",
+        )
+    })
+}
+
+/// `LARP_MIPS_COMPLETE_REPAIR` (default on, `0` or `off` restores): a
+/// complete, unshifted 2D read may repair an incomplete initial upload or a
+/// failed growth by supplying the missing levels and slices, published only
+/// once every piece of the extended range has landed. From VODKA PR #4020
+/// (GPL-3.0-or-later; adapted via funk-larp), adapted to this tree.
+fn complete_repair_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_MIPS_COMPLETE_REPAIR",
+            crate::switch_on("LARP_MIPS_COMPLETE_REPAIR"),
+            "mips: a complete 2D read repairs missing levels and slices at the expected base",
+        )
+    })
+}
+
+/// Whether a complete read of `len` bytes at `offset` extends this change to
+/// the full mip chain: `Some((first, layout_mips))` when it does.
+#[allow(clippy::too_many_arguments)]
+fn repair_read_extends(
+    first: u32,
+    new: (u32, u32),
+    found: bool,
+    kind: Kind,
+    shifted: bool,
+    shown_whole: bool,
+    shown_base: Option<u32>,
+    front_other: bool,
+    offset: u64,
+    len: usize,
+    layout_size: u64,
+    layout_mips: u32,
+    tex2d: bool,
+) -> Option<(u32, u32)> {
+    (offset == 0
+        && len as u64 >= layout_size
+        && kind == Kind::InPlace
+        && !shifted
+        && !found
+        && new.0 < new.1
+        && new.1 < layout_mips
+        && tex2d
+        && (!shown_whole || shown_base.is_none_or(|base| base > new.1) || front_other))
+        .then_some((first, layout_mips))
+}
+
+/// The levels a complete read may bring for `c`, or `c.new` when the repair
+/// switch is off or the read does not qualify.
+fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: usize, repair: bool) -> (u32, u32) {
+    if !repair {
+        return c.new;
+    }
+    let layout = shape.layout();
+    let front_other = r.changes.front().is_some_and(|front| front.id != c.id);
+    repair_read_extends(
+        c.first,
+        c.new,
+        c.found,
+        r.range.kind,
+        r.range.shifted,
+        r.shown_whole,
+        r.shown.as_ref().map(|(base, ..)| *base),
+        front_other,
+        offset,
+        len,
+        layout.size,
+        layout.desc.mips,
+        layout.desc.dimension == larp_formats::texture::Dimension::Tex2d,
+    )
+    .unwrap_or(c.new)
+}
+
+/// Whether extending `current` to `new` has every (level, slice) piece in
+/// `done`; only then is the change's new range advanced.
+fn repair_pieces_complete(current: (u32, u32), new: (u32, u32), slices: u32, done: &BTreeSet<(u32, u32)>) -> bool {
+    new.1 > current.1 && (new.0..new.1).all(|level| (0..slices).all(|slice| done.contains(&(level, slice))))
+}
+
+/// Records the pieces a landed buffer detiled; with `repair` on, advances the
+/// change's new range only when every piece of the extended range has landed.
+fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: Vec<(u32, u32)>, repair: bool) {
+    c.done.extend(pieces);
+    if repair && repair_pieces_complete(c.new, new, slices, &c.done) {
+        c.new = new;
+    }
+}
+
 /// A storage request into `into` ended, `ok` or failed (`larp_hle`
 /// dstorage, on the worker, before the status entry after it is written).
 /// If that lies in a transient buffer, the bytes it names are landed; the
@@ -1218,6 +1320,7 @@ pub fn landed(into: Destination, ok: bool) {
         Check(Box<Check>, Image),
     }
     type Image = Option<(Option<larp_formats::texture::Layout>, u32)>;
+    let repair = complete_repair_on();
     let complete = with_mips(|m| {
         // The hold keeps the memory, so no other buffer starts at its
         // address: the entry there, if any, is the hold's buffer. None: every
@@ -1274,13 +1377,18 @@ pub fn landed(into: Destination, ok: bool) {
         let id = b.change?;
         let cpu = r.range.cpu_read;
         let origin = (r.range.kind, r.range.shifted);
-        let c = r.changes.iter_mut().find(|c| c.id == id)?;
-        if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
+        let index = r.changes.iter().position(|c| c.id == id)?;
+        if let (Some(shape), Some(hosted), false) = {
+            let c = &r.changes[index];
+            (c.shape.clone(), c.hosted.clone(), b.failed)
+        } {
+            let c = &r.changes[index];
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            let new = read_levels(r, c, &shape, b.offset, b.memory.len, repair);
+            return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin }));
         }
         // (Nothing to detile: the change goes on without it.)
-        c.open -= 1;
+        r.changes[index].open -= 1;
         advance(&mut m.store, handle, r);
         None
     });
@@ -1356,7 +1464,7 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        record_pieces(c, new, shape.layout().slices, d.done, repair);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
@@ -1484,6 +1592,47 @@ fn relocated(
     }
     r
 }
+
+// A CPU reader needs tight element rows (block rows for BC). Detile once
+// into cached memory, then stream the same rows to the upload footprint.
+// The existing CPU image represents one plane only. Leave volumes and
+// incompatible footprints to the regular detile path.
+fn cpu_mip0(
+    layout: &larp_formats::texture::Layout,
+    tiled: &[u8],
+    part: &crate::texture::Part,
+    row_bytes: u64,
+    upload: &mut [std::mem::MaybeUninit<u8>],
+) -> Option<Vec<u8>> {
+    let m = layout.mips.first()?;
+    let f = part.footprint.Footprint;
+    let pitch = f.RowPitch as usize;
+    let row = m.width as usize * layout.desc.element_bytes as usize;
+    if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d
+        || layout.desc.samples != 1 || f.Depth != 1 || part.rows != m.height
+        || row_bytes != row as u64 || pitch < row
+    {
+        return None;
+    }
+    // GetCopyableFootprints need not include padding after the last row.
+    let rows = m.height as usize;
+    let span = rows.checked_sub(1)?.checked_mul(pitch)?.checked_add(row)?;
+    let dst = upload.get_mut(..span)?;
+    let len = row.checked_mul(rows)?;
+    let mut image = vec![0; len];
+    layout.detile(tiled, 0, part.slice, &mut image, row, len).ok()?;
+    if pitch == row {
+        dst.write_copy_of_slice(&image);
+    } else {
+        for (out, src) in dst.chunks_mut(pitch).zip(image.chunks_exact(row)) {
+            out[..row].write_copy_of_slice(src);
+        }
+    }
+    Some(image)
+}
+
+#[cfg(test)]
+mod cpu_mip_tests;
 
 /// Detiles the levels of `new` whose bytes lie whole in a buffer holding the
 /// range's image from `offset` (`bytes`) into upload memory, as uploads into
@@ -1615,6 +1764,7 @@ fn detile(
         return d;
     };
     let mut copies = Vec::with_capacity(cpu_parts.len());
+    let detile_once = cpu_detile_once_on();
     let slices: BTreeSet<u32> = cpu_parts.iter().map(|p| p.1).collect();
     for slice in slices {
         // (The title's slice in the layout as it is; the one slice of a
@@ -1630,11 +1780,24 @@ fn detile(
         };
         let these: Vec<&(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> =
             cpu_parts.iter().filter(|p| p.1 == slice).collect();
-        let detile_parts: Vec<crate::texture::Part> = these
-            .iter()
-            .map(|&&(mip, _, _, footprint, rows, _, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
-            .collect();
-        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
+        let mut cpu_image = None;
+        let mut detile_parts = Vec::with_capacity(these.len());
+        for &&(level, _, _, footprint, rows, row_bytes, n) in &these {
+            let part = crate::texture::Part { mip: level - shift, slice: in_layout, footprint, rows };
+            if detile_once && cpu && level == 0 && shift == 0 {
+                // SAFETY: the allocation above reserves n bytes at this
+                // part's offset. No other part overlaps this footprint.
+                let upload = unsafe {
+                    std::slice::from_raw_parts_mut(data.add(footprint.Offset as usize).cast(), n as usize)
+                };
+                cpu_image = cpu_mip0(r, bytes, &part, row_bytes, upload);
+                if cpu_image.is_some() {
+                    continue;
+                }
+            }
+            detile_parts.push(part);
+        }
+        if !detile_parts.is_empty() && !crate::texture::detile_into(r, bytes, data, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -1650,8 +1813,11 @@ fn detile(
             f.Offset += at;
             copies.push((sub, f));
         }
-        // The title's CPU reads level 0: a plain image of it, tight rows.
-        if cpu && these.iter().any(|p| p.0 == 0) {
+        // Publish only after all the other levels in this slice succeeded.
+        if let Some(image) = cpu_image {
+            d.cpu.push((slice, image));
+        } else if cpu && these.iter().any(|p| p.0 == 0) {
+            // The title's CPU reads level 0: a plain image of it, tight rows.
             let m = &layout.mips[0];
             let row_bytes = m.width as usize * layout.desc.element_bytes as usize;
             let mut image = vec![0u8; row_bytes * m.height as usize];
@@ -2033,7 +2199,8 @@ impl Store {
         let Some([heaps, taken]) = crate::texheap::bytes() else { return };
         // count what this trim dropped above (drop_oldest pushed it onto going) so it is not dropped twice
         let going: u64 = self.going.iter().map(|g| g.2).sum();
-        let mut free = heaps.saturating_sub(taken) + going;
+        let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
+        let mut free = kept_free_bytes(heaps, taken, going, dedicated, kept_hole_credit());
         while let Some(why) = drop_reason(self.limit, self.kept_bytes, Some(Room { free, asked })) {
             let Some(bytes) = self.drop_oldest(frame, why) else { break };
             free += bytes;
@@ -2088,6 +2255,38 @@ fn over_drop() -> bool {
 /// [`OVER_STEP`]; zero when the use is at or under the target.
 fn over_step(used: u64, target: u64) -> u64 {
     used.saturating_sub(target).min(OVER_STEP)
+}
+
+/// Cards with at least this much dedicated video memory (16 GB parts,
+/// which report a little under 16 GiB) credit the holes in the host
+/// textures' heaps as free when over budget, as before; smaller ones do
+/// not. Adapted from larp-more-better v0.7.0 via Tequila 0.4.0 (f4227ff),
+/// GPL-3.0-or-later.
+const HOLES_CREDIT_VRAM: u64 = 15 << 30;
+
+/// `LARP_KEPT_HOLE_CREDIT` (on unless `0` or `off`, trimmed, any case):
+/// whether holes between live textures in the host texture heaps count as
+/// free space for the kept-mip target check ([`Store::trim`]).
+fn kept_hole_credit() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::portswitch::env_on("LARP_KEPT_HOLE_CREDIT"));
+    *ON
+}
+
+/// Whether the holes in the host textures' heaps count as free space when
+/// over budget: on a card whose dedicated memory is known to be under
+/// [`HOLES_CREDIT_VRAM`] they do not, because a hole inside a heap that is
+/// still in use lowers no usage the budget sees. With no card size known the
+/// holes are credited, as before; the switch off credits them on every card.
+fn credits_holes(dedicated: u64, enabled: bool) -> bool {
+    !enabled || dedicated == 0 || dedicated >= HOLES_CREDIT_VRAM
+}
+
+/// The heaps' room for [`Store::trim`]'s target check: holes between live
+/// textures where [`credits_holes`], plus bytes already on their way out
+/// (`going`).
+fn kept_free_bytes(heaps: u64, taken: u64, going: u64, dedicated: u64, enabled: bool) -> u64 {
+    let holes = if credits_holes(dedicated, enabled) { heaps.saturating_sub(taken) } else { 0 };
+    holes.saturating_add(going)
 }
 
 /// The heaps' room at a look at the card ([`Store::trim`]): their free
@@ -2164,6 +2363,43 @@ fn parse_precreate(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
     })
+}
+
+#[cfg(test)]
+mod kept_hole_tests {
+    use super::{credits_holes, kept_free_bytes, HOLES_CREDIT_VRAM};
+
+    #[test]
+    fn holes_credit_stops_below_fifteen_gib() {
+        let gib = 1u64 << 30;
+        assert_eq!(HOLES_CREDIT_VRAM, 15 << 30);
+        assert!(credits_holes(0, true));
+        assert!(credits_holes(16 * gib - (8 << 20), true));
+        assert!(credits_holes(15 * gib, true));
+        assert!(!credits_holes(12 * gib - (8 << 20), true));
+        assert!(!credits_holes(8 * gib, true));
+        // Switch off: holes credited on every card, as before.
+        for d in [0, 8 * gib, 12 * gib, 16 * gib] {
+            assert!(credits_holes(d, false), "{d}");
+        }
+    }
+
+    #[test]
+    fn small_cards_drop_kept_textures_for_real_free_bytes_not_heap_gaps() {
+        let mb = 1u64 << 20;
+        // 12 GiB card: 64 MB of heap holes do not count, 32 MB going out do.
+        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 12 << 30, true), 32 * mb);
+        // 16 GiB card, unknown size or switch off: holes count as before.
+        assert_eq!(
+            kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 16 << 30, true),
+            96 * mb
+        );
+        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 0, true), 96 * mb);
+        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 8 << 30, false), 96 * mb);
+        // No underflow when taken exceeds heaps or going is huge.
+        assert_eq!(kept_free_bytes(0, 100, u64::MAX, 8 << 30, true), u64::MAX);
+        assert_eq!(kept_free_bytes(0, 100, u64::MAX, 16 << 30, true), u64::MAX);
+    }
 }
 
 #[cfg(test)]
@@ -3587,5 +3823,54 @@ mod make_ahead_tests {
         drop(strong);
         assert_eq!(weak.strong_count(), 0);
         assert!(!make_ahead_of(&weak, |_| false, |_| panic!("a texture let go is never made")));
+    }
+}
+
+#[cfg(test)]
+mod complete_repair_tests {
+    use super::{Kind, repair_pieces_complete, repair_read_extends};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn complete_2d_read_extends_only_the_missing_tail_at_the_expected_base() {
+        let ok = |overrides: &dyn Fn(&mut (u32, (u32, u32), bool, Kind, bool, bool, Option<u32>, bool, u64, usize, u64, u32, bool))| {
+            let mut c = (1, (1, 3), false, Kind::InPlace, false, false, None, false, 0, 1024, 1024, 6, true);
+            overrides(&mut c);
+            repair_read_extends(c.0, c.1, c.2, c.3, c.4, c.5, c.6, c.7, c.8, c.9, c.10, c.11, c.12)
+        };
+        assert_eq!(ok(&|_| {}), Some((1, 6)));
+        assert_eq!(ok(&|c| c.8 = 1), None, "offset must be zero");
+        assert_eq!(ok(&|c| c.9 = 1023), None, "partial reads do not repair");
+        assert_eq!(ok(&|c| c.3 = Kind::Whole), None, "whole ranges lay out differently");
+        assert_eq!(ok(&|c| c.4 = true), None, "shifted ranges do not qualify");
+        assert_eq!(ok(&|c| c.2 = true), None, "store hits need no repair");
+        assert_eq!(ok(&|c| c.1 = (1, 1)), None, "empty new range");
+        assert_eq!(ok(&|c| c.11 = 3), None, "already at the last mip");
+        assert_eq!(ok(&|c| c.12 = false), None, "2D only");
+        // A shown texture coarser than the tail does not block the repair,
+        // and neither does an older in-flight change.
+        assert_eq!(ok(&|c| c.6 = Some(5)), Some((1, 6)));
+        assert_eq!(ok(&|c| c.7 = true), Some((1, 6)));
+        // A wholly shown texture at or finer than the missing levels keeps
+        // its old delta unless an older change is in front.
+        assert_eq!(ok(&|c| { c.5 = true; c.6 = Some(3); }), None);
+        assert_eq!(ok(&|c| { c.5 = true; c.6 = Some(1); }), None);
+        assert_eq!(ok(&|c| { c.5 = true; c.6 = Some(2); c.7 = true; }), Some((1, 6)));
+    }
+
+    #[test]
+    fn extended_range_advances_only_once_every_piece_has_landed() {
+        let mut done = BTreeSet::new();
+        assert!(!repair_pieces_complete((1, 3), (1, 6), 2, &done));
+        for level in 1..6 {
+            for slice in 0..2 {
+                done.insert((level, slice));
+            }
+        }
+        done.remove(&(5, 1));
+        assert!(!repair_pieces_complete((1, 3), (1, 6), 2, &done));
+        done.insert((5, 1));
+        assert!(repair_pieces_complete((1, 3), (1, 6), 2, &done));
+        assert!(!repair_pieces_complete((1, 6), (1, 6), 2, &done), "no extension");
     }
 }

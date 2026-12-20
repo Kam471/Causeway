@@ -361,10 +361,39 @@ fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
 pub(crate) struct Picture {
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// Empty on the direct painted path. Only the opaque copy fallback needs RGB.
     pub(crate) pixels: Vec<[u8; 3]>,
     /// A painted picture's own pixels with their alpha: blended over the
     /// frame where the pass for it can be made (`blend`).
     pub(crate) rgba: Option<Vec<[u8; 4]>>,
+}
+
+/// A painted F10 menu can span the entire back buffer. Keep its own RGBA
+/// until the upload rather than packing a second, usually unused RGB copy.
+pub fn direct_paint() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_OVERLAY_DIRECT"))
+}
+
+fn rgb_of(pixels: &[[u8; 4]]) -> Vec<[u8; 3]> {
+    pixels.iter().map(|&[r, g, b, _]| [r, g, b]).collect()
+}
+
+impl Picture {
+    fn painted(width: u32, height: u32, rgba: Vec<[u8; 4]>, direct: bool) -> Option<Self> {
+        if width == 0 || height == 0 || rgba.len() != (width as usize).checked_mul(height as usize)? {
+            return None;
+        }
+        let pixels = if direct { Vec::new() } else { rgb_of(&rgba) };
+        Some(Self { width, height, pixels, rgba: Some(rgba) })
+    }
+
+    fn opaque_pixels(&self) -> std::borrow::Cow<'_, [[u8; 3]]> {
+        match &self.rgba {
+            Some(rgba) if self.pixels.is_empty() => std::borrow::Cow::Owned(rgb_of(rgba)),
+            _ => std::borrow::Cow::Borrowed(&self.pixels),
+        }
+    }
 }
 
 /// Draws `panel` as `look` has it. An edge is its place before scaling
@@ -585,8 +614,9 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
             ((c + 0.055) / 1.055).powf(2.4)
         }
     };
+    let rgb = picture.opaque_pixels();
     for y in 0..picture.height as usize {
-        let row = &picture.pixels[y * picture.width as usize..(y + 1) * picture.width as usize];
+        let row = &rgb[y * picture.width as usize..(y + 1) * picture.width as usize];
         // SAFETY: inside the caller's rows.
         let out = unsafe { to.add(y * pitch) };
         for (x, &[r, g, b]) in row.iter().enumerate() {
@@ -624,6 +654,7 @@ fn picture(
     place: Place,
     drawn: u64,
     output: (u32, u32),
+    canvas: Option<(u32, u32)>,
     squeeze_by: (f32, f32),
     draw: impl FnOnce(&Panel) -> Option<(Picture, u32)>,
 ) -> Option<(u64, Picture, u32)> {
@@ -641,12 +672,13 @@ fn picture(
             Some((number, picture, inset))
         }
         Content::Painted(paint) => {
-            let (width, height, pixels) = paint(output.0, output.1)?;
-            if width == 0 || height == 0 || pixels.len() != (width * height) as usize {
-                return None;
+            if let Some(grid) = canvas {
+                let (w, h, rgba) = paint(grid.0, grid.1)?;
+                let p = fitted_picture((w, h), rgba, grid, output, direct_paint())?;
+                return Some((number, p, 0));
             }
-            let rgb = pixels.iter().map(|&[r, g, b, _]| [r, g, b]).collect();
-            let picture = Picture { width, height, pixels: rgb, rgba: Some(pixels) };
+            let (width, height, pixels) = paint(output.0, output.1)?;
+            let picture = Picture::painted(width, height, pixels, direct_paint())?;
             Some((number, squeeze(picture, squeeze_by.0, squeeze_by.1), 0))
         }
     }
@@ -657,6 +689,10 @@ fn picture(
 /// 16:9), and the title's picture is drawn narrower to make up for it
 /// (`planes::aspect_viewport`); so is a panel, or the window would stretch it.
 fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
+    squeeze_mode(picture, fx, fy, direct_paint())
+}
+
+fn squeeze_mode(picture: Picture, fx: f32, fy: f32, direct: bool) -> Picture {
     let (w, h) = (picture.width as usize, picture.height as usize);
     let nw = ((w as f32 * fx).round() as usize).clamp(1, w.max(1));
     let nh = ((h as f32 * fy).round() as usize).clamp(1, h.max(1));
@@ -678,7 +714,28 @@ fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
             .collect()
     }
     // The pixels of `N` channels, `w` x `h`, made `nw` x `nh`.
-    fn resample<const N: usize>(from: &[[u8; N]], (w, h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<[u8; N]> {
+    fn resample<const N: usize>(from: &[[u8; N]], (w, h): (usize, usize), (nw, nh): (usize, usize), direct: bool) -> Vec<[u8; N]> {
+        // Aspect correction usually scales just one axis. A unit filter
+        // on the other axis is an exact identity, so it needs no pass
+        // or full-size floating-point intermediate.
+        if direct && (w == nw || h == nh) {
+            let vertical = w == nw;
+            let taps = if vertical { weights(h, nh) } else { weights(w, nw) };
+            let mut pixels = Vec::with_capacity(nw * nh);
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut sum = [0f32; N];
+                    for &(j, wt) in &taps[if vertical { y } else { x }] {
+                        let p = from[if vertical { j * w + x } else { y * w + j }];
+                        for n in 0..N {
+                            sum[n] += f32::from(p[n]) * wt;
+                        }
+                    }
+                    pixels.push(sum.map(|v| v.round().clamp(0.0, 255.0) as u8));
+                }
+            }
+            return pixels;
+        }
         let (wx, wy) = (weights(w, nw), weights(h, nh));
         let mut across = vec![[0f32; N]; nw * h];
         for y in 0..h {
@@ -708,10 +765,11 @@ fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
         }
         pixels
     }
-    let rgba = picture.rgba.as_deref().map(|p| resample(p, (w, h), (nw, nh)));
+    let rgba = picture.rgba.as_deref().map(|p| resample(p, (w, h), (nw, nh), direct));
     let pixels = match &rgba {
-        Some(rgba) => rgba.iter().map(|&[r, g, b, _]| [r, g, b]).collect(),
-        None => resample(&picture.pixels, (w, h), (nw, nh)),
+        Some(_) if direct => Vec::new(),
+        Some(rgba) => rgb_of(rgba),
+        None => resample(&picture.pixels, (w, h), (nw, nh), direct),
     };
     Picture { width: nw as u32, height: nh as u32, pixels, rgba }
 }
@@ -719,14 +777,82 @@ fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
 /// How much narrower (or lower) a panel is drawn on an output `width` x `height`, so that
 /// the window's stretch gives it back its shape, in 4096ths: `(4096, 4096)` when the
 /// window has the buffer's shape.
-fn squeeze_of(width: u32, height: u32) -> (u32, u32) {
-    match crate::planes::aspect_viewport([width, height]) {
+fn squeeze_of(width: u32, height: u32, client: Option<[u32; 2]>) -> (u32, u32) {
+    match client.and_then(|win| crate::planes::aspect_viewport_in([width, height], win)) {
         Some(vp) if width > 0 && height > 0 => (
             ((vp.Width / width as f32) * 4096.0).round().clamp(256.0, 4096.0) as u32,
             ((vp.Height / height as f32) * 4096.0).round().clamp(256.0, 4096.0) as u32,
         ),
         _ => (4096, 4096),
     }
+}
+
+/// F10 converts pointer coordinates from the actual window, which may be
+/// quite different from the saved resolution after a display change.
+/// Rasterize at its aspect ratio inside the existing texture budget. The
+/// game viewport, HUD and resolution stay independent of this UI pass.
+fn paint_grid((w, h): (u32, u32), [cw, ch]: [u32; 2]) -> Option<(u32, u32)> {
+    if cw == 0 || ch == 0 || w == 0 || h == 0 {
+        return None;
+    }
+    let (x, y) = (u64::from(w) * u64::from(ch), u64::from(h) * u64::from(cw));
+    let grid = if x > y {
+        (((y + u64::from(ch) / 2) / u64::from(ch)) as u32, h)
+    } else {
+        (w, ((x + u64::from(cw) / 2) / u64::from(cw)) as u32)
+    };
+    (grid.0 >= 64 && grid.1 >= 36 && grid != (w, h)).then_some(grid)
+}
+
+fn fit_overlay() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_OVERLAY_FIT"))
+}
+
+/// Preserve the selected meter, its counters and the F9 cycle. Only its
+/// composition is suspended while F10 owns the center of the display.
+fn panel_visible(place: Place, menu: bool, fit: bool) -> bool {
+    !(fit && menu && place == Place::Corner)
+}
+
+/// Undo the desktop compositor's unequal X/Y stretch on the overlay
+/// alone. A full menu covers the output. A corner meter keeps its size
+/// relative to the client. Only one axis can differ from the output.
+fn fitted_picture(
+    (w, h): (u32, u32),
+    rgba: Vec<[u8; 4]>,
+    (gw, gh): (u32, u32),
+    (ow, oh): (u32, u32),
+    direct: bool,
+) -> Option<Picture> {
+    if w == 0 || h == 0 || w > gw || h > gh || gw > ow || gh > oh || (gw != ow && gh != oh)
+        || (w as usize).checked_mul(h as usize)? != rgba.len() {
+        return None;
+    }
+    let scaled = |size: u32, output: u32, grid: u32| {
+        ((u64::from(size) * u64::from(output) + u64::from(grid) / 2) / u64::from(grid)) as u32
+    };
+    let (nw, nh) = (scaled(w, ow, gw), scaled(h, oh, gh));
+    if (nw, nh) == (w, h) {
+        return Picture::painted(w, h, rgba, direct);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact((nw as usize).checked_mul(nh as usize)?).ok()?;
+    let sample = |p: u32, src: u32, dst: u32| {
+        ((u64::from(p) * u64::from(src) + u64::from(src / 2)) / u64::from(dst)) as usize
+    };
+    if nw != w {
+        let columns: Vec<_> = (0..nw).map(|x| sample(x, w, nw)).collect();
+        for row in rgba.chunks_exact(w as usize) {
+            out.extend(columns.iter().map(|&x| row[x]));
+        }
+    } else {
+        for y in 0..nh {
+            let at = sample(y, h, nh) * w as usize;
+            out.extend_from_slice(&rgba[at..at + w as usize]);
+        }
+    }
+    Picture::painted(nw, nh, out, direct)
 }
 
 pub(crate) use copy::record;
@@ -964,7 +1090,7 @@ mod copy {
     /// it. A changed panel is drawn into a new buffer; the one before lives
     /// on with the lists that copy from it.
     struct Drawn {
-        output: (u32, u32, i32, (u32, u32)),
+        output: (u32, u32, i32, (u32, u32), Option<(u32, u32)>),
         buffer: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
         number: u64,
         /// How far the picture stands in from the output's edges (the
@@ -1016,10 +1142,16 @@ mod copy {
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
+        let client = crate::host::shown_client_size();
+        let sq = squeeze_of(width, height, client);
+        let fit = super::fit_overlay();
+        let grid = client.filter(|_| fit).and_then(|win| super::paint_grid((width, height), win));
+        let menu = SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
-            .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
+            .filter(|&&place| super::panel_visible(place, menu, fit))
+            .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place, sq, grid))
             .collect();
         (!buffers.is_empty()).then_some(buffers)
     }
@@ -1035,10 +1167,11 @@ mod copy {
         width: u32,
         height: u32,
         place: Place,
+        sq: (u32, u32),
+        grid: Option<(u32, u32)>,
     ) -> Option<ID3D12Resource> {
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
-        let sq = squeeze_of(width, height);
-        let output = (width, height, format.0, sq);
+        let output = (width, height, format.0, sq, grid);
         if drawn.as_ref().is_some_and(|d| d.output != output) {
             *drawn = None;
         }
@@ -1060,7 +1193,7 @@ mod copy {
             };
             Some((squeeze(picture, fx, fy), inset))
         };
-        if let Some((number, picture, inset)) = picture(place, d.number, (width, height), (fx, fy), draw) {
+        if let Some((number, picture, inset)) = picture(place, d.number, (width, height), grid, (fx, fy), draw) {
             if let Some(rgba) = picture.rgba.as_ref().filter(|_| super::blend::ready(host, format)) {
                 let pitch = u64::from(picture.width) * 4;
                 let (resource, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(picture.height))?;
@@ -1167,6 +1300,72 @@ mod copy {
 #[cfg(test)]
 mod tests {
     use super::{Band, Panel, Row, Span, Tone};
+
+    #[test]
+    fn f10_covers_only_the_meter_and_releases_it_on_close() {
+        use super::{PLACES, Place, panel_visible};
+        for place in PLACES {
+            assert_eq!(panel_visible(place, true, true), place != Place::Corner);
+            assert!(panel_visible(place, false, true));
+            assert!(panel_visible(place, true, false));
+        }
+    }
+
+    #[test]
+    fn menu_and_meter_follow_the_client_without_changing_the_game_mode() {
+        use super::{fitted_picture, paint_grid};
+        assert_eq!(paint_grid((5120, 1440), [1024, 768]), Some((1920, 1440)));
+        assert_eq!(paint_grid((1920, 1080), [5120, 1440]), Some((1920, 540)));
+        assert_eq!(paint_grid((3440, 1440), [3440, 1440]), None);
+        assert_eq!(paint_grid((1920, 1080), [0, 0]), None);
+        assert_eq!(paint_grid((1280, 720), [1920, 1080]), None);
+        for (grid, screen) in [((192, 144), (512, 144)), ((192, 54), (192, 108)), ((83, 64), (113, 64))] {
+            for (w, h) in [grid, (24, 12)] {
+                let src: Vec<_> = (0..h).flat_map(|y| (0..w).map(move |x| [x as u8, y as u8, 243, 180])).collect();
+                let p = fitted_picture((w, h), src, grid, screen, true).unwrap();
+                let rgba = p.rgba.unwrap();
+                if (w, h) == grid {
+                    assert_eq!((p.width, p.height), screen);
+                }
+                assert_eq!(rgba.len(), (p.width * p.height) as usize);
+                for (i, &[x, y, b, a]) in rgba.iter().enumerate() {
+                    let expected_x = (i as u32 % p.width) as f64 + 0.5;
+                    let expected_y = (i as u32 / p.width) as f64 + 0.5;
+                    assert_eq!(x, (expected_x * f64::from(w) / f64::from(p.width)) as u8);
+                    assert_eq!(y, (expected_y * f64::from(h) / f64::from(p.height)) as u8);
+                    assert_eq!((b, a), (243, 180));
+                }
+            }
+        }
+        assert!(fitted_picture((3, 1), vec![[0; 4]; 3], (2, 1), (4, 1), false).is_none());
+        assert!(fitted_picture((2, 3), vec![[0; 4]; 1], (2, 3), (4, 3), true).is_none());
+    }
+
+    #[test]
+    fn direct_paint_and_opaque_fallback_match_the_original_pixels() {
+        use super::{Picture, squeeze_mode};
+        for (w, h) in [(1, 5), (13, 1), (31, 17), (300, 99)] {
+            let rgba = (0..w * h).map(|i| ((i as u32).wrapping_mul(2654435761)).to_le_bytes()).collect::<Vec<_>>();
+            for (fx, fy) in [(1.0, 1.0), (1.0, 0.375), (0.731, 1.0), (0.5, 0.7), (0.061, 1.0)] {
+                let make = |direct| {
+                    let p = Picture::painted(w, h, rgba.clone(), direct).unwrap();
+                    squeeze_mode(p, fx, fy, direct)
+                };
+                let a = make(false);
+                let b = make(true);
+                assert_eq!((a.width, a.height), (b.width, b.height));
+                assert_eq!(a.rgba, b.rgba);
+                assert!(b.pixels.is_empty());
+                assert_eq!(a.pixels, b.opaque_pixels().as_ref());
+                let plain = |direct| squeeze_mode(Picture {
+                    width: w, height: h, pixels: super::rgb_of(&rgba), rgba: None,
+                }, fx, fy, direct);
+                assert_eq!(plain(true).pixels, plain(false).pixels);
+            }
+        }
+        assert!(Picture::painted(0, 1, vec![], true).is_none());
+        assert!(Picture::painted(3, 1, vec![[1; 4]; 2], false).is_none());
+    }
 
     fn row(spans: &[(u16, &str)]) -> Row {
         Row {

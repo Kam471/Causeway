@@ -2369,14 +2369,18 @@ pub(crate) extern "system" fn create_placed_srv(
         let view = View::Placed(false, resource, desc);
         // A texture of `crate::texevents`: its levels go up now, and the
         // slot is made after their copy, at the next submission.
-        if crate::texevents::takes(&view) {
+        let fast = fast_descriptors();
+        let takes = if fast { crate::texevents::classify_placed(&view) } else { crate::texevents::takes(&view) };
+        if takes {
             crate::texevents::placed(&view);
             if handle != 0 {
                 event_record(handle, view);
             }
             return;
         }
-        crate::texevents::left(&view);
+        if !fast {
+            crate::texevents::left(&view);
+        }
         placed_record(handle, view);
     }
 }
@@ -2522,6 +2526,47 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
     }
 }
 
+fn fast_descriptors() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ENABLED, "LARP_DESCRIPTOR_FAST", "inline small descriptor ranges and reuse texture lookups")
+}
+
+type DescriptorRange = (u64, u32);
+
+// Inspired by VODKA #4539. Snapshot both sets *before* the first write,
+// including when handles point back into the caller's table. Only unusually
+// fragmented copies need heap storage. Null sizes denote one per range.
+const INLINE_RANGES: usize = 16;
+
+fn visit_copies(
+    src: &[DescriptorRange], dst: &[DescriptorRange], step: u32,
+    mut visit: impl FnMut(u32, u64, u64),
+) {
+    let mut dst = dst.iter().copied();
+    let (mut to, mut room) = (0, 0);
+    for &(mut from, mut left) in src {
+        while left != 0 {
+            while room == 0 {
+                let Some(next) = dst.next() else { return };
+                (to, room) = next;
+            }
+            let count = room.min(left);
+            visit(count, to, from);
+            let bytes = u64::from(count) * u64::from(step);
+            (to, from, room, left) = (to + bytes, from + bytes, room - count, left - count);
+        }
+    }
+}
+
+#[test]
+fn descriptor_copies_keep_source_order_skip_empty_spans_and_stop_at_the_end() {
+    let mut seen = Vec::new();
+    visit_copies(&[(20, 0), (32, 3), (70, 4)], &[(16, 1), (40, 0), (80, 4)], 4, |n, d, s| seen.push((n, d, s)));
+    assert_eq!(seen, [(1, 16, 32), (2, 80, 36), (2, 88, 70)]);
+    visit_copies(&[], &[(1, 4)], 4, |_, _, _| unreachable!());
+    visit_copies(&[(1, 4)], &[], 4, |_, _, _| unreachable!());
+}
+
 /// Device method: ranges of descriptors (start and count each) gathered
 /// from the sources and scattered to the destinations, in order.
 #[allow(clippy::too_many_arguments)] // the method's own arguments
@@ -2539,39 +2584,35 @@ pub(crate) extern "system" fn copy(
     let Some(step) = increment(kind) else {
         return;
     };
-    // Each range as (start, count); a null size array means one descriptor
-    // per range.
-    let ranges = |n: u32, starts: *const u64, sizes: *const u32| -> Vec<(u64, u32)> {
-        (0..n as usize)
-            .map(|i| {
-                // SAFETY: the title passes `n` starts and sizes (or null sizes).
-                unsafe {
-                    (
-                        *starts.add(i),
-                        if sizes.is_null() { 1 } else { *sizes.add(i) },
-                    )
-                }
-            })
-            .collect()
-    };
     if dst_starts.is_null() || src_starts.is_null() {
         return;
     }
-    let src = ranges(src_ranges, src_starts, src_sizes);
-    let mut dst = ranges(dst_ranges, dst_starts, dst_sizes).into_iter();
-    let (mut to, mut room) = dst.next().unwrap_or((0, 0));
-    for (mut from, mut left) in src {
-        while left > 0 {
-            while room == 0 {
-                let Some(next) = dst.next() else { return };
-                (to, room) = next;
-            }
-            let n = left.min(room);
-            copy_simple(std::ptr::null(), n, to, from, kind);
-            let bytes = u64::from(n) * u64::from(step);
-            (to, from, room, left) = (to + bytes, from + bytes, room - n, left - n);
-        }
+    let n = src_ranges as usize;
+    let m = dst_ranges as usize;
+    if n == 0 || m == 0 {
+        return;
     }
+    let mut local = [(0, 0); INLINE_RANGES];
+    let mut large;
+    let ranges = if fast_descriptors() && n + m <= INLINE_RANGES {
+        &mut local[..n + m]
+    } else {
+        large = vec![(0, 0); n + m];
+        large.as_mut_slice()
+    };
+    let (src, dst) = ranges.split_at_mut(n);
+    let snapshot = |out: &mut [DescriptorRange], starts: *const u64, sizes: *const u32| {
+        for (i, slot) in out.iter_mut().enumerate() {
+            // SAFETY: each caller-supplied pointer covers the corresponding
+            // range count. The optional sizes array may be absent.
+            unsafe {
+                *slot = (*starts.add(i), if sizes.is_null() { 1 } else { *sizes.add(i) });
+            }
+        }
+    };
+    snapshot(src, src_starts, src_sizes);
+    snapshot(dst, dst_starts, dst_sizes);
+    visit_copies(src, dst, step, |count, to, from| copy_simple(std::ptr::null(), count, to, from, kind));
 }
 
 /// The view recorded at `handle`, if one is.

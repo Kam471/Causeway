@@ -9,6 +9,8 @@ import { listen } from '@tauri-apps/api/event'
 import { STATUS_TEXT, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError } from './addons-data'
 import type { Addon, GameReport } from './addons-data'
 import { setBannerNote } from './update'
+import { initVise, refreshVise, viseHtml } from './vise'
+import { initUltrawide, uwButton, uwEditor } from './ultrawide'
 import './addons.css'
 
 let list: Addon[] = []
@@ -73,6 +75,8 @@ function addonRow(a: Addon): string {
     const label = a.id === 'vi-ultrawide' ? 'Disable' : 'Remove'
     control += `<button type="button" class="btn sm ghost" data-cw-addon="remove" data-id="${esc(a.id)}" aria-label="${label} ${esc(a.name)}"${busy ? ' disabled' : ''}>${label}</button>`
   }
+  const uw = a.id === 'vi-ultrawide' && (a.status === 'installed' || a.status === 'disabled') && !prog
+  if (uw) control = uwButton() + control
   const size = canInstall(a) && a.status !== 'disabled' ? formatSize(a.size) : ''
   const note = err ? `<p class="cw-addon-err">${esc(err)}</p>` : ok ? `<p class="cw-addon-ok">${esc(ok)}</p>` : ''
   return `
@@ -84,7 +88,7 @@ function addonRow(a: Addon): string {
       </div>
       <span class="cw-addon-state">${esc(addonState(a))}</span>
       <div class="setting-control-cell">${control}</div>
-    </div>`
+    </div>${uw ? uwEditor() : ''}`
 }
 
 function gameRow(): string {
@@ -137,6 +141,7 @@ export function addonsSectionHtml(): string {
   return `
     <div class="adv-section" id="cw-addons-section">
       <h3 class="adv-section-title" tabindex="-1">Game files and add-ons</h3>
+      ${viseHtml()}
       <div id="cw-addons">${sectionInner()}</div>
     </div>`
 }
@@ -234,6 +239,7 @@ async function install(ids: string[]): Promise<void> {
 
 /** tells the other cards (variable weather) that an add-on came or went */
 function changed(): void {
+  refreshVise()
   window.dispatchEvent(new CustomEvent('cw-addons-changed', { detail: { from: 'addons' } }))
 }
 
@@ -361,6 +367,8 @@ let started = false
 export function initAddons(): void {
   if (started) return
   started = true
+  initVise()
+  initUltrawide()
   document.addEventListener('click', onClick)
   window.addEventListener('cw-addons-changed', e => {
     if ((e as CustomEvent).detail?.from !== 'addons') void loadList()

@@ -505,6 +505,27 @@ fn found(list: &[(&str, &'static str)], procs: &[String]) -> Vec<&'static str> {
     out
 }
 
+fn proxy_check(exists: impl Fn(&str) -> bool) -> Option<Check> {
+    // Report only the names in this fixed list. A file being present
+    // neither proves that it was loaded nor identifies the mod behind it.
+    let proxies = [
+        "dxgi.dll", "dinput8.dll", "winmm.dll", "version.dll", "xinput1_3.dll", "xinput1_4.dll", "dsound.dll",
+    ];
+    let present: Vec<_> = proxies.into_iter().filter(|name| exists(name)).collect();
+    if present.is_empty() {
+        return None;
+    }
+    Some(Check::new(
+        "proxy-libraries",
+        "Game libraries",
+        Tone::Info,
+        format!(
+            "Files beside the game include {}. Solo play skips VISE and native mods but leaves these files in place. VI-Ultrawide uses dxgi.dll.",
+            present.join(", ")
+        ),
+    ))
+}
+
 fn check_apps(procs: &[String]) -> Check {
     let title = "Apps that get in the way";
     let mut notes = Vec::new();
@@ -838,6 +859,9 @@ pub fn run_checks(paths: &Paths) -> Vec<Check> {
         checks.insert(2, memory);
     }
     checks.extend(firewall);
+    if paths.found && let Some(check) = proxy_check(|name| paths.bin.join(name).is_file()) {
+        checks.push(check);
+    }
     checks
 }
 
@@ -1006,6 +1030,15 @@ pub fn apply_all(paths: &Paths, ids: &[String]) -> Result<Vec<FixResult>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_library_list_is_fixed_optional_and_read_only() {
+        assert!(proxy_check(|_| false).is_none());
+        let check = proxy_check(|name| matches!(name, "dxgi.dll" | "winmm.dll")).unwrap();
+        assert_eq!(check.tone, Tone::Info);
+        assert!(check.detail.contains("dxgi.dll, winmm.dll"));
+        assert!(check.fix.is_none() && !check.admin && !check.reboot);
+    }
 
     #[test]
     fn reg_query_output_is_read() {

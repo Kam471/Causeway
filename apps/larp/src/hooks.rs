@@ -2966,3 +2966,223 @@ fn futex_stats_thread() {
 
 #[cfg(not(windows))]
 pub fn sysdep_futex(_blake3_hex: &str, _base: usize) {}
+
+
+/// `LARP_DROP_HOLD_MS` (ryuki-v1 v1.3.2, GPL-3.0): a mip slot's drop (a
+/// request for fewer levels than it holds) is not eligible for `ms` after a
+/// raise of it (a request for more levels) passed, unless forced: the title
+/// asks again at a later tick. Its level targets flip finer and coarser
+/// within a second and every flip costs a new mip handle and slot remakes on
+/// the submitting thread; holding drops keeps a texture's finer levels a
+/// little longer, never fewer. Default: 2000 ms on cards with 15 GiB or more
+/// dedicated video memory, 0 below (smaller cards were measured filling
+/// their budget); a number sets the hold in ms and 0/`off` disables it.
+const DROP_HOLD_AUTO_MS: u64 = 2000;
+
+/// Dedicated video memory (GiB, binary) from which the automatic hold is on.
+const DROP_HOLD_MIN_VRAM: u64 = 15 << 30;
+
+/// The hold in ms for the switch text `value` and a card of `dedicated`
+/// bytes: unset, empty, `auto`, `on`, `true` or `yes` picks the automatic
+/// default; a number is taken as ms; `off`, `false`, `no` (any case) is 0.
+fn parse_drop_hold(value: Option<&str>, dedicated: u64) -> u64 {
+    let auto = if dedicated >= DROP_HOLD_MIN_VRAM { DROP_HOLD_AUTO_MS } else { 0 };
+    let Some(v) = value.map(str::trim) else { return auto };
+    let lower = v.to_ascii_lowercase();
+    match lower.as_str() {
+        "" | "auto" | "on" | "true" | "yes" => auto,
+        "off" | "false" | "no" => 0,
+        _ => v.parse::<u64>().unwrap_or_else(|_| {
+            tracing::warn!("LARP_DROP_HOLD_MS: {v:?} is not a number of ms; the automatic default is used");
+            auto
+        }),
+    }
+}
+
+/// What a slot's level request asks against its resident level count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldAsk {
+    /// Fewer levels than resident: a drop, which may be held.
+    Drop,
+    /// More levels than resident: a raise, which starts a hold when it passes.
+    Raise,
+    /// Same count or unknown slot: passed on.
+    Other,
+}
+
+fn hold_ask(resident: Option<u8>, target: u8) -> HoldAsk {
+    match resident {
+        Some(r) if target < r => HoldAsk::Drop,
+        Some(r) if target > r => HoldAsk::Raise,
+        _ => HoldAsk::Other,
+    }
+}
+
+/// Whether a drop at `now_ms` is held: a raise was seen at `raised_ms` (not
+/// 0), the hold `hold_ms` has not run out, and the request is not forced.
+fn drop_held(raised_ms: u64, now_ms: u64, hold_ms: u64, forced: bool) -> bool {
+    !forced && raised_ms != 0 && now_ms < raised_ms.saturating_add(hold_ms)
+}
+
+#[cfg(not(feature = "diagnostics"))]
+static DROP_HOLD_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(feature = "diagnostics"))]
+static DROP_HOLD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `g_tex_mip_slots`, the pointer to the 16-byte slots (absolute).
+#[cfg(not(feature = "diagnostics"))]
+static DROP_HOLD_SLOTS: AtomicUsize = AtomicUsize::new(0);
+/// Per mip slot index: when a raise last passed (ms since the start, + 1; 0 never).
+#[cfg(not(feature = "diagnostics"))]
+static RAISED: [std::sync::atomic::AtomicU64; 65536] = [const { std::sync::atomic::AtomicU64::new(0) }; 65536];
+/// Since the last line: calls, raises, drops, same, drops held, forced drops passed,
+/// and requested drops no longer held due to local video memory pressure.
+#[cfg(not(feature = "diagnostics"))]
+static HOLD_C: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+#[cfg(not(feature = "diagnostics"))]
+fn hold_now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// In place of `tex_mip_request_eligible_q(class, slot, job, target, force)` with `LARP_DROP_HOLD_MS`.
+#[cfg(not(feature = "diagnostics"))]
+extern "system" fn hold_eligible(class: u64, slot: u64, job: u64, target: u64, force: u64) -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    // SAFETY: the function as it was (`drop_hold`).
+    let original: extern "system" fn(u64, u64, u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(DROP_HOLD_ORIGINAL.load(Ordering::Acquire)) };
+    let index = slot as u16 as usize;
+    let target_arg = target;
+    let target = target as u8;
+    let forced = force as u8 != 0;
+    let hold_ms = DROP_HOLD_MS.load(Relaxed);
+    let slots = DROP_HOLD_SLOTS.load(Relaxed);
+    // SAFETY: the title's slot array pointer and, when set, its slot (the index is the title's own), read in its
+    // own call.
+    let resident = unsafe {
+        let base = (slots as *const usize).read_volatile();
+        (base != 0).then(|| ((base + 16 * index + 14) as *const u8).read_volatile())
+    };
+    HOLD_C[0].fetch_add(1, Relaxed);
+    let now = hold_now_ms();
+    let ask = hold_ask(resident, target);
+    match ask {
+        HoldAsk::Drop => {
+            HOLD_C[2].fetch_add(1, Relaxed);
+            let raised = RAISED[index].load(Relaxed);
+            if drop_held(raised, now, hold_ms, forced) {
+                if !larp_hle::cardmem::relieve() {
+                    HOLD_C[4].fetch_add(1, Relaxed);
+                    hold_line(now);
+                    return 0;
+                }
+                // The title still decides eligibility. Do not synthesize
+                // a drop or change the original force/target arguments.
+                HOLD_C[6].fetch_add(1, Relaxed);
+            } else if raised != 0 && now < raised.saturating_add(hold_ms) {
+                HOLD_C[5].fetch_add(1, Relaxed);
+            }
+        }
+        HoldAsk::Raise => {
+            HOLD_C[1].fetch_add(1, Relaxed);
+        }
+        HoldAsk::Other => {
+            HOLD_C[3].fetch_add(1, Relaxed);
+        }
+    }
+    let result = original(class, slot, job, target_arg, force);
+    if result as u8 != 0 && ask == HoldAsk::Raise {
+        RAISED[index].store(now, Relaxed);
+    }
+    hold_line(now);
+    result
+}
+
+#[cfg(not(feature = "diagnostics"))]
+fn hold_line(now: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let last = LAST.load(Relaxed);
+    if now < last + 10_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let c: Vec<u64> = HOLD_C.iter().map(|c| c.swap(0, Relaxed)).collect();
+    tracing::info!(
+        "mip drop hold (LARP_DROP_HOLD_MS={}) over the last 10 s: eligibility asks {}, raises {}, drops {}, other {}; drops held {}, forced drops passed in the hold {}, pressure bypasses {}",
+        DROP_HOLD_MS.load(Relaxed),
+        c[0],
+        c[1],
+        c[2],
+        c[3],
+        c[4],
+        c[5],
+        c[6]
+    );
+}
+
+/// With `LARP_DROP_HOLD_MS` set (or automatic on a card with 15 GiB or more):
+/// detours `tex_mip_request_eligible_q` in the image at `base` (a build we
+/// have it for). Call before the title runs.
+#[cfg(not(feature = "diagnostics"))]
+pub fn drop_hold(blake3_hex: &str, base: usize) {
+    let ms = parse_drop_hold(std::env::var("LARP_DROP_HOLD_MS").ok().as_deref(), larp_hle::vendor::dedicated_memory_bytes());
+    if ms == 0 {
+        tracing::info!("mip drop hold: off (LARP_DROP_HOLD_MS=0 or a card under 15 GiB)");
+        return;
+    }
+    let Some(m) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.mip_counts) else {
+        tracing::warn!("mip drop hold: no hook for this build; LARP_DROP_HOLD_MS ignored");
+        return;
+    };
+    DROP_HOLD_MS.store(ms, Ordering::Relaxed);
+    DROP_HOLD_SLOTS.store(base + m.slots, Ordering::Relaxed);
+    let f = &m.eligible;
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code runs yet.
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hold_eligible as *const () as usize, &DROP_HOLD_ORIGINAL) } {
+        Ok(()) => tracing::info!("mip drop hold: a slot's drop waits {ms} ms after a raise of it (LARP_DROP_HOLD_MS)"),
+        Err(e) => tracing::warn!("mip drop hold: tex_mip_request_eligible_q not detoured: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod drop_hold_tests {
+    use super::{drop_held, hold_ask, parse_drop_hold, DROP_HOLD_AUTO_MS, DROP_HOLD_MIN_VRAM, HoldAsk};
+
+    #[test]
+    fn drop_hold_defaults_on_only_for_cards_with_fifteen_gib_or_more() {
+        let gib = 1u64 << 30;
+        assert_eq!(DROP_HOLD_MIN_VRAM, 15 << 30);
+        assert_eq!(parse_drop_hold(None, 16 * gib - (8 << 20)), DROP_HOLD_AUTO_MS);
+        assert_eq!(parse_drop_hold(None, 15 * gib), DROP_HOLD_AUTO_MS);
+        assert_eq!(parse_drop_hold(None, 12 * gib - (8 << 20)), 0);
+        assert_eq!(parse_drop_hold(None, 8 * gib), 0);
+        // Explicit values work on any card; off words disable.
+        assert_eq!(parse_drop_hold(Some(" 1500 "), 8 * gib), 1500);
+        assert_eq!(parse_drop_hold(Some("0"), 16 * gib), 0);
+        assert_eq!(parse_drop_hold(Some("off"), 16 * gib), 0);
+        assert_eq!(parse_drop_hold(Some("OFF"), 16 * gib), 0);
+        assert_eq!(parse_drop_hold(Some("false"), 16 * gib), 0);
+        assert_eq!(parse_drop_hold(Some("auto"), 8 * gib), 0);
+        assert_eq!(parse_drop_hold(Some("auto"), 16 * gib), DROP_HOLD_AUTO_MS);
+        // An unreadable value warns and falls back to the automatic default.
+        assert_eq!(parse_drop_hold(Some("soon"), 16 * gib), DROP_HOLD_AUTO_MS);
+        assert_eq!(parse_drop_hold(Some("soon"), 8 * gib), 0);
+    }
+
+    #[test]
+    fn drops_are_held_only_after_a_raise_within_the_window_unless_forced() {
+        assert_eq!(hold_ask(Some(5), 3), HoldAsk::Drop);
+        assert_eq!(hold_ask(Some(3), 5), HoldAsk::Raise);
+        assert_eq!(hold_ask(Some(3), 3), HoldAsk::Other);
+        assert_eq!(hold_ask(None, 0), HoldAsk::Other);
+        assert!(drop_held(1000, 1500, 2000, false));
+        assert!(!drop_held(1000, 3000, 2000, false));
+        assert!(!drop_held(1000, 3001, 2000, false));
+        assert!(!drop_held(1000, 1500, 2000, true));
+        assert!(!drop_held(0, 1500, 2000, false));
+        // A huge hold or timestamp saturates instead of wrapping into the past.
+        assert!(drop_held(1, 2, u64::MAX, false));
+        assert!(!drop_held(1, u64::MAX, u64::MAX, false)); // saturating endpoint
+    }
+}

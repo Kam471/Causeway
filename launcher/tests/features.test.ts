@@ -5,6 +5,35 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { guideRows, inputChanges, inputMode } from '../src/input-guide.ts'
+
+test('Input picks one consistent mouse policy, including older daily scripts', () => {
+  assert.equal(inputMode(true, 'gamepad'), 'pad')
+  assert.equal(inputMode(true, ''), 'kbm')
+  assert.equal(inputMode(false, 'mnk'), 'kbm')
+  assert.equal(inputMode(false, ''), 'auto')
+  assert.deepEqual(inputChanges('kbm', true), [
+    { name: 'LARP_KEYBOARD', on: true, val: '"1"' },
+    { name: 'LARP_CONTROLS', on: true, val: '"mnk"' },
+  ])
+  assert.ok(inputChanges('auto', true).every(o => !o.on))
+  assert.deepEqual(inputChanges('pad', false), [{ name: 'LARP_KEYBOARD', on: false }])
+  assert.deepEqual(inputChanges('other', true), [])
+})
+
+test('The in-game key guide reflects the selected profile and actual switches', () => {
+  const full = { mode: 'kbm' as const, builtin: true, menu: true, live: true, quickHide: true,
+    walk: 'L', driving: true, flying: true, drag: true }
+  const keys = guideRows(full).map(([key]) => key)
+  for (const key of ['Mouse 4', 'L', 'Shift + F9', 'Ctrl + F9', 'F10', 'F2', 'W / S']) assert.ok(keys.includes(key))
+  const pad = { ...full, mode: 'pad' as const, menu: false, quickHide: false }
+  assert.deepEqual(guideRows(pad).map(([key]) => key), ['F9'])
+  const hot = { ...pad, meterPad: true, padMenu: true, reset: true }
+  assert.deepEqual(guideRows(hot).map(([key]) => key), ['F9', 'L3 + R3'])
+  assert.deepEqual(guideRows({ ...hot, menu: true }).map(([key]) => key), ['F9', 'L3 + R3', 'F10', 'View + Menu', 'Backspace'])
+  const standard = guideRows({ ...full, builtin: false }).map(([key]) => key)
+  assert.ok(standard.includes('Left click') && !standard.includes('Mouse 4'))
+})
 
 import {
   boolOn,
@@ -36,6 +65,7 @@ import {
 } from '../src/features.ts'
 import type { Control } from '../src/features.ts'
 import { explain, IMPACT } from '../src/impact.ts'
+import { LAYER_RELEASES as layersWithNotes } from '../src/layer-changelog.ts'
 import type { SwitchValue, SwitchView } from '../src/types.ts'
 
 import { parse } from './switch-fixture.ts'
@@ -49,6 +79,14 @@ const bool = (c: Control) => {
 }
 
 const INVERTED = [
+  'LARP_QUAD_FAINT_HIDE', 'LARP_KEPT_HOLE_CREDIT', 'LARP_TITLE_WINDOW', 'LARP_HDR_UI_PREMULT',
+  'LARP_MIPS_COMPLETE_REPAIR', 'LARP_WATCH_AFTER_WRITE', 'LARP_BUDGET_FIT', 'LARP_LAYOUT_CACHE',
+  'LARP_ALIAS_HEADROOM', 'LARP_RT_DECODE_POOL', 'LARP_MIPS_CPU_DETILE_ONCE', 'LARP_DSTORAGE_DIRECT_MIP',
+  'LARP_BUFFER_SEQ_ISOLATE', 'LARP_IA_DEDUP', 'LARP_RR_FEATURE_RESET', 'LARP_RT_INSTANCE_SANITIZE',
+  'LARP_NGX_RELEASE_ASYNC', 'LARP_RAIN_ATMOSPHERE_SYNC', 'LARP_MENU_SIDES', 'LARP_COPY_SLABS_LATE_FIX',
+  'LARP_RR_KEEP_USABLE_GBUFFER', 'LARP_CARDMEM_REPORT', 'LARP_HITCH_UNATTRIBUTED', 'LARP_SL_TOKEN_CACHE',
+  'LARP_UI_AREA_FILTER', 'LARP_SL_STALL_RESTART', 'LARP_DSTORAGE_SPLIT_RETRY', 'LARP_NVPROFILE_PRESERVE_HEAP',
+  'LARP_PAGER_SLOT_REST', 'LARP_SL_FRESH_OPTIONS', 'LARP_PRESSURE_RELIEF', 'LARP_DESCRIPTOR_FAST',
   'LARP_PHOTO',
   'LARP_CAPTURE_HDR10_PQ',
   'LARP_AUDIO_REVERB',
@@ -69,6 +107,13 @@ const INVERTED = [
   'LARP_NGX_PACING',
   'LARP_FG_REPORT',
   'LARP_FPS_MONITOR',
+  'LARP_F9_GUIDE', 'LARP_PANEL_SMALL_DETAIL',
+  'LARP_CARD_COPY_INDEX',
+  'LARP_BUFFER_GUARD',
+  'LARP_MENU_COAST', 'LARP_OVERLAY_DIRECT', 'LARP_OVERLAY_FIT',
+  'LARP_PROXY_REPORT',
+  'LARP_MENU_KEYS', 'LARP_PERF_PAD', 'LARP_PAD_LOST_NOTICE',
+  'LARP_LIVE_MOUSE', 'LARP_BUILTIN_BINDINGS', 'LARP_NS_LIVE',
   'LARP_COOP_SESSION',
   'LARP_WARM_PROFILES',
   'LARP_RETIRE_GROUPS',
@@ -832,6 +877,13 @@ test('the daily script on this machine: every switch is in the table', { skip: !
 })
 
 
+test('every packaged switch is named in the player reference', () => {
+  const file = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^\uFEFF/, '')
+  const names = new Set(file('../../docs/switches.md').match(/\b[A-Z][A-Z0-9_]+\b/g))
+  const shipped = parse(file('../../package/play/bin/launch.ps1'))
+  assert.deepEqual(shipped.map(s => s.name).filter(name => !names.has(name)), [])
+})
+
 test('the shipped launch.ps1: its parsed switches are known and their on/off round-trips', () => {
   const shipped = new URL('../../package/play/bin/launch.ps1', import.meta.url)
   const sw = parse(readFileSync(shipped, 'utf8').replace(/^\uFEFF/, ''))
@@ -839,6 +891,13 @@ test('the shipped launch.ps1: its parsed switches are known and their on/off rou
   assert.deepEqual(sw.filter(s => !featureOf(s).known).map(s => s.name), [])
   for (const s of sw) {
     const c = featureOf(s).control
+    const advertised = /\b(on|off) (?:by default|in the script)\b/i.exec(featureOf(s).hint)
+    if (advertised && c.kind === 'bool') {
+      assert.equal(boolOn(c, s.def), advertised[1].toLowerCase() === 'on', s.name + ' advertised default')
+    }
+    if (advertised && c.kind === 'enum' && s.def.on && s.def.val !== '"0"') {
+      assert.notEqual(advertised[1].toLowerCase(), 'off', s.name + ' is explicitly set by the script')
+    }
     if (c.kind === 'enum' || c.kind === 'variants') assert.ok(choiceIndex(choicesOf(s, c), s.def) >= 0, s.name)
     if (c.kind === 'number' && s.def.on) {
       assert.deepEqual(numberOp(s.name, c, numberShown(c, s.def)), { name: s.name, on: true, val: s.def.val }, `${s.name}: value survives the field`)
@@ -862,6 +921,15 @@ const plainOk = (name: string, im: ReturnType<typeof explain>) => {
   assert.ok(im.pictureText.length > 0 && im.detail.length > 0, `${name}: picture text and detail`)
   assert.ok(!/[\u2013\u2014]/.test(im.simple + im.detail + im.pictureText + im.why), `${name}: no dashes`)
 }
+
+test('each new layer switch since v46 has player advice independent of the script comment', () => {
+  for (const release of layersWithNotes.filter(r => r.version >= 47)) {
+    for (const k of release.addedSwitches ?? []) {
+      assert.ok(Object.hasOwn(IMPACT, k), 'Add player advice for ' + k)
+      assert.ok(explain(k, '').detail.length > 40, k)
+    }
+  }
+})
 
 test('the impact table: every entry has tags, a plain sentence and a detail', () => {
   for (const [name, im] of Object.entries(IMPACT)) plainOk(name, im)

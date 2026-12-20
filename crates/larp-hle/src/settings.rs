@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, Page, SETTINGS, Setting, Target, When, size, size_of};
 
-pub use menu::{BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input, mouse_message};
+pub use menu::{BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET_ROW, RIGHT, TOGGLE, UP, input, menu_keys, mouse_message};
 
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).
@@ -384,6 +384,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // One of the option's own values, by its text.
         Target::Reflex | Target::Fullscreen | Target::MfgUnlocker | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // A switch, by 0 or 1 as well as by its choices' text.
+        Target::MouseSpeed { .. } => None, // never forced by an environment variable
         Target::FirstPerson | Target::Rumble => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
@@ -492,6 +493,7 @@ fn ours(def: &Setting, value: Option<f64>) {
         }
         Target::FirstPersonFov => crate::firstperson::set_fov(value.map(|v| v as f32)),
         Target::Rumble => crate::modules::gameinput::set_rumble_enabled(value != Some(0.0)),
+        Target::MouseSpeed { aiming } => crate::modules::gameinput::tuning::set(aiming, value),
         // Read once by its feature ([`launch_switch`]); kept for it here.
         Target::Launch => {
             let mut launch = LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -532,6 +534,7 @@ fn ours_status(target: Target) -> String {
                 "Playing now.".to_owned()
             }
         }
+        Target::MouseSpeed { .. } => String::new(),
         Target::Rumble => {
             if crate::modules::gameinput::rumble_enabled() {
                 String::new()
@@ -706,9 +709,8 @@ pub fn load(path: PathBuf) {
     }
     let mut menu = menu::Menu::default();
     menu.read_values(&path);
-    extras::start(path.clone());
     *state() = Some(State {
-        path,
+        path: path.clone(),
         file,
         opts,
         menu,
@@ -716,6 +718,7 @@ pub fn load(path: PathBuf) {
         live: false,
         applied: false,
     });
+    extras::start(path);
 }
 
 /// The title's settings manager is hooked: its apply always, its update's
@@ -884,6 +887,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DsHapticsGain
             | Target::DsTriggerRumble
             | Target::Rumble
+            | Target::MouseSpeed { .. }
             | Target::FirstPersonFov
             | Target::Launch
             | Target::FirstPerson => None,
@@ -927,6 +931,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DsHapticsGain
             | Target::DsTriggerRumble
             | Target::Rumble
+            | Target::MouseSpeed { .. }
             | Target::FirstPersonFov
             | Target::Launch
             | Target::FirstPerson => {}

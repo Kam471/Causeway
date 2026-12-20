@@ -13,6 +13,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+mod layer_controls;
+
 /// Automatic save backups kept when launcher.json names no count. Manual and before-* copies
 /// are never counted or removed by automatic pruning.
 pub const DEFAULT_KEEP_AUTO: usize = 10;
@@ -112,6 +114,8 @@ pub struct Value {
 pub struct Daily {
     pub lines: Vec<String>,
     pub switches: Vec<Switch>,
+    /// Optional controls outside the script apply only on a recognized build.
+    pub layer: u32,
 }
 
 /// Splits like .NET File.ReadAllLines: \r\n, \n or \r end a line; a last empty line is not one.
@@ -172,7 +176,7 @@ impl Daily {
                 None => switches.push(Switch { name, note, section: section.clone(), lines: vec![entry] }),
             }
         }
-        Daily { lines, switches }
+        Daily { lines, switches, layer: 0 }
     }
 
     pub fn get(&self, name: &str) -> Option<&Switch> {
@@ -228,6 +232,17 @@ pub struct Profile {
     pub overrides: BTreeMap<String, Value>,
     pub series_s: bool,
     pub intro: bool,
+    /// Absent in older profiles. Never infer a cap from a multiplier.
+    pub frame_rate: Option<u32>,
+}
+
+impl Profile {
+    pub fn revision(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(&self.overrides, self.series_s, self.intro, self.frame_rate))
+            .expect("profile choices are serializable");
+        format!("{:x}", Sha256::digest(data))
+    }
 }
 
 /// A layer switch the launcher can opt into even when the daily script has no line for it.
@@ -277,7 +292,7 @@ impl OptionalSwitch {
             NGX_PACING | FG_REPORT | FPS_MONITOR | PERF_OVERLAY | WARM_PROFILES | RETIRE_GROUPS | XMA_BLOCK_COPY | BT_HAPTICS | MIXER_GUARD => 46,
             ANISOTROPY_SWITCH => 45,
             PIPELINE_WORKERS => 44,
-            _ => 0,
+            _ => layer_controls::get(self.name).map_or(0, |control| control.since),
         };
         configured || layer >= minimum
     }
@@ -308,8 +323,12 @@ pub const OPTIONAL_SWITCHES: &[OptionalSwitch] = &[
     OptionalSwitch { name: FRAME_WARP_PREDICTOR_SWITCH, note: "Frame Warp predictor: adaptive camera-rate predictor by default (unset); legacy restores the exact previous fixed-gain predictor, status wording and trace line. Read at launch.", section: "Frame generation and shaders", line_val: "\"legacy\"", line_off: true, def_val: "\"legacy\"" },
 ];
 
+pub fn optional_switches() -> impl Iterator<Item = &'static OptionalSwitch> {
+    OPTIONAL_SWITCHES.iter().chain(layer_controls::CONTROLS.iter().map(|control| &control.option))
+}
+
 fn optional_info(name: &str) -> Option<&'static OptionalSwitch> {
-    OPTIONAL_SWITCHES.iter().find(|s| s.name == name)
+    optional_switches().find(|s| s.name == name)
 }
 
 pub fn is_optional_switch(name: &str) -> bool {
@@ -343,7 +362,7 @@ fn optional_allowed(name: &str, val: &str) -> bool {
         FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => content.parse::<f64>().is_ok_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
         FRAME_WARP_EDGE_PAD_SWITCH => content.parse::<u32>().is_ok_and(|n| n <= 256),
         FRAME_WARP_PREDICTOR_SWITCH => matches!(content.to_ascii_lowercase().as_str(), "legacy" | "v1" | "v2" | "0" | "1" | "2" | "on" | "off" | "true" | "false" | "yes" | "no"),
-        _ => false,
+        _ => layer_controls::allowed(name, content),
     }
 }
 
@@ -359,7 +378,7 @@ fn optional_on_default(name: &str) -> &'static str {
         FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => "\"0\"",
         FRAME_WARP_EDGE_PAD_SWITCH => "\"96\"",
         FRAME_WARP_PREDICTOR_SWITCH => "\"legacy\"",
-        _ => "\"on\"",
+        _ => layer_controls::get(name).map_or("\"on\"", |c| c.option.line_val),
     }
 }
 
@@ -373,6 +392,9 @@ fn optional_on_default(name: &str) -> &'static str {
 /// happens to carry the line.
 fn optional_value_ok(daily: &Daily, name: &str, val: &str) -> bool {
     !is_optional_switch(name)
+        // A script which already defines a newer switch keeps its existing
+        // safe literal choices, even if the editor does not list every one.
+        || (daily.contains(name) && layer_controls::get(name).is_some())
         || optional_allowed(name, val)
         || daily.get(name).is_some_and(|s| s.lines.iter().any(|l| ieq(&l.val, val)))
 }
@@ -390,6 +412,7 @@ pub fn optional_run_line(name: &str, val: &str) -> String {
         BT_HAPTICS => "DualSense Bluetooth haptics",
         MIXER_GUARD => "Controller audio guard",
         PIPELINE_WORKERS => "shader compile threads",
+        _ if layer_controls::get(name).is_some() => "layer setting",
         _ => "Reflex 2 Frame Warp",
     };
     format!("$env:{name} = {val}  # added by Causeway ({feature})")
@@ -399,13 +422,12 @@ pub fn optional_run_line(name: &str, val: &str) -> String {
 /// Empty for switches the daily script already has (the normal rewrite path
 /// activates their own line instead) and for refused or unsafe values.
 fn optional_run_lines(daily: &Daily, state: &State) -> Vec<(String, String)> {
-    OPTIONAL_SWITCHES
-        .iter()
+    optional_switches()
         .filter_map(|s| {
-            if daily.contains(s.name) {
+            let o = state.overrides.get(s.name)?;
+            if daily.contains(s.name) || layer_controls::get(s.name).is_some_and(|c| daily.layer < c.since) {
                 return None;
             }
-            let o = state.overrides.get(s.name)?;
             if !o.on || !safe_value(daily, s.name, &o.val) || !optional_allowed(s.name, &o.val) {
                 return None;
             }
@@ -500,6 +522,8 @@ impl State {
                         overrides: read_overrides(p.get("overrides")),
                         series_s: p.get("seriesS").map(truthy).unwrap_or(false),
                         intro: p.get("intro").map(truthy).unwrap_or(false),
+                        frame_rate: p.get("frameRate").and_then(|f| f.as_u64())
+                            .filter(|&f| matches!(f, 30 | 40 | 60)).map(|f| f as u32),
                     },
                 );
             }
@@ -525,10 +549,11 @@ impl State {
         if !self.profiles.is_empty() {
             let mut ps = serde_json::Map::new();
             for (name, p) in &self.profiles {
-                ps.insert(
-                    name.clone(),
-                    serde_json::json!({ "overrides": write_overrides(&p.overrides), "seriesS": p.series_s, "intro": p.intro }),
-                );
+                let mut profile = serde_json::json!({ "overrides": write_overrides(&p.overrides), "seriesS": p.series_s, "intro": p.intro });
+                if let Some(cap) = p.frame_rate {
+                    profile["frameRate"] = cap.into();
+                }
+                ps.insert(name.clone(), profile);
             }
             j.insert("profiles".into(), serde_json::Value::Object(ps));
         }
@@ -542,7 +567,7 @@ impl State {
         self.profiles.retain(|k, _| !ieq(k, &name));
         self.profiles.insert(
             name.clone(),
-            Profile { overrides: self.overrides.clone(), series_s: self.series_s, intro: self.intro },
+            Profile { overrides: self.overrides.clone(), series_s: self.series_s, intro: self.intro, frame_rate: None },
         );
         Some(name)
     }
@@ -576,6 +601,7 @@ impl State {
             hash.update(line.as_bytes());
             hash.update(b"\n");
         }
+        hash.update(daily.layer.to_le_bytes());
         hash.update(serde_json::to_vec(&(&self.overrides, self.series_s, self.intro))
             .expect("switches and start options are serializable"));
         format!("{:x}", hash.finalize())
@@ -665,7 +691,7 @@ impl State {
     /// (see `safe_value`).
     pub fn set(&mut self, daily: &Daily, name: &str, on: bool, val: Option<String>) -> bool {
         let Some(d) = daily.default_of(name) else {
-            // The optional Frame Warp switches are layer switches the daily script may not carry.
+            // Optional controls may be missing from a customized script.
             // The launcher can still opt in for this run (the run copy gets the line, never the
             // daily script); any other line the daily script does not have is left out.
             if optional_info(name).is_none() {
@@ -1143,27 +1169,41 @@ pub fn frame_rate(ini: &str) -> String {
         .unwrap_or_else(|| "60".to_owned())
 }
 
-/// options.ini with its frame_rate line set (added when absent); other lines kept.
-pub fn with_frame_rate(ini: &str, fps: u32) -> String {
-    static RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*frame_rate\s*=").unwrap());
-    let mut done = false;
-    let mut lines: Vec<String> = split_lines(ini)
-        .into_iter()
-        .map(|l| {
-            if RX.is_match(&l) {
-                done = true;
-                format!("frame_rate = {fps}")
-            } else {
-                l
-            }
-        })
-        .collect();
-    if !done {
-        lines.push(format!("frame_rate = {fps}"));
+/// Refuse ambiguous lines. Preserve the rest of the file including the
+/// original byte order mark, comments, line endings and spacing.
+pub fn with_frame_rate(text: &str, fps: u32) -> Result<String, &'static str> {
+    if !matches!(fps, 30 | 40 | 60) {
+        return Err("Choose a frame cap of 30, 40 or 60.");
     }
-    let mut s = lines.join("\r\n");
-    s.push_str("\r\n");
-    s
+    let mut range = None;
+    let mut offset = 0;
+    for line in text.split_inclusive(['\r', '\n']) {
+        let trimmed = if offset == 0 { line.trim_start_matches('\u{feff}') } else { line };
+        if let Some((key, value)) = trimmed.split_once('=')
+            && key.trim().eq_ignore_ascii_case("frame_rate")
+        {
+            let value = value.trim_start();
+            let n = value.bytes().take_while(u8::is_ascii_digit).count();
+            let tail = value[n..].trim_start();
+            if range.is_some() || key.trim() != "frame_rate" || n == 0 || (!tail.is_empty() && !tail.starts_with([';', '#'])) {
+                return Err("Check the frame_rate line in options.ini. The frame cap was left alone.");
+            }
+            let start = offset + line.len() - value.len();
+            range = Some(start..start + n);
+        }
+        offset += line.len();
+    }
+    let mut next = text.to_owned();
+    if let Some(r) = range {
+        next.replace_range(r, &fps.to_string());
+    } else {
+        let newline = if text.contains('\n') && !text.contains("\r\n") { "\n" } else { "\r\n" };
+        if !text.is_empty() && !text.ends_with(['\r', '\n']) {
+            next.push_str(newline);
+        }
+        next.push_str(&format!("frame_rate = {fps}{newline}"));
+    }
+    Ok(next)
 }
 
 /// A shader pack folder the picker may offer without a line of its own in the daily script:
@@ -1529,8 +1569,8 @@ $env:LARP_C = \"1\"
     fn frame_rate_lines() {
         assert_eq!(frame_rate(""), "60");
         assert_eq!(frame_rate("; c\r\nframe_rate = 40\r\n"), "40");
-        assert_eq!(with_frame_rate("stream_budget = 2000\r\n", 30), "stream_budget = 2000\r\nframe_rate = 30\r\n");
-        assert_eq!(with_frame_rate("a\nframe_rate=60\nb", 40), "a\r\nframe_rate = 40\r\nb\r\n");
+        assert_eq!(with_frame_rate("stream_budget = 2000\r\n", 30).unwrap(), "stream_budget = 2000\r\nframe_rate = 30\r\n");
+        assert_eq!(with_frame_rate("a\nframe_rate=60\nb", 40).unwrap(), "a\nframe_rate=40\nb");
     }
 
     #[test]

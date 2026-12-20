@@ -27,6 +27,7 @@ pub const TOGGLE: u32 = 0x100;
 /// Not the menu's: the first-person key (`LARP_FIRST_PERSON_KEY`, F8)
 /// switches the `first_person` option, menu open or not.
 pub const FIRST_PERSON: u32 = 0x200;
+pub const RESET_ROW: u32 = 0x400;
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
@@ -72,20 +73,16 @@ fn stick_release() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_F10_STICK_RELEASE"))
 }
 
-/// `LARP_MENU` (off unless `1`, since v1.1.1: the Causeway tab of the game's
-/// own Settings screen, `LARP_VISE` with native-settings, is the menu; `1`
-/// brings back the old overlay on F10). Off, F10 goes to the title as any
-/// other key. The
-/// settings file, the first-person key and every option keep working.
+/// F10 is available with or without the optional NativeSettings plugin.
+/// Disable it to leave the key to the title or a different overlay.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("LARP_MENU").is_ok_and(|v| v.trim() == "1");
-        if !on {
-            tracing::info!("settings menu: off (the game's Settings screen has the Causeway tab; LARP_MENU=1 brings back F10); the settings file still applies");
-        }
-        on
-    })
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MENU"))
+}
+
+pub fn menu_keys() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MENU_KEYS"))
 }
 
 /// Whether a press of the menu's toggle is the menu's: always to close it,
@@ -291,6 +288,9 @@ pub(super) struct Menu {
     /// While a value is being chosen: its index in the option's picks
     /// (0 the default).
     edit: Option<usize>,
+    /// Only the last single-row reset is reversible. Never carry a pick
+    /// across an import, another manual edit, or closing the menu.
+    last_reset: Option<(usize, usize)>,
     /// What was held at the last poll, and the pads' buttons and the keys.
     held: u32,
     last_pad_buttons: u32,
@@ -378,11 +378,15 @@ pub(super) fn switch_style(s: &mut State) {
 
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
 
+pub(super) fn available(def: &Setting) -> bool {
+    !matches!(def.target, Target::MouseSpeed { .. }) || crate::modules::gameinput::tuning::enabled()
+}
+
 /// The options of page `page`, by index into the state's: not one given
 /// at the launch alone.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let mut list: Vec<usize> = (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch())
+        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch() && available(s.opts[i].def))
         .collect();
     // The first page ends with the way to the new look, the export and
     // import of the settings, then the live clock rows (the weather ones
@@ -412,9 +416,24 @@ pub(super) fn hidden(def: &Setting, index: usize) -> bool {
         && larp_gpu::console::current() == larp_gpu::console::Console::SeriesS
 }
 
+/// The index of 100% in the mouse choices. INI files may contain an
+/// explicit 100% even though it is equivalent to leaving the key out.
+pub(super) fn mouse_neutral(def: &Setting) -> Option<usize> {
+    matches!(def.target, Target::MouseSpeed { .. })
+        .then(|| def.choices.iter().position(|c| c.value == 1.0))
+        .flatten()
+}
+
 /// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
 /// the menu leaves out.
 pub(super) fn step_choice(def: &Setting, from: usize, step: usize, n: usize) -> usize {
+    if let Some(neutral) = mouse_neutral(def) {
+        // Leave default at 95% or 105%. Treat the ends like a slider so
+        // repeated input cannot suddenly jump from fastest to slowest.
+        let pos = pick(from).unwrap_or(neutral);
+        let next = if step == 1 { (pos + 1).min(def.choices.len() - 1) } else { pos.saturating_sub(1) };
+        return if next == neutral { 0 } else { next + 1 };
+    }
     let mut at = from;
     for _ in 0..n {
         at = (at + step) % n;
@@ -529,6 +548,7 @@ pub fn input(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     // The settings import's file dialog ran on a thread of its own: take its
     // result, and give the title and the menu nothing while it is open.
     if let Some(result) = share::take_picked() {
+        s.menu.last_reset = None;
         let note = share::finish_pick(s, result);
         s.menu.note = Some(note);
         s.menu.dialog_release = Some(Instant::now() + DIALOG_RELEASE);
@@ -560,6 +580,14 @@ pub fn input(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         if s.menu.open {
             show(s);
+        }
+    }
+    if menu_keys() && (s.menu.open || pressed & TOGGLE != 0) && (pressed != 0 || !mouse.is_empty()) {
+        use crate::modules::gameinput::{LastInput, last_input};
+        if !raw_vks.is_empty() || (pressed == 0 && !mouse.is_empty()) {
+            s.menu.look.pad = false;
+        } else if matches!(last_input(), Some(LastInput::Pad | LastInput::PlayStationPad)) {
+            s.menu.look.pad = true;
         }
     }
     if pressed & TOGGLE != 0 && toggle_on(s.menu.open, enabled()) {
@@ -620,6 +648,7 @@ fn post_close_step(swallow: &mut Option<Swallow>, held: u32, pad_buttons: u32, r
 
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
+    s.menu.last_reset = None;
     s.menu.look.choosing = None;
     s.menu.edit = None;
     s.menu.repeat = None;
@@ -640,6 +669,12 @@ fn act_on(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
+    if act == RESET_ROW {
+        if !special(o) && clock_id(o).is_none() {
+            reset_row(s, o);
+        }
+        return;
+    }
     if special(o) {
         match o {
             EXPORT_ROW => {
@@ -741,6 +776,36 @@ fn not_saved_note(path: &std::path::Path, e: &std::io::Error) -> String {
     larp_core::i18n::format("menu.note.not_saved", &[&path.display(), e])
 }
 
+/// Some(None) resets this row. Some(Some(i)) restores the preceding pick.
+fn reset_pick(o: usize, wanted: Pick, previous: Option<(usize, usize)>, fixed: bool) -> Option<Pick> {
+    if fixed {
+        None
+    } else if wanted.is_some() {
+        Some(None)
+    } else {
+        previous.filter(|&(row, _)| row == o).map(|(_, i)| Some(i))
+    }
+}
+
+pub(super) fn reset_target(s: &State, o: usize) -> Option<Pick> {
+    if !menu_keys() {
+        return None;
+    }
+    let opt = s.opts.get(o)?;
+    reset_pick(o, opt.wanted, s.menu.last_reset, opt.env.is_some())
+        .filter(|&pick| pick.is_none_or(|i| i < opt.def.choices.len() && !hidden(opt.def, index(pick))))
+}
+
+pub(super) fn reset_row(s: &mut State, o: usize) {
+    if let Some(to) = reset_target(s, o) {
+        let old = s.opts[o].wanted;
+        s.menu.edit = None;
+        s.menu.look.choosing = None;
+        change(s, o, to);
+        s.menu.last_reset = old.map(|i| (o, i));
+    }
+}
+
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
@@ -748,6 +813,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     if opt.wanted == to {
         return;
     }
+    s.menu.last_reset = None;
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
@@ -1061,8 +1127,12 @@ fn show_classic(s: &State) {
         );
     }
     rows.push(rule());
-    let hints = if s.menu.edit.is_some() {
+    let hints = if menu_keys() && s.menu.edit.is_some() {
+        "Left/Right choose   A/Enter set   B/Esc cancel   X/Bksp reset or undo"
+    } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
+    } else if menu_keys() {
+        "Up/Down move   Left/Right page   A/Enter edit   X/Bksp reset   B/Esc back"
     } else {
         "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
     };
@@ -1076,6 +1146,33 @@ fn show_classic(s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_mouse_sliders_start_in_the_middle_and_stop_at_their_limits() {
+        for key in ["mouse_speed", "mouse_aim_speed"] {
+            let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert!(!def.target.in_block());
+            let n = def.choices.len() + 1;
+            let lower = step_choice(def, 0, n - 1, n);
+            let upper = step_choice(def, 0, 1, n);
+            assert_eq!(def.choices[lower - 1].text, "95%");
+            assert_eq!(def.choices[upper - 1].text, "105%");
+            assert_eq!(step_choice(def, upper, n - 1, n), 0);
+            assert_eq!(step_choice(def, lower, 1, n), 0);
+            assert_eq!(step_choice(def, n - 1, 1, n), n - 1);
+            assert_eq!(step_choice(def, 1, n - 1, n), 1);
+        }
+    }
+
+    #[test]
+    fn reset_is_one_row_reversible_and_respects_launcher_values() {
+        assert_eq!(reset_pick(1, Some(4), None, false), Some(None));
+        assert_eq!(reset_pick(1, None, Some((1, 4)), false), Some(Some(4)));
+        assert_eq!(reset_pick(2, None, Some((1, 4)), false), None);
+        assert_eq!(reset_pick(1, None, None, false), None);
+        assert_eq!(reset_pick(1, None, Some((1, 4)), true), None);
+        assert_eq!(reset_pick(1, Some(1), None, true), None);
+    }
 
     /// `LARP_MENU=0`: F10 never opens the menu; a menu already open still closes.
     #[test]

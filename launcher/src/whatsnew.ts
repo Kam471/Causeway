@@ -48,6 +48,21 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '2.2.0',
+    lines: [
+      'Name and compare sessions, hide failed starts and export the performance timeline as CSV.',
+      'Drag the F9 panel into place in FPS monitor. Pick a compact strip, live graph or shorter readout.',
+      'Turn on Reflex PC latency in FPS monitor to see simulation-to-GPU timing live and in comparisons.',
+      'Save a frame cap with each profile. Switch between combinations like 30 FPS at 4× and 40 FPS at 3×, then undo in one click.',
+      'Manage VISE plugins individually or try one solo launch with VISE and native mods off.',
+      'Find the keyboard guide and optional gyro aiming under Controls. Tune mouse speed and aim speed in F10.',
+      'Adjust VI-Ultrawide in Game files and add-ons. Preview the safe area and undo the last save.',
+      'The new sunset icon identifies Causeway in the taskbar, tray and setup.',
+      'PC setup lists common game libraries that stay in place during solo play.',
+      'Managed co-op uses the matched FasterMP p11.201 client and server. Custom voice bindings are preserved.',
+    ],
+  },
+  {
     version: '2.1.0',
     lines: [
       'Take the Causeway 2 tour. Replay it or revisit PC setup from Settings → Appearance.',
@@ -339,7 +354,13 @@ function versionParts(v: string): number[] | null {
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
 }
 
-/** highlight lines for a version and the release before it, newest first; empty for anything unrecognized */
+/** Only notes for the installed launcher are shown next to layer notes. */
+export function installedHighlights(version: string): string[] {
+  const current = version.trim().replace(/^v/, '').split('+')[0]
+  return RECENT_HIGHLIGHTS.find(h => h.version === current)?.lines ?? []
+}
+
+/** Highlights through the requested version in reverse release order. */
 export function recentHighlights(version: string): string[] {
   const now = versionParts(version)
   if (!now) return []

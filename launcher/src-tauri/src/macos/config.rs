@@ -400,7 +400,11 @@ impl Profile {
         };
         command
             .env("LARP_SHADER_REPLACE", shaders)
+            // An existing Windows folder can contain installed add-ons.
+            // VISE defaults to auto-detection even with a clean environment.
             .env("LARP_NATIVE_MODS", "0")
+            .env("LARP_MODS_ONLY", "0")
+            .env("LARP_VISE", "0")
             .env(
                 "LARP_GAME_DIR",
                 drives.path(game).context("Cannot map the game folder")?,

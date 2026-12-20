@@ -1,10 +1,12 @@
 # Playing with a friend
 
-Co-op is experimental and off by default. Causeway handles downloads, invites, launch and shutdown. [FasterMP p11.199](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) supplies the sixm client, server, synchronization and voice. Both players need the same game version, layer and sixm build. This release pins **sixm build 194**.
+Co-op is experimental and off by default. Causeway handles downloads, invites, launch and shutdown. [FasterMP p11.201](https://github.com/traidy2222/FasterMP/releases/tag/p11.201) supplies the sixm client, server, synchronization and voice. Both players need the same game version, layer and sixm build. This release pins **sixm build 196**.
 
 Start solo on each PC first. If the window stays black, [check shader progress in Console](install.md#black-screen-on-first-start). Back up your saves before trying free roam together. Friends can share a world, vehicles, traffic, radio, time and weather. Each player keeps their own story progress.
 
 [Host or join](#host-or-join) · [Connection problems](#if-a-friend-cannot-get-in) · [Quick start in other languages](quick-start.md)
+
+Update the host and every guest together. Build 196 changes both the client and host DLLs. Managed mode checks both before launching. A fresh managed profile leaves Hot mic, Radio and Radio 2 unassigned. You can bind those in sixm. Switching to Raw keeps personal bindings and retires only the original Causeway defaults.
 
 ## Host or join
 
@@ -30,7 +32,7 @@ The launcher applies the choices to a copy of the daily script. Explicit choices
 - **One-game profile.** A new managed invitation supersedes the previous game's temporary reload hint. Causeway saves the prior target, server mode, startup mode and autojoin marker in the local sixm profile. It requests free roam and lets sixm wait for the world to load. It restores the saved choices on exit and retries after an interrupted launch on the next multiplayer start. A different server you choose during the session stays selected.
 - **Failure.** The launcher blocks Play if the invite is incomplete, invalid or still unsaved. If the helper later finds a missing saved invite, an incompatible build, a failed install or a server that cannot start, the game can start without multiplayer. Read the reason in the launcher.
 
-The server lives in `play\coop-server`. The mod folder defaults to `play\bin\mods`. The layer loads `sixm_host.dll`, which runs `sixm.dll`. Keep unrelated native DLLs out of this folder. Managed mode prevents an automatic browser or client update and preserves personal bindings. The [upstream hosting guide](https://github.com/traidy2222/FasterMP/blob/p11.199/apps/sixm-server/HOSTING.md) explains server visibility, reachability and router behavior.
+The server lives in `play\coop-server`. The mod folder defaults to `play\bin\mods`. The layer loads `sixm_host.dll`, which runs `sixm.dll`. Keep unrelated native DLLs out of this folder. Managed mode prevents an automatic browser or client update and preserves personal bindings. The [upstream hosting guide](https://github.com/traidy2222/FasterMP/blob/p11.201/apps/sixm-server/HOSTING.md) explains server visibility, reachability and router behavior.
 
 ## In the game
 
@@ -110,6 +112,6 @@ Run the following commands from the repository root. The default fixtures use sy
 
 Update the release, both archive hashes, both client DLL hashes and the server executable hash in `package/play/bin/multiplayer.ps1`. Update the add-on metadata in `launcher/src-tauri/src/deps.rs` and the matching constants in `launcher/src-tauri/src/coop_recap.rs`. Check the release's `SHA256SUMS.txt`, filenames and server directory layout. A new protocol may change all three.
 
-Compare the pinned [startup join logic](https://github.com/traidy2222/FasterMP/blob/p11.199/mods/sixm/src/net.rs), [mode selection](https://github.com/traidy2222/FasterMP/blob/p11.199/mods/sixm/src/story.rs) and [invite format](https://github.com/traidy2222/FasterMP/blob/p11.199/crates/larp-net/src/meet.rs) before changing the session helper. Check actual server output before updating the readiness parser.
+Compare the pinned [startup join logic](https://github.com/traidy2222/FasterMP/blob/p11.201/mods/sixm/src/net.rs), [mode selection](https://github.com/traidy2222/FasterMP/blob/p11.201/mods/sixm/src/story.rs) and [invite format](https://github.com/traidy2222/FasterMP/blob/p11.201/crates/larp-net/src/meet.rs) before changing the session helper. Check actual server output before updating the readiness parser.
 
 Causeway downloads sixm separately. The upstream archive includes its GPL-3.0-or-later license.

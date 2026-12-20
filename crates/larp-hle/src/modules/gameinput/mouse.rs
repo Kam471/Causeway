@@ -552,7 +552,19 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let dy = pending_dy as f32;
     let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)).max(0.05);
     // Raw mouse counts per poll to [-1, 1] stick deflection.
-    let scale = 0.045 * sens;
+    static AIM: OnceLock<f32> = OnceLock::new();
+    let aim = *AIM.get_or_init(|| {
+        if !super::tuning::enabled() {
+            return 1.0;
+        }
+        std::env::var("LARP_ADS_SENS").ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1.0).clamp(0.1, 2.0)
+    });
+    let scale = 0.045 * sens * super::tuning::scale(aim).standard(left_trigger, || {
+        crate::vehicle::seat() == crate::vehicle::Seat::None
+    });
     let mut rx = (dx * scale).clamp(-1.0, 1.0);
     let y_sign = if INVERT_Y.load(Ordering::Relaxed) {
         1.0

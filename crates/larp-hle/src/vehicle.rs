@@ -223,7 +223,8 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     // (`LARP_KEYBOARD_DRIVING`, `LARP_FLIGHT_KEYS`, `LARP_LMB_MELEE`,
     // `LARP_ADS_SENS`, the walk key): the image is then set up even with the
     // camera auto-centre left to the title.
-    let seat_read = crate::modules::gameinput::mnk::vehicle_seat_wanted();
+    let seat_read = crate::modules::gameinput::mnk::vehicle_seat_wanted()
+        || crate::modules::gameinput::gyro_requested();
     let driving = crate::modules::gameinput::mnk::keyboard_driving_wanted();
     if ac_mode == AutoCenterMode::On && !seat_read {
         return;
@@ -392,6 +393,13 @@ fn in_play(base: usize) -> bool {
 fn state_log_info() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| larp_core::switch_on("LARP_VEHICLE_LOG_INFO"))
+}
+
+/// Unlike a bare Seat::None, this excludes startup and pause screens.
+/// The trigger used to aim on foot also brakes vehicles.
+pub(crate) fn on_foot() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    base != 0 && in_play(base) && seat() == Seat::None
 }
 
 /// Where the local player sits: none on foot, out of play, or before the

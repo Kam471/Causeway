@@ -300,6 +300,7 @@ impl Meter {
         crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
         self.monitor.sample(elapsed, frames as u32, &self.intervals);
         crate::hostmem::second();
+        crate::placedrt::second();
         crate::drivercache::second();
         super::objects_line();
         crate::heapfeed::line(frames);

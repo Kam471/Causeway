@@ -148,6 +148,39 @@ pub fn hdr_safe() -> bool {
     })
 }
 
+/// `LARP_SHARPEN_HDR_HIGHLIGHTS`: opt-in, on only for `1`, `on`, `true`
+/// or `yes` (trimmed, any case); unset, empty and every other word are off.
+/// Off keeps linear-HDR DLSS output unsharpened while `LARP_SHARPEN_HDR_SAFE`
+/// is on, as in v47: enabling the highlight-preserving RCAS pass in linear
+/// HDR brought the white bloom/streak halo back around bright windows in v48
+/// (VODKA v0.8.0, RCAS HDR math, GPL-3.0-or-later). `1` opts in for tests.
+fn parse_hdr_highlights(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+/// Whether the highlight-preserving linear-HDR sharpening pass is opted into
+/// while the HDR guard is on (`LARP_SHARPEN_HDR_HIGHLIGHTS`, read once and said).
+pub fn hdr_highlights() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let text = std::env::var("LARP_SHARPEN_HDR_HIGHLIGHTS").ok();
+        let on = parse_hdr_highlights(text.as_deref());
+        if on {
+            tracing::info!(
+                "highlight-preserving RCAS in linear HDR: opted in (LARP_SHARPEN_HDR_HIGHLIGHTS=1; off by default since v49, it brought the bloom halo back in v48)"
+            );
+        } else {
+            tracing::info!(
+                "highlight-preserving RCAS in linear HDR: off by default (LARP_SHARPEN_HDR_HIGHLIGHTS=1 opts in; linear HDR stays unsharpened while LARP_SHARPEN_HDR_SAFE is on, as in v47)"
+            );
+        }
+        on
+    })
+}
+
 /// The strength asked for, 0 (off) to 1, as an `f32`'s bits. Nothing until
 /// the settings have asked ([`ask`]), which they do at the start.
 static ASKED: AtomicU32 = AtomicU32::new(0);
@@ -405,6 +438,254 @@ void main(uint3 local : SV_GroupThreadID, uint3 group : SV_GroupID) {
     format!("#define A_GPU 1\n#define A_HLSL 1\n#define CAS_HDR {}\n{FFX_A}\n{ours}\n{FFX_CAS}\n{main}", u8::from(hdr))
 }
 
+
+/// VODKA v0.8.0's linear-HDR RCAS shader (skuza-oss/vodka, GPL-3.0-or-later;
+/// PRs #4264/#1233 closed as covered by v0.8.0): bright HDR highlights and
+/// bloom survive sharpening. The work space maps the full finite FP16 range
+/// (up to 65504) through `sqrt(log2(1 + m) / 16)` and returns with
+/// `exp2(m * 16) - 1`, bounded locally (`max_linear * 1.25 + 0.25`) and at
+/// 65504. Compiled with `SHARPEN_HDR=1`, `SHARPEN_CAS=0`,
+/// `SHARPEN_RCAS_TILE=0` and its 8x8 direct path.
+const HDR_RCAS_BODY: &str = r#"
+cbuffer Params : register(b0) {
+    uint g_width;
+    uint g_height;
+    float g_strength;
+    uint g_pad;
+};
+
+Texture2D<float4> g_src : register(t0);
+RWTexture2D<float4> g_dst : register(u0);
+
+float3 sanitize(float3 c) {
+    return float3(
+        (c.r > 0.0) ? min(c.r, 65504.0) : 0.0,
+        (c.g > 0.0) ? min(c.g, 65504.0) : 0.0,
+        (c.b > 0.0) ? min(c.b, 65504.0) : 0.0
+    );
+}
+
+float max3(float3 v) {
+    return max(v.r, max(v.g, v.b));
+}
+
+float4 load_clamped(int2 p) {
+    int2 max_coord = max(int2((int)g_width - 1, (int)g_height - 1), int2(0, 0));
+    int2 q = clamp(p, int2(0, 0), max_coord);
+    return g_src.Load(int3(q, 0));
+}
+
+#if SHARPEN_HDR
+// Map the full finite FP16 range into [0, 1) without losing highlight
+// headroom to an inverse asymptote. Return hue-preserving work-space RGB along
+// with `m = max3(c)` so tiled linear HDR RCAS reuses both across neighbors.
+float4 to_work_hdr_and_max(float3 raw_rgb) {
+    float3 c = sanitize(raw_rgb);
+    float m = max3(c);
+    float tm = sqrt(log2(1.0 + m) * (1.0 / 16.0));
+    float3 w = (m > 0.0) ? c * (tm / m) : float3(0.0, 0.0, 0.0);
+    return float4(w, m);
+}
+#endif
+
+float3 to_work(float3 c) {
+#if SHARPEN_HDR
+    return to_work_hdr_and_max(c).rgb;
+#else
+    return saturate(sanitize(c));
+#endif
+}
+
+float3 from_work(float3 t, float max_linear) {
+#if SHARPEN_HDR
+    t = max(t, 0.0);
+    float tm = max(t.r, max(t.g, t.b));
+    if (tm <= 1e-7) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    float u = min(tm, 1.0);
+    float m = exp2(u * u * 16.0) - 1.0;
+    // Limit overshoot both locally and at the FP16 storage boundary.
+    m = min(m, max_linear * 1.25 + 0.25);
+    m = min(m, 65504.0);
+    return t * (m / tm);
+#else
+    return saturate(t);
+#endif
+}
+
+float fast_luma(float3 c) {
+    return 0.25 * c.r + 0.5 * c.g + 0.25 * c.b;
+}
+
+#if !SHARPEN_CAS
+float3 rcas_filter(float3 b, float3 d, float3 e, float3 f, float3 h, float s) {
+    // AMD FidelityFX RCAS (Robust Contrast Adaptive Sharpening) with single-
+    // pixel denoise damping and analytical anti-ringing lobe bounds.
+    float bL = fast_luma(b);
+    float dL = fast_luma(d);
+    float eL = fast_luma(e);
+    float fL = fast_luma(f);
+    float hL = fast_luma(h);
+
+    float nz = 0.25 * (bL + dL + fL + hL) - eL;
+    float maxL = max(max(max(bL, dL), max(fL, hL)), eL);
+    float minL = min(min(min(bL, dL), min(fL, hL)), eL);
+    nz = saturate(abs(nz) * rcp(max(maxL - minL, 1e-5)));
+    nz = -0.5 * nz + 1.0;
+
+    float3 mn4 = min(min(b, d), min(f, h));
+    float3 mx4 = max(max(b, d), max(f, h));
+
+    float3 hitMin = min(mn4, e) * rcp(max(4.0 * mx4, 1e-5));
+    float3 hitMax = (1.0 - max(mx4, e)) * rcp(min(4.0 * mn4 - 4.0, -1e-5));
+    float3 lobeRGB = max(-hitMin, hitMax);
+
+    // RCAS limit: 0.25 - 1/16 = 0.1875.
+    float lobe = max(-0.1875, min(max3(lobeRGB), 0.0)) * s * nz;
+    return (lobe * (b + d + f + h) + e) * rcp(4.0 * lobe + 1.0);
+}
+#endif
+
+#if SHARPEN_RCAS_TILE && SHARPEN_HDR && !SHARPEN_CAS
+// 10x10 work-space tile for an 8x8 threadgroup plus its 1-pixel cross halo.
+// Each cell stores full-precision float4(to_work(rgb), max3(sanitize(rgb))).
+// The 4 diagonal corners (0,0), (9,0), (0,9), (9,9) are never read by RCAS.
+groupshared float4 g_tile[10][10];
+
+[numthreads(8, 8, 1)]
+void main(
+    uint3 tid : SV_DispatchThreadID,
+    uint3 gid : SV_GroupID,
+    uint3 gtid : SV_GroupThreadID,
+    uint gi : SV_GroupIndex
+) {
+    int2 group_origin = int2(gid.xy * 8u);
+    int2 pos = int2(tid.xy);
+
+    // Every thread in the 8x8 group (including out-of-bounds edge threads)
+    // loads its clamped interior pixel so neighboring in-bounds edge threads
+    // observe the exact same clamped boundary values and all 64 threads reach
+    // GroupMemoryBarrierWithGroupSync() unconditionally.
+    float4 center = load_clamped(pos);
+    float4 e_tap = to_work_hdr_and_max(center.rgb);
+    g_tile[gtid.y + 1u][gtid.x + 1u] = e_tap;
+
+    // Warp 0 (gi 0..31) loads the 32 cross-neighborhood halo pixels:
+    //   gi  0.. 7 -> top    (lane + 1, 0), offset (lane, -1)
+    //   gi  8..15 -> bottom (lane + 1, 9), offset (lane,  8)
+    //   gi 16..23 -> left   (0, lane + 1), offset (-1, lane)
+    //   gi 24..31 -> right  (9, lane + 1), offset ( 8, lane)
+    if (gi < 32u) {
+        uint is_vertical = (gi >> 4u) & 1u;
+        uint is_far = (gi >> 3u) & 1u;
+        uint lane = gi & 7u;
+        uint side = is_far * 9u;
+        uint2 tile_xy = (is_vertical != 0u) ? uint2(side, lane + 1u) : uint2(lane + 1u, side);
+        int2 halo_offset = int2(tile_xy) - int2(1, 1);
+        g_tile[tile_xy.y][tile_xy.x] = to_work_hdr_and_max(load_clamped(group_origin + halo_offset).rgb);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (tid.x >= g_width || tid.y >= g_height) {
+        return;
+    }
+
+    float4 b_tap = g_tile[gtid.y     ][gtid.x + 1u];
+    float4 d_tap = g_tile[gtid.y + 1u][gtid.x     ];
+    float4 f_tap = g_tile[gtid.y + 1u][gtid.x + 2u];
+    float4 h_tap = g_tile[gtid.y + 2u][gtid.x + 1u];
+
+    float max_lin = max(max(max(b_tap.w, d_tap.w), max(f_tap.w, h_tap.w)), e_tap.w);
+    float s = saturate(g_strength);
+    float3 outRGB = rcas_filter(b_tap.rgb, d_tap.rgb, e_tap.rgb, f_tap.rgb, h_tap.rgb, s);
+
+    g_dst[pos] = float4(from_work(outRGB, max_lin), center.a);
+}
+#else
+[numthreads(8, 8, 1)]
+void main(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= g_width || tid.y >= g_height) {
+        return;
+    }
+    int2 pos = int2(tid.xy);
+    float4 center = load_clamped(pos);
+    float3 b_lin = sanitize(load_clamped(pos + int2( 0, -1)).rgb);
+    float3 d_lin = sanitize(load_clamped(pos + int2(-1,  0)).rgb);
+    float3 e_lin = sanitize(center.rgb);
+    float3 f_lin = sanitize(load_clamped(pos + int2( 1,  0)).rgb);
+    float3 h_lin = sanitize(load_clamped(pos + int2( 0,  1)).rgb);
+
+    float3 b = to_work(b_lin);
+    float3 d = to_work(d_lin);
+    float3 e = to_work(e_lin);
+    float3 f = to_work(f_lin);
+    float3 h = to_work(h_lin);
+
+    float max_lin = max(max(max(max3(b_lin), max3(d_lin)), max(max3(f_lin), max3(h_lin))), max3(e_lin));
+    float s = saturate(g_strength);
+
+#if SHARPEN_CAS
+    // AMD FidelityFX CAS (Contrast Adaptive Sharpening) with 3x3 soft min/max.
+    float3 a_lin = sanitize(load_clamped(pos + int2(-1, -1)).rgb);
+    float3 c_lin = sanitize(load_clamped(pos + int2( 1, -1)).rgb);
+    float3 g_lin = sanitize(load_clamped(pos + int2(-1,  1)).rgb);
+    float3 i_lin = sanitize(load_clamped(pos + int2( 1,  1)).rgb);
+    float3 a = to_work(a_lin);
+    float3 c = to_work(c_lin);
+    float3 g = to_work(g_lin);
+    float3 i = to_work(i_lin);
+    max_lin = max(max_lin, max(max(max3(a_lin), max3(c_lin)), max(max3(g_lin), max3(i_lin))));
+
+    float3 mnRGB = min(min(min(d, e), min(f, b)), h);
+    float3 mnRGB2 = min(mnRGB, min(min(a, c), min(g, i)));
+    mnRGB += mnRGB2;
+
+    float3 mxRGB = max(max(max(d, e), max(f, b)), h);
+    float3 mxRGB2 = max(mxRGB, max(max(a, c), max(g, i)));
+    mxRGB += mxRGB2;
+
+    float3 rcpMRGB = rcp(max(mxRGB, 1e-5));
+    float3 ampRGB = sqrt(saturate(min(mnRGB, 2.0 - mxRGB) * rcpMRGB));
+
+    // Scale linearly from 0.0 (off) to 1.0 (full official CAS peak -1/5) so
+    // low values (0.1..0.3) are genuinely subtle instead of jumping straight
+    // to -1/8.
+    float3 wRGB = ampRGB * (-0.2 * s);
+    float3 rcpWeightRGB = rcp(1.0 + 4.0 * wRGB);
+    float3 outRGB = (b * wRGB + d * wRGB + f * wRGB + h * wRGB + e) * rcpWeightRGB;
+#else
+    float3 outRGB = rcas_filter(b, d, e, f, h, s);
+#endif
+
+    g_dst[pos] = float4(from_work(outRGB, max_lin), center.a);
+}
+#endif
+"#;
+
+/// The block of the highlight-preserving RCAS pass: each thread handles one
+/// pixel (8 x 8 threads a group), using the shader's direct 3x3 neighbourhood.
+const HDR_RCAS_BLOCK: u32 = 8;
+
+/// Constants of the highlight-preserving RCAS pass: the shader reads width,
+/// height and strength from the first four words at `b0`; the rest pads the
+/// pass's shared 28-word root constant block.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct HdrRcasParams {
+    width: u32,
+    height: u32,
+    strength: f32,
+    pad: u32,
+    rest: [u32; (CONSTANTS - 4) as usize],
+}
+const _: () = assert!(size_of::<HdrRcasParams>() == CONSTANTS as usize * 4);
+
+fn hdr_rcas_source() -> String {
+    format!("#define SHARPEN_HDR 1\n#define SHARPEN_CAS 0\n#define SHARPEN_RCAS_TILE 0\n{HDR_RCAS_BODY}")
+}
+
 /// What the pass records with: the heap of its views, the root signature,
 /// a pipeline for each sharpener and mode (NIS SDR, NIS linear HDR, CAS
 /// SDR, CAS HDR; made at its first pass, None if it could not be), and our
@@ -416,7 +697,7 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 4],
+    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 5],
     copy: Mutex<Option<ID3D12Resource>>,
 }
 
@@ -498,7 +779,7 @@ impl Pass {
                 views,
                 next: AtomicU32::new(0),
                 root,
-                pipelines: [const { OnceLock::new() }; 4],
+                pipelines: [const { OnceLock::new() }; 5],
                 copy: Mutex::new(None),
             })
         }
@@ -515,12 +796,20 @@ impl Pass {
     }
 
     fn make(&self, device: &ID3D12Device, mode: Mode, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
-        use windows::core::s;
-        let code = if mode == Mode::Cas {
-            crate::host::compile(&cas_source(hdr), s!("main"), s!("cs_5_1"))?
+        if mode == Mode::Cas {
+            self.make_source(device, &cas_source(hdr))
         } else {
-            nis_code(hdr)?
-        };
+            self.make_pipeline(device, &nis_code(hdr)?)
+        }
+    }
+
+    fn make_source(&self, device: &ID3D12Device, source: &str) -> windows::core::Result<ID3D12PipelineState> {
+        use windows::core::s;
+        let code = crate::wine_hlsl::compile(source, s!("main"), crate::wine_hlsl::Stage::Compute)?;
+        self.make_pipeline(device, &code)
+    }
+
+    fn make_pipeline(&self, device: &ID3D12Device, code: &[u8]) -> windows::core::Result<ID3D12PipelineState> {
         // SAFETY: the description points at the live code and root
         // signature through the call.
         unsafe {
@@ -532,9 +821,20 @@ impl Pass {
         }
     }
 
+    /// The highlight-preserving linear-HDR RCAS pipeline (index 4), made at
+    /// its first pass; None if it could not be (said once).
+    fn highlights_pipeline(&self, device: &ID3D12Device) -> Option<&ID3D12PipelineState> {
+        self.pipelines[4]
+            .get_or_init(|| {
+                let made = self.make_source(device, &hdr_rcas_source());
+                made.map_err(|e| give_up(format!("its HDR-highlight pipeline ({e})"))).ok()
+            })
+            .as_ref()
+    }
+
     /// Our texture for an output of `desc`: the one there is if it has the
     /// output's size and format, else a new one in the common layout.
-    fn copy(&self, device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, hdr: bool) -> Option<ID3D12Resource> {
+    fn copy(&self, device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, hdr: bool, label: &str) -> Option<ID3D12Resource> {
         let mut copy = self.copy.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = copy.as_ref() {
             // SAFETY: a live resource.
@@ -588,7 +888,7 @@ impl Pass {
             mode = if hdr { "linear HDR" } else { "SDR" },
             strength = strength(),
             "sharpening: {} on DLSS's picture; a copy of the output made for its size and format",
-            self::mode().name()
+            label
         );
         *copy = Some(made.clone());
         Some(made)
@@ -621,7 +921,8 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     if strength <= 0.0 || GIVEN_UP.get().is_some() {
         return;
     }
-    if hdr && hdr_safe() {
+    let highlights = hdr && hdr_safe() && hdr_highlights();
+    if hdr && hdr_safe() && !highlights {
         return;
     }
     // SAFETY: the host texture of the title's output, alive while the
@@ -630,14 +931,22 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     let Some(host) = crate::host::host() else { return };
     let Some(pass) = pass(&host.device) else { return };
     let mode = mode();
-    let Some(pipeline) = pass.pipeline(&host.device, mode, hdr) else { return };
+    let pipeline = if highlights { pass.highlights_pipeline(&host.device) } else { pass.pipeline(&host.device, mode, hdr) };
+    let Some(pipeline) = pipeline else { return };
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
-    let Some(copy) = pass.copy(&host.device, &desc, hdr) else { return };
+    let label = if highlights { "RCAS highlights" } else { mode.name() };
+    let Some(copy) = pass.copy(&host.device, &desc, hdr, label) else { return };
     let (width, height) = (desc.Width as u32, desc.Height);
     let (nis, cas) = (config(strength, width, height, hdr), cas_config(strength, width, height));
-    let (constants, block): (*const c_void, u32) =
-        if mode == Mode::Cas { (cas.as_ptr().cast(), CAS_BLOCK) } else { ((&raw const nis).cast(), BLOCK) };
+    let rcas = HdrRcasParams { width, height, strength, pad: 0, rest: [0; (CONSTANTS - 4) as usize] };
+    let (constants, block, own_label): (*const c_void, u32, &'static str) = if highlights {
+        ((&raw const rcas).cast(), HDR_RCAS_BLOCK, "layer: RCAS highlights sharpening of DLSS's picture")
+    } else if mode == Mode::Cas {
+        (cas.as_ptr().cast(), CAS_BLOCK, "layer: CAS sharpening of DLSS's picture")
+    } else {
+        ((&raw const nis).cast(), BLOCK, "layer: NIS sharpening of DLSS's picture")
+    };
     let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
     let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -661,12 +970,12 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     };
     let [output_there, output_back] = crate::barriers::around(output, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_COPY_SOURCE);
     let [copy_there, copy_back] = crate::barriers::around(&copy, FIRST, LAYOUT_COMMON, ACCESS_COPY_DEST);
-    crate::cardzones::own(
-        list,
-        if mode == Mode::Cas { "layer: CAS sharpening of DLSS's picture" } else { "layer: NIS sharpening of DLSS's picture" },
-    );
+    crate::cardzones::own(list, own_label);
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| format!("{} sharpening (ours): DLSS's output copied, sharpened back into it", mode.name()));
+    list.note_op(|| {
+        let name = if highlights { "RCAS highlights" } else { mode.name() };
+        format!("{name} sharpening (ours): DLSS's output copied, sharpened back into it")
+    });
     let l = &list.list;
     // SAFETY: an open list; slots of our heap; the output, live, and our
     // texture, which the list keeps; our heap, root signature and pipeline,
@@ -696,10 +1005,11 @@ pub fn status() -> String {
     if strength() <= 0.0 {
         return "Off.".to_owned();
     }
-    if LAST_DLSS.load(Relaxed) != 0 && HDR.load(Relaxed) && hdr_safe() {
+    let hdr_guarded = LAST_DLSS.load(Relaxed) != 0 && HDR.load(Relaxed) && hdr_safe();
+    if hdr_guarded && !hdr_highlights() {
         return "Off for linear HDR (LARP_SHARPEN_HDR_SAFE=0 restores the HDR pass).".to_owned();
     }
-    let name = mode().name();
+    let name: &str = if hdr_guarded { "RCAS (HDR highlights)" } else { mode().name() };
     if let Some(why) = GIVEN_UP.get() {
         return format!("{name} failed: {why}.");
     }
@@ -757,6 +1067,62 @@ mod tests {
     }
 
     #[test]
+    fn hdr_highlights_is_opt_in_and_switchable() {
+        // v49: off by default restores v47's skip-HDR-sharpening (no bloom halo).
+        for off in [None, Some(""), Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("no"), Some("anything")] {
+            assert!(!parse_hdr_highlights(off), "{off:?}: off by default");
+        }
+        for on in [Some("1"), Some(" on "), Some("TRUE"), Some("Yes")] {
+            assert!(parse_hdr_highlights(on), "{on:?}: explicit opt-in");
+        }
+    }
+
+    /// Rust mirror of the highlight-preserving RCAS work space (VODKA v0.8.0):
+    /// the shader text must keep the 65504 clamp and log2 transform, and the
+    /// round trip must keep bright HDR values (up to 65504) within 1% and hue.
+    #[test]
+    fn hdr_highlights_keep_full_fp16_range_and_hue() {
+        fn to_work(rgb: [f32; 3]) -> [f32; 4] {
+            let s = |v: f32| if v > 0.0 { v.min(65504.0) } else { 0.0 };
+            let c = [s(rgb[0]), s(rgb[1]), s(rgb[2])];
+            let m = c[0].max(c[1]).max(c[2]);
+            let tm = ((1.0 + m).log2() * (1.0 / 16.0)).sqrt();
+            let w = if m > 0.0 { let k = tm / m; [c[0] * k, c[1] * k, c[2] * k] } else { [0.0; 3] };
+            [w[0], w[1], w[2], m]
+        }
+        fn from_work(t: [f32; 3], max_linear: f32) -> [f32; 3] {
+            let t = [t[0].max(0.0), t[1].max(0.0), t[2].max(0.0)];
+            let tm = t[0].max(t[1]).max(t[2]);
+            if tm <= 1e-7 {
+                return [0.0; 3];
+            }
+            let u = tm.min(1.0);
+            let m = (u * u * 16.0).exp2() - 1.0;
+            let m = m.min(max_linear * 1.25 + 0.25).min(65504.0);
+            let k = m / tm;
+            [t[0] * k, t[1] * k, t[2] * k]
+        }
+        let source = hdr_rcas_source();
+        assert!(source.contains("min(c.r, 65504.0)"));
+        assert!(source.contains("float m = exp2(u * u * 16.0) - 1.0;"));
+        assert!(source.contains("m = min(m, 65504.0);"));
+        for v in [0.01f32, 0.5, 1.0, 10.0, 100.0, 1000.0, 5000.0, 20000.0, 65000.0, 65504.0] {
+            let w = to_work([v, v * 0.5, v * 0.25]);
+            let out = from_work([w[0], w[1], w[2]], w[3]);
+            let err = (out[0] - v).abs() / v;
+            assert!(err < 0.01, "linear {v} came back as {} ({err})", out[0]);
+            assert!((out[1] / out[0] - 0.5).abs() < 5e-3, "hue moved at {v}: {}", out[1] / out[0]);
+        }
+        // Values above FP16 stay at 65504, and non-positive input becomes 0.
+        let w = to_work([1.0e6, 0.0, 0.0]);
+        assert_eq!(w[3], 65504.0);
+        let out = from_work([w[0], w[1], w[2]], w[3]);
+        assert!(out[0] <= 65504.0 && out[0] >= 65504.0 * 0.99, "{}", out[0]);
+        let neg = to_work([-5.0, f32::NAN, 2.0]);
+        assert_eq!((neg[0], neg[1], neg[3]), (0.0, 0.0, 2.0));
+    }
+
+    #[test]
     fn mode_takes_nis_or_cas() {
         assert_eq!(parse_mode(None), (Mode::Nis, true));
         assert_eq!(parse_mode(Some("")), (Mode::Nis, true));
@@ -783,8 +1149,9 @@ mod tests {
     fn shaders_compile() {
         use windows::core::s;
         for hdr in [false, true] {
-            crate::host::compile(&cas_source(hdr), s!("main"), s!("cs_5_1")).expect("CAS compiles");
+            crate::wine_hlsl::compile(&cas_source(hdr), s!("main"), crate::wine_hlsl::Stage::Compute).expect("CAS compiles");
             super::nis_code(hdr).expect("NIS compiles");
         }
+        crate::wine_hlsl::compile(&hdr_rcas_source(), s!("main"), crate::wine_hlsl::Stage::Compute).expect("HDR highlight RCAS compiles");
     }
 }

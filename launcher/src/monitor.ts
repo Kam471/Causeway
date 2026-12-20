@@ -22,6 +22,10 @@ export function readMonitor(raw: string[], parsed: LogLine[], reset: boolean): R
   }
   for (let i = 0; i < parsed.length; i++) {
     const line = parsed[i]
+    if (line.target === 'larp_gpu::reflex') {
+      buffer.driver(Date.parse(raw[i].split(/\s+/, 1)[0]), line.text)
+      continue
+    }
     if (line.target !== 'larp_gpu::monitor' && !line.target.endsWith('host::meter')) continue
     const stamp = raw[i].split(/\s+/, 1)[0]
     const row = parseReading(Date.parse(stamp), line.target, line.text)
@@ -34,7 +38,7 @@ const time = (at: number) => new Date(at).toLocaleTimeString([], { hour12: false
 const fmt = (v: number | undefined | null, places = 1) => v == null ? '—' : v.toFixed(places)
 const button = (action: string, label: string) => `<button type="button" class="seg-btn" data-monitor="${action}" aria-pressed="false">${label}</button>`
 
-export function monitorHtml(controls: string): string {
+export function monitorHtml(controls: string, timing = '', layout = ''): string {
   return `<section id="cw-monitor" aria-label="Performance monitor">
     <div class="monitor-top">
       <div id="monitor-state"></div>
@@ -62,6 +66,8 @@ export function monitorHtml(controls: string): string {
     </section>
     <div id="monitor-details"></div>
     <div class="monitor-settings">${controls}</div>
+    ${layout}
+    ${timing ? '<div class="monitor-settings">' + timing + '</div>' : ''}
   </section>`
 }
 
@@ -148,6 +154,8 @@ function report(): string {
       `P99 ${fmt(m.p99)} ms · longest ${fmt(m.max)} ms · over 50 ms ${m.long ?? '—'}`,
       `GPU busy estimate ${fmt(row.gpu, 0)}% · local VRAM ${row.vram ? `${row.vram.used}/${row.vram.budget} MiB` : '—'}`,
       ...(budgetNote(row) ? [budgetNote(row)] : []),
+      ...(row.reflex ? ['Reflex, simulation start to GPU completion at ' + time(row.reflex.at) +
+        ' · median ' + fmt(row.reflex.median) + ' ms · p95 ' + fmt(row.reflex.p95) + ' ms'] : []),
       `Background readings ${m.background} of ${m.focusedSamples} focus checks`,
     ] : ['Meter averages only. No output count or individual frame times recorded.']),
   ].join('\n')
@@ -188,11 +196,16 @@ export function refreshMonitor(running: boolean, force = false): void {
   out('axis', row ? `<span>−${range} s</span><span>−${range/2} s</span><span>${buffer.frozen || !running || !fresh ? time(row.at) : 'Now'}</span>` : '')
   const memory = row?.vram
   const pressure = row && budgetNote(row)
+  const timing = row?.reflex
+  const reflex = timing ? '<div class="monitor-intervals" title="Simulation start to GPU completion. Excludes device and display delay.">' +
+    '<span>Reflex · sim to GPU</span><span>Median <b>' + fmt(timing.median) + ' ms</b></span>' +
+    '<span>p95 <b>' + fmt(timing.p95) + ' ms</b></span><span>' + time(timing.at) + '</span></div>' : ''
   const view = !row ? '' : !m.raw ? '<p>This log contains rendered averages. Layer v46 with FPS monitor on adds individual frame times and reported output.</p>' :
     `<div class="monitor-intervals"><span><b>${m.count.toLocaleString()}</b> frames</span>
       <span>99th percentile <b>${fmt(m.p99)} ms</b></span>
       <span>Longest <b>${fmt(m.max)} ms</b></span><span>Over 50 ms <b>${m.long ?? '—'}</b></span>
     </div>
+    ${reflex}
     <div class="monitor-load">
       ${gauge('GPU busy', row.gpu == null ? '—' : row.gpu + '%', row.gpu == null ? null : row.gpu / 100, 'Estimated from how long the game kept GPU work queued')}
       ${gauge('VRAM budget', memory ? `${fmt(memory.used/1024)} / ${fmt(memory.budget/1024)} GiB` : '—', memory ? memory.used / memory.budget : null, 'Local video memory used by the process and its current Windows budget')}

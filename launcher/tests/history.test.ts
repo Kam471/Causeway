@@ -1,6 +1,7 @@
 // Recent-sessions history helpers: pure rows/sparkline/copy over synthetic recaps (no real log data).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { changeMark, isLiveLog, markId, markLabel, readMarks, restoreHidden, sessionView } from '../src/session-tools.ts'
 import { historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyOutcome, historyRow, sparkline, visibleHistory, HISTORY_ROWS_SHOWN } from '../src/history.ts'
 import type { SessionRecap } from '../src/recap.ts'
 
@@ -32,6 +33,36 @@ test('a row says when, how long, outcome, base fps, FG, result-39, RR fallbacks 
   assert.equal(row.hitches, 4)
   assert.equal(historyRow(base({ outcome: 'error', fpsMedian: null, fgPresentedEachLast: null })).outcomeTone, 'bad')
   assert.equal(historyRow(base({ fpsMedian: null })).fpsText, 'no base fps logged')
+})
+
+test('local run labels survive rotation, hide and restore without changing the copied report', () => {
+  const r = base()
+  const archived = { ...r, sourceName: 'archived.log' }
+  const next = base({ started: '2026-01-02T10:00:01' })
+  const marks = changeMark([], r, { label: '  30  × 4  ' })
+  assert.equal(sessionView([archived], marks, false).label(archived), '30 × 4')
+  assert.equal(sessionView([next], marks, false).label(next), '')
+  assert.equal(historyCopyText([r]).includes('30 × 4'), false)
+  const saved = readMarks(JSON.stringify(changeMark(marks, archived, { hidden: true })))
+  const { visible, hidden } = sessionView([archived, next], saved, false)
+  assert.deepEqual(visible, [next])
+  assert.equal(hidden, 1)
+  assert.deepEqual(restoreHidden(saved), marks)
+  assert.equal(isLiveLog(r, true), true)
+  assert.deepEqual(sessionView([r], saved, true).visible, [r])
+  assert.equal(sessionView([r], saved, true).label(r), '')
+  assert.deepEqual(changeMark(marks, r, { label: '' }), [])
+  assert.deepEqual(restoreHidden(changeMark([], next, { hidden: true })), [])
+})
+
+test('local run labels are bounded and invalid preferences do not hide sessions', () => {
+  for (const raw of [null, '', '{}', '[null]', 'invalid', '[{"id":5,"hidden":true}]']) assert.deepEqual(readMarks(raw), [])
+  assert.equal(markId(base({ ended: '' })), '')
+  assert.equal(markLabel('a\u202eb\n  c'), 'a b c')
+  assert.equal(Array.from(markLabel('😺'.repeat(100))).length, 48)
+  assert.deepEqual(changeMark([], base({ started: '' }), { hidden: true }), [])
+  const saved = Array.from({ length: 110 }, (_, i) => ({ id: String(i), hidden: true }))
+  assert.equal(readMarks(JSON.stringify(saved)).length, 96)
 })
 
 test('visibleHistory caps rows at the newest few', () => {
@@ -212,4 +243,80 @@ test('traces share a scale and need at least two valid readings on both sides', 
   for (const fpsTrace of [undefined, [1], [2, NaN], [10, Infinity], [1, -1], new Array(91).fill(50)]) {
     assert.ok(!render({ ...b, fpsTrace }).includes('<svg'))
   }
+})
+
+import { bandText, healthCsv, healthLine, notableBand, runHealth, slowShare, spanText, windowFrames, type SessionPerf } from '../src/run-health.ts'
+
+const load: SessionPerf = {
+  busyMs: 92000, generatingTargetMs: 80000, singleMs: 20000, longestSingleMs: 12000,
+  overMs: 22000, singleOverMs: 19000, lowestMarginMib: -140, baseFps: 27.2, reportedFps: 94.3,
+  p95Ms: 44.6, p99Ms: 51.9, frames: 2501, startOffset: 60, binWidth: 80,
+  bands: [{ busyMs: 62000, singleMs: 1000, overMs: 2000 }, { busyMs: 30000, singleMs: 19000, overMs: 20000 }],
+}
+test('load timeline uses measured time, marks missing windows and exports numbers alone', () => {
+  assert.equal(spanText(0), '0s')
+  assert.equal(spanText(3601000), '1h 1s')
+  assert.equal(notableBand(load), 1)
+  assert.match(bandText(load, 1), /02:20–03:40.*19s at 1×/)
+  assert.match(bandText({ ...load, bands: [{ busyMs: 0, singleMs: 0, overMs: 0 }] }, 0), /No high-load samples/)
+  assert.match(healthLine(load), /27\.2 base FPS.*44\.6 ms/)
+  assert.match(healthCsv(load), /60,140,62000,1000,2000\r\n140,220,30000,19000,20000\r\n$/)
+  assert.match(healthCsv({ ...load, lowestMarginMib: null, generatingTargetMs: 0 }), /60,140,62000,,\r\n/)
+  assert.equal(runHealth(undefined, 0), '')
+  assert.match(runHealth(load, 0), /19s overlapped VRAM pressure/)
+  assert.doesNotMatch(runHealth({ ...load, singleMs: 0, generatingTargetMs: 0 }, 0), /1× with generation/)
+})
+
+test('jump links and CSV use measured frame spans with no false zeros on older runs', () => {
+  const frames = { frames: 125, frameUs: 4000000, reportedFrames: 500, longestUs: 71234, over50: 3 }
+  const band = { ...load.bands[0], ...frames, busyMs: 4000, singleMs: 0, overMs: 0 }
+  const trace = { ...load, frames: 250, over50: 3, longestUs: 71234, bands: [
+    band, { busyMs: 0, singleMs: 0, overMs: 0 }, { ...band, over50: 0, longestUs: 40000 },
+  ] }
+  assert.deepEqual(windowFrames(band), { frames: 125, base: 31.25, output: 125, over50: 3, longest: 71.234 })
+  assert.equal(slowShare(trace), 1.2)
+  assert.equal(slowShare(load), null)
+  assert.equal(slowShare({ ...trace, over50: 0 }), 0)
+  assert.equal(windowFrames({ ...band, frameUs: 0 }), null)
+  assert.equal(windowFrames({ ...band, reportedFrames: Number.NaN }), null)
+  assert.equal(windowFrames({ ...band, over50: 126 }), null)
+  assert.equal(notableBand(trace), 0)
+  assert.equal(notableBand({ ...trace, bands: [...trace.bands].reverse() }), 2)
+  assert.match(bandText(trace, 0), /31\.3 base \/ 125\.0 reported FPS.*3 over 50 ms.*71\.2 ms max/)
+  assert.match(healthCsv(trace), /125,31\.250,125\.000,3,71\.234\r\n140,220,0,0,0,,,,,\r\n/)
+  assert.match(runHealth(trace, 1), /data-health-jump="0">Slowest frame/)
+  assert.match(runHealth(load, 1), /data-health-jump="1">Most time at 1×/)
+  assert.doesNotMatch(runHealth(load, 1), /Slowest frame/)
+  const comparisonResult = comparison(base({ perf: trace }), base({ sourceName: 'b.log', perf: load }))
+  const metric = comparisonResult.metrics.find(m => m.label.includes('over 50 ms'))
+  assert.equal(metric?.a, 1.2)
+  assert.equal(metric?.b, null)
+})
+
+test('Reflex windows are averaged as windows and absent readings stay absent', () => {
+  const reflex = { windows: 3, medianUs: 154500, p95Us: 190500 }
+  const sample = { ...load, reflex, bands: [{ ...load.bands[0], reflex }, load.bands[1]] }
+  const cmp = comparison(base({ perf: sample }), base({ sourceName: 'b.log', perf: load }))
+  const row = cmp.metrics.find(m => m.label === 'Reflex p95 (ms)')!
+  assert.equal(row.a, 63.5)
+  assert.equal(row.b, null)
+  assert.equal(deltaText(row), '—')
+  assert.match(bandText(sample, 0), /Reflex 51\.5 ms/)
+  assert.doesNotMatch(bandText(sample, 1), /Reflex/)
+  assert.match(runHealth(sample, 1), /Mean across 3 sample windows/)
+  assert.match(healthCsv(sample), /3,51\.500,63\.500\r\n140,220,30000,19000,20000,0,,\r\n$/)
+  assert.doesNotMatch(healthCsv(load), /reflex/)
+  const bogus = { ...sample, reflex: { ...reflex, medianUs: Number.NaN } }
+  assert.doesNotMatch(runHealth(bogus, 0), /NaN|Reflex/)
+})
+
+test('comparisons exclude round-tripped duplicates, live Windows names and capped sessions', () => {
+  const a = base({ sourceName: 'one.log', perf: load })
+  const b = base({ sourceName: 'two.log', perf: { ...load, singleMs: 0 } })
+  assert.deepEqual(comparisonRuns([a, { ...a, sourceName: 'One.LOG' }, base({ sourceName: 'PLAY.LOG' }), { ...b, partial: true }], true), [a])
+  assert.equal(historyRow({ ...b, partial: true }).outcomeLabel, 'Partial log')
+  const c = comparison(a,b)
+  assert.equal(c.metrics.find(m => m.label.includes('time at 1×'))?.a, 25)
+  assert.equal(c.metrics.find(m => m.label.includes('time at 1×'))?.b, 0)
+  assert.equal(c.metrics.find(m => m.label.includes('p95'))?.a, 44.6)
 })

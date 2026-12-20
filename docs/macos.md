@@ -309,6 +309,9 @@ The Mac launcher passes the console model, intro choice, optional frame cap and 
 menu language directly. It uses the package's `shader-replace-200` directory if present.
 Absent replacements select the translator fallback. Windows script presets, automatic
 precompilation, automatic backups, co-op, native mods, add-ons and updates are unavailable in this preview.
+Play disables the layer’s VISE and native mod loaders even if the selected Windows folder
+contains those add-ons. Keep the test guest in a separate folder to avoid loading external
+graphics proxies.
 Keep an independent copy of any saves before testing. The **×** beside a choice forgets its
 path only.
 

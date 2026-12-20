@@ -49,6 +49,7 @@ mod hostmem;
 mod drivercache;
 mod wine_hlsl;
 mod poolheap;
+mod placedrt;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]

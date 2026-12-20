@@ -1,6 +1,6 @@
 {
   "name": "causeway",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "build:macos": "tsc --noEmit && vite build --mode macos",
     "test:ui:macos": "node tools/preview/macos.mjs",
-    "test": "node --test tests/features.test.ts tests/coast.test.ts tests/favorites.test.ts tests/layerchangelog.test.ts tests/onboarding.test.ts tests/keybind.test.ts tests/addons.test.ts tests/autoset.test.ts tests/friends.test.ts tests/achievements.test.ts tests/wins.test.ts tests/discord.test.ts tests/setupcode.test.ts tests/settings-code.test.ts tests/offline.test.ts tests/advice.test.ts tests/varweather.test.ts tests/shortcut.test.ts tests/recap.test.ts tests/monitor.test.ts tests/controller-status.test.ts tests/command.test.ts tests/command-catalog.test.ts tests/history.test.ts tests/coop-recap.test.ts tests/update.test.ts",
+    "test": "node --test tests/features.test.ts tests/coast.test.ts tests/favorites.test.ts tests/layerchangelog.test.ts tests/onboarding.test.ts tests/keybind.test.ts tests/addons.test.ts tests/autoset.test.ts tests/friends.test.ts tests/achievements.test.ts tests/wins.test.ts tests/discord.test.ts tests/setupcode.test.ts tests/settings-code.test.ts tests/offline.test.ts tests/advice.test.ts tests/varweather.test.ts tests/shortcut.test.ts tests/recap.test.ts tests/monitor.test.ts tests/panel-layout.test.ts tests/display-modes.test.ts tests/controller-status.test.ts tests/command.test.ts tests/command-catalog.test.ts tests/history.test.ts tests/coop-recap.test.ts tests/update.test.ts",
     "test:ui": "node tools/preview/check.mjs",
     "test:release": "npm run build && npm test && npm run test:ui",
     "tauri": "tauri"

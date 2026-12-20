@@ -44,7 +44,7 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 
 # Only these switches: none taken over from the shell this is started in.
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
-# $env:LARP_RESOLUTION = "5120x1440"  # the display mode the game asks for; unset = your monitor's own mode
+# $env:LARP_RESOLUTION = "5120x1440"  # v52 Output size on restart. Includes 3840x1080 and 2560x1080. Unset uses the game or F10.
 # $env:LARP_D3DMETAL = "1"  # Wine with D3DMetal only (WinMac 9f4adbb9). Filter unsupported texture aliases and RGB32 writes, identify translated shaders and use fallback depth bounds and counters.
 $env:LARP_CARD_WAIT_WATCH = "1"  # log long card waits (logging only)
 $env:LARP_CARD_RESERVE_MB = "0"  # a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
@@ -132,7 +132,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_CREATED_RECORD_SKIP = "0"  # on by default (VODKA PR #2874, skuza-oss/vodka, adapted): after the first save scan, pipelines already saved do not copy their record into the save queue again (their shaders still do); uncomment for the old copy-every-record queue
 # $env:LARP_TDR_ADVICE = "0"  # on by default (larpcity PR #6875, gamingwithhomie, adapted): the device-removal report advises a longer TdrDelay only for a timeout reason and names NVIDIA's shader heap when its driver-profile bit is not set; uncomment for the old report
 # $env:LARP_REFLEX_STATE_GATE = "0"  # on by default (larpcity PR #6897, ExzoTikStyle, adapted): Streamline Reflex sleep, mode changes and markers are serialized, the latency sample is skipped while one is in flight and a missing slReflexGetState no longer ends Streamline setup; uncomment for the old unguarded calls
-# $env:LARP_LATENCY_REPORT = "1"  # off by default: a Reflex latency line in play.log every 5 s (with the gate on, also per-stage averages and maxima); uncomment to take it
+# $env:LARP_LATENCY_REPORT = "1"  # off by default. Sample Reflex simulation-to-GPU latency every 5 s for F9, monitor and history. The state gate adds per-stage averages and maxima.
 # $env:LARP_COPYBACK_RETAIN = "0"  # on by default (larpcity PR #6889, ExzoTikStyle): a recorded readback copy keeps its source texture until the submission runs, and a released texture forgets its pending first copy before its host copy retires; uncomment for the old behaviour
 # $env:LARP_READBACK_UPLOAD_SNAPSHOT = "0"  # on by default (funk-larp 6db1130d / DILIH 3cce94856): readback uploads take their bytes and hash under the seqlock, retrying or resending after a landing; uncomment for the old single read
 # $env:LARP_THIN_LIST_RELEASE = "0"  # on by default (VODKA PR #2817, skuza-oss/vodka): a list done recording lets go of its card-copy notes instead of holding them into its next recording; uncomment for the old notes held until the next submission
@@ -215,6 +215,76 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_DS_HAPTICS_FLAGS = "0"  # on by default (larpcity #3116 / funk-larp 50bc6834): DualSense rumble/haptics-off flags are set only while motors run or on release, keeping USB audio haptics on when idle; uncomment for 0x03 on every report
 # $env:LARP_XGAMESAVE_READ_LENGTH = "0"  # on by default (larpcity PR #6905, ExzoTikStyle): a save blob is read against the length from its opened handle and refused (NO_ACCESS, buffers untouched) if it shrinks or grows during the read, reading at most one probe byte past the expected length; uncomment for the old unbounded read
 # $env:LARP_XMA_DECODE_FIX = "0"  # on by default (larpcity PR #6906, ExzoTikStyle): the XMA quantisation step reads a 5-bit extension ending exactly at the frame end and refuses a step cut off mid-extension instead of corrupting the channel step (checked/saturating arithmetic); uncomment for the old step loop
+# $env:LARP_SL_FRESH_OPTIONS = "0"  # v52 on by default. Reconfirm DLSS-G after a refused options change.
+# $env:LARP_PRESSURE_RELIEF = "0"  # v52 on by default. Allow texture drops and trim idle RT pages at the Windows local VRAM limit.
+# $env:LARP_DESCRIPTOR_FAST = "0"  # v52 on by default (VODKA #4539 idea). Inline small descriptor ranges and share the placed-view lookup.
+# $env:LARP_VISE = "0"  # v52 Start VISE when installed. Set to 0 to skip VISE, its plugins and scripts.
+# $env:LARP_F9_GUIDE = "0"  # v52 Show a p95 interval, budget headroom and 1x reasons in F9. Shift+F9 hides or restores the panel. Ctrl+F9 resets the graph and lows. Set to 0 for the earlier view.
+# $env:LARP_WARM = "all"  # v52 Auto queues previously used pipelines once there is enough history. all = previous full queue, used = short list even on first launch, 0 = none.
+# $env:LARP_BUFFER_GUARD = "0"  # v52 Guard ahead buffer copies against stale writes and duplicate budget charges. Set to 0 for previous behavior.
+# $env:LARP_MENU = "0"  # v52 Show the F10 settings overlay by default, even without VISE. Set to 0 to release F10.
+# $env:LARP_LIVE_MOUSE = "0"  # v52 Mouse look and aim scales apply live in F10 or through NativeSettings. Set to 0 to keep only launch values.
+# $env:LARP_BUILTIN_BINDINGS = "0"  # v52 Use the built-in direct layout when Mouse + keys is selected. Set to 0 for controls.ini.
+# $env:LARP_CONTROLS = "pad"  # v52 Mouse capture policy. Auto when unset, mnk for mouse, pad to leave the cursor alone.
+# $env:LARP_NS_XML = "0"  # v52 Generate the Causeway tab when NativeSettings is installed. Custom XML is preserved.
+# $env:LARP_NS_LIVE = "0"  # v52 Apply the pause menu live actions, including mouse speed, within a second of saving.
+# $env:LARP_MENU_COAST = "0"  # v52 F10 with the original plum colours and row numbers.
+# $env:LARP_OVERLAY_DIRECT = "0"  # v52 Restore the extra overlay copies, resize pass and trial paint.
+# $env:LARP_OVERLAY_FIT = "0"  # v52 Restore F9 and F10 sizing based on the game resolution.
+# $env:LARP_PROXY_REPORT = "0"  # v52 Hide the optional PC setup list of game proxy libraries.
+# $env:LARP_MENU_KEYS = "0"  # v52 Disable reset, undo and device-aware prompts in F10.
+# $env:LARP_MENU_PAD = "1"  # v52 Optional, View + Menu on one controller opens F10. The game may see the first press.
+# $env:LARP_PERF_PAD = "0"  # v52 Disable L3 + R3 holding for F9.
+# $env:LARP_PAD_LOST_NOTICE = "0"  # v52 Disable the controller disconnect notice.
+# $env:LARP_CARD_COPY_INDEX = "0"  # v52 On by default. Use the old vector scans for GPU copy conflicts.
+# $env:LARP_DLSS_RR_PRESET = "F"  # v52 Optional. Ray Reconstruction model D, E or F, independent of DLSS SR.
+# $env:LARP_GYRO_AIM = "normal"  # v52 Off by default. Hold L2 or LT on foot for motion aiming with SDL3. gentle, normal or quick.
+# $env:LARP_PANEL_CORNER = "top-right"  # v52 F9 position. Choose a corner or two percentages like 80x20 across the free area.
+# $env:LARP_PANEL_COLOR = "navy"  # v52 Background tint for the compact and monitor views.
+# $env:LARP_PANEL_SCALE = "120"  # v52 Size of the compact and monitor views in percent, 50 to 200.
+# $env:LARP_PANEL_OPACITY = "35"  # v52 Shade strength for the compact and monitor views, 0 to 100. Unset uses 50.
+# $env:LARP_PANEL_SMALL_DETAIL = "0"  # v52 Hide frame time and 1% low on the compact strip.
+# $env:LARP_PANEL_ROWS = "graph"  # v52 Monitor layout. rates, graph or full. Also adjustable in FPS monitor.
+# $env:LARP_QUAD_FAINT_HIDE = "0"  # on by default (layer v47, Tequila 0.4.2 e39ba54/e3a51c1): a quad mask enabling at most one pixel hides the draw with empty scissors (vertices still store) or drops it storeless while its mask variant is made; uncomment for the old draw-whole fallback
+# $env:LARP_KEPT_HOLE_CREDIT = "0"  # on by default (layer v47, larp-more-better v0.7.0 / Tequila 0.4.0 f4227ff): below 15 GiB dedicated VRAM, texheap holes no longer count as free room for kept mips; uncomment to credit holes on every card again
+# $env:LARP_DROP_HOLD_MS = "0"  # auto (layer v47, ryuki-v1 v1.3.2): 2000 ms drop hold on cards with 15 GiB or more dedicated VRAM, off below; a number sets ms, 0 turns it off
+# $env:LARP_TITLE_WINDOW = "0"  # on by default (layer v47, VODKA #3996 via J-BOX v1.6.0): the swap chain prefers the title's own window (larp.wndproc) and ignores tool/transparent/small process windows; uncomment for the old first-visible-window pick
+# $env:LARP_SHARPEN_HDR_HIGHLIGHTS = "1"  # opt-in OFF by default since layer v49 (VODKA v0.8.0; v48 shipped it on and the white bloom/streak halo came back around bright windows on the rig): =1 runs the highlight-preserving linear-HDR RCAS pass while LARP_SHARPEN_HDR_SAFE is on; unset keeps the v47 skip (LARP_SHARPEN_HDR_SAFE=0 restores the old NIS/CAS HDR pass)
+# $env:LARP_HDR_UI_PREMULT = "0"  # on by default (layer v49, larpcity #240): SDR UI plane over an HDR10 PQ back buffer converts straight colour and weights PQ by the plane alpha for the ONE / INV_SRC_ALPHA blend; uncomment for the old HDR UI branch
+# $env:LARP_MIPS_COMPLETE_REPAIR = "0"  # on by default (layer v49, VODKA PR #4020): a complete unshifted 2D read supplies missing levels and slices at the expected base, published only when every piece landed; uncomment for the old partial range
+# $env:LARP_WATCH_AFTER_WRITE = "0"  # on by default (layer v49, larpcity #207): our_write tells texevents and heapfeed after the write completed and the guards lock was dropped; uncomment for the old pre-write notification order
+# $env:LARP_PIECES_OVERLAP_REPORT = "1"  # default follows diagnostics (off in release): =1 forces the piece-creation overlap scan on, =0 forces it off
+# $env:LARP_BUDGET_FIT = "0"  # on by default (layer v49, VODKA PR #4269): planning budget adds up to 3/32 of the system local budget (capped at 768 MiB, LARP_BUDGET_FIT_CAP_MB); uncomment to pass the system budget through
+# $env:LARP_LAYOUT_CACHE = "0"  # on by default (layer v49, VODKA a389ba2b / PengVIn): normalized texture layouts cached in 1024 four-way shards; uncomment for the uncached sizing path
+# $env:LARP_PLACED_RT = "0"  # auto (layer v51, clancy-larp 970adcc): 2D single-sample render targets in four formats placed in dedicated heaps on RTX 50 native Windows; 1 forces on, 0/off disables; uncomment to disable
+# $env:LARP_ALIAS_OWN = "off"  # default auto isolates R11G11B10_FLOAT (format 26) from the shared alias pool when LARP_ALIAS_SHARE=1; uncomment to disable isolation (an explicit list like "26" is strict with no automatic fallback)
+# $env:LARP_ALIAS_HEADROOM = "0"  # on by default (layer v51, VIvidia/VIctory-MA): automatic isolation requires VRAM headroom and falls back to the shared layout otherwise; uncomment to disable the gate and keep heap-failure fallback only
+# $env:LARP_RT_DECODE_POOL = "0"  # on by default (layer v51, larpcity #340): reuse up to 8 decoded RT input pages (4 under card pressure, 0 over budget) and skip instance UAV waits with no top-level tables; uncomment for a fresh buffer per call
+# $env:LARP_MIPS_CPU_DETILE_ONCE = "0"  # on by default (layer v51, funk-larp f6b054d): detile CPU-readable level 0 once into the CPU image and copy rows into the upload footprint; uncomment for the old double detile
+# $env:LARP_DSTORAGE_DIRECT_MIP = "0"  # on by default (layer v51, LMB #219 / VODKA 7971c019): plain file reads into held mip buffers read directly into the buffer (keeps READ_RANGE and 1450 split/backoff); uncomment for read-beside-copy
+# $env:LARP_BUFFER_SEQ_ISOLATE = "0"  # on by default (layer v51, Tequila v0.3.0 via funk-larp): placed-texture changes stay out of the buffer memo and IA sequence; uncomment for the old shared sequence
+# $env:LARP_IA_DEDUP = "0"  # on by default (layer v51, Tequila v0.3.0 via funk-larp): skip identical vertex/index input-assembler sets on the same host list; uncomment to set them every draw
+# $env:LARP_RR_FEATURE_RESET = "0"  # on by default (layer v51, Vertex 3.1.2 G3): a freshly made Ray Reconstruction feature resets its history on its first evaluation; uncomment for the old behaviour
+# $env:LARP_RT_INSTANCE_SANITIZE = "0"  # on by default (layer v51, VIvidia 3.0.0): non-finite or zero-row RT instance transforms become identity with no BLAS in the internal instance pass; uncomment for the old pass
+# $env:LARP_NGX_RELEASE_ASYNC = "0"  # on by default (layer v51, VIctory-MA b3816bd1): NGX feature release/destroy runs on a worker and replaced features retire past in-flight lists; uncomment for synchronous release
+# $env:LARP_RAIN_ATMOSPHERE_SYNC = "0"  # on by default (layer v51, VODKA #4407): rainy shower types pick their base from the precipitation tag and copy its atmosphere word while LARP_RAIN_FIX is on; uncomment for the old mapping
+# $env:LARP_ANISOTROPY = "16"  # opt-in graphics (layer v51, VODKA #4136): raise 7 title static samplers to 16x; uncomment to enable (first enabled start needs a pipeline re-warm; shader translator cache keys stay valid)
+# $env:LARP_MENU_SIDES = "0"  # on by default: side blur/darken/fade and cutscene bar carry for a centred 16:9 plane; uncomment to turn menu sides off
+# $env:LARP_SL_PICTURE_EXTENT = "0"  # on by default: Streamline back-buffer and HUD-less tags use the barred picture rectangle; uncomment for the full window extent
+# $env:LARP_COPY_SLABS_LATE_FIX = "0"  # on by default (layer v50, Causeway): rare card copy-slab classes arm low stock only when eligible, low clears before making ends, and a bounded busy card turn counts as answering; uncomment for the old LateStock judgement
+# $env:LARP_RR_KEEP_USABLE_GBUFFER = "0"  # on by default (layer v50, Causeway): a transient smaller G-buffer bind falls back to the newest same-layout history entry at least render-size within 4 frames; uncomment for the old single-seen fallback
+# $env:LARP_RR_GBUFFER_LOG_MS = "0"  # default 5000 ms per (old,new,kept) size-change line; 0 restores one line per change
+# $env:LARP_CARDMEM_REPORT = "0"  # on by default (layer v50, Causeway): INFO card-memory account (card/PC totals, kept mips, system figures, budget/per-class/drop counters) every 30 s and on passing the raw DXGI budget; uncomment for the old debug-only line
+# $env:LARP_HITCH_UNATTRIBUTED = "0"  # on by default (layer v50, Causeway): a hitch whose every layer slot is under 5 ms is marked unattributed; uncomment for the old line
+# $env:LARP_SL_TOKEN_CACHE = "0"  # on by default (layer v50, VODKA PR #3905): Streamline frame tokens remembered by frame index so interleaved update/submit lookups do not advance its token ring; uncomment for the direct call every time
+# $env:LARP_RR_HOLD_FRAMES = "0"  # default 8 (max 60): a Ray Reconstruction guide miss within this many dispatches of the last RR evaluation holds the last RR picture while the RR feature still answers; 0 turns the hold off
+# $env:LARP_UI_AREA_FILTER = "0"  # on by default (layer v50, VODKA PR #4290): UI planes larger than the output are area-filtered (coverage-weighted texel average, max 8x8); uncomment for plain bilinear
+# $env:LARP_SL_STALL_RESTART = "0"  # on by default (layer v50, larpcity #124): a silent one-frame-a-present DLSS-G stall is retried after 90 presents (~3 s at 30 fps), up to 3 fast tries before the old slow 6000-present retry; uncomment for the old 600-present one-try wait
+# $env:LARP_DSTORAGE_SPLIT_RETRY = "0"  # on by default (layer v50, larpcity #255): a 1450 file read above 64 KiB halves its chunk and at or below it retries with bounded backoff under a 500 ms deadline; uncomment for the old single-pass/one-release path
+# $env:LARP_DRIVER_CACHE_WARM = "0"  # auto (layer v50, clancy-larp 36fe69f): on for NVIDIA on native Windows (off on Wine/other; 1 forces): map the driver DXCache at the end of loading with a tiny probe compute pipeline on a background thread; uncomment to turn off
+# $env:LARP_NVPROFILE_PRESERVE_HEAP = "0"  # on by default (layer v50, VIctory-MA b3816bd1): keep an already-enlarged NVIDIA shader-heap value (1024/2048 MiB) as it is instead of ORing the bit again; uncomment for the old before | BIT write
+# $env:LARP_WORKER_STACK_MB = "0"  # default is now 8 MiB on native Windows (layer v50, LarpRTX/clancy-larp; 64 MiB under Wine); 0 restores the platform default, n sets MiB
+# $env:LARP_PAGER_SLOT_REST = "0"  # on by default (layer v48, VODKA PR #4232 via J-BOX v1.6.0): released shared pager slots with a pending storage write stay out of reuse until it settles; uncomment for the old immediate reuse
 # $env:LARP_APU_RETAIN = "0"  # on by default (larpcity PR #1955, HolyRoses): APU streams and XMA sample buffers kept across activations in bounded buckets/pool, reset on reuse, instead of freed and remade; uncomment for the old behaviour
 # $env:LARP_CRASH_DUMP_OUT_OF_PROCESS = "0"  # on by default (larpcity PR #6904, gamingwithhomie): a crashing game starts a second copy of itself (hidden crash-dump subcommand) to write the dump from outside, so a lock a stopped thread holds cannot hang the dump and the game; uncomment for the old in-process dump
 # $env:LARP_COMMIT_LIMIT_SURVIVE = "0"  # on by default (larpcity PR #6784): when Windows commit is full (os error 1455) refused commits are retried, recorded for the crash report and explained, streamed data is evicted so the title frees commit, and the crash dump thread stack is precommitted; uncomment for the old behaviour, refusals fail as before with no explanation
@@ -256,7 +326,7 @@ $env:LARP_PAGER_BACKOFF = "1"  # ab-1218 (VODKA/larpcity): a refused memory hand
 $env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back pages committed, fewer VirtualAlloc stalls while streaming (remove the line to turn off)
 # $env:LARP_ALIAS_DIRECT = "1"  # ab-1218 (VODKA): copy aliased textures in one GPU copy instead of two; off until a visual A/B
 # --- ab-1219 in-game QoL (12-10). ON by default; the commented ones are off on purpose, see their notes. ---
-# $env:LARP_FRAME_GENERATION = "4"  # 4x frame generation (RTX 50 only; "3" = 3x, "2" = 2x). Unset = the F10 row. Measured on an RTX 5070 Ti: base fps 34.5 at 4x vs 35.9 at 2x
+# $env:LARP_FRAME_GENERATION = "4"  # Frame multiplier. 0 forces it off. 2, 3 or 4 for supported hardware. Unset leaves control to F10.
 # $env:LARP_FRAME_WARP = "on"  # experimental NVIDIA Reflex 2 Frame Warp (needs a user-supplied nvngx_latewarp.dll in bin\dlss or bin\streamline, or LARP_FRAME_WARP_DLL; also alongside Streamline frame generation by default, see LARP_FRAME_WARP_WITH_FG below; off by default)
 # $env:LARP_FRAME_WARP_WITH_FG = "0"  # roll back the FG combo: Frame Warp runs only with frame generation off (unset = runs alongside Streamline DLSS-G; "0"/"off"/"false"/"no" = off; read at launch, restart to change; menus/exposure/non-whole frames stay unwarped)
 # $env:LARP_FRAME_WARP_FG_FIELD = "0"  # on by default (tomk134 build 5): tag the warped HUD-less picture plus a rotation distortion field for DLSS-G; "0"/"off"/"false"/"no" = the old un-fielded warp (also set 0 if you raise LARP_FRAME_WARP_ORBIT above 0 under FG; direct path unaffected); read at launch, restart to change

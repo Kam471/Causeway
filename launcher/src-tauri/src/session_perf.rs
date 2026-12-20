@@ -1,0 +1,484 @@
+//! Bounded, local summaries of monitor v1. No samples, file paths or free text
+//! cross the launcher boundary. Busy foreground time is a measurement filter,
+//! not a guess at whether the player was moving or in a menu.
+use chrono::NaiveDateTime;
+use serde::Serialize;
+
+const MAX_BINS: usize = 96;
+const FIRST_WIDTH: u32 = 5;
+const WARMUP: u32 = 60;
+const MIN_GPU: u8 = 85;
+const ONE_SECOND: u64 = 1_000_000;
+const CAP: usize = 10_000; // 0.1 ms histogram, final bin includes >= 1 s
+const LONG_FRAME_US: u32 = 50_000;
+
+// The driver exposes percentiles for a small, changing set of frames.
+// Keep the sums and a count so timelines can combine windows without
+// mistaking a mean of window p95s for a percentile of the whole run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Reflex {
+    windows: u64,
+    median_us: u64,
+    p95_us: u64,
+}
+
+impl Reflex {
+    fn empty(&self) -> bool {
+        self.windows == 0
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.windows += other.windows;
+        self.median_us += other.median_us;
+        self.p95_us += other.p95_us;
+    }
+
+    fn parse(msg: &str) -> Option<Self> {
+        if msg.len() > 1024 {
+            return None;
+        }
+        let (n, timing) = msg.strip_prefix("Reflex latency over ")?.split_once(
+            " reports: PC latency, the game's part (sim start to GPU render end) median ",
+        )?;
+        let (median, tail) = timing.split_once(" us, p95 ")?;
+        let (p95, _) = tail.split_once(" us; sim start to present start ")?;
+        let median_us = median.parse::<u64>().ok()?;
+        let p95_us = p95.parse::<u64>().ok()?;
+        ((16..=64).contains(&n.parse::<u32>().ok()?)
+            && (1..=1_000_000).contains(&median_us)
+            && (median_us..=1_000_000).contains(&p95_us))
+        .then_some(Self {
+            windows: 1,
+            median_us,
+            p95_us,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Band {
+    busy_ms: u64,
+    single_ms: u64,
+    over_ms: u64,
+    // Keep the exact base frame totals through rebinning. Dividing a sum
+    // of FPS readings by the window length would bias short intervals.
+    frames: u64,
+    frame_us: u64,
+    reported_frames: f64,
+    over50: u64,
+    longest_us: u32,
+    #[serde(skip_serializing_if = "Reflex::empty")]
+    reflex: Reflex,
+}
+
+impl Band {
+    fn merge(&mut self, other: Self) {
+        self.busy_ms += other.busy_ms;
+        self.single_ms += other.single_ms;
+        self.over_ms += other.over_ms;
+        self.frames += other.frames;
+        self.frame_us += other.frame_us;
+        self.reported_frames += other.reported_frames;
+        self.over50 += other.over50;
+        self.longest_us = self.longest_us.max(other.longest_us);
+        self.reflex.merge(other.reflex);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPerf {
+    pub busy_ms: u64,
+    pub generating_target_ms: u64,
+    pub single_ms: u64,
+    pub longest_single_ms: u64,
+    pub over_ms: u64,
+    pub single_over_ms: u64,
+    pub lowest_margin_mib: Option<i64>,
+    pub base_fps: f64,
+    pub reported_fps: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub frames: u64,
+    pub over50: u64,
+    pub longest_us: u32,
+    pub start_offset: u32,
+    pub bin_width: u32,
+    pub bands: Vec<Band>,
+    #[serde(skip_serializing_if = "Reflex::empty")]
+    reflex: Reflex,
+}
+
+#[derive(Default)]
+pub struct PerfAccumulator {
+    first: Option<i64>,
+    last_busy: Option<i64>,
+    busy_since: Option<i64>,
+    last_reflex: Option<i64>,
+    streak_ms: u64,
+    elapsed_us: u64,
+    output: f64,
+    histogram: Vec<u32>,
+    summary: SessionPerf,
+}
+
+fn at(stamp: &str) -> Option<i64> {
+    Some(
+        NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H:%M:%S")
+            .ok()?
+            .and_utc()
+            .timestamp(),
+    )
+}
+
+struct Row {
+    base: f64,
+    output: f64,
+    target: u32,
+    busy: bool,
+    margin: Option<i64>,
+    span: u64,
+    times: [u32; 240],
+    n: usize,
+}
+
+fn parse(msg: &str) -> Option<Row> {
+    if msg.len() > 4096 {
+        return None;
+    }
+    let mut fields = msg.strip_prefix("v1 ")?.split_ascii_whitespace();
+    let base: f64 = fields.next()?.strip_prefix("render=")?.parse().ok()?;
+    let output: f64 = fields.next()?.strip_prefix("output=")?.parse().ok()?;
+    let provider = fields.next()?.strip_prefix("path=")?;
+    let target: u32 = fields.next()?.strip_prefix("target=")?.parse().ok()?;
+    let focus = fields.next()?.strip_prefix("focus=")?;
+    let gpu: i16 = fields.next()?.strip_prefix("gpu=")?.parse().ok()?;
+    let (used, budget) = fields.next()?.strip_prefix("vram=")?.split_once('/')?;
+    let (used, budget) = (used.parse::<u32>().ok()?, budget.parse::<u32>().ok()?);
+    if !(base > 0. && base <= 5000.)
+        || !(0.0..=20000.).contains(&output)
+        || !matches!(provider, "Streamline" | "NGX" | "FSR" | "MVFG" | "Off")
+        || !(1..=16).contains(&target)
+        || !matches!(focus, "-1" | "0" | "1")
+        || !(-1..=100).contains(&gpu)
+    {
+        return None;
+    }
+    let mut row = Row {
+        base,
+        output,
+        target: if provider == "Off" { 1 } else { target },
+        busy: focus == "1" && gpu >= i16::from(MIN_GPU),
+        margin: (budget != 0).then_some(i64::from(budget) - i64::from(used)),
+        span: 0,
+        times: [0; 240],
+        n: 0,
+    };
+    let times = fields.next()?.strip_prefix("us=")?;
+    if fields.next().is_some() {
+        return None;
+    }
+    for t in times.split(',') {
+        let us = t.parse::<u32>().ok()?;
+        if us == 0 || row.n == row.times.len() {
+            return None;
+        }
+        row.times[row.n] = us;
+        row.n += 1;
+        row.span += u64::from(us);
+    }
+    // Discard long suspend intervals and incomplete uncapped samples.
+    let covered = row.base * row.span as f64 / ONE_SECOND as f64;
+    if !(100_000..=5_000_000).contains(&row.span) || (covered - row.n as f64).abs() > 2.0 {
+        return None;
+    }
+    Some(row)
+}
+
+impl PerfAccumulator {
+    /// Count a timing report only beside a recent foreground monitor row
+    /// after several seconds of sustained load. Discard repeated lines.
+    pub fn reflex(&mut self, stamp: &str, msg: &str) {
+        let (Some(from), Some(last), Some(window)) =
+            (self.busy_since, self.last_busy, Reflex::parse(msg))
+        else {
+            return;
+        };
+        let Some(t) = at(stamp) else { return };
+        if !(0..=1).contains(&(t - last))
+            || last - from < 3
+            || self.last_reflex.is_some_and(|prev| t <= prev)
+        {
+            return;
+        }
+        if let Some(band) = self.summary.bands.last_mut() {
+            self.last_reflex = Some(t);
+            band.reflex.merge(window);
+            self.summary.reflex.merge(window);
+        }
+    }
+
+    pub fn push(&mut self, stamp: &str, msg: &str) {
+        let (Some(t), Some(row)) = (at(stamp), parse(msg)) else {
+            return;
+        };
+        let start = *self.first.get_or_insert(t);
+        let Ok(elapsed) = u32::try_from(t - start) else {
+            return;
+        };
+        if !(WARMUP..=7 * 86400).contains(&elapsed) || !row.busy {
+            self.streak_ms = 0;
+            self.busy_since = None;
+            return;
+        }
+        if self.last_busy.is_some_and(|prev| t < prev) {
+            return;
+        }
+        if self.last_busy.is_none_or(|prev| t - prev > 2) {
+            self.streak_ms = 0;
+            self.busy_since = None;
+        }
+        self.busy_since.get_or_insert(t);
+        self.last_busy = Some(t);
+        let s = &mut self.summary;
+        if s.bands.is_empty() {
+            s.start_offset = elapsed;
+            s.bin_width = FIRST_WIDTH;
+            self.histogram.resize(CAP + 1, 0);
+        }
+        let x = elapsed - s.start_offset;
+        while (x / s.bin_width) as usize >= MAX_BINS {
+            let len = s.bands.len();
+            for k in 0..len.div_ceil(2) {
+                let mut merged = s.bands[2 * k];
+                if 2 * k + 1 < len {
+                    merged.merge(s.bands[2 * k + 1]);
+                }
+                s.bands[k] = merged;
+            }
+            s.bands.truncate(len.div_ceil(2));
+            s.bin_width *= 2;
+        }
+        let bin = (x / s.bin_width) as usize;
+        s.bands.resize(bin + 1, Band::default());
+        let band = &mut s.bands[bin];
+        let ms = (row.span + 500) / 1000;
+        let single = row.target > 1 && (0.98..=1.02).contains(&(row.output / row.base));
+        s.busy_ms += ms;
+        band.busy_ms += ms;
+        if row.target > 1 {
+            s.generating_target_ms += ms;
+        }
+        if single {
+            s.single_ms += ms;
+            band.single_ms += ms;
+            self.streak_ms += ms;
+            s.longest_single_ms = s.longest_single_ms.max(self.streak_ms);
+        } else {
+            self.streak_ms = 0;
+        }
+        if let Some(margin) = row.margin {
+            s.lowest_margin_mib = Some(s.lowest_margin_mib.map_or(margin, |old| old.min(margin)));
+            if margin < 0 {
+                band.over_ms += ms;
+                s.over_ms += ms;
+                if single {
+                    s.single_over_ms += ms;
+                }
+            }
+        }
+        self.elapsed_us += row.span;
+        self.output += row.output * row.span as f64;
+        s.frames += row.n as u64;
+        band.frames += row.n as u64;
+        band.frame_us += row.span;
+        band.reported_frames += row.output * row.span as f64 / ONE_SECOND as f64;
+        for &us in &row.times[..row.n] {
+            self.histogram[((us as usize + 50) / 100).min(CAP)] += 1;
+            band.over50 += u64::from(us > LONG_FRAME_US);
+            band.longest_us = band.longest_us.max(us);
+        }
+    }
+
+    pub fn finish(self) -> Option<SessionPerf> {
+        if self.elapsed_us == 0 {
+            return None;
+        }
+        let mut s = self.summary;
+        s.reported_fps = self.output / self.elapsed_us as f64;
+        s.base_fps = s.frames as f64 * ONE_SECOND as f64 / self.elapsed_us as f64;
+        s.over50 = s.bands.iter().map(|b| b.over50).sum();
+        s.longest_us = s.bands.iter().map(|b| b.longest_us).max().unwrap_or(0);
+        let percentile = |p: u64| {
+            let k = (s.frames * p).div_ceil(100);
+            let mut seen = 0;
+            self.histogram
+                .iter()
+                .position(|&n| {
+                    seen += u64::from(n);
+                    seen >= k
+                })
+                .unwrap_or(CAP) as f64
+                / 10.
+        };
+        s.p95_ms = percentile(95);
+        s.p99_ms = percentile(99);
+        Some(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ONE: &str = "v1 render=4.00 output=4.00 path=Streamline target=4 focus=1 gpu=95 vram=6000/5700 us=100000,200000,300000,400000";
+    const TIMING: &str = "Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 44100 us, p95 59000 us; sim start to present start median 30251 us, p95 48900 us; present end to GPU render end no samples";
+
+    #[test]
+    fn driver_reports_require_recent_sustained_load_and_survive_coarsening() {
+        let mut p = PerfAccumulator::default();
+        p.push("2026-01-01T00:00:00", ONE);
+        for i in 0..10 {
+            let t = format!("2026-01-01T00:01:0{i}");
+            p.push(&t, ONE);
+            if [0, 3, 8].contains(&i) {
+                p.reflex(&t, TIMING);
+                p.reflex(&t, TIMING);
+            }
+        }
+        p.push("2026-01-01T00:01:10", &ONE.replace("focus=1", "focus=0"));
+        p.reflex("2026-01-01T00:01:10", TIMING);
+        p.push("2026-01-01T00:01:11", ONE);
+        p.reflex("2026-01-01T00:01:11", TIMING);
+        p.reflex("2026-01-01T00:02:11", TIMING);
+        p.push("2026-01-01T01:00:00", ONE);
+        p.reflex("2026-01-01T01:00:00", TIMING);
+        let s = p.finish().unwrap();
+        assert_eq!(
+            s.reflex,
+            Reflex {
+                windows: 2,
+                median_us: 88_200,
+                p95_us: 118_000
+            }
+        );
+        assert_eq!(s.bands[0].reflex, s.reflex);
+        assert!(s.bands.last().unwrap().reflex.empty());
+    }
+
+    #[test]
+    fn reject_missing_misordered_and_out_of_range_timings() {
+        for (from, to) in [
+            ("64 reports", "1 reports"),
+            ("64 reports", "65 reports"),
+            ("44100", "0"),
+            ("44100", "67000"),
+            ("44100", "NaN"),
+            ("59000", "18446744073709551615"),
+            ("median 44100 us, p95 59000 us", "no samples"),
+            ("sim start to GPU render end", "another stage"),
+        ] {
+            assert!(Reflex::parse(&TIMING.replace(from, to)).is_none());
+        }
+        assert!(Reflex::parse(&TIMING.repeat(8)).is_none());
+    }
+
+    #[test]
+    fn discard_warmup_and_background_and_break_streaks() {
+        let mut p = PerfAccumulator::default();
+        for (stamp, line) in [
+            ("23:58:59", ONE.to_string()),
+            ("23:59:58", ONE.to_string()),
+            ("23:59:59", ONE.to_string()),
+            ("00:00:00", ONE.to_string()),
+            ("00:00:01", ONE.replace("focus=1", "focus=0")),
+            ("00:00:02", ONE.to_string()),
+            ("00:00:04", ONE.replace("gpu=95", "gpu=84")),
+            (
+                "00:00:05",
+                ONE.replace("output=4", "output=16")
+                    .replace("6000/5700", "4000/5700"),
+            ),
+        ] {
+            let day = if stamp.starts_with("23") { 1 } else { 2 };
+            p.push(&format!("2026-01-0{day}T{stamp}"), &line);
+        }
+        let s = p.finish().unwrap();
+        assert_eq!(
+            (s.busy_ms, s.single_ms, s.longest_single_ms),
+            (4000, 3000, 2000)
+        );
+        assert_eq!(
+            (s.single_over_ms, s.over_ms, s.lowest_margin_mib),
+            (3000, 3000, Some(-300))
+        );
+        assert_eq!((s.base_fps, s.reported_fps, s.frames), (4., 7., 16));
+        assert_eq!((s.p95_ms, s.p99_ms), (400., 400.));
+        assert_eq!(s.bands.len(), 2);
+    }
+
+    #[test]
+    fn unknown_or_off_cannot_report_a_stall() {
+        let mut p = PerfAccumulator::default();
+        p.push("2026-01-01T00:00:00", ONE);
+        p.push("2026-01-01T00:01:00", &ONE.replace("focus=1", "focus=-1"));
+        p.push("2026-01-01T00:01:01", &ONE.replace("gpu=95", "gpu=-1"));
+        p.push(
+            "2026-01-01T00:01:02",
+            &ONE.replace("Streamline", "Off").replace("6000/5700", "0/0"),
+        );
+        let s = p.finish().unwrap();
+        assert_eq!(
+            (s.busy_ms, s.single_ms, s.generating_target_ms),
+            (1000, 0, 0)
+        );
+        assert_eq!(s.lowest_margin_mib, None);
+        assert!(parse(&ONE.replace("4.00", "NaN")).is_none());
+        assert!(parse(&ONE.replace("output=4.00", "output=inf")).is_none());
+        assert!(parse(&ONE.replace("400000", "9000000")).is_none());
+        assert!(parse(&ONE.replace("gpu=95", "gpu=101")).is_none());
+        assert!(parse(&format!("{ONE}{}", ",1".repeat(240))).is_none());
+        assert!(PerfAccumulator::default().finish().is_none());
+    }
+
+    #[test]
+    fn exact_totals_and_strict_fifty_ms_survive_rebinning() {
+        let mut p = PerfAccumulator::default();
+        p.push("2026-01-01T00:00:00", ONE);
+        let near = ONE
+            .replace("4.00", "20.00")
+            .replace("100000,200000,300000,400000", "50000,50001,49998,50001");
+        p.push("2026-01-01T00:01:00", &near);
+        p.push("2026-01-01T00:01:06", &ONE.replace("output=4", "output=16"));
+        p.push("2026-01-01T00:01:07", &ONE.replace("focus=1", "focus=0"));
+        p.push("2026-01-01T10:00:00", &near);
+        let s = p.finish().unwrap();
+        assert_eq!((s.frames, s.over50, s.longest_us), (12, 8, 400000));
+        let first = &s.bands[0];
+        assert_eq!((first.frames, first.frame_us), (8, 1_200_000));
+        assert_eq!(first.reported_frames, 20.0);
+        assert_eq!((first.over50, first.longest_us), (6, 400000));
+        assert_eq!(s.bands[1].frame_us, 0);
+        assert_eq!(s.bands.last().unwrap().longest_us, 50001);
+    }
+
+    #[test]
+    fn time_buckets_preserve_counts_across_hours_and_gaps() {
+        let mut p = PerfAccumulator::default();
+        for i in 0..24 {
+            p.push(&format!("2026-01-01T{i:02}:00:00"), ONE);
+        }
+        let s = p.finish().unwrap();
+        assert!(s.bands.len() <= MAX_BINS);
+        assert_eq!(s.bands.iter().map(|b| b.busy_ms).sum::<u64>(), 23000);
+        assert_eq!(
+            s.bands.iter().map(|b| b.single_ms).sum::<u64>(),
+            s.single_ms
+        );
+        assert_eq!(s.bands.iter().map(|b| b.over_ms).sum::<u64>(), s.over_ms);
+        assert_eq!(s.bands.iter().map(|b| b.frames).sum::<u64>(), s.frames);
+        assert_eq!(s.over50, 92);
+        assert_eq!(s.longest_single_ms, 1000);
+    }
+}

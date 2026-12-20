@@ -54,6 +54,21 @@ fn cycle(enabled: bool) -> &'static [Size] {
     }
 }
 
+pub(super) fn guide() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_F9_GUIDE", "F9 pacing, frame generation status and quick hide")
+}
+
+fn initial_size(value: &str, guided: bool) -> Size {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "off" => Size::Off,
+        "mini" | "small" => Size::Small,
+        "compact" if guided => Size::Small,
+        "monitor" => Size::Monitor,
+        _ => Size::Medium,
+    }
+}
+
 /// Presses of F9 so far (see [`Size::of`]), with the environment's start
 /// size; [`UNREAD`] until the environment was read.
 static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
@@ -65,12 +80,7 @@ fn toggles() -> u32 {
     if t != UNREAD {
         return t;
     }
-    let start = match std::env::var("LARP_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => Size::Off,
-        "mini" | "small" => Size::Small,
-        "monitor" => Size::Monitor,
-        _ => Size::Medium,
-    };
+    let start = initial_size(&std::env::var("LARP_PERF_OVERLAY").unwrap_or_default(), guide());
     let index = start.index(cycle(monitor::enabled()));
     let _ = TOGGLES.compare_exchange(UNREAD, index, Ordering::AcqRel, Ordering::Acquire);
     TOGGLES.load(Ordering::Acquire)
@@ -87,7 +97,83 @@ static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// F9 seen held or not (by the title's input or by [`poll_key`]): a press shows the next size.
 pub fn key(held: bool) {
     if HELD.swap(held, Ordering::AcqRel) != held && held {
-        toggle();
+        // Only query modifiers on the F9 edge. A pad chord still cycles normally.
+        let down = |vk| {
+            // SAFETY: VK_SHIFT or VK_CONTROL, a plain key state query.
+            (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) }) < 0
+        };
+        match shortcut(guide(), down(0x10), down(0x11)) {
+            Shortcut::Cycle => toggle(),
+            Shortcut::Hide => quick_hide(),
+            Shortcut::Reset => {
+                // Keep the view and last quick-hide selection. Reset both
+                // histories under the same lock order as a size change.
+                let mut held = sampler::lock();
+                *held = None;
+                super::painted::sized(Size::Off);
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Shortcut {
+    Cycle,
+    Hide,
+    Reset,
+}
+
+fn shortcut(guide: bool, shift: bool, ctrl: bool) -> Shortcut {
+    match (guide, shift, ctrl) {
+        (true, true, _) => Shortcut::Hide,
+        (true, false, true) => Shortcut::Reset,
+        _ => Shortcut::Cycle,
+    }
+}
+
+#[test]
+fn reset_shortcut_does_not_intercept_quick_hide_or_legacy_cycle() {
+    for shift in [false, true] {
+        for ctrl in [false, true] {
+            assert_eq!(shortcut(false, shift, ctrl), Shortcut::Cycle);
+        }
+    }
+    assert_eq!(shortcut(true, false, false), Shortcut::Cycle);
+    assert_eq!(shortcut(true, true, false), Shortcut::Hide);
+    assert_eq!(shortcut(true, false, true), Shortcut::Reset);
+    assert_eq!(shortcut(true, true, true), Shortcut::Hide);
+}
+
+fn quick_target(current: Size, saved: u32, order: &[Size]) -> (Size, u32) {
+    if current != Size::Off {
+        (Size::Off, current.index(order))
+    } else {
+        let previous = order.get(saved as usize).copied().filter(|s| *s != Size::Off);
+        let first = if order.contains(&Size::Monitor) { Size::Monitor } else { Size::Small };
+        (previous.unwrap_or(first), saved)
+    }
+}
+
+fn quick_hide() {
+    static SAVED: AtomicU32 = AtomicU32::new(0);
+    let (next, saved) = quick_target(size(), SAVED.load(Ordering::Relaxed), cycle(monitor::enabled()));
+    SAVED.store(saved, Ordering::Relaxed);
+    set_size(next);
+}
+
+#[test]
+fn compact_alias_and_shift_f9_restore_the_view_without_changing_the_cycle() {
+    assert_eq!(initial_size(" Compact ", true), Size::Small);
+    assert_eq!(initial_size("compact", false), Size::Medium);
+    assert_eq!(initial_size("detail", true), Size::Medium);
+    for enabled in [true, false] {
+        let order = cycle(enabled);
+        assert_eq!(quick_target(Size::Off, 0, order).0, if enabled { Size::Monitor } else { Size::Small });
+        for &view in &order[1..] {
+            let (off, save) = quick_target(view, 0, order);
+            assert_eq!(off, Size::Off);
+            assert_eq!(quick_target(off, save, order).0, view);
+        }
     }
 }
 

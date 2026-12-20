@@ -112,7 +112,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
@@ -317,6 +317,31 @@ static NEXT_REST: AtomicU64 = AtomicU64::new(u64::MAX);
 /// (`LARP_PIECES_UPLOAD_ACCOUNT` on).
 static DRAINED: Condvar = Condvar::new();
 
+/// `LARP_PIECES_OVERLAP_REPORT` (default follows the `diagnostics`
+/// feature: unset or empty reports when built with diagnostics, off when
+/// not; `1`/`on`/`true`/`yes` forces it on, anything else off): whether
+/// making a piece scans the system index for overlaps, which only its
+/// diagnostics record uses. Adapted from larpcity #320 (GPL-3.0-or-later).
+fn overlaps_report_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_overlap_report(std::env::var("LARP_PIECES_OVERLAP_REPORT").ok().as_deref(), cfg!(feature = "diagnostics"));
+        tracing::info!(
+            on,
+            diagnostics = cfg!(feature = "diagnostics"),
+            "pieces: report overlaps of a made buffer (LARP_PIECES_OVERLAP_REPORT, default follows diagnostics)"
+        );
+        on
+    })
+}
+
+fn parse_overlap_report(value: Option<&str>, diagnostics: bool) -> bool {
+    match value.map(str::trim) {
+        None | Some("") => diagnostics,
+        Some(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"),
+    }
+}
+
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -340,6 +365,16 @@ impl State {
     }
 
     /// Live pieces whose system range meets `[a, b)`, by address.
+    /// Making a piece only reports overlaps. Fills and releases always need
+    /// the full set, even when the report is off.
+    fn overlaps_for_report(&self, system: usize, len: usize) -> Vec<u64> {
+        if overlaps_report_on() {
+            self.meeting(system, system + len.max(1))
+        } else {
+            Vec::new()
+        }
+    }
+
     fn meeting(&self, a: usize, b: usize) -> Vec<u64> {
         let mut found = Vec::new();
         for part in a / REACH..=(b.max(a + 1) - 1) / REACH {
@@ -720,7 +755,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
             s.release(old);
             add(REMADE, 1);
         }
-        let meeting = s.meeting(system, system + len.max(1));
+        let meeting = s.overlaps_for_report(system, len);
         let over = !meeting.is_empty();
         if over {
             add(OVER_LIVE, 1);
@@ -1658,6 +1693,23 @@ mod tests {
 
     /// Serializes the tests below: they share the process-wide `STATE`.
     static PIECES_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn overlap_report_defaults_to_diagnostics_and_can_be_forced() {
+        assert!(parse_overlap_report(None, true));
+        assert!(parse_overlap_report(Some(""), true));
+        assert!(!parse_overlap_report(None, false));
+        assert!(!parse_overlap_report(Some(""), false));
+        for on in ["1", "on", " TRUE ", "yes"] {
+            assert!(parse_overlap_report(Some(on), false), "{on}");
+        }
+        for off in ["0", "off", "false", "no", "anything"] {
+            assert!(!parse_overlap_report(Some(off), true), "{off}");
+        }
+        let st = State::default();
+        assert!(st.meeting(0x1000, 0x2000).is_empty());
+        assert!(st.overlaps_for_report(0x1000, 0x1000).is_empty());
+    }
 
     fn reset_state() {
         // Drop the old state (and any D3D12 buffers in it) outside `STATE`.

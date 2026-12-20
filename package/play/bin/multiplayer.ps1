@@ -19,18 +19,18 @@
 # Any failure is a warning: the game still starts, without multiplayer.
 param([Parameter(Mandatory)][string]$Bin, [string]$Title, [switch]$EndJoin)
 
-$release = 'p11.199'
+$release = 'p11.201'
 $base = "https://github.com/traidy2222/FasterMP/releases/download/$release"
-$modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = 'F8D3CFE8D60CF4F65C0F9E6A70E43D6AFCCF7DA4D9BCC475830FEFEC9FE9EAD9' }
+$modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = '10090A539220CE4FE82D163E5B7599E10845274868EEC575F301D0141D3964C8' }
 # The files in the mod zip, so every Causeway player runs the very same sixm (its own updater is
 # off under Causeway, see step 2).
-$modFiles = @{ 'sixm.dll' = '6499F1A41C5F6DB542107B010BB2A9D1832B09E0455224ED0BA9DBE9004B47D9'; 'sixm_host.dll' = '8CEE37547F8C92CA10597C939A2967CEA97B381AEEE11A811910B53FE774ECEC' }
+$modFiles = @{ 'sixm.dll' = 'EC58F13634D4F072FE789F2413D829B81D87B0135655AF720192D0D8AE5BA916'; 'sixm_host.dll' = '194ACF210977A05AF3EFFD09D0423F26C5BC519D2BF30C412010228547B4A32A' }
 # LARP_SIXM_UI=1: sixm as it comes (its browser, console keys, updates); unset: sixm stays underneath.
 $sixmUi = "$env:LARP_SIXM_UI".Trim() -eq '1'
-$serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '368F6AC4B23C0DE11A27D9B53E66383F4B6C1C2D6A5D592643CB4328146A1A55' }
+$serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '67A0A4B7BA5209F4C04C21949E873A1B88C7D4B49C26F85F7773E02DBA611ED0' }
 # The server exe inside that zip, checked the same way: a host folder from an older pin gets the
 # pinned server (and its resources) instead of keeping the old one.
-$serverExeSha256 = 'D8D1B10A12AC691C2237288B32CD5E8474564D9D84FEF278B06E720DA23785DF'
+$serverExeSha256 = '1B8A38841EE7273429BF59123DEEBF8B4C05D6D2683574F5312BA383389681CC'
 
 $play = Split-Path -Parent $Bin
 
@@ -405,9 +405,9 @@ if (-not $ready) {
 # sixm never stops to ask for one. Chat (T, LB + Right), players (RB + Down), ride along (H,
 # RB + Right) and talk (N) stay. A bindings file the player made in sixm is kept.
 # LARP_SIXM_UI=1 leaves all of sixm's own as it comes.
-function Get-CausewayBindings {
-    # sixm's 18 actions: key (Windows key code) and pad button bits, as its own defaults but
-    # the browser on Insert and the console on End, neither on the pad.
+function Get-CausewayBindings([switch]$Legacy) {
+    # Keep the original 18 actions byte-compatible for exact seed detection.
+    # The browser is on Insert and the console on End, neither on the pad.
     $rows = @(
         @('menu', 0x2D, 0), @('console', 0x23, 0), @('ride', 0x48, 0xA00), @('spawn', 0x72, 0x500),
         @('chat', 0x54, 0x600), @('command_chat', 0xBF, 0), @('roster', 0xC0, 0x880), @('talk', 0x4E, 0),
@@ -415,6 +415,12 @@ function Get-CausewayBindings {
         @('accept', 0x0D, 0x4), @('back', 0x1B, 0x8), @('secondary', 0x52, 0x10), @('tertiary', 0x4D, 0x20),
         @('page_up', 0x21, 0x400), @('page_down', 0x22, 0x800)
     ) | ForEach-Object { '{"id":"' + $_[0] + '","key":' + $_[1] + ',"pad":' + $_[2] + '}' }
+    # The three additional voice actions start unbound, as in build 196.
+    if (-not $Legacy) {
+        foreach ($action in 'hotmic', 'radio', 'radio2') {
+            $rows += '{"id":"' + $action + '","key":0,"pad":0}'
+        }
+    }
     '{"layout":3,"causeway":true,"rows":[' + ($rows -join ',') + ']}'
 }
 function Set-CausewayProfile {
@@ -449,8 +455,8 @@ try {
     if ($sixmUi) {
         foreach ($f in 'no-browser.txt', 'no-update.txt', 'bindings.json') {
             $item = Get-ProfileFile $f
-            $default = if ($f -eq 'bindings.json') { Get-CausewayBindings } else { 'causeway' }
-            if ($item -and [IO.File]::ReadAllText($item.FullName).Trim() -ceq $default) {
+            $defaults = if ($f -eq 'bindings.json') { Get-CausewayBindings; Get-CausewayBindings -Legacy } else { 'causeway' }
+            if ($item -and $defaults -ccontains [IO.File]::ReadAllText($item.FullName).Trim()) {
                 Remove-Item -LiteralPath $item.FullName -ErrorAction Stop
             }
         }

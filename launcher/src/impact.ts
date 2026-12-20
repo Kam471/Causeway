@@ -4,6 +4,8 @@
  * always gives an answer (a "not measured" one when the comment has no numbers). never put a number
  * here that no run measured. */
 
+import { layerNotes } from './layer-notes.ts'
+
 export type Risk = 'safe' | 'watch' | 'risky'
 /** good: green, meh: yellow, bad: red */
 export type Grade = 'good' | 'meh' | 'bad'
@@ -48,11 +50,72 @@ const cpuOff = (what: string, who: string): Impact => ({
 })
 
 export const IMPACT: Record<string, Impact> = {
+  ...layerNotes,
+  LARP_SL_FRESH_OPTIONS: {
+    fps: 'not measured', risk: 'safe', why: 'Avoids treating a failed change as a success.', speed: 'meh', ...SAME,
+    simple: 'Try again if Streamline got stuck at one frame after a pause.',
+    detail: 'When another window takes focus, Streamline may refuse a pause. On return Causeway resends the requested state instead of assuming the old choice is still active. This helps one known failure path. It cannot create missing VRAM.',
+  },
+  LARP_PRESSURE_RELIEF: {
+    fps: 'not measured', risk: 'safe', why: 'Only acts at or above the Windows budget.', speed: 'meh', ...SAME,
+    simple: 'Give back unused graphics memory sooner when the Windows budget runs out.',
+    detail: 'At the current budget limit, allow texture drops and release unused ray tracing pages. If this makes surfaces reload too often in a busy area, turn it off to restore the usual hold time.',
+  },
+  LARP_DESCRIPTOR_FAST: {
+    fps: 'not measured', risk: 'safe', why: 'Cuts allocation work in the common case.', speed: 'meh', ...SAME,
+    simple: 'Reuse texture lookups and keep small batches of graphics work together.',
+    detail: 'Small descriptor copies fit in an inline buffer. Larger batches use the existing allocation path. Turn this off to compare the older path if a texture looks wrong.',
+  },
+  LARP_BUFFER_GUARD: {
+    fps: 'not measured', risk: 'safe', why: 'Keeps the copy budget accurate.', speed: 'meh', ...SAME,
+    simple: 'Avoid queuing repeated or stale buffer copies.',
+    detail: 'Preparation can run ahead of the draw. Causeway skips stale requests and counts each pending buffer once. A draw that actually needs the data can still request it.',
+  },
+  LARP_WARM: {
+    fps: 'not measured', risk: 'watch', why: 'Auto adapts to the history available.', speed: 'meh', ...SAME,
+    simple: 'Prepare pipelines from previous runs, or choose how much to prepare.',
+    detail: 'Auto uses requests and draws from recent play when there is enough history. It prepares the full list on a new setup. Try All if a new area stutters. Used only ignores extra draw history. Skip postpones creation until use.',
+  },
+  LARP_OVERLAY_FIT: {
+    fps: 'not measured', risk: 'safe', why: 'Useful on remote displays and after moving windows.', speed: 'meh', ...SAME,
+    simple: 'Keep the meter readable and clicks aligned when your display changes.',
+    detail: 'Paint F9 and F10 to match the shape of the window, even if the saved resolution is wider. The game render size stays the same. Off restores the previous overlay size.',
+  },
+  LARP_MENU_COAST: {
+    fps: 'not measured', risk: 'safe', why: 'Makes the active value easier to spot.', speed: 'meh', ...SAME,
+    simple: 'Use a darker F10 menu with larger text and a marker on the current value.',
+    detail: 'Press F10 and choose Controls to set mouse and aim speed. Switch this off to get the earlier plum panel. Font size and transparency stay as you set them.',
+  },
+  LARP_F9_GUIDE: {
+    fps: 'not measured', risk: 'safe', why: 'Makes frame pacing visible during play.', speed: 'meh', ...SAME,
+    simple: 'See long frames, memory pressure and why generation fell back to 1×.',
+    detail: 'Cycle the monitor with F9. Shift + F9 hides it and restores your last view. The p95 number shows the frame time that 95% of recent samples met or beat. Smaller is smoother.',
+  },
+  LARP_OVERLAY_DIRECT: {
+    fps: 'not measured', risk: 'safe', why: 'Avoids extra copies on large displays.', speed: 'meh', ...SAME,
+    simple: 'Reduce temporary memory use when the menu or frame meter changes.',
+    detail: 'The layer sends the painted pixels to the overlay without making an extra color copy. If Windows needs the opaque fallback, the layer still makes the copy then.',
+  },
+  LARP_BUILTIN_BINDINGS: {
+    fps: 'not measured', risk: 'safe', why: 'Only applies in keyboard mode.', speed: 'meh', ...SAME,
+    simple: 'Use the built-in layout when you pick Mouse + keys.',
+    detail: 'Settings for driving, flying and dragging the sticks work with this layout. Your own bindings file takes priority. Turn the layout off to use the standard controls file.',
+  },
+  LARP_LIVE_MOUSE: {
+    fps: 'not measured', risk: 'safe', why: 'Keeps both multipliers at 100% until you change them.', speed: 'meh', ...SAME,
+    simple: 'Change how quickly the camera moves or aims without restarting.',
+    detail: 'In F10, choose Controls and adjust the two speeds separately. The aim multiplier applies on foot. Both read 100% at your original speeds and leave controller sticks alone.',
+  },
+  LARP_PROXY_REPORT: {
+    fps: 'not measured', risk: 'safe', why: 'An informational check for mod troubleshooting.', speed: 'meh', ...SAME,
+    simple: 'See which common game libraries stay in place during solo play.',
+    detail: 'PC setup lists matching filenames without opening the libraries. A matching name alone cannot tell you which mod installed it or whether it is active. Hiding the list leaves the files alone.',
+  },
   LARP_MENU: {
     fps: 'no change', risk: 'safe', why: 'On by default in the build.',
     speed: 'meh', picture: 'good', pictureText: 'same',
-    simple: 'The old LARP menu on F10. Turn it off once the game settings tab works.',
-    detail: 'The old in-game menu on F10. Off when the game settings tab works. From kit 7b (larp-duelsense, rdtg NativeSettings with VISE), on the rig build. On by default; a "0" line turns it off. Type-checked, not yet tried on the PC.',
+    simple: 'Press F10 to open quick settings with or without NativeSettings.',
+    detail: 'Use the keyboard or controller to change settings while playing. Turn this off to leave F10 free for another overlay. The optional Causeway tab in the pause menu stays available.',
   },
   LARP_SETTINGS_REREAD: {
     fps: 'no change', risk: 'safe', why: 'On by default in the build.',
@@ -775,10 +838,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: 'Splits rumble over the two DualSense motors like a PS5 does. No FPS cost on 12-10. On by default.',
   },
   LARP_LATENCY_REPORT: {
-    fps: 'no cost', risk: 'safe', why: 'On: free, helps tests.',
-    speed: 'good', ...SAME,
-    simple: 'Writes your input lag to the log every 5 seconds.',
-    detail: 'Adds a PC latency line to play.log every 5 s, which the a/b tests read. No FPS cost. On by default.',
+    fps: 'unmeasured', risk: 'safe', why: 'Optional. Useful when tuning frame generation.',
+    speed: 'meh', ...SAME,
+    simple: 'Measure the time from the game tick to the end of GPU rendering.',
+    detail: 'Reads NVIDIA Reflex timing every five seconds where available. F9 shows the latest median under PC. History averages eligible sample windows. Device and display delay are outside this measurement.',
   },
   LARP_BCPACK_AVX2: {
     fps: 'faster loading', risk: 'safe', why: 'On: same result, 3 clean runs.',
@@ -811,10 +874,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: '12-10: 31.2 base FPS, slow frames 35.3 vs 28.2 ms, latency p95 57 ms. Off.',
   },
   LARP_REFLEX_LIMIT: {
-    fps: 'no gain', lag: '61 ms', risk: 'safe', why: 'Off: caps FPS, no gain.',
+    fps: 'no gain at 35 FPS', lag: '61 ms in that test', risk: 'safe', why: 'Leave off unless you want Reflex to handle the cap.',
     speed: 'meh', ...SAME,
-    simple: 'Lets reflex cap the frame rate at 35. No gain here.',
-    detail: 'With the 35 FPS limit: 35.0 base FPS and 61 ms lag on 12-10, no gain. Off.',
+    simple: 'Ask Reflex to limit the rendered frame rate.',
+    detail: 'This follows the base frame cap unless you set a separate Reflex limit. An earlier test at 35 FPS saw 35 rendered FPS and 61 ms of reported latency. Check the frame graph before adopting a new cap.',
   },
   LARP_ASYNC_COMPUTE: {
     fps: 'no gain', risk: 'watch', why: 'Off: no gain.',
@@ -1171,10 +1234,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: 'Frame generation shows 2, 3 or 4 frames for each frame the game draws; 4x needs an RTX 50 card. Bot run on 12-10: 4 frames shown per game frame, 0 resets, base FPS 34.5 vs 35.9 at 2x, so about 138 shown on the 240 Hz screen. Generated frames can show small artifacts in fast motion and add a little lag. 4x is the usual pick; remove the line to choose in the F10 menu.',
   },
   LARP_REFLEX_SLEEP: {
-    fps: 'skip: +9% FPS', lag: 'skip: 92 ms vs 50 ms', risk: 'safe', why: 'On: low input lag matters more than 9%.',
+    fps: 'skip +9% in one test', lag: '92 vs 50 ms in that test', risk: 'safe', why: 'The normal wait helps keep the queue short.',
     speed: 'good', ...SAME,
-    simple: 'Skipping the reflex wait gives a few more frames, but the controls feel slower.',
-    detail: 'NVIDIA Reflex makes the CPU wait so frames do not queue up, which keeps input lag low. Skipping that wait measured +9% FPS, but input lag went from 50 ms to 92 ms. The usual setup keeps the wait on, because that lag is easy to feel.',
+    simple: 'Skipping the Reflex wait can increase FPS and make controls feel slower.',
+    detail: 'The wait keeps the CPU from queuing too much work. In an earlier test, skipping it raised FPS by 9% while reported latency rose from 50 to 92 ms. Compare both values on your own route.',
   },
   LARP_REFLEX_RESET_DEFER: {
     fps: 'not measured', risk: 'safe', why: 'On by default: a Reflex mode or limit change waits while a frame token is pinned, instead of landing between its sleep, tag and present; retried at the next frame.',
@@ -1239,8 +1302,8 @@ export const IMPACT: Record<string, Impact> = {
   LARP_VIEWPASS_AHEAD: {
     fps: 'not measured', risk: 'risky', why: 'Off: may show stale geometry.',
     speed: 'meh', picture: 'meh', pictureText: 'may show old geometry',
-    simple: 'An experiment that moves some GPU prep to its own thread. It can show old geometry.',
-    detail: 'Runs the heap view pass at present time on its own thread. Experimental and not measured. It may show stale geometry, so it is off.',
+    simple: 'Prepares buffer views early. Keep off if characters freeze in a T-pose.',
+    detail: 'Starts the next frame’s view pass at present time. Late animation updates can be missed. This is the experiment Tequila disabled in 0.4.3 under a different switch name. Causeway already leaves it off.',
   },
   LARP_FEED_UNLOCKED_COPY: {
     fps: 'not measured', risk: 'watch', why: 'Off: experimental.',
@@ -1805,7 +1868,7 @@ export const IMPACT: Record<string, Impact> = {
 /** switches with no measurement: a plain sentence, and a fix where reading the comment alone
  * would grade them wrong. no numbers here. */
 export const PLAIN: Record<string, Partial<Impact>> = {
-  LARP_RESOLUTION: { simple: 'The screen size the game draws at, here the full ultrawide monitor.' },
+  LARP_RESOLUTION: { simple: 'The output size used on the next launch. A smaller size with the same shape can reduce GPU work.' },
   LARP_CARD_WAIT_WATCH: { simple: 'Writes a log line when the graphics card makes the game wait long. Logging only.' },
   LARP_ALIAS_SHARE: { simple: 'Packs some texture copies together to save video memory.' },
   LARP_KEPT_MIPS_MB: { simple: 'Caps how much texture detail is kept in video memory, so the card does not run out.' },
@@ -1822,8 +1885,8 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_MESH_EXACT: { simple: 'Mesh shaders tell the card their real sizes instead of the maximum.' },
   LARP_WEATHER_FIX: { simple: 'Makes weather and seasons change again.' },
   LARP_RAIN_FIX: { simple: 'Makes rainy weather actually rain, without a hitch.' },
-  LARP_BUFFER_AHEAD: { simple: 'Part of the extras pack from a fork author: prepares buffers ahead of time.' },
-  LARP_HEAP_AHEAD: { simple: 'Part of the extras pack from a fork author: prepares memory heaps ahead of time.' },
+  LARP_BUFFER_AHEAD: { simple: 'Prepare buffer copies early to reduce work during a draw.' },
+  LARP_HEAP_AHEAD: { simple: 'Reserve space for upcoming buffers. Preparing buffer views is a separate setting.' },
   LARP_COPY_SLABS: { simple: 'Part of the extras pack: how memory copies are grouped. Verify is the proven value.' },
   LARP_ONE_MAKER: { simple: 'Part of the extras pack: one thread makes resources. Goes with copy slabs.' },
   LARP_VIEW_SHAPES: { simple: 'Part of the extras pack: reuses resource view shapes.' },

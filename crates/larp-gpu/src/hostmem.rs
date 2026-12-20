@@ -378,10 +378,37 @@ static START: OnceLock<Instant> = OnceLock::new();
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 static OVER: AtomicBool = AtomicBool::new(false);
 
+/// `LARP_CARDMEM_REPORT` (default on; `0`/`off`/`false`/`no` turns it off):
+/// a card-memory account line at INFO every 30 s and when the card's use
+/// passes its budget, even with debug logging off. Off restores the old
+/// debug-only line.
+fn cardmem_report_from(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
+        None => true,
+    }
+}
+
+fn cardmem_report_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cardmem_report_from(std::env::var("LARP_CARDMEM_REPORT").ok().as_deref());
+        crate::said_switch(
+            "LARP_CARDMEM_REPORT",
+            on,
+            "card memory: an INFO account of the card budget and pools every 30 s and on passing the budget",
+        )
+    })
+}
+
 /// Once a second (the frame line's): writes the account's line every
 /// [`EVERY`], and at once when the card's use first passes its budget.
 pub(crate) fn second() {
-    if !tracing::enabled!(tracing::Level::DEBUG) { return; }
+    let debug = tracing::enabled!(tracing::Level::DEBUG);
+    let report = cardmem_report_on();
+    if !debug && !report {
+        return;
+    }
     let start = *START.get_or_init(Instant::now);
     let now = start.elapsed().as_millis() as u64;
     let groups = crate::host::host().and_then(|h| h.video_memory_groups());
@@ -392,7 +419,46 @@ pub(crate) fn second() {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
-    line(groups, passed);
+    if debug {
+        line(groups, passed);
+    } else {
+        card_report(groups, passed);
+    }
+}
+
+/// The INFO card account with debug logging off: the card and PC totals,
+/// the system's own figures and the budget part ([`crate::cardmem::line`],
+/// its counters since the last line).
+fn card_report(groups: Option<[[u64; 4]; 2]>, passed: bool) {
+    let mb = |b: u64| b >> 20;
+    let a = now();
+    let kept = crate::mips::kept_bytes();
+    let card = a.total(Place::Card);
+    let pc = a.total(Place::Pc);
+    let system = groups.map_or_else(
+        || "the system reports no figures".to_owned(),
+        |[own, shared]| {
+            format!(
+                "the system's count: the card's own memory in use {} of a budget of {}, the PC's shared with the card in \
+                 use {} of {}",
+                mb(own[1]),
+                mb(own[0]),
+                mb(shared[1]),
+                mb(shared[0]),
+            )
+        },
+    );
+    tracing::info!(
+        "card memory account{}: on the card {} MB (kept mip textures {} MB, free in the layer's heaps there {} MB), in the \
+         PC's memory {} MB (free in its heaps {} MB); {system};{}",
+        if passed { " (the card's use passes its budget)" } else { "" },
+        mb(card),
+        mb(kept),
+        mb(a.free[Place::Card as usize]),
+        mb(pc),
+        mb(a.free[Place::Pc as usize]),
+        crate::cardmem::line(&a, kept)
+    );
 }
 
 /// The account's line. The kept mip textures' bytes in it are read under
@@ -468,4 +534,19 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
         },
         crate::cardmem::line(&a, kept)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cardmem_report_from;
+
+    #[test]
+    fn cardmem_report_defaults_on_and_turns_off_only_explicitly() {
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!cardmem_report_from(Some(off)), "{off:?} stays off");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(cardmem_report_from(on), "{on:?} is on");
+        }
+    }
 }

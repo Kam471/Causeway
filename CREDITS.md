@@ -151,3 +151,77 @@ These are not part of this repository. Each keeps its own licence.
 | VODKA PR #2976 | skuza-oss/vodka | GPL-3.0-or-later | Shrink pending GPU pipeline records: the host pipeline is boxed only when a successful result is published, so skipped pending records stay pointer-sized (`LARP_PENDING_PIPELINE_BOX`), adapted behind the switch. |
 
 | VODKA PR #2967 | fantastic-candy (skuza-oss/vodka) | GPL-3.0-or-later | Release cached DirectStorage blocks when a file closes: queued decoded blocks of the closed open are freed at once, other opens and the persistent store untouched (`LARP_DSTORAGE_CLOSE_RELEASE`), adapted to this tree's decoded-result writer queue (no in-memory inflate cache here). |
+
+## Layer v47 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [Tequila v0.4.2 / v0.4.3](https://github.com/recompdev/tequila) | recompdev and contributors | GPL-3.0 | Faint quad-mask fades hidden while their variant is made (`LARP_QUAD_FAINT_HIDE`, commits e39ba54 and e3a51c1) and no texheap-hole credit for kept mips below 15 GiB (`LARP_KEPT_HOLE_CREDIT`, commit f4227ff), adapted to this tree's draw state and mip store. |
+| [larp-more-better v0.7.0-experimental](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.7.0-experimental) | larp-more-better contributors | GPL-3.0-or-later | Source of the sub-15-GiB texheap-hole credit rule (via Tequila f4227ff), adapted here. |
+| [ryuki-v1 v1.3.2](https://github.com/YukiRyuu/ryuki-v1) | ryuki and contributors | GPL-3.0 | Mip drop hold after a raise (`LARP_DROP_HOLD_MS`), adapted to this tree's mip hooks with an automatic 2000 ms default on cards with 15 GiB or more dedicated video memory. |
+| [J-BOX v1.6.0](https://gitlab.com/j-group9013850/J-BOX) | J-BOX contributors | GPL-3.0-or-later | Title-window pick for the swap chain (from VODKA #3996, skuza-oss/vodka, GPL-3.0-or-later) behind `LARP_TITLE_WINDOW`, and atomic-counted mip handle tables (`apps/larp/src/mips.rs`, adapted from larp #307). |
+
+Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards and format caches touch the translator or large paths; kept the shader cache unchanged), bandaid 0.0.4 (discard-read-keep does not apply: this tree has no discard-zero path), Larp-Lite findings (research notes; no ready layer patch taken), LarpSandwich v0.1.6-beta (fork feature bundle), Golden Hour v0.6.3.1 (launcher-level features; its real-time step fix needs a title hook table not present here).
+
+## Layer v48 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [VODKA v0.8.0](https://github.com/skuza-oss/vodka) (PRs #4264, #1233 closed as covered) | skuza-oss and contributors | GPL-3.0-or-later | Highlight-preserving linear-HDR RCAS shader math (65504 range, log2 work space, local neighborhood ceiling) behind `LARP_SHARPEN_HDR_HIGHLIGHTS`, adapted to this tree's sharpening pass. |
+| [VODKA PR #4232](https://github.com/skuza-oss/vodka/pull/4232) via [J-BOX v1.6.0](https://gitlab.com/j-group9013850/J-BOX) | v8816 and J-BOX contributors | GPL-3.0-or-later | Shared pager slots held out of reuse during pending storage writes (`LARP_PAGER_SLOT_REST`), adapted to Causeway's pager. |
+
+## Layer v49 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [larpcity/larp #240](https://git.larpcity.xyz/larpcity/larp) | larpcity contributors | GPL-3.0-or-later | HDR10 UI plane premultiplied-coverage pixel shader branch behind `LARP_HDR_UI_PREMULT`. |
+| [larpcity/larp #207](https://git.larpcity.xyz/larpcity/larp) via [cuddlyblanket/larp-frontier](https://github.com/cuddlyblanket/larp-frontier) e0f549d4 | larpcity and larp-frontier contributors | GPL-3.0-or-later | `watch::our_write` notifications moved after the write with guards released behind `LARP_WATCH_AFTER_WRITE`. |
+| [larpcity/larp #320](https://git.larpcity.xyz/larpcity/larp) | larpcity contributors | GPL-3.0-or-later | Piece-creation overlap report gated off when diagnostics are off behind `LARP_PIECES_OVERLAP_REPORT`. |
+| [VODKA PR #4020](https://github.com/skuza-oss/vodka/pull/4020) via funk-larp f6b054d | skuza-oss/vodka and funk-larp contributors | GPL-3.0-or-later | Complete 2D read extends and publishes missing mip levels/slices behind `LARP_MIPS_COMPLETE_REPAIR`, adapted to this tree's mips records. |
+| [VODKA PR #4269](https://github.com/skuza-oss/vodka/pull/4269) | skuza-oss/vodka contributors | GPL-3.0-or-later | Planning-budget fit to card headroom behind `LARP_BUDGET_FIT` / `LARP_BUDGET_FIT_CAP_MB`, adapted to this tree's `cardmem`. |
+| [VODKA a389ba2b](https://github.com/skuza-oss/vodka) / [PengVIn](https://git.gtahub.st/joshdude/PengVIn) 9293224 | skuza-oss/vodka, joshdude and PengVIn contributors | GPL-3.0-or-later | Bounded sharded normalized texture layout cache behind `LARP_LAYOUT_CACHE`, adapted to this tree's `resource.rs`. |
+
+## Layer v50 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [VODKA PR #3905](https://github.com/skuza-oss/vodka/pull/3905) | xicvz and skuza-oss/vodka contributors | GPL-3.0-or-later | Streamline frame-token cache behind `LARP_SL_TOKEN_CACHE`. |
+| [VODKA PR #4202](https://github.com/skuza-oss/vodka/pull/4202) | ryacos and skuza-oss/vodka contributors | GPL-3.0-or-later | Holding the last Ray Reconstruction picture on a short guide miss behind `LARP_RR_HOLD_FRAMES`, adapted to this tree's single feature slot. |
+| [VODKA PR #4290](https://github.com/skuza-oss/vodka/pull/4290) | John and skuza-oss/vodka contributors | GPL-3.0-or-later | Area-filter sampling for UI planes larger than the output behind `LARP_UI_AREA_FILTER`. |
+| [larpcity/larp #124](https://git.larpcity.xyz/larpcity/larp) (542dfac3) | Dr.Jumbled, aptenstudio and larpcity contributors | GPL-3.0-or-later | Faster silent DLSS-G stall restart policy behind `LARP_SL_STALL_RESTART`. |
+| [larpcity/larp #255](https://git.larpcity.xyz/larpcity/larp) (40614d5e) | ExzoTikStyle and larpcity contributors | GPL-3.0-or-later | 1450 DirectStorage read split and bounded backoff behind `LARP_DSTORAGE_SPLIT_RETRY`. |
+| [clancy-larp](https://github.com/ka1qux/clancy-larp) 36fe69f | ka1qux | GPL-3.0-or-later | NVIDIA DXCache warm at loading end behind `LARP_DRIVER_CACHE_WARM`; 8 MiB worker-stack default idea (also LarpRTX 138a1ae5). |
+| [VIctory-MA](https://github.com/MahanYTT/VIctory-MA) b3816bd1 | MahanYTT | GPL-3.0-or-later | Preserving an enlarged NVIDIA shader-heap profile value behind `LARP_NVPROFILE_PRESERVE_HEAP`. |
+| [Mandy](https://git.leonida.now/leonida/mandy) 909503bd | OreoFR / Mandy contributors | GPL-3.0-or-later | Never updating a sanitized-position bottom level in place (`built_updatable` in `rt.rs`). |
+| [LarpRTX](https://github.com/cixxwastaken/larp-rtx) 138a1ae5 | cixxwastaken | GPL-3.0-or-later | 8 MiB pipeline worker stack default on native Windows (also noted by clancy-larp 1f64afc). |
+
+## Layer v51 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [clancy-larp](https://github.com/ka1qux/clancy-larp) 970adcc | ka1qux | GPL-3.0-or-later | Placing eligible render targets in dedicated heaps on RTX 50 behind `LARP_PLACED_RT`; also the borderless/menu/radar-carry analysis in the ultrawide scan. |
+| [VIvidia](https://github.com/RedLightDOWN/VIvidia) 3.0.0 (63a9d38) | RedLightDOWN | GPL-3.0-or-later | Alias-pool R11G11B10 isolation (with VIctory-MA) and RT instance-transform sanitisation behind `LARP_ALIAS_OWN` and `LARP_RT_INSTANCE_SANITIZE`. |
+| [VIctory-MA](https://github.com/MahanYTT/VIctory-MA) b3816bd1 | MahanYTT | GPL-3.0-or-later | Alias-pool headroom/peak rule behind `LARP_ALIAS_HEADROOM` and async NGX feature release behind `LARP_NGX_RELEASE_ASYNC`. |
+| [larpcity/larp #340](https://git.larpcity.xyz/larpcity/larp) (1438ed3b) | ExzoTikStyle and larpcity contributors | GPL-3.0-or-later | RT decoded-input page pool and unused instance UAV wait skip behind `LARP_RT_DECODE_POOL`. |
+| [funk-larp v1.8.0](https://github.com/funkyraptorzz/funk-larp) f6b054d / 269de6f / d1a1541 | finn | GPL-3.0-or-later | CPU mip-zero detile once (`LARP_MIPS_CPU_DETILE_ONCE`), direct plain mip reads via LMB #219/VODKA 7971c019 (`LARP_DSTORAGE_DIRECT_MIP`), and shadow watch scratch RAII (VODKA b8671759). |
+| [Tequila](https://github.com/recompdev/tequila) v0.3.0 (6126a39/b115e4f via funk-larp) | recompdev and contributors | GPL-3.0-or-later | Buffer-sequence isolation and input-assembler set dedup behind `LARP_BUFFER_SEQ_ISOLATE` and `LARP_IA_DEDUP`. |
+| Vertex Engine 3.1.2 source G3 | Vertex contributors | GPL-3.0-or-later | Resetting Ray Reconstruction history on a freshly made RR feature behind `LARP_RR_FEATURE_RESET`. |
+| [VODKA PR #4136](https://github.com/skuza-oss/vodka/pull/4136) (476ce6ff) | skuza-oss/vodka contributors | GPL-3.0-or-later | Opt-in 16x anisotropic static samplers behind `LARP_ANISOTROPY=16`. |
+| [VODKA PR #4407](https://github.com/skuza-oss/vodka/pull/4407) (c815227d) | CUWF and skuza-oss/vodka contributors | GPL-3.0-or-later | Rain intensity/base selection and atmosphere sync behind `LARP_RAIN_ATMOSPHERE_SYNC`. |
+| [Mandy](https://git.leonida.now/leonida/mandy) 5308cefc5 | OreoFR / Mandy contributors | GPL-3.0-or-later | HUD-less Streamline picture-rectangle tag with bars under existing `LARP_SL_PICTURE_EXTENT`. |
+| [larpcity/larp #6610](https://git.larpcity.xyz/larpcity/larp) pattern (86f734ef, 1e69ae68) | tasoby, invismann and larpcity contributors | GPL-3.0-or-later | Runtime-only warm-manifest exemption pattern for ultrawide and rain switches. |
+
+## Causeway 2.2 and layer v52
+
+- [Vertex 3.1.6](https://git.gtahub.st/proneon/Vertex/releases/tag/v3.1.6) inspired the F9 layout editor. Causeway uses its own waterfront preview, keyboard and pointer placement, compact strip and monitor layouts.
+
+- [VODKA #4539](https://github.com/skuza-oss/vodka/pull/4539) inspired the small descriptor batches and shared texture lookup. Causeway implements both in its own descriptor path.
+- [dodolereporter's VODKA #4566](https://github.com/skuza-oss/vodka/pull/4566) and [1tsethan's #4567](https://github.com/skuza-oss/vodka/pull/4567) inspired the indexed copy planner and independent Ray Reconstruction selector (GPL-3.0-or-later). Causeway validates the whole copy before recording any destination and offers D, E and F on its existing RR path.
+- [SixEyedVixen’s VODKA #4600](https://github.com/skuza-oss/vodka/pull/4600) and [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b) both proposed motion aiming. Causeway polls SDL3 on the existing gamepad thread and applies its own right-stick adjustment on foot.
+- [VODKA #4568](https://github.com/skuza-oss/vodka/pull/4568) prompted the two 1080-high ultrawide choices. Causeway uses its existing display path, checks the choices against the layer and leaves unsupported remote desktop sizes out of Auto Settings.
+- [VODKA 0.8.1](https://github.com/skuza-oss/vodka/releases/tag/v0.8.1) and [VCRR](https://github.com/sh4rron/vcrr) inspired isolating launcher system DLL loads from game mods.
+- PengVIn's open patches `024df15d` and `b916d615` prompted reversible session cleanup and separate build notes. Causeway keeps the log and stores private labels and hidden selections locally.
+- [Leonida Test Lab](https://github.com/SuperPlasmaPanda/Leonida-Test-Lab/releases/tag/v2.0.9) and [VODKA #4509](https://github.com/skuza-oss/vodka/pull/4509) inspired the focus on comparable runs and active intervals. The launcher uses the Causeway monitor and a local streaming summary.
+- [Golden Hour 0.6.4](https://git.gtahub.st/SenorFinn/golden-hour/releases/tag/v0.6.4) inspired individual mod controls. The implementation follows the [VISE launcher contract](https://github.com/letilav0/VISE/blob/main/docs/launcher-integration.md), including disabled items and package capability detection.
+- [Larp More Better](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.7.0-hotfix2) and [Legend 0.4.0](https://github.com/fixafail/Legend/releases/tag/v0.4.0) inspired the compact F9 controls and pacing readout. The repeat-start policy builds on GIMZZY's pipeline lists and the work on warm starts in [DILIH](https://github.com/RicerBoy/DropItLikeItsHot).
+- [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b), open patch `2bc793d2`, suggested applying mouse and aim changes during play. Causeway uses its existing Win32 input paths, F10 and the [NativeSettings XML interface](https://git.gtahub.st/rdtg/native-settings/src/tag/release3/CUSTOM_SETTINGS_XML.md).

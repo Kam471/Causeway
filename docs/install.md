@@ -26,7 +26,7 @@ The installer and portable ZIP both include Causeway's launcher, compatibility l
 The installer is unsigned. If Windows shows an unknown publisher warning, confirm that the file came from the release you intended to download. In the download folder, run PowerShell with the actual file name.
 
 ```powershell
-Get-FileHash -LiteralPath '.\Causeway_2.1.0_x64-setup.exe' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\Causeway_2.2.0_x64-setup.exe' -Algorithm SHA256
 ```
 
 Match all 64 characters against the **same filename** in that release's `SHA256SUMS`. A mismatch means you should discard the download. The checksum detects mismatched or damaged files. It does not establish a publisher's identity.
@@ -65,7 +65,7 @@ Quit normally using the close button or **Quit** in the tray. If the download is
 
 - If the game or shader preparation is still active when you quit, the update waits for another session. A completed download can be reused after its checksum is checked against the current release.
 - Open **Updates** to see progress, install immediately with **Update now**, or turn automatic updates off. Switching off automatic launcher updates, changing channels or choosing **Stay offline** cancels an automatic install queued for exit. **Restart immediately** is available in advanced options. Setup-only releases and switching back to an earlier version require manual action.
-- The **Automatic layer updates** switch controls the game layer separately. A standard play folder can receive the layer and scripts without changing your saves or settings. Causeway asks before replacing a build that needs prepared pipelines rebuilt. Custom launch scripts keep their own layer.
+- The **Automatic layer updates** switch controls the game layer separately. A standard play folder can receive the layer and scripts without changing your saves or settings. Causeway asks before replacing a build that needs prepared pipelines rebuilt. Custom launch scripts keep their own layer. When a recognized v47–v52 build supports a new control missing from the script, Causeway writes the choice to the generated run copy. Rolling back below that control’s version suspends the extra line and keeps your choice. Existing script lines stay in charge of their own defaults.
 
 If you are upgrading from an older version, that version’s update and restart behavior still applies for the first upgrade.
 
@@ -97,10 +97,12 @@ Open **Settings → Add-ons** and look for **Game files and add-ons**. Causeway 
 | NVIDIA Reflex 2 Frame Warp runtime | Optional `nvngx_latewarp.dll` for supported paths. |
 | SDL3 3.4.22 | DualSense support through `play\bin\SDL3.dll`. |
 | Microsoft Visual C++ runtime | The x64 runtime libraries for Windows. |
-| [VISE 0.7.1](https://github.com/letilav0/VISE/releases/tag/v0.7.1) and NativeSettings 0.2.1 | In-game menus. The managed VISE installation omits the controller proxy. |
-| [VI-Ultrawide 0.1.11](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11) | Display and safe zone controls. Disabling keeps the options file. Causeway leaves an unrelated `dxgi.dll` in place. |
-| VarIable Weather Everywhere 0.1.1 | Weather variations for solo play. Turn this off for co-op. |
-| [FasterMP p11.199](multiplayer.md#host-or-join) | The sixm client for both players and a server for the host. Read the co-op guide before inviting a friend. |
+| [VISE 0.9.1](https://github.com/letilav0/VISE/releases/tag/v0.9.1) and NativeSettings 0.2.1 | Enable or disable individual plugins and script packages. The managed install leaves the controller proxy out and keeps your settings. F10 works independently of VISE. |
+| [VI-Ultrawide 0.1.11](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11) | Start once to create `uw-options.ini`, then select **Adjust** to edit safe zone limits, camera, HUD size or artwork. **Undo last save** restores the previous file while the launcher stays open. Disabling keeps the file. An unrelated `dxgi.dll` stays in place. |
+| [VarIable Weather Everywhere 0.2.2](https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/tag/v0.2.2) | Weather variations for solo play. Turn this off for co-op. |
+| [FasterMP p11.201](multiplayer.md) | The sixm client and a server for hosting. Read the co-op guide before inviting a friend. |
+
+For troubleshooting, the menu beside **Play** offers a single solo start without VISE, native mods or Variable Weather. It keeps your graphics choices and installed files. External graphics proxies may still load. Check **PC setup** for a list.
 
 Manual installations can use `play\bin\dlss` for DLSS or `play\bin\fsr` for AMD FidelityFX. Check [the switch reference](switches.md) before mixing providers.
 

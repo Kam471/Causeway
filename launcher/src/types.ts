@@ -148,6 +148,8 @@ export interface LogLine {
 
 export interface ProfileView {
   name: string
+  frameRate: number | null
+  revision: string
   count: number
   missing: number
   seriesS: boolean

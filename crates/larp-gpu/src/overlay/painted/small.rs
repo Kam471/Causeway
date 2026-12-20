@@ -25,6 +25,11 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     if s.generation.0 > 1 {
         parts.push(("FG".into(), 400, O_LABEL));
         parts.push((format!("{:.0}", s.screen_fps), 600, O_CYAN));
+        if super::super::perf::guide()
+            && let Some(why) = super::dashboard::fallback(s.fps, s.screen_fps, s.generation.0, crate::dlssfg::panel_pause())
+        {
+            parts.push((why.into(), 400, [255, 199, 112]));
+        }
     }
     if panels::shows(Part::SmallDetail) {
         parts.push((format!("{:.1}", s.frame_ms), 600, O_WHITE));

@@ -80,6 +80,8 @@ pub enum Target {
     /// The pads' vibration motors (`larp_hle::modules::gameinput`): 0 off
     /// (every pad still), 1 on.
     Rumble,
+    /// Layer-only scale on top of the player's mouse bindings.
+    MouseSpeed { aiming: bool },
     /// The first-person camera's horizontal field of view at 16:9
     /// (`larp_hle::firstperson::set_fov`): 70 to 120 degrees, 0 the title's
     /// own.
@@ -138,6 +140,7 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::Rumble => Some("on"),
+            Target::MouseSpeed { .. } => Some("100%"),
             Target::FirstPersonFov => Some("the game's own"),
             Target::Launch => Some("off"),
         }
@@ -170,6 +173,7 @@ impl Target {
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::Launch
+            | Target::MouseSpeed { .. }
             | Target::Rumble => false,
         }
     }
@@ -291,6 +295,14 @@ const fn c(text: &'static str, value: f64) -> Choice {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+
+const MOUSE_SPEED: &[Choice] = &[
+    c("25%", 0.25), c("40%", 0.4), c("50%", 0.5), c("60%", 0.6), c("70%", 0.7),
+    c("75%", 0.75), c("80%", 0.8), c("85%", 0.85), c("90%", 0.9), c("95%", 0.95),
+    c("100%", 1.0), c("105%", 1.05), c("110%", 1.1), c("115%", 1.15), c("120%", 1.2),
+    c("125%", 1.25), c("130%", 1.3), c("140%", 1.4), c("150%", 1.5), c("175%", 1.75),
+    c("200%", 2.0),
+];
 /// Medium and up only: ray-traced sun shadows at Low left 16 x 16 tile staircases on people
 /// and surfaces that grew over a run (players' report; LA2..SB2 2026-12-05); Medium (SB4) and
 /// High (SB3) did not.
@@ -333,8 +345,7 @@ pub const SETTINGS: &[Setting] = &[
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size. 7680x2160 and 5120x1440 (32:9)
-        // and 5120x2160 and 3440x1440 (21:9) and 3840x2400, 2880x1800 and 2560x1600 (16:10) are not in
+        // buffers again for a changed size. The 32:9, 21:9 and 16:10 sizes are not in
         // the title's list: `apps/larp` `display_mode`
         // lists the one asked for in place of the list's last mode for that
         // run (ported from Darner's `native_1440p::display_mode`).
@@ -345,7 +356,9 @@ pub const SETTINGS: &[Setting] = &[
             c("7680x2160", size(7680, 2160)),
             c("5120x2160", size(5120, 2160)),
             c("5120x1440", size(5120, 1440)),
+            c("3840x1080", size(3840, 1080)),
             c("3440x1440", size(3440, 1440)),
+            c("2560x1080", size(2560, 1080)),
             c("2880x1800", size(2880, 1800)),
             c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
@@ -544,6 +557,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_RUMBLE"),
+    },
+    Setting {
+        key: "mouse_speed",
+        page: Page::Picture,
+        label: "Mouse speed",
+        about: "Adjust mouse look while playing. 100% uses your existing controls. Controller sticks stay unchanged.",
+        target: Target::MouseSpeed { aiming: false },
+        choices: MOUSE_SPEED,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "mouse_aim_speed",
+        page: Page::Picture,
+        label: "Mouse aim speed",
+        about: "Extra mouse speed while aiming on foot. 100% uses your aim setting. The combined aim multiplier stays between 0.1 and 2.",
+        target: Target::MouseSpeed { aiming: true },
+        choices: MOUSE_SPEED,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "vehicle_camera",
@@ -868,6 +901,17 @@ pub const SETTINGS: &[Setting] = &[
 #[cfg(test)]
 mod when_tests {
     use super::{SETTINGS, When};
+
+    #[test]
+    fn wide_1080_modes_round_trip_and_still_require_restart() {
+        let res = SETTINGS.iter().find(|s| s.env == Some("LARP_RESOLUTION")).unwrap();
+        assert!(matches!(res.when, When::Start(_)));
+        for (width, height) in [(3840, 1080), (2560, 1080)] {
+            let name = format!("{width}x{height}");
+            let choice = res.choices.iter().find(|c| c.text == name).unwrap();
+            assert_eq!(super::size_of(choice.value), (width, height));
+        }
+    }
 
     #[test]
     fn ray_traced_local_shadows_do_not_claim_to_take_effect_at_once() {

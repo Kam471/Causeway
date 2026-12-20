@@ -134,18 +134,25 @@ const NON_LOCAL_MARGIN_DIVISOR: u64 = 20;
 
 impl Snapshot {
     fn from_video_memory(
-        [system, used, non_local_budget, non_local_used]: [u64; 4],
+        values: [u64; 4],
         asked: u64,
         uma: Option<bool>,
         enabled: bool,
     ) -> Self {
+        Self::from_video_memory_with(values, asked, uma, enabled, fit_off(), fit_cap())
+    }
+
+    fn from_video_memory_with(
+        [system, used, non_local_budget, non_local_used]: [u64; 4],
+        asked: u64,
+        uma: Option<bool>,
+        enabled: bool,
+        fit_off: bool,
+        fit_cap: u64,
+    ) -> Self {
         Self {
             local: Figures {
-                budget: if asked == 0 {
-                    system
-                } else {
-                    system.min(asked)
-                },
+                budget: budget_of_with(system, asked, fit_off, fit_cap),
                 system,
                 used,
             },
@@ -312,6 +319,60 @@ fn usable_snapshot(snapshot: Option<Snapshot>) -> Option<Snapshot> {
     usable_snapshot_when(snapshot, zero_budget_ignored())
 }
 
+/// `LARP_BUDGET_FIT` (default on; `0` or `off` passes the system's budget
+/// through unchanged): the planning budget ([Figures::budget]) is fitted to
+/// the card's headroom, adding up to 3/32 of the system's local budget (at
+/// most `LARP_BUDGET_FIT_CAP_MB`, default 768 MiB). The system's figure
+/// stays in [Figures::system]; only what the layer plans against moves.
+/// Small cards' reported budget can sit below the card's headroom, so the
+/// target derived from it thinned streamed textures while there was room.
+/// Adapted from VODKA PR #4269 (GPL-3.0-or-later), open upstream.
+fn fit_off() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    *OFF.get_or_init(|| {
+        let off = parse_fit_off(std::env::var("LARP_BUDGET_FIT").ok().as_deref());
+        tracing::info!(
+            off,
+            "card memory: budget fit to card headroom (LARP_BUDGET_FIT; 0/off passes the system budget through)"
+        );
+        off
+    })
+}
+
+fn parse_fit_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"))
+}
+
+fn fit_cap() -> u64 {
+    static CAP: OnceLock<u64> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("LARP_BUDGET_FIT_CAP_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mib| mib.saturating_mul(1 << 20))
+            .unwrap_or(768 << 20)
+    })
+}
+
+/// `real` plus up to 3/32 of it (`>> 4 + >> 5`), at most `cap`, never for a
+/// budget of 1 MiB or less.
+fn fitted_budget_with(real: u64, off: bool, cap: u64) -> u64 {
+    if off || real <= (1 << 20) {
+        return real;
+    }
+    let extra = ((real >> 4) + (real >> 5)).min(cap);
+    real.saturating_add(extra)
+}
+
+fn budget_of_with(system: u64, asked: u64, off: bool, cap: u64) -> u64 {
+    let fitted = fitted_budget_with(system, off, cap);
+    if asked == 0 {
+        fitted
+    } else {
+        fitted.min(asked)
+    }
+}
+
 /// The share of the budget, percent, at which the card counts as near it
 /// ([`near_budget`]).
 pub(crate) const NEAR_PCT: u64 = 90;
@@ -335,8 +396,25 @@ fn near_budget_with(f: &Figures, guard: bool) -> bool {
 static NEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NEAR_USED: AtomicU64 = AtomicU64::new(0);
 static NEAR_BUDGET: AtomicU64 = AtomicU64::new(0);
+static RELIEVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The planning allowance may exceed DXGI's local budget. Optional cached
+/// data can be relinquished at that boundary without changing the planner,
+/// forcing a drop, or touching resources owned by a live command list.
+fn should_relieve(enabled: bool, figures: Option<Figures>) -> bool {
+    enabled && figures.is_some_and(|f| f.system != 0 && f.used >= f.system)
+}
+
+/// Last sampled local pressure. The mip request path must never ask DXGI
+/// (or acquire the card-memory lock) itself.
+pub fn relieve() -> bool {
+    RELIEVE.load(Relaxed)
+}
 
 fn note_pressure(snapshot: Option<Snapshot>) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    let enabled = crate::perf_flags::env_bool(&ENABLED, "LARP_PRESSURE_RELIEF", "release optional caches at the Windows VRAM budget");
+    RELIEVE.store(should_relieve(enabled, snapshot.map(|s| s.local)), Relaxed);
     match snapshot {
         Some(s) => {
             NEAR.store(s.is_pressed(), Relaxed);
@@ -688,6 +766,18 @@ mod kept_drop_tests {
     use super::*;
     use std::sync::atomic::Ordering::Relaxed;
 
+    #[test]
+    fn optional_retention_obeys_the_raw_windows_limit_even_with_budget_fit() {
+        let f = Figures { used: 13441 << 20, system: 13264 << 20, budget: 13824 << 20 };
+        assert!(f.used < f.budget);
+        assert!(should_relieve(true, Some(f)));
+        assert!(should_relieve(true, Some(Figures { used: f.system, ..f })));
+        assert!(!should_relieve(true, Some(Figures { used: f.system - 1, ..f })));
+        assert!(!should_relieve(true, Some(Figures { system: 0, ..f })));
+        assert!(!should_relieve(true, None));
+        assert!(!should_relieve(false, Some(f)));
+    }
+
     /// A kept texture dropped for the card's target and those dropped for
     /// the kept side's own ceiling land in counts of their own, of sizes
     /// that differ per reason, so one counted under the other shows.
@@ -779,11 +869,13 @@ mod nonlocal_tests {
     const MB: u64 = 1 << 20;
 
     fn sample(budget: u64, used: u64, shared_budget: u64, shared_used: u64) -> Snapshot {
-        Snapshot::from_video_memory(
+        Snapshot::from_video_memory_with(
             [budget, used, shared_budget, shared_used],
             0,
             Some(false),
             true,
+            true,
+            0,
         )
     }
 
@@ -802,11 +894,13 @@ mod nonlocal_tests {
 
     #[test]
     fn a_sample_preserves_both_segments_and_applies_the_asked_budget() {
-        let s = Snapshot::from_video_memory(
+        let s = Snapshot::from_video_memory_with(
             [12 * GB, 6 * GB, 10 * GB, 9 * GB],
             8 * GB,
             Some(false),
             true,
+            true,
+            0,
         );
         assert_eq!(
             (s.local.system, s.local.budget, s.local.used),
@@ -871,11 +965,13 @@ mod nonlocal_tests {
             (4 * GB, 1000 * MB, 1100 * MB, Some(false), true),
         ];
         for (used, shared_budget, shared_used, uma, enabled) in cases {
-            let s = Snapshot::from_video_memory(
+            let s = Snapshot::from_video_memory_with(
                 [8 * GB, used, shared_budget, shared_used],
                 0,
                 uma,
                 enabled,
+                true,
+                0,
             );
             assert!(!s.spill_pressure(), "{s:?}");
             assert!(!s.is_pressed(), "{s:?}");
@@ -893,11 +989,13 @@ mod nonlocal_tests {
 
     #[test]
     fn the_budget_line_says_both_segments_only_when_asked() {
-        let s = Snapshot::from_video_memory(
+        let s = Snapshot::from_video_memory_with(
             [12 * GB, 6 * GB, 10 * GB, 9 * GB],
             8 * GB,
             Some(false),
             true,
+            true,
+            0,
         );
         let counts = [17, 4, 5, 6 * MB, 7, 8, 19, 10, 11 * MB, 12, 13 * MB];
         let on = format_budget_line(s, "cache 0", "; heaps", counts, true, true);
@@ -920,6 +1018,51 @@ mod nonlocal_tests {
         );
         assert!(off.ends_with("11 MB less than at 64 KiB"), "{off}");
     }
+
+    #[test]
+    fn budget_fit_adds_up_to_a_thirty_second_and_keeps_asked_lower() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(fitted_budget_with(5152 * MIB, false, 768 * MIB), 5152 * MIB + 483 * MIB);
+        assert_eq!(fitted_budget_with(12288 * MIB, false, 768 * MIB), 12288 * MIB + 768 * MIB);
+        assert_eq!(fitted_budget_with(5152 * MIB, true, 768 * MIB), 5152 * MIB);
+        assert_eq!(fitted_budget_with(MIB, false, 768 * MIB), MIB);
+        assert_eq!(fitted_budget_with(0, false, 768 * MIB), 0);
+        assert_eq!(budget_of_with(5152 * MIB, 0, false, 768 * MIB), 5635 * MIB);
+        assert_eq!(budget_of_with(5152 * MIB, 4800 * MIB, false, 768 * MIB), 4800 * MIB);
+        for off in ["0", "off", " OFF "] {
+            assert!(parse_fit_off(Some(off)), "{off}");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("anything")] {
+            assert!(!parse_fit_off(on), "{on:?}");
+        }
+        // The system figure is kept; only the planning budget carries the fit.
+        let s = Snapshot::from_video_memory_with(
+            [12 * GB, 6 * GB, 0, 0],
+            0,
+            Some(false),
+            true,
+            false,
+            768 * MB,
+        );
+        assert_eq!((s.local.budget, s.local.system), (12 * GB + 768 * MB, 12 * GB));
+        assert_eq!(s.local.target(), 12 * GB + 768 * MB - (12 * GB + 768 * MB) / 16);
+        let asked = Snapshot::from_video_memory_with(
+            [12 * GB, 6 * GB, 0, 0],
+            8 * GB,
+            Some(false),
+            true,
+            false,
+            768 * MB,
+        );
+        assert_eq!(asked.local.budget, 8 * GB);
+    }
+
+    #[test]
+    fn zero_budget_fit_stays_zero() {
+        let s = Snapshot::from_video_memory_with([0, 0, 0, 0], 0, Some(false), true, false, 768 * MB);
+        assert_eq!(s.local.budget, 0);
+        assert!(usable_snapshot_when(Some(s), true).is_none());
+    }
 }
 
 #[cfg(test)]
@@ -930,7 +1073,7 @@ mod zero_budget_tests {
     const MB: u64 = 1 << 20;
 
     fn snapshot(budget: u64, used: u64) -> Snapshot {
-        Snapshot::from_video_memory([budget, used, 0, 0], 0, Some(false), true)
+        Snapshot::from_video_memory_with([budget, used, 0, 0], 0, Some(false), true, true, 0)
     }
 
     /// A zero DXGI budget is no card figures for pressure when the guard is

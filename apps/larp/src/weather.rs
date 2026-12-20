@@ -7,12 +7,15 @@
 //!
 //! It also carries the rain-preset fix (`LARP_RAIN_FIX`): a port of KetcappDev's
 //! Larp-Universal-Rain-Fix (MIT, 2026-12-08), which pointed the running game's
-//! rainy weather types at precipitation presets that rain. See "Rain-preset
-//! fix" below.
+//! rainy weather types at precipitation presets that rain. Its precipitation
+//! intensity and atmosphere sync is a port of VODKA PR #4407
+//! (GPL-3.0-or-later), on by default and off when
+//! `LARP_RAIN_ATMOSPHERE_SYNC` is `0`, `off`, `false` or `no`. See
+//! "Rain-preset fix" below.
 //!
-//! Two independent switches, each off unless `1` (`on`, `true`, `yes`):
-//! `LARP_WEATHER_FIX` (the fixes above) and `LARP_RAIN_FIX` (the rain presets).
-//! Unset or `0` leaves the title as it is.
+//! `LARP_WEATHER_FIX` and `LARP_RAIN_FIX` are off unless `1` (`on`, `true`,
+//! `yes`): the fixes above and the rain presets. Unset or `0` leaves the title
+//! as it is.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -1196,14 +1199,23 @@ extern "system" fn hook_update_dynamic() {
 // types the cycle uses point at regional presets with no rainfall, so clouds
 // roll in and nothing falls. Types whose kind is rainy are pointed at the
 // game's own wet preset for that kind. Nothing here touches the season.
+//
+// The precipitation-intensity base choice and atmosphere-modifier sync are
+// adapted from VODKA PR #4407 (GPL-3.0-or-later). Unlike upstream's dynamic
+// state machine, this fix keeps its static patch: it never restores a dry
+// preset, and it does not write a rainfall amount into a shared preset.
 // ---------------------------------------------------------------------------
 
 /// Weather-type record stride in the loaded table.
 const TYPE_STRIDE: usize = 0x38;
+/// The type's `ModAtmosphere` timecycle modifier hash (0 when it has none).
+const TYPE_ATMOSPHERE: usize = 0x04;
 /// Precipitation preset pointer, in a weather-type record.
 const TYPE_PRESET: usize = 0x28;
 /// Kind-name record pointer, in a weather-type record.
 const TYPE_KIND: usize = 0x30;
+/// The eight Mod* modifier words after the record's name hash.
+const MODIFIER_WORDS: usize = 8;
 /// Rainfall, in a precipitation preset.
 const PRESET_RAIN: usize = 0x18;
 /// The first types are the built-in kinds, among them the five wet presets
@@ -1213,6 +1225,14 @@ const FIRST_CYCLED_TYPE: u32 = 17;
 const MAX_TYPE_COUNT: u32 = 512;
 const MAX_RAINY_TYPES: usize = 128;
 const RAIN_RECHECK: Duration = Duration::from_secs(2);
+/// The built-in types whose wet presets and atmospheres the fix copies.
+const RAIN_BASES: [u32; 5] = [7, 8, 10, 11, 12];
+
+#[derive(Clone, Copy)]
+struct RainBase {
+    preset: usize,
+    atmosphere: u32,
+}
 
 /// Kind-name hash -> the built-in type whose precipitation preset rains like
 /// it. Heavy rain and thunderstorms take the thunderstorm preset and a
@@ -1227,8 +1247,76 @@ const RAINY_KINDS: [(u32, u32); 6] = [
     (0x6515_d1fa, 11), // tropical storm
 ];
 
+/// The base type that rains for a wet kind (its name hash), if it is one.
+fn rainy_base(kind: u32) -> Option<usize> {
+    RAINY_KINDS
+        .iter()
+        .find(|&&(hash, _)| hash == kind)
+        .map(|&(_, base)| base as usize)
+}
+
+/// The rain strength encoded in a `ModPrecipitation` tag (0 for `W_MOD_precip_0`).
+fn precipitation_intensity(tag: u32) -> Option<f32> {
+    Some(match tag {
+        0x03AB_85B6 => 0.0,                             // W_MOD_precip_0
+        0xCCF4_59BC | 0x2F81_3006 | 0xF959_E7D1 => 0.2, // *_20_*
+        0x342D_C4B6 | 0xDAB7_C79C | 0xE45B_8E26 => 0.4, // *_40_*
+        0x2C20_7B4E | 0x7534_96AE | 0xF10E_1333 => 0.6, // *_60_*
+        0xCE5F_F86F | 0x341E_67D4 | 0x2574_1297 => 0.8, // *_80_*
+        0x2ADD_2736 | 0x2045_4440 | 0x60CE_51BB => 1.0, // *_100_*
+        _ => return None,
+    })
+}
+
+/// The first of the type's eight modifier words that names a precipitation
+/// strength. Unknown words are skipped; no match leaves the old mapping.
+fn precipitation_tag(words: &[u32; MODIFIER_WORDS]) -> Option<u32> {
+    words
+        .iter()
+        .copied()
+        .find(|&v| precipitation_intensity(v).is_some())
+}
+
+/// The rainy base type for a wet kind, using the type's `ModPrecipitation` tag
+/// for showers so the visible rain matches the stronger rain-audio modifier:
+/// 60/80/100 rain -> RAIN, 40 rain -> DRIZZLE, HeavyRain -> THUNDERSTORM.
+fn rainy_base_for(kind: u32, precipitation: Option<u32>) -> Option<usize> {
+    let base = rainy_base(kind)?;
+    if base != 12 {
+        return Some(base);
+    }
+    let Some(tag) = precipitation else {
+        return Some(base);
+    };
+    Some(match tag {
+        0xF959_E7D1 | 0xE45B_8E26 | 0xF10E_1333 | 0x2574_1297 | 0x60CE_51BB => 10,
+        0x7534_96AE | 0x341E_67D4 | 0x2045_4440 => 8,
+        0xDAB7_C79C => 7,
+        _ => base,
+    })
+}
+
+/// The base the pass picks: the tag-aware choice when the atmosphere sync is
+/// on, and the original kind-only mapping when it is off.
+fn rainy_base_selected(kind: u32, precipitation: Option<u32>, sync: bool) -> Option<usize> {
+    if sync {
+        rainy_base_for(kind, precipitation)
+    } else {
+        rainy_base(kind)
+    }
+}
+
+/// The atmosphere word to write into a rainy type: the base's word when sync
+/// is on and the type's own differs. `None` leaves the word alone (already
+/// matching, or the sync is off).
+fn rain_atmosphere_sync(current: u32, base: u32, sync: bool) -> Option<u32> {
+    (sync && current != base).then_some(base)
+}
+
 /// `LARP_RAIN_FIX=1` (`on`, `true`, `yes`), read once at install.
 static RAIN_FIX: AtomicBool = AtomicBool::new(false);
+/// `LARP_RAIN_ATMOSPHERE_SYNC`: on unless `0`, `off`, `false` or `no`.
+static RAIN_ATMOSPHERE_SYNC: AtomicBool = AtomicBool::new(true);
 /// One warning for a table that is not the layout this fix was made for.
 static RAIN_WARNED: AtomicBool = AtomicBool::new(false);
 static RAIN_START: OnceLock<Instant> = OnceLock::new();
@@ -1243,6 +1331,19 @@ fn rain_enabled() -> bool {
             .as_deref(),
         Some("1" | "on" | "true" | "yes")
     )
+}
+
+/// Whether a `LARP_RAIN_ATMOSPHERE_SYNC` value leaves the sync on: unset, empty
+/// or anything but `0`, `off`, `false` and `no` keeps it on.
+fn rain_atmosphere_sync_is_on(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn rain_atmosphere_sync_enabled() -> bool {
+    rain_atmosphere_sync_is_on(std::env::var("LARP_RAIN_ATMOSPHERE_SYNC").ok().as_deref())
 }
 
 /// Every two seconds, as the script's own loop did: the table is only made
@@ -1439,6 +1540,192 @@ mod bounds_tests {
     }
 }
 
+#[cfg(test)]
+mod rain_tests {
+    use super::*;
+
+    const SHOWER: u32 = 0xE726_79D5;
+
+    #[test]
+    fn precipitation_intensity_table_and_unknown_tags() {
+        for (tag, expected) in [
+            (0x03AB_85B6, Some(0.0)),
+            (0xCCF4_59BC, Some(0.2)),
+            (0x2F81_3006, Some(0.2)),
+            (0xF959_E7D1, Some(0.2)),
+            (0x342D_C4B6, Some(0.4)),
+            (0xDAB7_C79C, Some(0.4)),
+            (0xE45B_8E26, Some(0.4)),
+            (0x2C20_7B4E, Some(0.6)),
+            (0x7534_96AE, Some(0.6)),
+            (0xF10E_1333, Some(0.6)),
+            (0xCE5F_F86F, Some(0.8)),
+            (0x341E_67D4, Some(0.8)),
+            (0x2574_1297, Some(0.8)),
+            (0x2ADD_2736, Some(1.0)),
+            (0x2045_4440, Some(1.0)),
+            (0x60CE_51BB, Some(1.0)),
+        ] {
+            assert_eq!(precipitation_intensity(tag), expected, "tag {tag:#010x}");
+        }
+        for tag in [0, 1, 0x1234_5678, u32::MAX] {
+            assert_eq!(precipitation_intensity(tag), None, "tag {tag:#010x}");
+        }
+    }
+
+    #[test]
+    fn shower_precipitation_tags_pick_a_matching_base() {
+        // 100/60/80_rain and 100_HeavyRain map to RAIN or THUNDERSTORM.
+        for tag in [0x7534_96AE, 0x341E_67D4, 0x2045_4440] {
+            assert_eq!(rainy_base_for(SHOWER, Some(tag)), Some(8));
+        }
+        for tag in [
+            0xF959_E7D1,
+            0xE45B_8E26,
+            0xF10E_1333,
+            0x2574_1297,
+            0x60CE_51BB,
+        ] {
+            assert_eq!(rainy_base_for(SHOWER, Some(tag)), Some(10));
+        }
+        // 40_rain -> DRIZZLE (0.4); 20_rain stays SHOWER (0.2).
+        assert_eq!(rainy_base_for(SHOWER, Some(0xDAB7_C79C)), Some(7));
+        assert_eq!(rainy_base_for(SHOWER, Some(0x2F81_3006)), Some(12));
+    }
+
+    #[test]
+    fn rainy_kinds_mapping_is_unchanged_when_sync_is_off() {
+        for &(kind, default) in &RAINY_KINDS {
+            assert_eq!(rainy_base(kind), Some(default as usize));
+            for precipitation in [
+                None,
+                Some(0xF959_E7D1),
+                Some(0x2045_4440),
+                Some(0xDAB7_C79C),
+                Some(0x2F81_3006),
+                Some(0x03AB_85B6),
+            ] {
+                assert_eq!(
+                    rainy_base_selected(kind, precipitation, false),
+                    Some(default as usize)
+                );
+            }
+        }
+        // On, only the shower base follows the tag; other kinds keep theirs.
+        assert_eq!(
+            rainy_base_selected(SHOWER, Some(0x2045_4440), true),
+            Some(8)
+        );
+        assert_eq!(
+            rainy_base_selected(0x54a6_9840, Some(0x2045_4440), true),
+            Some(8)
+        );
+        assert_eq!(
+            rainy_base_selected(0x7d71_0bf6, Some(0x2F81_3006), true),
+            Some(10)
+        );
+        assert_eq!(
+            rainy_base_selected(0x995c_7f44, Some(0x2045_4440), true),
+            Some(7)
+        );
+        assert_eq!(
+            rainy_base_selected(0x7c1c_4a13, Some(0x2F81_3006), true),
+            Some(10)
+        );
+        assert_eq!(
+            rainy_base_selected(0x6515_d1fa, Some(0x2045_4440), true),
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn precipitation_tag_missing_or_unknown_falls_back() {
+        let words = [0u32; MODIFIER_WORDS];
+        assert_eq!(precipitation_tag(&words), None);
+        assert_eq!(precipitation_tag(&[0x1234_5678; MODIFIER_WORDS]), None);
+        let mut found = words;
+        found[0] = 0x1234_5678;
+        found[5] = 0x2045_4440;
+        assert_eq!(precipitation_tag(&found), Some(0x2045_4440));
+        // Missing or zero-strength precipitation leaves the shower base.
+        assert_eq!(rainy_base_for(SHOWER, None), Some(12));
+        assert_eq!(rainy_base_for(SHOWER, Some(0x03AB_85B6)), Some(12));
+        assert_eq!(rainy_base_for(0, Some(0x2045_4440)), None);
+        // The eight modifier words lie inside the record, before the preset.
+        assert_eq!(TYPE_ATMOSPHERE + MODIFIER_WORDS * 4, 0x24);
+        assert!(TYPE_ATMOSPHERE + MODIFIER_WORDS * 4 <= TYPE_PRESET);
+        assert!(TYPE_PRESET + std::mem::size_of::<usize>() <= TYPE_KIND);
+        assert!(TYPE_ATMOSPHERE + std::mem::size_of::<u32>() <= TYPE_STRIDE);
+    }
+
+    #[test]
+    fn atmosphere_word_is_copied_kept_and_left_alone_when_off() {
+        let own = 0x0000_00A1u32;
+        let base = 0x0000_00B2u32;
+        // Copied when it differs, kept (no write) when it already matches.
+        assert_eq!(rain_atmosphere_sync(own, base, true), Some(base));
+        assert_eq!(rain_atmosphere_sync(base, base, true), None);
+        // Off restores the old mapping: never touch the type's atmosphere.
+        assert_eq!(rain_atmosphere_sync(own, base, false), None);
+        assert_eq!(rain_atmosphere_sync(own, 0, true), Some(0));
+        assert_eq!(rain_atmosphere_sync(0, base, true), Some(base));
+    }
+
+    #[test]
+    fn rain_switch_defaults_on_and_disabled_values_turn_it_off() {
+        assert!(rain_atmosphere_sync_is_on(None));
+        assert!(rain_atmosphere_sync_is_on(Some("")));
+        for value in ["0", "off", "false", "no", " OFF ", "False", "NO"] {
+            assert!(!rain_atmosphere_sync_is_on(Some(value)), "{value:?}");
+        }
+        for value in ["1", "on", "true", "yes", "anything"] {
+            assert!(rain_atmosphere_sync_is_on(Some(value)), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn reset_atmosphere_word_sends_the_next_check_back_to_the_walk() {
+        #[repr(align(8))]
+        struct Owned {
+            preset: usize,
+            atmosphere: u32,
+        }
+        let mut owned = Owned {
+            preset: 0x1234,
+            atmosphere: 0x0000_00B2,
+        };
+        let preset_at = std::ptr::addr_of_mut!(owned.preset) as usize;
+        let atmosphere_at = std::ptr::addr_of_mut!(owned.atmosphere) as usize;
+        let mut fixed = [(0usize, 0usize); MAX_RAINY_TYPES];
+        fixed[0] = (preset_at, 0x1234);
+        let mut fixed_atmosphere = [(0usize, 0u32); MAX_RAINY_TYPES];
+        fixed_atmosphere[0] = (atmosphere_at, 0x0000_00B2);
+        let repaired = RainRepair {
+            valid: true,
+            count: 20,
+            table: 0,
+            table_len: 0,
+            fixed,
+            fixed_count: 1,
+            fixed_atmosphere,
+            fixed_atmosphere_count: 1,
+        };
+        // SAFETY: the test owns the two live fields the record names.
+        unsafe {
+            assert!(rain_owned_fields_stand(&repaired));
+            // A rebuilt table puts the type's own atmosphere back: the check
+            // fails so the next tick walks and copies the base word again.
+            put::<u32>(atmosphere_at, 0x0000_00A1);
+            assert!(!rain_owned_fields_stand(&repaired));
+            put::<u32>(atmosphere_at, 0x0000_00B2);
+            assert!(rain_owned_fields_stand(&repaired));
+            // A reset preset is detected the same way.
+            put::<usize>(preset_at, 0x5678);
+            assert!(!rain_owned_fields_stand(&repaired));
+        }
+    }
+}
+
 /// What the last finished pass left behind: the table it repaired and every
 /// preset it owns there. The repair rides a check that runs every two seconds,
 /// and walking a few hundred records — asking the address space about each
@@ -1456,6 +1743,10 @@ struct RainRepair {
     /// owns: the ones it wrote and the ones already pointing at the target.
     fixed: [(usize, usize); MAX_RAINY_TYPES],
     fixed_count: usize,
+    /// `(atmosphere field, the atmosphere word that field holds)` for every
+    /// rainy type whose atmosphere it synced to its base type's.
+    fixed_atmosphere: [(usize, u32); MAX_RAINY_TYPES],
+    fixed_atmosphere_count: usize,
 }
 
 impl Default for RainRepair {
@@ -1467,6 +1758,8 @@ impl Default for RainRepair {
             table_len: 0,
             fixed: [(0, 0); MAX_RAINY_TYPES],
             fixed_count: 0,
+            fixed_atmosphere: [(0, 0); MAX_RAINY_TYPES],
+            fixed_atmosphere_count: 0,
         }
     }
 }
@@ -1486,18 +1779,53 @@ fn rain_repair() -> &'static Mutex<RainRepair> {
 }
 
 /// Records the table a pass has just looked at whole — its identity, which is
-/// what a load changes, and the presets it owns there. An empty `fixed` is a
-/// pass with no rainy type to hold: a table whose rainy types already rain with
-/// presets of their own.
-fn rain_remember(count: u32, table: usize, table_len: usize, fixed: &[(usize, usize)]) {
+/// what a load changes, and the presets and synced atmospheres it owns there.
+/// An empty `fixed` is a pass with no rainy type to hold: a table whose rainy
+/// types already rain with presets of their own.
+fn rain_remember(
+    count: u32,
+    table: usize,
+    table_len: usize,
+    fixed: &[(usize, usize)],
+    fixed_atmosphere: &[(usize, u32)],
+) {
     let fixed = &fixed[..fixed.len().min(MAX_RAINY_TYPES)];
+    let fixed_atmosphere = &fixed_atmosphere[..fixed_atmosphere.len().min(MAX_RAINY_TYPES)];
     let mut repaired = rain_repair().lock().unwrap_or_else(|e| e.into_inner());
     repaired.count = count;
     repaired.table = table;
     repaired.table_len = table_len;
     repaired.fixed[..fixed.len()].copy_from_slice(fixed);
     repaired.fixed_count = fixed.len();
+    repaired.fixed_atmosphere[..fixed_atmosphere.len()].copy_from_slice(fixed_atmosphere);
+    repaired.fixed_atmosphere_count = fixed_atmosphere.len();
     repaired.valid = true;
+}
+
+/// Whether every field the repair owns still holds the word it left — each
+/// preset pointer and each synced atmosphere word. Reads alone; a reset
+/// preset or atmosphere sends the next check back to the walk.
+///
+/// # Safety
+/// Every owned field must be readable. Each was checked before writing, and
+/// the table they lie in passed the pass and [`rain_repair_stands`] bounds
+/// checks.
+unsafe fn rain_owned_fields_stand(repaired: &RainRepair) -> bool {
+    // SAFETY: the caller and the pass checked the fields readable, on the game
+    // thread inside the title's weather update.
+    unsafe {
+        for &(field, preset) in &repaired.fixed[..repaired.fixed_count] {
+            if get::<usize>(field) != preset {
+                return false;
+            }
+        }
+        for &(field, atmosphere) in &repaired.fixed_atmosphere[..repaired.fixed_atmosphere_count] {
+            if get::<u32>(field) != atmosphere {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Whether the table the last pass repaired is still the table the title has,
@@ -1523,12 +1851,8 @@ unsafe fn rain_repair_stands(t: &At, repaired: &RainRepair) -> bool {
         if !range_readable(repaired.table, repaired.table_len, 8) {
             return false;
         }
-        for &(field, preset) in &repaired.fixed[..repaired.fixed_count] {
-            if get::<usize>(field) != preset {
-                return false;
-            }
-        }
-        true
+        // SAFETY: the owned fields lie inside the table just checked readable.
+        rain_owned_fields_stand(repaired)
     }
 }
 
@@ -1607,14 +1931,20 @@ unsafe fn apply_rain_pass(t: &At) {
         tracing::debug!("weather: rain fix: walking the weather type table (count {count})");
         let record = |i: u32| table + i as usize * TYPE_STRIDE;
 
-        // The preset to copy from, per rainy kind: in the table, and wet.
-        let mut wet = [0usize; RAINY_KINDS.len()];
-        for (slot, &(_, builtin)) in wet.iter_mut().zip(&RAINY_KINDS) {
+        let sync = RAIN_ATMOSPHERE_SYNC.load(Ordering::Acquire);
+        // The wet presets and atmospheres to copy from, per built-in base:
+        // in the table, and wet.
+        let mut bases = [RainBase {
+            preset: 0,
+            atmosphere: 0,
+        }; RAIN_BASES.len()];
+        for (slot, &builtin) in bases.iter_mut().zip(&RAIN_BASES) {
             if builtin >= count {
                 warn_rain_layout();
                 return;
             }
-            let preset = get::<usize>(record(builtin) + TYPE_PRESET);
+            let base_record = record(builtin);
+            let preset = get::<usize>(base_record + TYPE_PRESET);
             // The preset pointer and the f32 read through it, checked; a
             // partly built preset is skipped this pass.
             if !readable.readable(preset, PRESET_RAIN + std::mem::size_of::<f32>(), 8) {
@@ -1624,17 +1954,29 @@ unsafe fn apply_rain_pass(t: &At) {
                 warn_rain_layout();
                 return;
             }
-            *slot = preset;
+            let atmosphere_at = base_record + TYPE_ATMOSPHERE;
+            if sync && !readable.readable(atmosphere_at, std::mem::size_of::<u32>(), 4) {
+                return;
+            }
+            *slot = RainBase {
+                preset,
+                atmosphere: if sync { get::<u32>(atmosphere_at) } else { 0 },
+            };
         }
 
         // The fields to write, and the fields this fix owns once the pass is
         // done: every rainy type that points at the target, written now or
         // already there (a table made again puts them back where they were, so
-        // they are what the next checks read).
+        // they are what the next checks read), plus the atmosphere words synced
+        // from the chosen base.
         let mut changes = [(0usize, 0usize); MAX_RAINY_TYPES];
         let mut owned = [(0usize, 0usize); MAX_RAINY_TYPES];
+        let mut atmo_changes = [(0usize, 0u32); MAX_RAINY_TYPES];
+        let mut atmo_owned = [(0usize, 0u32); MAX_RAINY_TYPES];
         let mut changed = 0usize;
         let mut held = 0usize;
+        let mut atmo_changed = 0usize;
+        let mut atmo_held = 0usize;
         let mut matched = 0usize;
         // Rainy types whose kind or preset could not be read yet. A table read
         // with one of these is a table still being built: it is not recorded,
@@ -1654,19 +1996,52 @@ unsafe fn apply_rain_pass(t: &At) {
                 continue;
             }
             let kind = get::<u32>(kind_ptr);
-            let Some(slot) = RAINY_KINDS.iter().position(|&(hash, _)| hash == kind) else {
+            if !RAINY_KINDS.iter().any(|&(hash, _)| hash == kind) {
                 continue;
-            };
+            }
             matched += 1;
             let at = record_at + TYPE_PRESET;
             let preset = get::<usize>(at);
-            if preset == wet[slot] {
-                if held == owned.len() {
+            let current_atmosphere = if sync {
+                get::<u32>(record_at + TYPE_ATMOSPHERE)
+            } else {
+                0
+            };
+            let precipitation = if sync {
+                let mut words = [0u32; MODIFIER_WORDS];
+                for (i, word) in words.iter_mut().enumerate() {
+                    *word = get::<u32>(record_at + TYPE_ATMOSPHERE + i * 4);
+                }
+                precipitation_tag(&words)
+            } else {
+                None
+            };
+            let Some(base_index) = rainy_base_selected(kind, precipitation, sync) else {
+                continue;
+            };
+            let Some(base_slot) = RAIN_BASES.iter().position(|&b| b as usize == base_index) else {
+                warn_rain_layout();
+                return;
+            };
+            let base = bases[base_slot];
+            let atmo_write = rain_atmosphere_sync(current_atmosphere, base.atmosphere, sync);
+            if preset == base.preset {
+                if held == owned.len()
+                    || (atmo_write.is_some()
+                        && (atmo_changed == atmo_changes.len() || atmo_held == atmo_owned.len()))
+                {
                     warn_rain_layout();
                     return;
                 }
-                owned[held] = (at, wet[slot]);
+                owned[held] = (at, base.preset);
                 held += 1;
+                if let Some(atmosphere) = atmo_write {
+                    let atmo_at = record_at + TYPE_ATMOSPHERE;
+                    atmo_changes[atmo_changed] = (atmo_at, atmosphere);
+                    atmo_changed += 1;
+                    atmo_owned[atmo_held] = (atmo_at, atmosphere);
+                    atmo_held += 1;
+                }
                 continue;
             }
             // The dry preset this type names, checked before its f32 rain.
@@ -1677,14 +2052,25 @@ unsafe fn apply_rain_pass(t: &At) {
             if get::<f32>(preset + PRESET_RAIN) > 0.0 {
                 continue; // wet already: a preset of its own, left alone
             }
-            if changed == changes.len() || held == owned.len() {
+            if changed == changes.len()
+                || held == owned.len()
+                || (atmo_write.is_some()
+                    && (atmo_changed == atmo_changes.len() || atmo_held == atmo_owned.len()))
+            {
                 warn_rain_layout();
                 return;
             }
-            changes[changed] = (at, wet[slot]);
+            changes[changed] = (at, base.preset);
             changed += 1;
-            owned[held] = (at, wet[slot]);
+            owned[held] = (at, base.preset);
             held += 1;
+            if let Some(atmosphere) = atmo_write {
+                let atmo_at = record_at + TYPE_ATMOSPHERE;
+                atmo_changes[atmo_changed] = (atmo_at, atmosphere);
+                atmo_changed += 1;
+                atmo_owned[atmo_held] = (atmo_at, atmosphere);
+                atmo_held += 1;
+            }
         }
 
         // No type carries a rainy kind at all: not the table this fix knows.
@@ -1695,25 +2081,41 @@ unsafe fn apply_rain_pass(t: &At) {
             }
             return;
         }
-        for &(at, preset) in &changes[..changed] {
-            // The preset-pointer field, checked again immediately before the
-            // write: only a field that passed every check is written.
+        // Every field to write is checked before any is written, so a late
+        // refusal leaves the whole table untouched.
+        for &(at, _) in &changes[..changed] {
             if !readable.readable(at, std::mem::size_of::<usize>(), 8) {
                 return;
             }
+        }
+        for &(at, _) in &atmo_changes[..atmo_changed] {
+            if !readable.readable(at, std::mem::size_of::<u32>(), 4) {
+                return;
+            }
+        }
+        for &(at, preset) in &changes[..changed] {
             put::<usize>(at, preset);
+        }
+        for &(at, atmosphere) in &atmo_changes[..atmo_changed] {
+            put::<u32>(at, atmosphere);
         }
         if changed > 0 {
             tracing::info!(
                 "weather: rain fix: {changed} rainy weather types given a precipitation preset that rains"
             );
         }
+        if atmo_changed > 0 {
+            tracing::info!(
+                "weather: rain fix: {atmo_changed} rainy weather types given their base type's atmosphere"
+            );
+        }
 
         // The walk finished over this whole table: the checks that follow can
-        // confirm the repair with reads until the table or a preset changes.
-        // A rainy type left undecided (a table a load is still building) is
-        // looked at again on the next checks; one that never becomes readable
-        // is left alone rather than walked off every two seconds forever.
+        // confirm the repair with reads until the table or an owned word
+        // changes. A rainy type left undecided (a table a load is still
+        // building) is looked at again on the next checks; one that never
+        // becomes readable is left alone rather than walked off every two
+        // seconds forever.
         let tries = RAIN_UNDECIDED_RUNS.fetch_add(1, Ordering::Relaxed) + 1;
         if undecided == 0 || tries >= RAIN_UNDECIDED_TRIES {
             RAIN_UNDECIDED_RUNS.store(0, Ordering::Relaxed);
@@ -1722,7 +2124,13 @@ unsafe fn apply_rain_pass(t: &At) {
                     "weather: rain fix: {undecided} rainy type(s) not readable; left alone until the table is made again"
                 );
             }
-            rain_remember(count, table, table_len, &owned[..held]);
+            rain_remember(
+                count,
+                table,
+                table_len,
+                &owned[..held],
+                &atmo_owned[..atmo_held],
+            );
         }
     }
 }
@@ -1749,11 +2157,13 @@ fn enabled() -> bool {
 /// Installs the weather fixes in the mapped image at `base` if this build has a
 /// weather hook table (`larp_game::hooks::Hooks::weather`): the dynamic weather
 /// and season fixes when `LARP_WEATHER_FIX` is on, the rain-preset fix when
-/// `LARP_RAIN_FIX` is on. Call before the title runs.
+/// `LARP_RAIN_FIX` is on, with its precipitation and atmosphere sync unless
+/// `LARP_RAIN_ATMOSPHERE_SYNC` is off. Call before the title runs.
 pub fn install(blake3_hex: &str, base: usize) {
     let weather = enabled();
     let rain = rain_enabled();
     RAIN_FIX.store(rain, Ordering::Release);
+    RAIN_ATMOSPHERE_SYNC.store(rain_atmosphere_sync_enabled(), Ordering::Release);
     if !weather && !rain {
         tracing::info!(
             "weather: off (LARP_WEATHER_FIX and LARP_RAIN_FIX unset or not 1); nothing placed"

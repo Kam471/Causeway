@@ -70,6 +70,100 @@ pub(crate) fn second() {
     });
 }
 
+/// Once the title's render phases are built (`wait_until_all_made`): NVIDIA's
+/// driver maps its disk shader cache into the process at its first
+/// compilation. With every loading pipeline answered from our own cache on
+/// disk nothing is compiled there, and the first new world pipeline would pay
+/// the multi-second mapping. If less than [`MAPPED_CACHE`] bytes are mapped,
+/// a background thread has the driver compile one tiny compute pipeline,
+/// never used, whose code differs every start so it is never in the cache;
+/// nothing waits for it. From clancy-larp 36fe69f (ka1qux,
+/// GPL-3.0-or-later), adapted.
+const MAPPED_CACHE: usize = 1 << 30;
+
+fn decide_warm(asked: Option<&str>, nvidia: bool, wine: bool) -> bool {
+    match asked.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "yes") => true,
+        Some("0" | "off" | "false" | "no") => false,
+        _ => nvidia && !wine,
+    }
+}
+
+fn warm_source(literal: u32) -> String {
+    format!("RWByteAddressBuffer u : register(u0); [numthreads(1, 1, 1)] void main() {{ u.Store(0, {literal}u); }}")
+}
+
+fn compile_probe() -> windows::core::Result<()> {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_ROOT_PARAMETER_TYPE_UAV, D3D12_SHADER_BYTECODE, ID3D12PipelineState,
+    };
+    use windows::core::s;
+    let device = &crate::host::host().ok_or_else(windows::core::Error::empty)?.device;
+    let literal = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u32;
+    let code = crate::host::compile(&warm_source(literal), s!("main"), s!("cs_5_1"))?;
+    let params = [crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)];
+    let root = crate::host::root_signature_from_params(device, &params)?;
+    let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        // SAFETY: a borrowed pointer the description never releases; `root` outlives the call.
+        pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+        ..Default::default()
+    };
+    // SAFETY: the description points at live data.
+    unsafe { device.CreateComputePipelineState::<ID3D12PipelineState>(&desc) }.map(drop)
+}
+
+fn mapped_bytes() -> usize {
+    find().iter().map(|v| v.1).sum()
+}
+
+/// `LARP_DRIVER_CACHE_WARM` (default auto: on for NVIDIA on native Windows,
+/// off on Wine/other vendors; `1`/`on` forces, `0`/`off` disables): map the
+/// driver's shader cache at the end of loading on a background thread.
+pub(crate) fn warm_after_phases() {
+    static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| {
+        let Some(host) = crate::host::host() else { return };
+        let _ = host;
+        let asked = std::env::var("LARP_DRIVER_CACHE_WARM").ok();
+        let on = decide_warm(
+            asked.as_deref(),
+            crate::vendor::vendor() == crate::vendor::NVIDIA,
+            crate::host::on_wine(),
+        );
+        tracing::info!(
+            on,
+            "pipelines: the driver's shader cache is warmed at the end of loading (LARP_DRIVER_CACHE_WARM)"
+        );
+        if !on {
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("larp driver cache warm".into()).spawn(|| {
+            let began = std::time::Instant::now();
+            let before = mapped_bytes();
+            if before >= MAPPED_CACHE {
+                tracing::info!(mapped_mb = before >> 20, "pipelines: the driver's shader cache was mapped already");
+                return;
+            }
+            let made = compile_probe();
+            let after = mapped_bytes();
+            tracing::info!(
+                made = made.is_ok(),
+                error = made.err().map(|e| e.to_string()),
+                mapped_mb_before = before >> 20,
+                mapped_mb = after >> 20,
+                ms = began.elapsed().as_millis() as u64,
+                "pipelines: the driver's shader cache mapped by a probe pipeline"
+            );
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "pipelines: the driver cache warming thread did not start");
+        }
+    });
+}
+
+// `LARP_DRIVER_CACHE_TRIM` docs live at the module top.
+
 fn run(every: u64) {
     let mut done = Vec::new();
     for _ in 0..LOOKS {
@@ -310,6 +404,26 @@ mod tests {
             assert_eq!(interval(wine, Some("0")), 0);
             assert_eq!(interval(wine, Some(" 60 ")), 60);
         }
+    }
+
+    #[test]
+    fn warming_is_on_for_nvidia_on_windows_unless_asked() {
+        assert!(decide_warm(None, true, false));
+        assert!(!decide_warm(None, true, true));
+        assert!(!decide_warm(None, false, false));
+        assert!(!decide_warm(Some("auto"), false, false));
+        assert!(decide_warm(Some(" ON "), false, true));
+        assert!(!decide_warm(Some("0"), true, false));
+        assert!(!decide_warm(Some("no"), true, false));
+    }
+
+    #[test]
+    fn the_warm_probe_compiles_and_differs_per_start() {
+        use windows::core::s;
+        assert_ne!(warm_source(1), warm_source(2));
+        let a = crate::host::compile(&warm_source(1), s!("main"), s!("cs_5_1")).unwrap();
+        let b = crate::host::compile(&warm_source(2), s!("main"), s!("cs_5_1")).unwrap();
+        assert_ne!(a, b, "the literal is kept in the code");
     }
 
     #[test]

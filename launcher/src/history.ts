@@ -42,6 +42,7 @@ export function visibleHistory(sessions: SessionRecap[], max = HISTORY_ROWS_SHOW
  * simply has no ending yet, so it reads "This session so far" like the recap card. */
 export function historyOutcome(r: SessionRecap, inProgress = false): { label: string; tone: 'ok' | 'bad' | 'warn' | 'muted' } {
   if (inProgress) return { label: 'This session so far', tone: 'warn' }
+  if (r.partial) return { label: 'Partial log', tone: 'muted' }
   if (r.outcome === 'clean') return { label: 'Clean', tone: 'ok' }
   if (r.outcome === 'error') return { label: 'Error', tone: 'bad' }
   if (r.outcome === 'interrupted') return { label: 'Interrupted', tone: 'warn' }

@@ -494,6 +494,11 @@ pub(crate) struct State {
     /// The pixels of the quad the draw being bound enables, for its pixel
     /// stage's dword (`larp_shader::emit::USER_QUAD_MASK`).
     quad_bits: u32,
+    /// The host list's scissors are empty for the draw being recorded: its
+    /// quad mask enables at most one pixel and its mask variant is not made
+    /// yet ([`State::quad_pipeline_hiding`]). The title's scissors are set
+    /// back at the next draw, scissor change or replay.
+    quad_hidden: bool,
     /// Diagnostics: a quad sample mask not all enabled was set and no draw has
     /// used it yet.
     #[cfg(feature = "diagnostics")]
@@ -590,6 +595,10 @@ pub(crate) struct State {
     /// the copy, the address and bytes asked): a draw that records nothing
     /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
     input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+    /// What the host list's input assembler holds as last set here
+    /// ([`IaMirror`]): a recording that resolves to the views already there
+    /// skips the `IASet*` call.
+    ia_mirror: IaMirror,
     /// The fixed-function state the host list has from our sends
     /// (`LARP_FF_DEDUP`, [`HostFixed`]).
     fixed: HostFixed,
@@ -711,6 +720,90 @@ impl HostFixed {
     }
 }
 
+/// Whether input assembler sets that change nothing on the host list are
+/// skipped ([`IaMirror::vertex_needs_set`]): on unless `LARP_IA_DEDUP` says
+/// `0`, `off`, `false` or `no` (every recording sets them, as before).
+/// Ported from recompdev/tequila v0.3.0 (GPL-3.0; commit 64ef212).
+fn ia_dedup() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_IA_DEDUP")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// The slot bits of `0..count` (`count` within `0..=32`).
+fn slots_below(count: usize) -> u32 {
+    if count >= 32 { u32::MAX } else { (1u32 << count) - 1 }
+}
+
+fn vertex_view_eq(a: &D3D12_VERTEX_BUFFER_VIEW, b: &D3D12_VERTEX_BUFFER_VIEW) -> bool {
+    (a.BufferLocation, a.SizeInBytes, a.StrideInBytes) == (b.BufferLocation, b.SizeInBytes, b.StrideInBytes)
+}
+
+/// What the host list's input assembler holds, as last set by
+/// [`State::input_buffers`]: a draw that records its inputs again (a new
+/// [`InputKey`], which the list's refresh epoch, the frame and the buffer
+/// change count move many times a frame) but resolves them to the views
+/// already there skips `IASetVertexBuffers` / `IASetIndexBuffer`. Kept for
+/// one host list (`HostList::id`, fresh at every reset), and forgotten
+/// ([`Self::forget`]) wherever something else may have set the list's
+/// inputs: a foreign recording, our rectangle expansion, a state clear, the
+/// list's tables done. Ported from recompdev/tequila v0.3.0 (GPL-3.0;
+/// `VertexInput`'s host mirror, commit 64ef212).
+#[derive(Default)]
+struct IaMirror {
+    host_list: u64,
+    /// Slots whose view on the host list is known (`views`).
+    known: u32,
+    views: [D3D12_VERTEX_BUFFER_VIEW; 32],
+    /// The index buffer view on the host list (address, size, format).
+    index: Option<(u64, u32, i32)>,
+}
+
+impl IaMirror {
+    /// Nothing is known of the host list's input assembler.
+    fn forget(&mut self) {
+        self.host_list = 0;
+        self.known = 0;
+        self.index = None;
+    }
+
+    /// The mirror describes host list `list` (another list: nothing known).
+    fn host_on(&mut self, list: u64) {
+        if self.host_list != list {
+            self.forget();
+            self.host_list = list;
+        }
+    }
+
+    /// Whether `views` (slots `0..views.len()`) must be set on host list
+    /// `list`: false when every one is known there with the same view. When
+    /// true, the mirror takes them as set (the caller sets them).
+    fn vertex_needs_set(&mut self, list: u64, views: &[D3D12_VERTEX_BUFFER_VIEW]) -> bool {
+        self.host_on(list);
+        let bits = slots_below(views.len());
+        if self.known & bits == bits && self.views.iter().zip(views).all(|(a, b)| vertex_view_eq(a, b)) {
+            return false;
+        }
+        self.views[..views.len()].copy_from_slice(views);
+        self.known |= bits;
+        true
+    }
+
+    /// Whether index buffer `view` must be set on host list `list`; when
+    /// true, the mirror takes it as set (the caller sets it).
+    fn index_needs_set(&mut self, list: u64, view: &D3D12_INDEX_BUFFER_VIEW) -> bool {
+        self.host_on(list);
+        let key = (view.BufferLocation, view.SizeInBytes, view.Format.0);
+        if self.index == Some(key) {
+            return false;
+        }
+        self.index = Some(key);
+        true
+    }
+}
+
 /// What a recording of the vertex buffers or the index buffer on a host list
 /// rests on, beside the title's own set calls (which empty the note): the
 /// list and its refreshes ([`HostList::refresh_key`]: another host list has
@@ -799,7 +892,7 @@ struct MemoSpan {
 /// The host copies `crate::shadow::find` gave a list's draws, by (address,
 /// length), one per slot by a hash of the two (a later answer takes the
 /// slot); bytes of the fed heap are answered ahead of it ([`Memo::find`]). An answer stands while no change was told
-/// (`crate::descriptor::stage::seq`: every change of what `find` answers
+/// (`crate::descriptor::stage::buffer_seq`: every change of what `find` answers
 /// for an address is told, `crate::shadow`), in the frame it was given in.
 /// Emptied when the count moves or the frame changes (at the next ask), and
 /// when the list's tables are done or its state cleared: it holds copies no
@@ -861,7 +954,7 @@ impl Memo {
             return Some(fed.clone());
         }
         // Before the find: a change it does not see moves the count after.
-        let seq = crate::descriptor::stage::seq();
+        let seq = crate::descriptor::stage::buffer_seq();
         let frame = crate::frame::current();
         if seq != self.seq || frame != self.frame {
             self.clear();
@@ -1123,6 +1216,7 @@ impl State {
         self.memo.clear();
         self.input_vertex = None;
         self.input_index = None;
+        self.ia_mirror.forget();
         self.input_copies.clear();
         // The staged slots its lists named may be given back.
         self.live.end();
@@ -3172,6 +3266,7 @@ impl State {
             quad_mask,
             quad_classed,
             quad_bits,
+            quad_hidden,
             #[cfg(feature = "diagnostics")]
             quad_unused,
             #[cfg(feature = "diagnostics")]
@@ -3203,6 +3298,7 @@ impl State {
             input_vertex,
             input_index,
             input_copies,
+            ia_mirror,
             fixed,
         } = self;
         fixed.forget();
@@ -3235,6 +3331,7 @@ impl State {
         *quad_mask = None;
         *quad_classed = None;
         *quad_bits = 0;
+        *quad_hidden = false;
         #[cfg(feature = "diagnostics")]
         {
             *quad_unused = false;
@@ -3282,6 +3379,7 @@ impl State {
         memo.clear();
         *input_vertex = None;
         *input_index = None;
+        ia_mirror.forget();
         input_copies.reuse();
     }
 
@@ -3399,8 +3497,10 @@ impl State {
     }
 
     /// A draw with the bound pipeline whose quad sample mask enables no pixel
-    /// and whose first stage stores nothing: it is not recorded (no pixel of
-    /// it exists, and its vertices leave nothing behind).
+    /// and whose first stage stores nothing, or ([`quad_faint_skip`]) enables
+    /// at most one pixel while its mask variant is not made yet and stores
+    /// nothing: it is not recorded (no pixel of it exists, and its vertices
+    /// leave nothing behind).
     fn masked_out(&mut self) -> bool {
         if self.quad_mask.is_none() {
             return false;
@@ -3408,14 +3508,26 @@ impl State {
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             return false;
         };
-        let out = matches!(self.quad_class(p), Quad::Pixels(0, _))
-            && !p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
+        let out = match self.quad_class(p) {
+            Quad::Pixels(pixels, _) if pixels.count_ones() <= 1 => {
+                let stores = p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
+                let made = Self::quad_variant_made(self.pipeline as This, p);
+                faint_quad_skip(pixels, stores, made, quad_faint_hide())
+            }
+            _ => false,
+        };
         #[cfg(feature = "diagnostics")]
         if out {
             quad_count(QuadN::Skipped, 1);
             self.quad_used();
         }
         out
+    }
+
+    /// Whether the quad mask variant for `p` is already made (same geometry
+    /// stage and mesh kind as the draw was checked for).
+    fn quad_variant_made(this: This, p: &HostPipeline) -> bool {
+        crate::pipeline::quad_pipeline(this).is_some_and(|v| v.rects == p.rects && v.mesh == p.mesh)
     }
 
     /// The host pipeline a draw with `p`, the bound pipeline's, runs with:
@@ -3451,6 +3563,28 @@ impl State {
                 quad_count(QuadN::Whole, 1);
                 p
             }
+        }
+    }
+
+    /// [`Self::quad_pipeline`], and whether the draw must draw no pixel:
+    /// its quad mask enables at most one pixel and it falls back to the base
+    /// pipeline (so its fade variant is not made yet; its vertex stage still
+    /// runs and stores, with empty scissors). From Tequila 0.4.2 (e39ba54 /
+    /// e3a51c1), GPL-3.0-or-later.
+    fn quad_pipeline_hiding<'p>(&mut self, p: &'p HostPipeline) -> (&'p HostPipeline, bool) {
+        let faint = quad_faint_hide() && matches!(self.quad_class(p), Quad::Pixels(bits, _) if bits.count_ones() <= 1);
+        let made = faint && Self::quad_variant_made(self.pipeline as This, p);
+        let chosen = self.quad_pipeline(p);
+        (chosen, faint_quad_hidden(faint, made) && std::ptr::eq(chosen, p))
+    }
+
+    /// Puts the title's scissors back on `list` after a draw hidden with
+    /// empty scissors ([`State::quad_hidden`]).
+    fn restore_quad_scissors(&mut self, list: &HostList) {
+        if std::mem::take(&mut self.quad_hidden) {
+            let rects = std::mem::take(&mut self.scissors);
+            self.fixed.scissors(list, &rects);
+            self.scissors = rects;
         }
     }
 
@@ -3680,6 +3814,7 @@ impl State {
     }
 
     pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
+        self.quad_hidden = false;
         self.scissors.clear();
         self.scissors.extend_from_slice(rects);
         self.fixed.scissors(list, rects);
@@ -3754,11 +3889,13 @@ impl State {
     fn set_again(&mut self, list: &HostList) {
         // The host list has none of what was sent before.
         self.fixed.forget();
+        self.quad_hidden = false;
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
         self.input_vertex = None;
         self.input_index = None;
+        self.ia_mirror.forget();
         // A compute-type host list (`LARP_ASYNC_COMPUTE=1`) takes none of
         // the graphics fixed-function state below: an OMSetRenderTargets,
         // IASet*, RSSet* or OMSet* call on it makes its Close fail. It
@@ -3964,12 +4101,23 @@ impl State {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
         }
-        let p = self.quad_pipeline(p);
+        self.restore_quad_scissors(list);
+        let (p, hide) = self.quad_pipeline_hiding(p);
         if !self.bind(list, p, false) {
             return false;
         }
         if !self.input_buffers(list, p.slots, indexed) {
             return false;
+        }
+        if hide {
+            // The title's mask leaves at most one pixel of each quad and the
+            // variant that applies it is still being made: the draw runs its
+            // vertex stage (what it stores still lands) and draws no pixel,
+            // instead of drawing its whole surface.
+            let empty = [RECT { left: 0, top: 0, right: 0, bottom: 0 }; 16];
+            let n = self.scissors.len().clamp(1, 16);
+            self.fixed.scissors(list, &empty[..n]);
+            self.quad_hidden = true;
         }
         self.targets_used(list);
         #[cfg(feature = "diagnostics")]
@@ -3998,7 +4146,7 @@ impl State {
         }
         let l = &list.list;
         // Before the finds: a change they do not see moves the count after.
-        let at = (list.refresh_key(), crate::descriptor::stage::seq(), crate::frame::current());
+        let at = (list.refresh_key(), crate::descriptor::stage::buffer_seq(), crate::frame::current());
         let vertex_key = (at.0, at.1, at.2, slots);
         let index_key = (at.0, at.1, at.2, 0);
         let vertex_stands = self.input_vertex == Some(vertex_key);
@@ -4061,7 +4209,7 @@ impl State {
             }
             // SAFETY: an open list; the views name live host buffers.
             unsafe {
-                if count > 0 {
+                if count > 0 && (!ia_dedup() || self.ia_mirror.vertex_needs_set(list.id(), &views[..count])) {
                     l.IASetVertexBuffers(0, Some(&views[..count]));
                 }
             }
@@ -4097,8 +4245,10 @@ impl State {
                 SizeInBytes: size,
                 Format: DXGI_FORMAT(v.format as i32),
             };
-            // SAFETY: an open list; the view names a live host buffer.
-            unsafe { l.IASetIndexBuffer(Some(&view)) };
+            if !ia_dedup() || self.ia_mirror.index_needs_set(list.id(), &view) {
+                // SAFETY: an open list; the view names a live host buffer.
+                unsafe { l.IASetIndexBuffer(Some(&view)) };
+            }
             self.input_copies.push((true, shadow, v.address, u64::from(size)));
             self.input_index = Some(index_key);
         }
@@ -7658,6 +7808,7 @@ impl State {
         if rects {
             // (the expansion set vertex buffers of its own on the host list)
             self.input_vertex = None;
+            self.ia_mirror.forget();
         }
         if ran {
             // Rectangles were expanded into their own vertex buffers.
@@ -8920,9 +9071,54 @@ mod desc_rebind_jump_tests {
     }
 }
 
+/// `LARP_QUAD_FAINT_HIDE` (on unless `0` or `off`, trimmed, any case):
+/// a draw whose quad sample mask enables at most one pixel and whose mask
+/// variant is not made yet draws no pixel: its vertex stage still runs and
+/// stores when the first stage stores, with empty scissors, and it is left
+/// out when the first stage stores nothing. From Tequila 0.4.2 (e39ba54 /
+/// e3a51c1; fixes NPC fade flicker under DLSS), GPL-3.0-or-later.
+fn quad_faint_hide() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_QUAD_FAINT_HIDE"))
+}
+
+/// Whether a draw whose quad mask enables `pixels` and whose first stage
+/// `stores` is left out entirely: no pixel enabled, or (faint hiding on,
+/// at most one pixel enabled and the mask variant not made) with nothing
+/// stored.
+fn faint_quad_skip(pixels: u32, stores: bool, variant_made: bool, hide: bool) -> bool {
+    !stores && (pixels == 0 || (hide && pixels.count_ones() <= 1 && !variant_made))
+}
+
+/// Whether a draw is hidden with empty scissors: faint hiding on, at most
+/// one pixel enabled, and its mask variant not made.
+fn faint_quad_hidden(faint: bool, variant_made: bool) -> bool {
+    faint && !variant_made
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faint_quad_fades_hide_only_until_their_variant_is_made() {
+        // Storeless draws: no pixel enabled is always left out; one pixel
+        // is left out only while the variant is missing and hiding is on.
+        assert!(faint_quad_skip(0, false, true, false));
+        assert!(faint_quad_skip(0, false, false, false));
+        assert!(faint_quad_skip(0, false, true, true));
+        assert!(!faint_quad_skip(1, false, true, true));
+        assert!(faint_quad_skip(1, false, false, true));
+        assert!(!faint_quad_skip(1, false, false, false));
+        assert!(!faint_quad_skip(3, false, false, true));
+        // Storing draws are recorded: their vertex stage still runs.
+        assert!(!faint_quad_skip(0, true, false, true));
+        assert!(!faint_quad_skip(1, true, false, true));
+        // Hiding with empty scissors: only faint, missing, hiding on.
+        assert!(faint_quad_hidden(true, false));
+        assert!(!faint_quad_hidden(true, true));
+        assert!(!faint_quad_hidden(false, false));
+    }
 
     #[test]
     fn root_reads_require_live_backing() {
@@ -9163,5 +9359,105 @@ mod tests {
         }
         for (from, to) in live.drain(..) { inline.remove(from, to); legacy.remove(from, to); }
         assert_eq!((inline.range(), legacy.range()), (None, None));
+    }
+}
+
+/// `LARP_IA_DEDUP`'s host input assembler mirror. Ported from
+/// recompdev/tequila v0.3.0 (GPL-3.0; commit 64ef212).
+#[cfg(test)]
+mod ia_dedup_tests {
+    use super::{IaMirror, State, ia_dedup, slots_below};
+    use windows::Win32::Graphics::Direct3D12::{D3D12_INDEX_BUFFER_VIEW, D3D12_VERTEX_BUFFER_VIEW};
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+
+    fn vb(at: u64, size: u32, stride: u32) -> D3D12_VERTEX_BUFFER_VIEW {
+        D3D12_VERTEX_BUFFER_VIEW { BufferLocation: at, SizeInBytes: size, StrideInBytes: stride }
+    }
+
+    fn ib(at: u64, size: u32, format: i32) -> D3D12_INDEX_BUFFER_VIEW {
+        D3D12_INDEX_BUFFER_VIEW { BufferLocation: at, SizeInBytes: size, Format: DXGI_FORMAT(format) }
+    }
+
+    #[test]
+    fn slots_below_covers_exactly_the_count() {
+        assert_eq!(slots_below(0), 0);
+        assert_eq!(slots_below(1), 1);
+        assert_eq!(slots_below(4), 0xf);
+        assert_eq!(slots_below(31), u32::MAX >> 1);
+        assert_eq!(slots_below(32), u32::MAX);
+    }
+
+    #[test]
+    fn vertex_sets_are_skipped_only_when_every_slot_is_known_and_identical() {
+        let mut m = IaMirror::default();
+        let mut views = [vb(0x1000, 256, 16), vb(0x2000, 512, 32), vb(0x3000, 64, 8)];
+        // Nothing known: set, and then known.
+        assert!(m.vertex_needs_set(7, &views[..2]));
+        assert!(!m.vertex_needs_set(7, &views[..2]), "the same views again on the same list");
+        assert!(!m.vertex_needs_set(7, &views[..1]), "a known prefix");
+        // Any field of any slot differing sets the views again.
+        for changed in [vb(0x2010, 512, 32), vb(0x2000, 500, 32), vb(0x2000, 512, 16)] {
+            views[1] = changed;
+            assert!(m.vertex_needs_set(7, &views[..2]), "{changed:?}");
+            assert!(!m.vertex_needs_set(7, &views[..2]));
+        }
+        // Views reaching a slot never set here are set.
+        assert!(m.vertex_needs_set(7, &views));
+        assert!(!m.vertex_needs_set(7, &views));
+        // Zero views (holes) are views like any other.
+        views[2] = D3D12_VERTEX_BUFFER_VIEW::default();
+        assert!(m.vertex_needs_set(7, &views));
+        assert!(!m.vertex_needs_set(7, &views));
+    }
+
+    #[test]
+    fn index_sets_are_skipped_only_for_the_identical_view_on_the_same_list() {
+        let mut m = IaMirror::default();
+        assert!(m.index_needs_set(3, &ib(0x4000, 1024, 57)));
+        assert!(!m.index_needs_set(3, &ib(0x4000, 1024, 57)));
+        assert!(m.index_needs_set(3, &ib(0x4000, 1024, 42)), "another format");
+        assert!(m.index_needs_set(3, &ib(0x4000, 2048, 42)), "another size");
+        assert!(m.index_needs_set(3, &ib(0x8000, 2048, 42)), "another address");
+        assert!(!m.index_needs_set(3, &ib(0x8000, 2048, 42)));
+    }
+
+    /// No stale input assembler state: another host list (a reset gives the
+    /// list a fresh id), a forget (foreign recording, rectangle expansion)
+    /// and a state clear or tables done each make the next draw set its
+    /// inputs.
+    #[test]
+    fn input_assembler_mirror_is_forgotten_at_every_list_boundary() {
+        let views = [vb(0x1000, 256, 16)];
+        let fill = |m: &mut IaMirror, list: u64| {
+            m.vertex_needs_set(list, &views);
+            m.index_needs_set(list, &ib(0x4000, 1024, 57));
+            assert!(!m.vertex_needs_set(list, &views));
+            assert!(!m.index_needs_set(list, &ib(0x4000, 1024, 57)));
+        };
+        let mut m = IaMirror::default();
+        fill(&mut m, 1);
+        assert!(m.vertex_needs_set(2, &views));
+        assert!(m.index_needs_set(2, &ib(0x4000, 1024, 57)));
+
+        fill(&mut m, 1);
+        m.forget();
+        assert!(m.vertex_needs_set(1, &views));
+        assert!(m.index_needs_set(1, &ib(0x4000, 1024, 57)));
+
+        // Through the draw state: a state clear and tables done forget it.
+        let mut s = State::default();
+        fill(&mut s.ia_mirror, 9);
+        s.clear();
+        assert_eq!((s.ia_mirror.host_list, s.ia_mirror.known, s.ia_mirror.index), (0, 0, None));
+        fill(&mut s.ia_mirror, 9);
+        s.tables_done();
+        assert_eq!((s.ia_mirror.host_list, s.ia_mirror.known, s.ia_mirror.index), (0, 0, None));
+    }
+
+    #[test]
+    fn ia_dedup_follows_its_variable() {
+        let off = std::env::var("LARP_IA_DEDUP")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        assert_eq!(ia_dedup(), !off);
     }
 }

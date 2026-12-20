@@ -2561,6 +2561,30 @@ fn fg_off_hold() -> bool {
     })
 }
 
+/// `LARP_SL_STALL_RESTART` (default on; `0`/`off`/`false`/`no` restores the
+/// slow 600-present wait with one fast try): a silent Streamline stall
+/// (status 0, one frame shown a present, game in front, DLSS-G on) is
+/// retried after 90 presents (~3 s at 30 fps) up to three times, as
+/// larpcity #124 (542dfac3, GPL-3.0-or-later; from larpcity PR #6097) does.
+fn stall_restart_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn stall_restart_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = stall_restart_from(std::env::var("LARP_SL_STALL_RESTART").ok().as_deref());
+        crate::said_switch(
+            "LARP_SL_STALL_RESTART",
+            on,
+            "frame generation: a silent one-frame-a-present stall is retried after 90 presents (~3 s at 30 fps), three times before slowing down",
+        )
+    })
+}
+
 /// What a switch-off arms: the hold length when on, nothing when off (the
 /// old immediate re-enable).
 fn fg_off_hold_arm(enabled: bool) -> u32 {
@@ -2581,11 +2605,46 @@ fn fg_off_hold_step(left: u32, enabled: bool) -> (u32, bool) {
 /// Streamline's presents seen for generated frames, said when they stop and
 /// start ([`crate::fgresume`]).
 static SL_WATCH: Mutex<crate::fgresume::Watch> = Mutex::new(crate::fgresume::Watch::new());
+
+/// A best-effort reading for the panel worker. Never wait on the render
+/// thread or call the provider from the overlay.
+pub(crate) fn panel_pause() -> Option<crate::fgresume::Why> {
+    if running() != Some(Generator::Streamline) {
+        return None;
+    }
+    SL_WATCH.try_lock().ok()?.current_pause()
+}
 /// Presents in a row DLSS-G on showed one frame, and the times it was
 /// switched off for it, since it last showed more (or, with
 /// `LARP_FG_RESUME`, since the last map or pause).
 static SL_STUCK: AtomicU32 = AtomicU32::new(0);
 static SL_TRIES: AtomicU32 = AtomicU32::new(0);
+/// Presents in a row showing one frame a present that make the stuck
+/// watchdog toggle DLSS-G off and on: the old slow wait and the fast one
+/// (`LARP_SL_STALL_RESTART`, ~3 s at 30 fps), and their fast-try budgets.
+const SL_STUCK_AFTER: u32 = 600;
+const SL_STUCK_TRIES: u32 = 1;
+const SL_STUCK_AFTER_FAST: u32 = 90;
+const SL_STUCK_TRIES_FAST: u32 = 3;
+
+/// The stuck watchdog's (presents until a restart, fast restarts before the
+/// ten-times slower retry).
+fn stall_recovery(fast: bool) -> (u32, u32) {
+    if fast {
+        (SL_STUCK_AFTER_FAST, SL_STUCK_TRIES_FAST)
+    } else {
+        (SL_STUCK_AFTER, SL_STUCK_TRIES)
+    }
+}
+
+/// Presents in a row of one-frame-a-present before the watchdog's next
+/// restart: the fast wait for the first fast tries, then the old slow
+/// ten-times wait (6000 presents, ~200 s at 30 fps) so a card that stays at
+/// one frame a present is not toggled more often than before.
+fn stall_wait(tries: u32, fast: bool) -> u32 {
+    let (after, tries_fast) = stall_recovery(fast);
+    if tries < tries_fast { after } else { SL_STUCK_AFTER * 10 }
+}
 /// When the last tagged present was given to Streamline, and accepted
 /// (`LARP_SL_RESUME_RESET`): a tagged gap over 100 ms since it breaks
 /// continuity, so the constants reset as they do after a title reset.
@@ -3135,6 +3194,15 @@ fn streamline_frame(
             }
         }
         let extent = |w: u32, h: u32| crate::streamline::Extent { top: 0, left: 0, width: w, height: h };
+        // The picture's rectangle inside the back buffer: both the back-buffer
+        // tag and the HUD-less tag use it, so bars are left out of DLSS-G's
+        // HUD-less inputs too when the window has bars (Mandy 5308cefc5,
+        // GPL-3.0-or-later). With LARP_SL_PICTURE_EXTENT off it is the whole
+        // window, as before.
+        let picture = picture_in(
+            if picture_extent_on() { crate::planes::aspect_viewport(window) } else { None },
+            window,
+        );
         const _: () = assert!(INPUT_REST.0 == crate::framewarp::reproject::REST.0);
         let (tag_depth, tag_vectors) = match &reprojected {
             Some(output) => (&output.depth, &output.vectors),
@@ -3156,17 +3224,14 @@ fn streamline_frame(
             hudless.as_ref().map(|kept| crate::streamline::Tag {
                 texture: kept,
                 state: PICTURE_REST.0 as u32,
-                extent: extent(window[0], window[1]),
+                extent: picture,
             }),
             field.as_ref().filter(|_| field_recorded).map(|f| crate::streamline::Tag {
                 texture: &f.texture,
                 state: crate::framewarp::field::REST.0 as u32,
                 extent: extent(f.size[0], f.size[1]),
             }),
-            picture_in(
-                if picture_extent_on() { crate::planes::aspect_viewport(window) } else { None },
-                window,
-            ),
+            picture,
         );
     });
     p.retire(Box::new((hudless.clone(), inputs.copies.clone())));
@@ -3299,23 +3364,28 @@ fn streamline_frame(
             },
             true,
         );
-        // GIMZZY: each switch off and on of the generator stalls the game for seconds (4.3 s seen), and
-        // one that shows a single frame a present (a card capped at 2x, the unlocker not taking) stays
-        // so: wait much longer (about 10 s) and try once only, not three times over and over.
-        // With `LARP_FG_RESUME` the tries come again after every map or pause, and after the
-        // first, once every ten times the wait (DILIH larp-dilih 1.3's retries, on this rig's longer wait).
-        const SL_STUCK_AFTER: u32 = 600;
-        const SL_STUCK_TRIES: u32 = 1;
+        // GIMZZY: each switch off and on of the generator stalls the game for
+        // seconds (4.3 s seen), so the old wait was long (600 presents, ~20 s
+        // at 30 fps) with one try; larpcity #124 retries a silent stall after
+        // 90 presents (~3 s), up to three times (LARP_SL_STALL_RESTART, on).
+        // With `LARP_FG_RESUME` the tries come again after every map or pause,
+        // and after the fast tries, once every ten times the wait.
+        let fast_stall = stall_restart_on();
+        let (_, stuck_tries) = stall_recovery(fast_stall);
+        let stall_counts = !fast_stall || (status == 0 && crate::dlssfg::report::foreground() != Some(false));
         let tries = SL_TRIES.load(Relaxed);
         if presented >= 2 {
             SL_STUCK.store(0, Relaxed);
             SL_TRIES.store(0, Relaxed);
+        // A hidden window or a non-zero DLSS-G status is not a silent stall.
+        } else if !stall_counts {
+            SL_STUCK.store(0, Relaxed);
         // While a rearm cycle is pending (LARP_SL_REARM_RELEASE) no new
         // watchdog cycle is armed and no retry budget is consumed; the
         // pending off/on under way is the recovery.
-        } else if !crate::streamline::rearm_pending() && (tries < SL_STUCK_TRIES || resume) {
+        } else if !crate::streamline::rearm_pending() && (tries < stuck_tries || resume) {
             let stuck = SL_STUCK.fetch_add(1, Relaxed) + 1;
-            if stuck >= if tries < SL_STUCK_TRIES { SL_STUCK_AFTER } else { SL_STUCK_AFTER * 10 } {
+            if stuck >= stall_wait(tries, fast_stall) {
                 SL_STUCK.store(0, Relaxed);
                 let tries = SL_TRIES.fetch_add(1, Relaxed) + 1;
                 let counts = held(&SL_WATCH).counts();
@@ -3391,9 +3461,12 @@ fn streamline_frame(
         }
         static LAST: Mutex<report::Window> = Mutex::new(report::Window::new());
         let details = report::enabled();
-        let reading = (details && state_result == 0).then_some(presented);
+        // dlssg_state has already rejected empty states. A filled state
+        // under result 39 still carries the actual count, including 4x.
+        let reading = report::reading(details, status, presented);
         let summary = held(&LAST).observe(Instant::now(), reading);
         if let Some(summary) = summary {
+            let (last_request, refused_offs, retried_after_off) = crate::streamline::option_stats();
             tracing::info!(
                 status = format_args!("{status:#x}"),
                 presented_each = presented,
@@ -3406,6 +3479,9 @@ fn streamline_frame(
                 min_width_or_height,
                 set_result,
                 state_result,
+                last_request,
+                refused_offs,
+                retried_after_off,
                 buffers = crate::host::buffers(),
                 recovery = recovery_snapshot().text(),
                 "DLSS frame generation: running"
@@ -3423,6 +3499,7 @@ fn streamline_frame(
 /// change to the next present, whose size/window check retries it
 /// (larpcity/larp PR #6869). Switch off: the old proceed-anyway.
 pub(crate) fn before_resize() -> bool {
+    crate::streamline::clear_frame_token_cache();
     let fg_active = crate::streamline::active() && SL_EACH.load(Relaxed) != 0;
     if fg_active {
         // Off for the resize (DLSS-G presents on a thread of its own while
@@ -3888,6 +3965,21 @@ mod picture_extent_tests {
         let e = picture_in(Some(vp(0.0, 0.0, 5120.0, 1440.0)), [5120, 1440]);
         assert_eq!((e.top, e.left, e.width, e.height), (0, 0, 5120, 1440));
     }
+
+    #[test]
+    fn a_barred_hudless_tag_gets_the_same_picture_rectangle_as_the_back_buffer() {
+        // Streamline HUD-less uses `picture` too: with bars it is a strict
+        // sub-rectangle (letterbox/pillarbox), without bars the whole window.
+        let barred = picture_in(Some(vp(0.0, 72.0, 2560.0, 1296.0)), [2560, 1440]);
+        assert_eq!((barred.top, barred.left, barred.width, barred.height), (72, 0, 2560, 1296));
+        let none = picture_in(None, [2560, 1440]);
+        assert_eq!((none.top, none.left, none.width, none.height), (0, 0, 2560, 1440));
+        // Source pin: the HUD-less tag uses the same rectangle variable as the
+        // back-buffer tag and no longer `extent(window[0], window[1])`.
+        let source = include_str!("dlssfg.rs");
+        assert!(source.contains("extent: picture,"));
+        assert!(!source.contains(concat!("extent: extent(window[0], window[", "1])")));
+    }
 }
 
 #[cfg(test)]
@@ -3920,6 +4012,24 @@ mod stuck_why_tests {
         assert!(should_toggle(5, 1, true));
         // Backoff off (LARP_SL_39_BACKOFF=0): today's always-toggle.
         assert!(should_toggle(OUT_OF_VRAM, 1, false));
+    }
+
+    #[test]
+    fn the_fast_stall_watchdog_retries_at_90_presents_three_times() {
+        assert_eq!(stall_recovery(true), (90, 3));
+        assert_eq!(stall_recovery(false), (600, 1));
+        assert_eq!(stall_wait(0, true), 90);
+        assert_eq!(stall_wait(1, true), 90);
+        assert_eq!(stall_wait(2, true), 90);
+        assert_eq!(stall_wait(3, true), 6000, "after the fast tries, the old slow retry");
+        assert_eq!(stall_wait(0, false), 600);
+        assert_eq!(stall_wait(1, false), 6000);
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!stall_restart_from(Some(off)), "{off:?} stays off");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(stall_restart_from(on), "{on:?} is on");
+        }
     }
 
     #[test]

@@ -64,7 +64,7 @@
     switches: window.__MOCK_SWITCHES ?? switches,
     seriesS: false,
     intro: true,
-    profiles: [{ name: 'daily', count: 38, missing: 0, seriesS: false, intro: true, active: true, names: [] }],
+    profiles: [{ name: 'daily', count: 38, missing: 0, seriesS: false, intro: true, active: true, names: [], frameRate: null, revision: 'daily-id' }],
     frameRate: '30',
     rollbacks: [{ name: 'ab-1226', path: 'C:\\GTA6\\play\\rollback\\ab-1226', tip: 'the build before', when: '2026-12-12' }],
     shaderPacks: [],
@@ -93,9 +93,22 @@
     { id: 'disk', title: 'free disk space', tone: 'ok', detail: '212 gb free on c:.', fix: null, admin: false, reboot: false },
     { id: 'firewall', title: 'co-op hosting through the windows firewall', tone: 'warn', detail: 'no rule lets friends reach a game you host. the fix allows larp-200-fix.exe only, on private and public networks. no port is opened for anything else.', fix: 'allow co-op hosting', admin: true, reboot: false },
   ]
+  const shelf = { version: '0.9.1', packages: true, customLayout: false, items: [
+    ...['NativeSettings', 'vise-luau', 'vise-menu', 'vise-mnk', 'vise-textures', 'vise-vfs', 'hello', 'vise-console']
+      .map((name, i) => ({ kind: 'plugin', name: name + '.asi', enabled: i < 6, conflict: false })),
+    { kind: 'script', name: 'clock.luau', enabled: true, conflict: false },
+    { kind: 'package', name: 'scenic-route', enabled: false, conflict: false },
+  ] }
   const cmds = {
+    vise_mods: () => structuredClone(shelf),
+    vise_toggle: ({ kind, name, enabled }) => {
+      shelf.items.find(m => m.name === name && m.kind === kind).enabled = enabled
+      return structuredClone(shelf)
+    },
+    launch_solo: () => null,
     startup: () => ({ mode: null, tab: null, run: null }),
     load: snapshot,
+    primary_screen: () => ({ width: 5120, height: 1440, refresh: 144 }),
     status: () => ({ running: false, build: 'ab-1230', srcStamp: '1' }),
     runs: () => [
       { name: 'play.log', label: 'latest', latest: true, bytes: 1000, summary: { started: '2026-12-13T09:10:00', ended: '2026-12-13T09:31:00', seconds: 1260, fps: 34.2, fpsLow: 28, freezes: 2, longestMs: 300, warns: 3, errors: 1, cleanEnd: false, firstError: 'device removed', lines: 900, gpu: 'NVIDIA GeForce RTX 5070 Ti · driver 591.44 · 16 gb', cause: 'the graphics driver reset (a gpu crash)' } },
