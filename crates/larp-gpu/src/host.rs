@@ -2565,6 +2565,10 @@ pub(crate) struct HostList {
     /// Device-local scratch buffer for clamped indirect arguments (`indirect`),
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
+    /// Private outputs for a mesh translated to compute and vertex. Unlike
+    /// indirect arguments the same bytes are reused after a barrier.
+    mesh_output: Mutex<Option<(ID3D12Resource, u64)>>,
+    mesh_arguments: Mutex<Option<(ID3D12Resource, u64)>>,
     /// A device-local buffer constant buffer views of the list read, filled by copies on the card ([`HostList::card_constants`]):
     /// the buffer, the bytes used, and whether it is in the constant buffer
     /// state (it decays to the common state when a submission has run).
@@ -7059,6 +7063,8 @@ impl Host {
                 card_budget: OnceLock::new(),
                 prior_budget: OnceLock::new(),
                 indirect_args: Mutex::default(),
+                mesh_output: Mutex::default(),
+                mesh_arguments: Mutex::default(),
                 card_constants: Mutex::default(),
                 card_reads: Mutex::default(),
                 repeat: std::sync::atomic::AtomicU8::new(0),
@@ -12937,8 +12943,30 @@ impl HostList {
     /// list. Smaller buffers replaced mid-list stay alive until
     /// [`HostList::reset`].
     pub(crate) fn indirect_scratch(&self, size: u64) -> Option<ID3D12Resource> {
+        self.compute_buffer(&self.indirect_args, "indirect arguments", size, u64::MAX)
+    }
+
+    pub(crate) fn mesh_output(&self, size: u64) -> Option<ID3D12Resource> {
+        let limit = u64::from(crate::pipeline::host::replay::BUFFER_BYTES);
+        if size == 0 || size > limit { return None; }
+        self.compute_buffer(&self.mesh_output, "mesh output", size, limit)
+    }
+
+    pub(crate) fn mesh_arguments(&self, size: u64) -> Option<ID3D12Resource> {
+        let limit = crate::pipeline::host::replay::indirect::MAX_BYTES;
+        if size == 0 || size > limit { return None; }
+        self.compute_buffer(&self.mesh_arguments, "mesh arguments", size, limit)
+    }
+
+    fn compute_buffer(
+        &self,
+        slot: &Mutex<Option<(ID3D12Resource, u64)>>,
+        label: &str,
+        size: u64,
+        limit: u64,
+    ) -> Option<ID3D12Resource> {
         let needed = size.max(64 << 10);
-        let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((buffer, cap)) = &*slot
             && *cap >= needed
         {
@@ -12948,7 +12976,8 @@ impl HostList {
         let alloc = prev
             .saturating_mul(2)
             .max(needed)
-            .next_multiple_of(64 << 10);
+            .min(limit)
+            .checked_next_multiple_of(64 << 10)?;
         // A piece of a heap of ours (`crate::heaps`): a clamp writes a place
         // of it before the execution it is for fetches there.
         let host = host()?;
@@ -12961,7 +12990,7 @@ impl HostList {
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         )
         .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
-        name(&buffer, || format!("indirect arguments {alloc:#x}"));
+        name(&buffer, || format!("{label} {alloc:#x}"));
         let old = slot.replace((buffer.clone(), alloc));
         drop(slot);
         if let Some((old_buf, _)) = old {

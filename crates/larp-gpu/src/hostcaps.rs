@@ -114,6 +114,20 @@ impl Caps {
         }
     }
 
+    /// This does not add a mesh tier to the device. Only the explicit
+    /// D3DMetal profile can opt into translating particular PSOs this way.
+    pub(crate) fn mesh_replay(&self) -> bool {
+        use crate::d3dmetal::{Backend, backend};
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        backend() == Backend::D3DMetal
+            && *ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_MESH_REPLAY"))
+            && self.replay_features()
+    }
+
+    pub(crate) fn replay_features(&self) -> bool {
+        self.shader_model >= D3D_SHADER_MODEL_6_6.0 && self.binding_tier3
+    }
+
     /// Why a program whose container declares the `SFI0` bits `features` cannot run on this
     /// card; `None` when it can, as far as the layer checks.
     pub(crate) fn lacks(&self, features: u64) -> Option<&'static str> {
@@ -238,7 +252,11 @@ impl Caps {
         let lacks: [(bool, &str); 5] = [
             (
                 self.mesh,
-                "mesh shaders: every mesh draw is dropped, most of the world is not drawn (no fallback yet)",
+                if self.mesh_replay() {
+                    "mesh shaders: using compute and vertex shaders for supported triangle meshes"
+                } else {
+                    "mesh shaders: every mesh draw is dropped, most of the world is not drawn"
+                },
             ),
             (
                 self.rt_tier >= D3D12_RAYTRACING_TIER_1_1.0,
@@ -302,6 +320,17 @@ mod tests {
         assert!(pretend_of(Some(" GTX1080Ti ")));
         assert!(!pretend_of(Some("turing")));
         assert!(!pretend_of(None));
+    }
+
+    #[test]
+    fn compute_mesh_inputs_require_heap_indexing_without_a_mesh_tier() {
+        let mut caps = Caps::full().into_pascal();
+        assert!(caps.replay_features());
+        caps.shader_model = D3D_SHADER_MODEL_6_6.0 - 1;
+        assert!(!caps.replay_features());
+        caps.shader_model = D3D_SHADER_MODEL_6_6.0;
+        caps.binding_tier3 = false;
+        assert!(!caps.replay_features());
     }
 
     #[test]

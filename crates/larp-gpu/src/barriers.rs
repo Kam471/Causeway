@@ -1296,6 +1296,14 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     record(&list.list7, &[wait.global()], &[]);
 }
 
+/// Guest barriers can name a graphics-only stage for mesh inputs and
+/// side effects. Put the substituted compute work inside that ordering.
+/// Its private output buffer has its own UAV and vertex-read transitions.
+pub(crate) fn mesh_replay(list: &HostList, before: bool) {
+    let sync = if before { [SYNC_ALL, SYNC_COMPUTE_SHADING] } else { [SYNC_COMPUTE_SHADING, SYNC_ALL] };
+    record(&list.list7, &[Global { sync, access: [ACCESS_COMMON, ACCESS_COMMON] }], &[]);
+}
+
 /// Records the wait after an indirect-argument clamp on `list`'s scratch
 /// buffer `dst`, scoped strictly to `dst` instead of the global pipeline
 /// barrier [`Wait::ClampAfter`] so unrelated GPU work is not stalled

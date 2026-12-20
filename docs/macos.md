@@ -82,9 +82,9 @@ for a given OS, Wine build or GPU.
 | Environment | What was exercised |
 |---|---|
 | [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes, 12 indexed render cases (1×, 2× and 4×) and 176 texture subresources matched, including BC1 and BC7. |
-| [Wine 11 under Rosetta](https://github.com/Kam471/Causeway/actions/runs/50574507694), virtual M1 on macOS 15.8.3 | The extracted app and Windows guest passed paths, x86-64-v3 arithmetic, clock, exceptions, four loader workers and a fresh thread after unload, all 46 write-watch cases, device enumeration and restarting silent playback at 48 kHz. The runner did not test audible playback, a physical controller or D3DMetal. |
+| [Wine 11 under Rosetta](https://github.com/Kam471/Causeway/actions/runs/50579981337), virtual M1 on macOS 15.8.3 | The extracted app and Windows guest passed paths, x86-64-v3 arithmetic, clock, exceptions, four loader workers and a fresh thread after unload, 34 store, 12 clear and 20 cache write-back checks, device enumeration and restarting silent playback at 48 kHz. The runner did not test audible playback, a physical controller or D3DMetal. |
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. Both presented four frames across two resizes and matched 233,576 pixels in the runtime shader build. Neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
-| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch matched all 33,153 pixels. |
+| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch and a separate compute and vertex pass each matched all 33,153 pixels. |
 | Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
 
 On a hosted Apple Silicon runner with working Rosetta, CI also downloads the
@@ -263,12 +263,18 @@ reports mesh support with Shader Model 6.6, a separate offscreen dispatch must d
 correct green triangle against a blue clear and match all 33,153 pixels. The test
 selects one green output among red ones to catch an incorrect link.
 
-With the D3DMetal profile, Shader Model 6.6 and binding tier 3, the same test
-also runs the original mesh program as compute. A vertex shader reads its
-triangle and passes the original attributes to the pixel stage. This checks
-the same 33,153 pixels even when the driver exposes no native mesh stage.
-The report keeps these results separate. A successful compute test alone
-does not enable mesh draws in Play.
+With **Compute mesh fallback** enabled in the D3DMetal profile, a second
+synthetic mesh tests a direct draw and a GPU-generated indirect draw. Each
+has to match 33,153 pixels. The buffer holds two groups. Only the third
+group can produce the expected green triangle, so the test catches a group
+number that restarts at zero. Three passes compare all 288 indirect argument
+words with no count buffer, a count of zero and a shortened count. Invalid
+dimensions and inactive records must produce no work.
+
+On a driver reporting no native mesh tier, passing both fallback draws can
+satisfy the mesh part of the test. If a driver reports a native tier, its
+native dispatch must still pass. Check the two results separately on each
+Mac. Shader Model 6.6 and binding tier 3 are required for the fallback.
 
 On Shader Model 6.6 with binding tier 3, a compute shader queries four writable
 views into one 515 × 259 texture. The GPU must report 515 × 259, 257 × 129,
@@ -289,7 +295,7 @@ writes. The report records the selected path separately from advertised support.
 
 The frame test reports missing layer requirements together. These include feature level 12.0,
 Shader Model 6.6, enhanced barriers, resource binding tier 3, wave operations, 64-bit integers
-and additional typed UAV loads. It also fails if mesh draws would be dropped. A diagnostic
+and additional typed UAV loads. It also requires a working mesh path. A diagnostic
 fallback can still draw on an 11.0 device, then exits with an error. DXR support is reported
 separately. The test leaves Play's requirements unchanged. None of these checks measures FPS.
 
@@ -465,8 +471,20 @@ The opt-in path implements workarounds based on
   This removes unused ordinary exports while retaining system values, packed data,
   register numbers and bindings. Each retry costs another translation when making
   the pipeline. The single-program cache and local replacements stay untouched.
-  Causeway skips draws that still exceed the limit, so some geometry can disappear.
-  Turn off linking (`LARP_METAL_MESH_LINK=0`) to skip oversized draws without retrying.
+  Turn off linking (`LARP_METAL_MESH_LINK=0`) to go straight to the fallback for
+  oversized draws. Leave the mesh limit on.
+- **Compute mesh fallback** handles supported triangle meshes if the guest driver
+  lacks native mesh shaders or an oversized draw still fails the size check. Each
+  group writes a private record in a compute pass. A vertex shader fetches its
+  corners for the original pixel program. The buffer grows with the work, up to
+  16 MiB per recording list. Indirect counts stay on the GPU. The resulting
+  dispatch and draw commands can add substantial overhead. This path retains
+  guest group numbers and leaves the shared shader cache unchanged.
+  Shaders with incompatible layouts, replacements, generated primitive numbers
+  or too many root parameters can still lose geometry. Indirect calls requiring
+  more than 4,096 command pairs are refused. Disable the fallback with
+  `LARP_METAL_MESH_REPLAY=0` to drop those mesh draws and skip the fallback checks.
+  This path has no gameplay or frame-time measurements on physical Macs yet.
 - **Protect view heap fills** keeps native command submissions apart from shader-visible
   view heap creation and the bulk descriptor copies that initialize a new view heap.
   WinMac reported lost texture reads and writes when these operations overlapped.
@@ -505,8 +523,7 @@ Mac before relying on these changes.
 **Apply test settings** chooses Series S, a 1280 × 720 display, 30 FPS and ray tracing off.
 It preserves your Wine profile, intro, language and memory choice. Restore **Display
 default** and **In-game setting** on Mac setup, then set the console and frame rate in
-Settings. Turning ray tracing off can change lighting and cannot supply missing mesh
-shader support. These settings are test inputs, with no measured speedup.
+Settings. Turning ray tracing off can change lighting. Mesh handling is separate. These settings are test inputs, with no measured speedup.
 
 **Limit memory and shader workers** is a separate experiment for unified memory.
 Before launch the app shows the GPU budget, streaming budget and worker count. It uses

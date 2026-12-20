@@ -83,7 +83,10 @@ const fields = {
     mipViews: ['Writable mip sizes matched', oneOf(4)],
     meshLinked: ['Translated mesh linked', bool],
     meshPixels: ['Native mesh pixels matched', oneOf(33153)],
+    meshFallback: ['Compute mesh fallback', bool],
     meshReplayPixels: ['Compute mesh pixels matched', oneOf(33153)],
+    meshArgumentWords: ['Indirect mesh words matched', oneOf(288)],
+    indirectMeshPixels: ['Indirect mesh pixels matched', oneOf(33153)],
   },
 }
 

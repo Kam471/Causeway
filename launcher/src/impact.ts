@@ -447,6 +447,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep more geometry visible while guarding against oversized meshes.',
     detail: 'With the D3DMetal mesh limit on, retry a rejected mesh using the actual pixel inputs. Keep system values, packed outputs and the original resource bindings. A retry can take extra time when a pipeline is created.',
   },
+  LARP_METAL_MESH_REPLAY: {
+    fps: 'not measured', risk: 'watch', why: 'Extra GPU work and memory traffic. Unsupported layouts still lose geometry.',
+    speed: 'meh', picture: 'meh', pictureText: 'may recover geometry',
+    simple: 'Recover mesh draws on drivers without native mesh support.',
+    detail: 'In the D3DMetal profile, run triangle meshes in batches. The GPU stores their outputs in a temporary buffer, then reads the corners through a vertex shader. The original pixel stage stays in use.',
+  },
   LARP_METAL_VIEW_FILLS: {
     fps: 'not measured', risk: 'watch', why: 'Waiting for large view heaps can briefly delay submissions.',
     speed: 'meh', picture: 'meh', pictureText: 'may avoid missing textures',

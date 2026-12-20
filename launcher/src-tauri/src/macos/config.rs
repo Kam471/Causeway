@@ -65,6 +65,7 @@ pub struct Options {
     pub legacy_shaders: bool,
     pub legacy_mesh: bool,
     pub legacy_link: bool,
+    pub legacy_replay: bool,
     pub legacy_views: bool,
     pub legacy_size: bool,
     pub legacy_atomics: bool,
@@ -350,6 +351,9 @@ impl Profile {
             }
             if self.options.legacy_link {
                 command.env("LARP_METAL_MESH_LINK", "0");
+            }
+            if self.options.legacy_replay {
+                command.env("LARP_METAL_MESH_REPLAY", "0");
             }
             if self.options.legacy_views {
                 command.env("LARP_METAL_VIEW_FILLS", "0");

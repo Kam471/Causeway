@@ -5,6 +5,8 @@
 #[cfg(windows)]
 pub(crate) mod atomics;
 mod mesh;
+#[cfg(windows)]
+pub(crate) use mesh::replay_pixel;
 mod shaders;
 mod views;
 #[cfg(windows)]

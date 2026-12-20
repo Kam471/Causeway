@@ -116,6 +116,16 @@ impl Expectation {
             }
             Self::Graphics => {
                 let facts = super::facts::extract(Action::Graphics, log);
+                // Keep a claimed native mesh tier accountable for its own
+                // readback. Only a driver reporting no tier may substitute
+                // the explicitly selected and fully tested alternative.
+                let metal = facts["profile"] == "D3DMetal";
+                let fallback = metal
+                    && facts["meshFallback"] == true
+                    && facts["meshReplayPixels"] == 33153
+                    && facts["meshArgumentWords"] == 288
+                    && facts["indirectMeshPixels"] == 33153;
+                let native = facts["mesh"] == true && facts["meshPixels"] == 33153;
                 ensure!(
                     log.lines().any(|s| s == "Guest checks passed.")
                         && facts["frames"] == 4
@@ -126,8 +136,8 @@ impl Expectation {
                         && facts["atomicReturns"] == 512
                         && facts["mipViews"] == 4
                         && facts["meshLinked"] == true
-                        && facts["meshPixels"] == 33153
-                        && (facts["profile"] != "D3DMetal" || facts["meshReplayPixels"] == 33153),
+                        && (!metal || facts["meshFallback"] == false || fallback)
+                        && (native || (facts["mesh"] == false && fallback)),
                     "Incomplete graphics test. Check the guest build, four frames, indirect arguments, writable textures, image atomics and mesh readback."
                 );
             }
@@ -186,7 +196,8 @@ mod tests {
         let graphics = Expectation::new(&Command::new("unused"), Action::Graphics)
             .unwrap()
             .unwrap();
-        let sample = "D3D12: draw, fence and readback matched all 33153 pixels.\n\
+        let sample = "D3D12: wave operations true (8 to 32 lanes), 64-bit integers true, mesh shaders true.\n\
+            D3D12: draw, fence and readback matched all 33153 pixels.\n\
             D3D12: draw, fence and readback matched all 83635 pixels.\n\
             D3D12: draw, fence and readback matched all 83635 pixels.\n\
             D3D12: draw, fence and readback matched all 33153 pixels.\n\
@@ -202,9 +213,40 @@ mod tests {
         let metal = format!("D3D12: compatibility profile D3DMetal.\n{sample}");
         assert!(graphics.verify(&metal).is_err());
         let metal = format!(
-            "D3D12: compute mesh replay, fence and readback matched all 33153 pixels.\n{metal}"
+            "D3D12: compute mesh fallback true.\n\
+             D3D12: compute mesh replay, fence and readback matched all 33153 pixels.\n\
+             D3D12: indirect mesh replay, fence and readback matched all 33153 pixels.\n\
+             D3D12: indirect mesh batches matched all 288 words.\n{metal}"
         );
         graphics.verify(&metal).unwrap();
+        let fallback = metal
+            .replace("mesh shaders true", "mesh shaders false")
+            .replace("translated mesh dispatch", "missing");
+        graphics.verify(&fallback).unwrap();
+        for missing in [
+            "profile D3DMetal",
+            "mesh shaders false",
+            "compute mesh fallback true",
+            "compute mesh replay",
+            "indirect mesh replay",
+            "288 words",
+        ] {
+            assert!(
+                graphics
+                    .verify(&fallback.replace(missing, "missing"))
+                    .is_err()
+            );
+        }
+        let disabled = metal
+            .replace("compute mesh fallback true", "compute mesh fallback false")
+            .replace("compute mesh replay", "missing")
+            .replace("indirect mesh replay", "missing");
+        graphics.verify(&disabled).unwrap();
+        assert!(
+            graphics
+                .verify(&disabled.replace("mesh shaders true", "mesh shaders false"))
+                .is_err()
+        );
         assert!(
             graphics
                 .verify(&metal.replace("translated mesh dispatch", "missing"))

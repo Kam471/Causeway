@@ -629,6 +629,9 @@ pub(crate) struct HostPipeline {
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
+    /// When present, this guest mesh runs on a compute and a vertex PSO.
+    /// The graphics root still has the original stage parameter numbers.
+    pub(crate) replay: Option<Box<replay::Pipeline>>,
     pub(crate) pso: ID3D12PipelineState,
     pub(crate) root: ID3D12RootSignature,
     /// Vertex, then pixel stage, or the compute stage.
@@ -820,7 +823,8 @@ impl HostPipeline {
             stages.extend(quad_stage.as_ref().map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL, false)));
             stages
         };
-        if mesh.is_some() && !host()?.mesh_shaders() {
+        let mut replay_mesh = mesh.is_some() && !host()?.mesh_shaders();
+        if replay_mesh && !crate::hostcaps::of(&host()?.device).mesh_replay() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
         fn translation(s: &Shader, quad: bool) -> Option<&Translated> {
@@ -842,6 +846,7 @@ impl HostPipeline {
         // owned for this call, including the blob key. The original
         // bindings and the shared, single-stage cache remain untouched.
         let linked = if let Some(ms) = mesh
+            && !replay_mesh
             && let Some(bytes) = crate::d3dmetal::backend().mesh_overflow(&ms.translated()?.host.dxil)
         {
             let original = ms.translated()?;
@@ -860,13 +865,18 @@ impl HostPipeline {
                     ))
                 }).ok().flatten()
             };
-            let Some(code) = retry() else {
+            if let Some(code) = retry() {
+                if let Some(why) = caps.lacks(crate::hostcaps::features(&code)) {
+                    return refuse(why, shaders);
+                }
+                Some(code)
+            } else if caps.mesh_replay() {
+                // The guard still prevents an oversized native dispatch.
+                replay_mesh = true;
+                None
+            } else {
                 return refuse("D3DMetal mesh outputs over 32 KiB can stall the queue, draw skipped", shaders);
-            };
-            if let Some(why) = caps.lacks(crate::hostcaps::features(&code)) {
-                return refuse(why, shaders);
             }
-            Some(code)
         } else {
             None
         };
@@ -1009,6 +1019,52 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
+        if replay_mesh {
+            let ms = mesh?;
+            let original = ms.translated()?;
+            let g = g?;
+            let pixel = match stages.get(1) {
+                Some(&(s, _, quad)) => Some(translation(s, quad)?),
+                None => None,
+            };
+            if original.replaced || pixel.is_some_and(|ps| ps.replaced) {
+                return refuse("a replacement shader has no matching compute mesh translation", shaders);
+            }
+            let Some(pair) = super::catch_translation(ms.stage, &ms.hash, false, || {
+                Ok(larp_shader::emit::mesh_replay(&ms.container, &original.host))
+            }).ok().flatten() else {
+                return refuse("unsupported compute mesh layout or input bindings", shaders);
+            };
+            let mask = if quad { u32::MAX } else { g.sample_mask };
+            let ps = pixel.map_or(&[][..], |ps| ps.host.dxil.as_slice());
+            let replay = match replay::Pipeline::new(&host.device, pair, ps, g, mask, &params, &samplers) {
+                Ok(pipeline) => Box::new(pipeline),
+                Err(error) => {
+                    tracing::warn!(%error, ?shaders, "D3DMetal: refused compute mesh pipeline");
+                    host.log_messages();
+                    return None;
+                }
+            };
+            tracing::debug!(?shaders, "D3DMetal: mesh translated to compute and vertex");
+            crate::host::name(&replay.draw, || format!("{shaders:?} mesh replay"));
+            return Some(HostPipeline {
+                compute: false,
+                mesh: true,
+                pso: replay.draw.clone(),
+                root: replay.graphics_root.clone(),
+                replay: Some(replay),
+                stages: bound,
+                name: format!("{shaders:?}"),
+                slots: 0,
+                inputs: Vec::new(),
+                rects: false,
+                state: String::new(),
+                samples: g.samples.Count.max(1),
+                sample_mask: g.sample_mask,
+                quad_stage: quad_stage.is_some(),
+                card_name: std::sync::OnceLock::new(),
+            });
+        }
         let (root, mut root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
             Ok(root) => root,
             Err(e) => {
@@ -1071,6 +1127,7 @@ impl HostPipeline {
             return Some(HostPipeline {
                 compute: true,
                 mesh: false,
+                replay: None,
                 pso,
                 root,
                 stages: bound,
@@ -1137,6 +1194,7 @@ impl HostPipeline {
             return Some(HostPipeline {
                 compute: false,
                 mesh: true,
+                replay: None,
                 pso,
                 root,
                 stages: bound,
@@ -1269,6 +1327,7 @@ impl HostPipeline {
         Some(HostPipeline {
             compute: false,
             mesh: false,
+            replay: None,
             pso,
             root,
             stages: bound,

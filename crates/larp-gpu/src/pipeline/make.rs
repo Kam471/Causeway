@@ -297,6 +297,7 @@ impl Pending {
         // compile of it happens here and not at its first draw in a frame ([`warm_mesh`]).
         if let Some(p) = made.as_ref()
             && p.mesh
+            && p.replay.is_none()
             && mesh_warm()
             && WORKER_THREAD.get()
             && !HOLD.load(Ordering::Relaxed)

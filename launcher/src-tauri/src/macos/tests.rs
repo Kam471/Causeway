@@ -303,6 +303,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_shaders
             && !old.legacy_mesh
             && !old.legacy_link
+            && !old.legacy_replay
             && !old.legacy_views
             && !old.legacy_size
             && !old.legacy_atomics
@@ -324,6 +325,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_WINE_TLS_UNLOAD"
         || k == "LARP_METAL_MESH_GUARD"
         || k == "LARP_METAL_MESH_LINK"
+        || k == "LARP_METAL_MESH_REPLAY"
         || k == "LARP_METAL_VIEW_FILLS"
         || k == "LARP_METAL_UAV_SIZE"
         || k == "LARP_METAL_ATOMIC_LOCKS"
@@ -349,6 +351,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_shaders: true,
         legacy_mesh: true,
         legacy_link: true,
+        legacy_replay: true,
         legacy_views: true,
         legacy_size: true,
         legacy_atomics: true,
@@ -392,6 +395,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_WINE_HLSL"], "0");
         assert_eq!(env["LARP_METAL_MESH_GUARD"], "0");
         assert_eq!(env["LARP_METAL_MESH_LINK"], "0");
+        assert_eq!(env["LARP_METAL_MESH_REPLAY"], "0");
         assert_eq!(env["LARP_METAL_VIEW_FILLS"], "0");
         assert_eq!(env["LARP_METAL_UAV_SIZE"], "0");
         assert_eq!(env["LARP_METAL_ATOMIC_LOCKS"], "0");

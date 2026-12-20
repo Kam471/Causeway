@@ -9,7 +9,9 @@ use super::shader::Shader;
 use crate::native::HwStage;
 use std::cell::RefCell;
 
+mod arguments;
 mod vertex;
+pub use arguments::mesh_argument_program;
 
 /// Separate from guest root parameters and reserved table slots. Refuse
 /// a real conflict instead of moving an application's root binding.
@@ -392,6 +394,20 @@ mod tests {
             let mut s = stage();
             change(&mut s);
             assert!(Layout::new(&s).is_none());
+        }
+    }
+
+    #[test]
+    fn group_input_uses_a_private_chunk_base() {
+        let source = super::super::mesh_batch_source();
+        let original = translate(&source).unwrap();
+        let mut pair = mesh_replay(&source, &original).unwrap();
+        assert!(pair.reads_base);
+        assert!(original.root_srvs.is_empty());
+        assert!(original.user_data.is_empty());
+        if let Ok(mut v) = Validator::load(Validator::default_path().as_deref()) {
+            v.validate(&mut pair.compute).unwrap();
+            v.validate(&mut pair.vertex).unwrap();
         }
     }
 

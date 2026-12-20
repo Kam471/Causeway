@@ -158,7 +158,7 @@ Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/r
 | Symptom | First check |
 | --- | --- |
 | Mac app builds but a guest check fails | Open **Console** and record the first failing stage. Check the [prefix drive mappings](docs/macos.md#optional-wine-handoff), runtime version and D3D12 feature report. |
-| Metal passes but D3D12 fails | The two paths use different drivers. Check shader model, enhanced barriers and mesh support in the guest log. Native Metal ray tracing does not guarantee DXR. |
+| Metal passes but D3D12 fails | The two paths use different drivers. Check shader model and enhanced barriers in the guest log. If D3DMetal reports no mesh tier, check both [compute mesh draws](docs/macos.md#d3dmetal-compatibility). Native Metal ray tracing does not guarantee DXR. |
 | Black screen on Windows first start | Check [shader progress in Console](docs/install.md#black-screen-on-first-start) and free space on the play drive. |
 | Settings revert | Check the in-game setting. An explicit in-game choice can override a launcher switch. |
 | Streamline remains at 1× | Return to focused gameplay. For result 39, check the VRAM budget in **FPS monitor**. Try turning Frame Warp off or lowering output resolution. |

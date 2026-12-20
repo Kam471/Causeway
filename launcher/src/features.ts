@@ -396,6 +396,7 @@ export const META: Record<string, Meta> = {
   LARP_WINE_TLS_UNLOAD: ['Restore Wine thread storage', 'performance', 'Keep new threads working after the loader releases an executable', INV],
   LARP_METAL_MESH_GUARD: ['D3DMetal mesh limit', 'display', 'Prevent a GPU stall when mesh outputs exceed the Metal limit', INV],
   LARP_METAL_MESH_LINK: ['Link mesh outputs', 'display', 'Fit more mesh draws within the D3DMetal limit', INV],
+  LARP_METAL_MESH_REPLAY: ['Compute mesh fallback', 'display', 'Run supported meshes through compute when D3DMetal cannot draw them natively', INV],
   LARP_METAL_VIEW_FILLS: ['Protect view heap fills', 'display', 'Keep D3DMetal submissions separate from large descriptor copies', INV],
   LARP_METAL_UAV_SIZE: ['Writable texture sizes', 'display', 'Query the selected mip on D3DMetal using a separate shader cache', INV],
   LARP_METAL_ATOMIC_LOCKS: ['64-bit image updates', 'display', 'Use 32-bit locks for 64-bit image updates on D3DMetal', INV],

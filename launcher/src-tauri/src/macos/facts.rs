@@ -196,6 +196,18 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 r"D3D12: compute mesh replay, fence and readback matched all (33153) pixels\.",
                 &["meshReplayPixels"],
             );
+            observe(
+                r"D3D12: compute mesh fallback (true|false)\.",
+                &["meshFallback"],
+            );
+            observe(
+                r"D3D12: indirect mesh batches matched all (288) words\.",
+                &["meshArgumentWords"],
+            );
+            observe(
+                r"D3D12: indirect mesh replay, fence and readback matched all (33153) pixels\.",
+                &["indirectMeshPixels"],
+            );
             let frames = log
                 .lines()
                 .filter_map(|line| match line {
@@ -280,7 +292,13 @@ mod tests {
         assert_eq!(result["heapAtomics64"], true);
         assert!(result.get("atomicTexels").is_none());
         log.push_str("D3D12: compute mesh replay, fence and readback matched all 33153 pixels.\n");
+        log.push_str("D3D12: compute mesh fallback true.\n");
+        log.push_str("D3D12: indirect mesh batches matched all 288 words.\n");
+        log.push_str("D3D12: indirect mesh replay, fence and readback matched all 33153 pixels.\n");
         let replay = extract(Action::Graphics, &log);
+        assert_eq!(replay["meshFallback"], true);
+        assert_eq!(replay["meshArgumentWords"], 288);
+        assert_eq!(replay["indirectMeshPixels"], 33153);
         assert_eq!(replay["meshReplayPixels"], 33153);
         assert!(replay.get("meshPixels").is_none());
         log.push_str("DXGI: Present accepted four frames across two buffer resizes.\nD3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n");

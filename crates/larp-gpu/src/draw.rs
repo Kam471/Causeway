@@ -3089,6 +3089,8 @@ macro_rules! once {
     }};
 }
 
+mod mesh;
+
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
 /// overflow instead of wrapping: a wrapped size would hand the GPU a tiny
 /// buffer for a huge draw.
@@ -4082,20 +4084,30 @@ impl State {
     /// Brings the host list up to date for a draw; false if the draw cannot
     /// run on the host.
     fn prepare(&mut self, list: &HostList, indexed: bool) -> bool {
-        self.prepare_for(list, indexed, false)
+        Self::current_draw(self.pipeline)
+            .and_then(|p| self.prepare_for(list, indexed, false, p))
+            .is_some()
     }
 
-    /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
-    fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
-        if crate::pipeline::is_skipped(self.pipeline as This) {
-            return false;
+    fn current_draw<'p>(pipeline: usize) -> Option<&'p HostPipeline> {
+        if crate::pipeline::is_skipped(pipeline as This) {
+            return None;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
-            return false;
-        };
+        crate::pipeline::host_pipeline(pipeline as This)
+    }
+
+    /// As State::prepare, returning the actual (possibly quad-masked)
+    /// variant whose root arguments are now on the graphics list.
+    fn prepare_for<'p>(
+        &mut self,
+        list: &HostList,
+        indexed: bool,
+        mesh: bool,
+        p: &'p HostPipeline,
+    ) -> Option<&'p HostPipeline> {
         if p.compute || p.mesh != mesh {
             once!(mesh, "draw: a draw or mesh dispatch with another kind of pipeline is dropped");
-            return false;
+            return None;
         }
         if p.rects && self.topology != RECTANGLES {
             // Its geometry stage would turn each triangle into a rectangle.
@@ -4103,6 +4115,10 @@ impl State {
         }
         self.restore_quad_scissors(list);
         let (p, hide) = self.quad_pipeline_hiding(p);
+        self.prepare_selected(list, indexed, p, hide).then_some(p)
+    }
+
+    fn prepare_selected(&mut self, list: &HostList, indexed: bool, p: &HostPipeline, hide: bool) -> bool {
         if !self.bind(list, p, false) {
             return false;
         }
@@ -6284,7 +6300,9 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        let ran = self.prepare_for(list, false, true) && {
+        let selected = Self::current_draw(self.pipeline)
+            .and_then(|p| self.prepare_for(list, false, true, p));
+        let ran = selected.is_some_and(|p| {
             // `LARP_DRAW_FAST`: the cached List7 (which inherits List6) instead of a cast.
             let cast;
             let l6: Option<&ID3D12GraphicsCommandList6> = if crate::perf_flags::draw_fast() {
@@ -6306,20 +6324,25 @@ impl State {
                     let cells = self.cells_before(list);
                     #[cfg(feature = "diagnostics")]
                     let recorded = self.record_before(list, false, || format!("mesh {x}"));
-                    // SAFETY: an open list with everything set.
-                    unsafe { l6.DispatchMesh(x, 1, 1) };
+                    let ran = if let Some(replay) = &p.replay {
+                        self.replay_direct(list, replay, x)
+                    } else {
+                        // SAFETY: an open list with everything set for a native mesh.
+                        unsafe { l6.DispatchMesh(x, 1, 1) };
+                        true
+                    };
                     #[cfg(feature = "diagnostics")]
                     crate::passrec::after(list, recorded);
                     #[cfg(feature = "diagnostics")]
                     self.cells_after(list, cells);
                     #[cfg(feature = "diagnostics")]
                     self.note_views(list, false, None);
-                    count_drawn();
-                    true
+                    if ran { count_drawn(); }
+                    ran
                 }
                 None => false,
             }
-        };
+        });
         self.queried(list, ran);
         if !ran {
             note_dropped();
@@ -8139,12 +8162,27 @@ impl State {
             },
             None => None,
         };
-        let Some(signature) = matches!(kind, DRAW | INDEXED | DISPATCH | MESH)
-            .then(|| host_signature(kind, stride))
-            .flatten()
-        else {
-            why("no host signature");
-            return false;
+        // A quad mask variant can link to a different pixel program, so
+        // select the actual PSO before deciding which signatures to use.
+        let selected = (kind == MESH).then(|| {
+            self.restore_quad_scissors(list);
+            self.quad_pipeline_hiding(p)
+        });
+        let replay = selected.and_then(|(p, _)| p.replay.as_deref());
+        let (signature, replay) = if let Some(pipeline) = replay {
+            use crate::pipeline::host::replay::{MAX_GROUPS, indirect::Plan};
+            if max == 0 { return true; }
+            let Some(plan) = pipeline.batches(MAX_GROUPS).and_then(|b| Plan::new(b, max, stride)) else {
+                once!(max, stride, "compute mesh: invalid or excessive indirect work");
+                return false;
+            };
+            (None, Some((pipeline, plan)))
+        } else {
+            let Some(signature) = host_signature(kind, stride) else {
+                why("no host signature");
+                return false;
+            };
+            (Some(signature), None)
         };
         let offset = args.offset(arguments);
         // A dispatch by a program that takes the number of its first group,
@@ -8181,7 +8219,9 @@ impl State {
             // records into a place of a scratch buffer.
             // (After a refused program's dispatch was dropped, every record is clamped:
             // `crate::indirect::guard`.)
-            let guarded = parts.is_none() && crate::indirect::guarded();
+            // The replay expands one record to several possible batches.
+            // Bound the aggregate work once, before expanding it.
+            let guarded = parts.is_none() && (replay.is_some() || crate::indirect::guarded());
             let unclamped = parts.is_none() && !guarded;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
@@ -8217,7 +8257,7 @@ impl State {
         };
         let ran = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
-            MESH => self.prepare_for(list, false, true),
+            MESH => selected.is_some_and(|(p, hide)| self.prepare_selected(list, false, p, hide)),
             DISPATCH => self.bind(list, p, true),
             _ => false,
         };
@@ -8252,27 +8292,35 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
-        // SAFETY: an open list with everything set; the scratch buffer and
-        // host copies are kept alive by the list, and the signature is cached.
-        unsafe {
-            if let Some(((param, dword), signature)) = &parts {
-                for part in 0..crate::indirect::split() {
-                    list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
-                    let at = at + u64::from(part) * crate::indirect::PART_BYTES;
-                    list.list.ExecuteIndirect(signature, 1, &bounded, at, None, 0);
+        let recorded_draw = if let Some((pipeline, plan)) = replay {
+            let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
+            self.replay_indirect(list, pipeline, plan, (&bounded, at), count)
+        } else if let Some(signature) = signature {
+            // SAFETY: an open list with everything set; the scratch buffer and
+            // host copies are kept alive by the list, and the signature is cached.
+            unsafe {
+                if let Some(((param, dword), signature)) = &parts {
+                    for part in 0..crate::indirect::split() {
+                        list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
+                        let at = at + u64::from(part) * crate::indirect::PART_BYTES;
+                        list.list.ExecuteIndirect(signature, 1, &bounded, at, None, 0);
+                    }
+                    list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
+                    self.sent.forget(true, *param);
+                } else {
+                    list.list.ExecuteIndirect(
+                        &signature,
+                        max,
+                        &bounded,
+                        at,
+                        counter.as_ref().map(|(s, _)| &s.buffer),
+                        counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
+                    )
                 }
-                list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
-                self.sent.forget(true, *param);
-            } else {
-                list.list.ExecuteIndirect(
-                    &signature,
-                    max,
-                    &bounded,
-                    at,
-                    counter.as_ref().map(|(s, _)| &s.buffer),
-                    counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
-                )
-            }
+            };
+            true
+        } else {
+            false
         };
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
@@ -8280,6 +8328,10 @@ impl State {
         self.cells_after(list, cells);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
+        if !recorded_draw {
+            why("compute mesh recording failed");
+            return false;
+        }
         if kind == DISPATCH {
             count_dispatched();
         } else {

@@ -264,7 +264,7 @@ enum Geometry {
 }
 
 /// Exercise the actual recompilation, signature linkage and D3D12 mesh
-/// pipeline. Only the small linked version can reach a command queue.
+/// pipeline. Only the small linked version uses a native mesh stage.
 /// The CPU side runs even on adapters without mesh support.
 fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool) -> Result<()> {
     use crate::d3dmetal::Backend;
@@ -284,23 +284,25 @@ fn mesh_probe(device: &ID3D12Device, caps: &crate::hostcaps::Caps, replay: bool)
             ..Default::default()
         })?
     };
-    if replay && caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
-        let replay = crate::pipeline::host::replay::Probe::new(device, &source, &ms, &ps)?;
-        let root = replay.pipeline.graphics_root.clone();
-        let pipeline = replay.pipeline.draw.clone();
-        draw_frame(
-            device,
-            &queue,
-            &root,
-            &pipeline,
-            Geometry::Replay(Box::new(replay)),
-            None,
-            FIRST,
-        )
-        .context("draw the compute mesh alternative")?;
+    if replay && caps.replay_features() {
+        for indirect in [false, true] {
+            let replay = crate::pipeline::host::replay::Probe::new(device, &ps, indirect)?;
+            let root = replay.pipeline.graphics_root.clone();
+            let pipeline = replay.pipeline.draw.clone();
+            draw_frame(
+                device,
+                &queue,
+                &root,
+                &pipeline,
+                Geometry::Replay(Box::new(replay)),
+                None,
+                FIRST,
+            )
+            .context("draw the compute mesh alternative")?;
+        }
     }
     if !caps.mesh {
-        println!("D3D12: mesh dispatch skipped, adapter lacks mesh shaders at shader model 6.6.");
+        println!("D3D12: native mesh dispatch skipped, adapter lacks mesh shaders at shader model 6.6.");
         return Ok(());
     }
     let root = host::root_signature_from_params(device, &[])?;
@@ -483,7 +485,7 @@ fn draw_frame(
                 list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 list.DrawInstanced(3, 1, 0, 0);
             }
-            Geometry::Replay(ref replay) => replay.record(&list),
+            Geometry::Replay(ref replay) => replay.record(&list)?,
             Geometry::Mesh => list
                 .cast::<ID3D12GraphicsCommandList6>()?
                 .DispatchMesh(1, 1, 1),
@@ -556,7 +558,7 @@ fn draw_frame(
         let stage = match geometry {
             Geometry::Vertex => "draw",
             Geometry::Mesh => "translated mesh dispatch",
-            Geometry::Replay(_) => "compute mesh replay",
+            Geometry::Replay(ref replay) => replay.check()?,
         };
         println!(
             "D3D12: {stage}, fence and readback matched all {} pixels.",
@@ -632,7 +634,9 @@ pub fn check(present: bool) -> Result<()> {
     if barriers.is_err() {
         missing.push("enhanced barriers");
     }
-    if !caps.mesh {
+    let replay = caps.mesh_replay();
+    println!("D3D12: compute mesh fallback {replay}.");
+    if !caps.mesh && !replay {
         missing.push("mesh shaders (mesh draws would be dropped)");
     }
     if !missing.is_empty() {
@@ -651,12 +655,7 @@ pub fn check(present: bool) -> Result<()> {
     crate::overlay::blend::check_pipeline(&device).context("overlay blend pipeline")?;
     println!("D3D12: composition and overlay pipelines created.");
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
-    mesh_probe(
-        &device,
-        caps,
-        crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal,
-    )
-    .context("translated mesh check")?;
+    mesh_probe(&device, caps, replay).context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
     ensure!(
         missing.is_empty(),

@@ -26,6 +26,19 @@ fn rows(data: &[u8]) -> Option<&[[u8; 32]]> {
     Some(data.get(base..)?.get(..count * 32)?.as_chunks::<32>().0)
 }
 
+/// Vertex expansion can add culled triangles between groups. Their
+/// primitive numbers must never be observed by the pixel shader.
+#[cfg(any(windows, test))]
+pub(crate) fn replay_pixel(pixel: &[u8]) -> bool {
+    if pixel.is_empty() {
+        return true;
+    }
+    Container::parse(pixel)
+        .ok()
+        .and_then(|c| rows(c.part(FourCC::ISG1)?.data))
+        .is_some_and(|rows| rows.iter().all(|row| word(row, 12) != Some(7)))
+}
+
 fn stride(elements: &[[u8; 32]]) -> Option<u32> {
     // The translator emits metadata in signature order. Position and
     // the extra clip vector are first even when their registers are not.
@@ -146,6 +159,24 @@ mod tests {
         data.extend(8u32.to_le_bytes());
         data.extend(elements.as_flattened());
         data
+    }
+
+    #[test]
+    fn replay_requires_a_known_pixel_signature_without_generated_primitive_ids() {
+        assert!(replay_pixel(&[]));
+        assert!(replay_pixel(&larp_shader::emit::mesh_probe_pixel()));
+        assert!(!replay_pixel(&[0; 48]));
+        let mut pixel = larp_shader::emit::mesh_probe_pixel();
+        let input = Container::parse(&pixel)
+            .unwrap()
+            .part(FourCC::ISG1)
+            .unwrap()
+            .data;
+        let at = input.as_ptr() as usize - pixel.as_ptr() as usize
+            + word(input, 4).unwrap() as usize
+            + 12;
+        pixel[at..at + 4].copy_from_slice(&7u32.to_le_bytes());
+        assert!(!replay_pixel(&pixel));
     }
 
     fn mesh(

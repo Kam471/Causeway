@@ -226,6 +226,10 @@
           <input type="checkbox" role="switch" id="mesh-link" aria-describedby="mesh-link-note">
         </div>
         <div class="row">
+          <div class="detail"><label for="mesh-replay">Compute mesh fallback</label><p id="mesh-replay-note">Use compute when native mesh draws cannot run. May cost frame time.</p></div>
+          <input type="checkbox" role="switch" id="mesh-replay" aria-describedby="mesh-replay-note">
+        </div>
+        <div class="row">
           <div class="detail"><label for="metal-views">Protect view heap fills</label><p id="metal-views-note">Keep queue submissions apart from bulk descriptor copies.</p></div>
           <input type="checkbox" role="switch" id="metal-views" aria-describedby="metal-views-note">
         </div>

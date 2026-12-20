@@ -30,6 +30,16 @@ fn put(dst: &mut [u8], at: usize, word: u32) {
 /// total 32 KiB packed and an estimated 38 KiB behind D3DMetal.
 /// Do not submit the unlinked version to the driver.
 pub fn mesh_probe_source() -> Vec<u8> {
+    mesh(false)
+}
+
+/// The green component is bit 1 of the absolute group number. With
+/// three groups in batches of two, only the final group renders green.
+pub fn mesh_batch_source() -> Vec<u8> {
+    mesh(true)
+}
+
+fn mesh(group: bool) -> Vec<u8> {
     const RECORD: usize = 0x68;
     const STAGE: usize = RECORD + 0x54;
     const CODE: usize = STAGE + 0x450;
@@ -84,9 +94,22 @@ pub fn mesh_probe_source() -> Vec<u8> {
         0xf800_08cf,
         0x0403_0201, // exp pos0 v1, v2, v3, v4
     ];
+    if group {
+        code.extend([
+            0x7e00_0505,         // v_readfirstlane_b32 s0, v5
+            0x7e0e_0200,         // v_mov_b32 v7, s0
+            vop2(22, 7, 136, 7), // v_lshrrev_b32 v7, 8, v7 (128 * group)
+            vop2(27, 7, 129, 7), // v_and_b32 v7, 1, v7
+            0x7e0e_0d07,         // v_cvt_f32_u32 v7, v7
+        ]);
+    }
     for (i, width) in widths.into_iter().enumerate() {
         let exp = 0xf800_0000 | ((32 + i as u32) << 4) | ((1 << width) - 1);
-        let color = if i == 13 { 0x0403_0403 } else { 0x0403_0304 };
+        let color = match (i, group) {
+            (13, true) => 0x0403_0703,
+            (13, false) => 0x0403_0403,
+            _ => 0x0403_0304,
+        };
         code.extend([exp, color]); // COLOR13 green, other rows red
     }
     code.push(0xbf81_0000); // s_endpgm
