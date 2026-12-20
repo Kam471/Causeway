@@ -909,9 +909,11 @@ fn warp_checks_translated_mesh() -> Result<()> {
         if caps.int64 && caps.wave_ops && caps.typed_uav_loads {
             // Contention failures can depend on wave scheduling. Require
             // every dispatch to return all values and release every lock.
-            for round in 1..=8 {
+            const ROUNDS: u32 = 64;
+            println!("D3D12: WARP wave range {:?}.", caps.waves);
+            for round in 1..=ROUNDS {
                 images::atomics(&device, true)
-                    .with_context(|| format!("emulated image update check {round} of 8"))?;
+                    .with_context(|| format!("emulated image update check {round} of {ROUNDS}"))?;
             }
         }
     }

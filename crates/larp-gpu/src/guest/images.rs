@@ -337,8 +337,15 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
                 let old = values
                     .cast::<[[u64; 2]; atomic::THREADS]>()
                     .read_unaligned();
+                // A missed lock and incorrect texels can both occur. Keep
+                // the operation and column alongside the contention count.
+                let verified = atomic::verify(&rows, &old);
                 released
-                    .and_then(|()| atomic::verify(&rows, &old))
+                    .map_err(|e| match &verified {
+                        Err(mismatch) => format!("{e}, {mismatch}"),
+                        Ok(()) => e,
+                    })
+                    .and(verified)
                     .map_err(anyhow::Error::msg)
                     .map(|()| {
                         println!(

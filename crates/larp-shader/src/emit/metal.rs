@@ -115,8 +115,8 @@ fn cache_tag(size: bool, locked: bool) -> &'static [u8] {
     match (size, locked) {
         (false, false) => b"",
         (true, false) => b"metal-uav-size-v1\0",
-        (false, true) => b"metal-atomic-locks-v2\0",
-        (true, true) => b"metal-uav-size-v1\0metal-atomic-locks-v2\0",
+        (false, true) => b"metal-atomic-locks-v3\0",
+        (true, true) => b"metal-uav-size-v1\0metal-atomic-locks-v3\0",
     }
 }
 

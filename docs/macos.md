@@ -665,7 +665,9 @@ The opt-in path implements workarounds based on
   take turns updating both 32-bit halves under a shared lock. The table needs
   about 1 MiB. Busy pixels and unrelated texels that share a lock can run more
   slowly. A thread that reaches the retry limit skips its write and returns
-  zero. Check the log for `64-bit image updates dropped` if pixels are missing.
+  zero. The limit is 65,536 rounds for pixels and 4,194,304 for compute and
+  mesh. The smaller compute limit of 1,048,576 still dropped four writes in
+  a Windows WARP run. No finite bound guarantees progress. Check the log for `64-bit image updates dropped` if pixels are missing.
   Turning this off (`LARP_METAL_ATOMIC_LOCKS=0`) restores native instructions.
   Changing this option rebuilds D3DMetal shaders on demand. Windows and other
   Wine profiles keep their caches.

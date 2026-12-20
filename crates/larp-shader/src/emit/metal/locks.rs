@@ -185,9 +185,11 @@ pub(in super::super) fn emulate(s: &mut Shader, cur: &mut usize, slot: u32, upda
     let retry = s.m.bin(gather, Bin::Xor, complete, yes);
     let any = s.op(gather, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[retry]);
     let count = s.m.bin(gather, Bin::Add, round, one);
-    // A descheduled wave on another core can hold the word for more
-    // than 16K rounds. Pixel shaders have a shorter driver timeout.
-    let limit = s.m.i32(if s.pixel { 1 << 14 } else { 1 << 20 });
+    // Four lanes still expired at 1M attempts in the WARP stress check,
+    // with every word free at readback. Use WinMac 9f4adbb9's larger
+    // bounds. Pixel shaders have a shorter driver timeout. Keep a hard
+    // limit even in compute: a reset can strand the owning wave.
+    let limit = s.m.i32(if s.pixel { 1 << 16 } else { 1 << 22 });
     let room = s.m.cmp(gather, pred::IULT, count, limit);
     let again = s.m.bin(gather, Bin::And, any, room);
     s.m.terminate(gather, Term::CondBr(again, head, finished));
