@@ -19,15 +19,24 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
+        // Parallel tests can start on the same Windows clock tick. Reserve
+        // the directory exclusively so dropping one never erases another.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .join(format!("larp-pso-test-{}-{nonce}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        fs::create_dir_all(&root).unwrap();
+        loop {
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = root.join(format!("larp-pso-test-{}-{nonce}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("creating a pipeline test folder failed: {e}"),
+            }
+        }
     }
 }
 
@@ -106,7 +115,9 @@ fn await_persistence(store: &Store, blob: &[u8]) {
     let bytes = [header(blob).as_slice(), blob].concat();
     let began = Instant::now();
     loop {
-        if fs::read(&path).is_ok_and(|actual| actual == bytes) {
+        if !store.pending.lock().unwrap().contains_key(PSO)
+            && fs::read(&path).is_ok_and(|actual| actual == bytes)
+        {
             break;
         }
         assert!(
@@ -273,9 +284,15 @@ fn corrupt_or_refused_blob_is_repaired_once_and_other_scope_stays_warm() {
 
     let a = disk(&scratch.0, A);
     let path = entry(&a);
-    let mut broken = fs::read(&path).unwrap();
-    broken[HEADER] ^= 1;
-    fs::write(&path, broken).unwrap();
+    {
+        // Corrupt one byte in place. Truncation can leave a transient
+        // zero-length stat on Windows, which exercises the wrong case.
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(HEADER as u64)).unwrap();
+        file.write_all(&[BLOB_A[0] ^ 1]).unwrap();
+        file.sync_all().unwrap();
+    }
     assert!(
         a.on_disk(PSO),
         "prewarm stat still sees a file of the expected size"
