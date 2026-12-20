@@ -299,17 +299,19 @@ fn short_wide_forms_may_take_one_unambiguous_register_operation() {
         let decoded: Vec<_> = Decoder::with_ip(64, &body, 4096, DecoderOptions::NONE)
             .into_iter()
             .collect();
-        assert_eq!(decoded.len(), 4);
-        assert_eq!(decoded[0].op1_register(), Register::XMM2);
-        assert_eq!(decoded[1].op1_register(), Register::YMM2);
-        assert_eq!(decoded[1].mnemonic(), Mnemonic::Vextractf128);
-        assert_eq!(decoded[1].immediate8(), 1);
-        assert_eq!(decoded[2].mnemonic(), Mnemonic::Not);
+        assert_eq!(decoded.len(), 6);
+        assert_eq!(decoded[0].mnemonic(), Mnemonic::Pushfq);
+        assert_eq!(decoded[1].op1_register(), Register::XMM2);
+        assert_eq!(decoded[2].op1_register(), Register::YMM2);
+        assert_eq!(decoded[2].mnemonic(), Mnemonic::Vextractf128);
+        assert_eq!(decoded[2].immediate8(), 1);
+        assert_eq!(decoded[3].mnemonic(), Mnemonic::Popfq);
+        assert_eq!(decoded[4].mnemonic(), Mnemonic::Not);
         assert_eq!(
-            decoded[3].near_branch_target(),
+            decoded[5].near_branch_target(),
             site.op.ip() + entry.len() as u64
         );
-        for i in next..next + decoded[2].len() {
+        for i in next..next + decoded[4].len() {
             let mut partial = Vec::new();
             scan::section(&bytes[..i], 1024, vec![0], &mut partial);
             assert!(partial.is_empty());
@@ -347,8 +349,10 @@ fn wide_stores_keep_negative_and_large_displacements_indices_and_source_register
             8,
         ))
         .unwrap();
-        assert_eq!(pair.len(), 3);
-        for (i, inst) in pair.iter().take(2).enumerate() {
+        assert_eq!(pair.len(), 5);
+        assert_eq!(pair[0].mnemonic(), Mnemonic::Pushfq);
+        assert_eq!(pair[3].mnemonic(), Mnemonic::Popfq);
+        for (i, inst) in pair[1..3].iter().enumerate() {
             assert_eq!(inst.memory_base(), R12);
             assert_eq!(inst.memory_index(), R9);
             assert_eq!(inst.memory_index_scale(), 4);
@@ -360,8 +364,8 @@ fn wide_stores_keep_negative_and_large_displacements_indices_and_source_register
         }
     }
     let rip = code(MemoryOperand::with_base_displ(RIP, 8191)).unwrap();
-    assert_eq!(rip[0].ip_rel_memory_address(), 8191);
-    assert_eq!(rip[1].ip_rel_memory_address(), 8207);
+    assert_eq!(rip[1].ip_rel_memory_address(), 8191);
+    assert_eq!(rip[2].ip_rel_memory_address(), 8207);
     for bad in [
         MemoryOperand::with_base_displ(RIP, 8192),
         MemoryOperand::with_base_displ(RSP, 80),
@@ -370,6 +374,29 @@ fn wide_stores_keep_negative_and_large_displacements_indices_and_source_register
     ] {
         assert!(code(bad).is_none());
     }
+}
+
+#[test]
+fn a_borrowed_compare_keeps_its_flags_for_the_next_instruction() {
+    use iced_x86::code_asm::*;
+    let mut asm = CodeAssembler::new(64).unwrap();
+    asm.vmovups(ymmword_ptr(rcx), ymm1).unwrap();
+    asm.cmp(r8d, 1).unwrap();
+    asm.sete(al).unwrap();
+    asm.ret().unwrap();
+    let bytes = asm.assemble(256).unwrap();
+    let mut sites = Vec::new();
+    scan::section(&bytes, 256, vec![0], &mut sites);
+    let (jump, body) = lower(&sites[0], 4096).unwrap();
+    let ops = Decoder::with_ip(64, &body, 4096, DecoderOptions::NONE)
+        .into_iter()
+        .collect::<Vec<_>>();
+    assert_eq!(ops[3].mnemonic(), Mnemonic::Popfq);
+    assert_eq!(ops[4].mnemonic(), Mnemonic::Cmp);
+    assert_eq!(ops[4].op0_register(), Register::R8D);
+    assert_eq!(ops[5].near_branch_target(), 256 + jump.len() as u64);
+    let after = Decoder::new(64, &bytes[jump.len()..], DecoderOptions::NONE).decode();
+    assert_eq!(after.mnemonic(), Mnemonic::Sete);
 }
 
 #[test]

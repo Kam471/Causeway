@@ -421,7 +421,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'not measured', risk: 'watch', why: 'Changes how other threads can observe 32-byte writes and may slow loading.',
     speed: 'meh', ...SAME,
     simple: 'Try this after a Rosetta write error or a freeze during loading.',
-    detail: 'On the Apple virtual CPU under Wine, split recognized unaligned 256-bit vector stores into two 128-bit writes. Leave off if loading works.',
+    detail: 'On the Apple virtual CPU under Wine, split recognized unaligned 256-bit vector stores into two 128-bit writes, preserving CPU flags across both. Leave off if loading works.',
   },
   LARP_WINE_PCM: {
     fps: 'not measured', risk: 'watch', why: 'Spatial effects and dynamic objects are unavailable on the stereo path.',

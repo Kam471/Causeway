@@ -33,7 +33,7 @@ const SLOT: usize = 256;
 
 fn slot(site: &scan::Site<'_>) -> usize {
     // Plain vector stores are much more common than masked writes. Two
-    // VEX stores, a register operation of at most 15 bytes, and a rel32
+    // VEX stores with flag saves, one register op of up to 15 bytes and a rel32
     // return fit in 48 bytes. Keep all slots aligned to 16 bytes.
     if wide::supported(&site.op) { 48 } else { SLOT }
 }

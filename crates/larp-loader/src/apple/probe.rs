@@ -220,6 +220,14 @@ pub fn check_vector_stores() -> Result<()> {
     check_write_backs(&memory)
 }
 
+#[test]
+fn every_split_alignment_on_live_watched_memory() -> Result<()> {
+    if std::is_x86_feature_detected!("avx2") {
+        check_wide(&Buffer::reserve(PAGE * 2, WATCH)?)?;
+    }
+    Ok(())
+}
+
 fn check_wide(memory: &Buffer) -> Result<()> {
     let code = functions(fixture::WIDE.len(), |ip, i| {
         fixture::function(ip, (fixture::WIDE[i], 32, 0))
@@ -252,7 +260,8 @@ fn check_wide(memory: &Buffer) -> Result<()> {
             );
             ensure!(
                 report.before == report.after,
-                "Split store {i} offset {before} changed flags"
+                "Split store {i} offset {before} changed flags (difference {:#x})",
+                report.before ^ report.after
             );
             ensure!(
                 report.value == fixture::SENTINEL && report.destination == dst as u64,

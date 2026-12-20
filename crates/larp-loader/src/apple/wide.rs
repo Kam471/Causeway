@@ -1,7 +1,7 @@
 //! Rosetta may fail to resume an unaligned 32-byte store when only its
 //! second page is write-watched. Use the two 128-bit writes described by
 //! WinMac 9f4adbb9. This affects the visibility of a concurrent write, so
-//! leave it opt-in. No extra registers, stack, flags or memory reads.
+//! leave it opt-in. Save flags in one stack word across both writes.
 use super::{scan::Site, store};
 use iced_x86::{
     Code, Decoder, DecoderOptions, Encoder, FlowControl, Instruction, MemoryOperand, Mnemonic,
@@ -102,9 +102,22 @@ pub(super) fn body(site: &Site<'_>, at: u64) -> Option<Vec<u8>> {
         1u32,
     )
     .ok()?;
+    // Even though the two instructions leave arithmetic flags untouched
+    // on x64, under Rosetta with Wine 11 a write-watch fault has returned
+    // with different flags. Bracket only the stores. The moved register
+    // instruction, if any, must still set its own flags after the restore.
+    // supported() excludes RSP, so neither address moves with the stack.
     let mut enc = Encoder::new(64);
-    let n = enc.encode(&lo, at).ok()?;
-    enc.encode(&hi, at.checked_add(n as u64)?).ok()?;
+    let mut ip = at;
+    for inst in [
+        Instruction::with(Code::Pushfq),
+        lo,
+        hi,
+        Instruction::with(Code::Popfq),
+    ] {
+        let size = enc.encode(&inst, ip).ok()?;
+        ip = ip.checked_add(size as u64)?;
+    }
     let mut code = enc.take_buffer();
     code.extend_from_slice(extra);
     code.extend(store::branch(

@@ -731,7 +731,10 @@ If loading stalls with a Rosetta memory error despite those checks,
 try **Settings → Rosetta → Split wide Rosetta writes** and restart.
 Under Rosetta on Wine, `LARP_ROSETTA_WIDE=1` splits supported unaligned
 256-bit `vmovdqu`, `vmovups` and `vmovupd` stores into two 128-bit writes
-so the second page can be tracked separately. This is off by default.
+so the second page can be tracked separately. The translator saves CPU
+flags in one stack word and restores them after both writes. This guards
+against a change in flags observed on a watched page under Wine 11 and
+Rosetta. This option is off by default.
 Concurrent readers may see only the first half of a write, and translating
 many stores can lengthen startup. Stack spills, unknown entry points and
 four-byte instructions without a safe following register operation or

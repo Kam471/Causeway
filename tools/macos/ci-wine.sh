@@ -85,7 +85,7 @@ memory_failures() {
       'Cache-line clear' 'Cache write-back' 'Unhandled exception'; do
       if grep -qF "$item" "$file"; then echo "Observed $item"; fi
     done
-    grep -Eo 'Split store [0-2] offset ([0-9]|[12][0-9]|3[0-2]) (wrong page \((true|false), (true|false)\)|changed (bytes|flags|registers|vectors))' "$file" || true
+    grep -Eo 'Split store [0-2] offset ([0-9]|[12][0-9]|3[0-2]) (wrong page \((true|false), (true|false)\)|changed (bytes|flags( \(difference 0x[0-9a-f]{1,8}\))?|registers|vectors))' "$file" || true
   done
 }
 endpoint=no
