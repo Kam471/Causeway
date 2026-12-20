@@ -2393,6 +2393,31 @@ mod tests {
     }
 
     #[test]
+    fn resource_split_sync_never_reaches_a_global_barrier() {
+        // A global has no resource on which to track a split. The enhanced
+        // barrier rules only allow this sync flag on a resource barrier.
+        // Keep the conservative fallback even beside a merge candidate.
+        const SPLIT: u32 = 0x8000_0000;
+        let normal = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COPY],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE],
+        };
+        for sync in [[SPLIT, SYNC_COPY], [SYNC_COMPUTE_SHADING, SPLIT]] {
+            let g = Global { sync, ..normal };
+            assert!(!g.known());
+            for batch in [[g, normal], [normal, g]] {
+                let mut read = Read::default();
+                for item in batch {
+                    read.take(item);
+                }
+                assert_eq!(read.kept, vec![FULL]);
+                read.coalesce_globals();
+                assert_eq!(read.kept, vec![FULL]);
+            }
+        }
+    }
+
+    #[test]
     fn read_deduplicates_kept_and_collapses_full() {
         let mut r = Read::default();
         let a = Global { sync: [SYNC_COPY, SYNC_COMPUTE_SHADING], access: [ACCESS_COPY_DEST, ACCESS_SHADER_RESOURCE] };

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { guideRows, inputChanges, inputMode, promptMode, promptChanges, promptModes } from '../src/input-guide.ts'
+import { guideRows, settingsKey, inputChanges, inputMode, promptMode, promptChanges, promptModes } from '../src/input-guide.ts'
 
 test('Button prompts show the actual mode. Reading or changing the icons never edits input policy', () => {
   assert.equal(promptMode('"follow"', false, false), 'live')
@@ -52,6 +52,8 @@ test('The in-game key guide reflects the selected profile and actual switches', 
   assert.deepEqual(guideRows(pad).map(([key]) => key), ['F9'])
   const hot = { ...pad, meterPad: true, padMenu: true, reset: true }
   assert.deepEqual(guideRows(hot).map(([key]) => key), ['F9', 'L3 + R3'])
+  assert.deepEqual(guideRows({ ...hot, menu: true, menuKey: 'F6' }).map(([key]) => key), ['F9', 'L3 + R3', 'F6', 'View + Menu', 'Backspace'])
+  assert.ok(!guideRows({ ...hot, menu: true, menuKey: null }).some(([key]) => key === 'F10'))
   assert.deepEqual(guideRows({ ...hot, menu: true }).map(([key]) => key), ['F9', 'L3 + R3', 'F10', 'View + Menu', 'Backspace'])
   const standard = guideRows({ ...full, builtin: false }).map(([key]) => key)
   assert.ok(standard.includes('Left click') && !standard.includes('Mouse 4'))
@@ -119,6 +121,7 @@ const INVERTED = [
   'LARP_FENCE_TARGET', 'LARP_URGENT_READS', 'LARP_STREAMED_RANGES', 'LARP_UPLOAD_CURSOR',
   'LARP_SHADOW_EDGES', 'LARP_NGX_OVERLAP',
   'LARP_WC_CHARGES', 'LARP_HISTORY_BOM',
+  'LARP_F10_ORDER', 'LARP_DS_RELEASE_RETRY', 'LARP_SHORT_SPIN', 'LARP_SAMPLER_FILL', 'LARP_WHEEL_RELEASE', 'LARP_WARM_SESSION', 'LARP_WINDOW_REPORT',
   'LARP_ALIAS_HEADROOM', 'LARP_ALIAS_SWEEP', 'LARP_RT_DECODE_POOL', 'LARP_MIPS_CPU_DETILE_ONCE', 'LARP_DSTORAGE_DIRECT_MIP',
   'LARP_BUFFER_SEQ_ISOLATE', 'LARP_IA_DEDUP', 'LARP_RR_FEATURE_RESET', 'LARP_RT_INSTANCE_SANITIZE',
   'LARP_NGX_RELEASE_ASYNC', 'LARP_RAIN_ATMOSPHERE_SYNC', 'LARP_MENU_SIDES', 'LARP_COPY_SLABS_LATE_FIX',
@@ -478,6 +481,16 @@ test('an off-switch whose "0" line is active reads off, and its row says off', (
   assert.deepEqual(boolOp(s.name, c, true), { name: 'LARP_TARGETED_BARRIERS', on: false })
 })
 
+test('reserved camera and photo keys keep priority over quick settings', () => {
+  assert.equal(settingsKey('', '', ''), 'F10')
+  assert.equal(settingsKey('F6','F8','F11'), 'F6')
+  assert.equal(settingsKey(' f6 ',' f06 ',''), 'F10')
+  assert.equal(settingsKey('f6','f10','F6'), null)
+  assert.equal(settingsKey('f6','F6','f10'), null)
+  assert.equal(settingsKey('f6','F8','F10'), 'F6')
+  assert.equal(settingsKey('legacy','F10','F6'), 'F10')
+})
+
 test('the inverted switches are exactly the "0" lines of the script', () => {
   const got = Object.entries(META)
     .filter(([, m]) => m[3].kind === 'bool' && m[3].inverted)
@@ -623,6 +636,17 @@ test('frame warp with FG: unset is On by default, Off writes an explicit 0', () 
   const aoff = withEff(as, { on: true, val: '"0"' })
   assert.equal(choicesOf(aoff, featureOf(aoff).control)[choiceIndex(choicesOf(aoff, featureOf(aoff).control), aoff.eff)].label, 'Off')
   assert.equal(stateText(aoff, featureOf(aoff), aoff.eff), 'Off')
+})
+
+test('the frame wait accepts the same integral microseconds as the clock', () => {
+  const name = 'LARP_FRAME_SPIN'
+  const c = META[name][3] as Extract<Control, { kind: 'number' }>
+  assert.equal(c.kind, 'number')
+  for (const [input, value] of [['0', '0'], ['3', '100'], ['1500', '1500'], ['4000', '3000']]) {
+    assert.deepEqual(numberOp(name, c, input), { name, on: true, val: '"' + value + '"' })
+  }
+  assert.equal(numberOp(name, c, '250.5'), null)
+  assert.deepEqual(numberOp(name, c, ''), { name, on: false })
 })
 
 test('frame warp tuning: ORBIT/PITCH unset is 0, EDGE_PAD unset is 96', () => {

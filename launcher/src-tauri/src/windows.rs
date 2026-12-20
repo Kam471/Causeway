@@ -11,6 +11,7 @@ mod deps;
 mod discord;
 mod gamefiles;
 mod ini_edit;
+mod f10;
 mod net;
 mod online;
 mod payload;
@@ -849,7 +850,35 @@ fn set_frame_rate(app: State<'_, App>, fps: u32, expected: Option<String>) -> Re
     Ok(snapshot(&app))
 }
 
-/// Return selected F10 settings to the launcher, or restore the last exact file.
+/// Read the catalog only when the editor opens. A later write checks
+/// these same three revisions again before making the backup.
+#[tauri::command(async)]
+fn f10_rows(
+    app: State<'_, App>,
+    stamp: String,
+    expected: String,
+    expected_frame_rate: String,
+) -> Reply<Vec<f10::Row>> {
+    let _lock = app.io.lock().unwrap();
+    if rig::game_running() || precompile::active() {
+        return Err(
+            "Close the game or finish shader preparation before editing F10 settings.".into(),
+        );
+    }
+    let daily = reply(app.paths.read_daily())?;
+    let state = reply(app.paths.load_state_for_edit(&daily))?;
+    state.check_review(&daily, &expected)?;
+    let doc = reply(ini_edit::current(&app.paths))?;
+    if doc.stamp != stamp || app.paths.frame_rate() != expected_frame_rate {
+        return Err("These settings changed. Refresh and review the current choices.".into());
+    }
+    if !f10::supported(&daily, &state) {
+        return Err("F10 editing requires a compatible local launch script.".into());
+    }
+    Ok(f10::rows(&doc.text))
+}
+
+/// Update selected F10 settings or restore the last exact file.
 #[tauri::command(async)]
 fn reset_ini_rows(
     app: State<'_, App>,
@@ -865,6 +894,9 @@ fn reset_ini_rows(
         state.check_review(&daily, &expected)?;
         if app.paths.frame_rate() != expected_frame_rate {
             return Err("The frame cap changed. Refresh and review the settings again.".into());
+        }
+        if matches!(&change, ini_edit::Change::Set { .. }) && !f10::supported(&daily, &state) {
+            return Err("F10 editing requires a compatible local launch script.".into());
         }
         let mut edits = app.in_game.lock().unwrap_or_else(|e| e.into_inner());
         reply(edits.edit(&app.paths, &stamp, change))?;
@@ -1171,6 +1203,10 @@ fn read_log(app: State<'_, App>, offset: Option<u64>, stamp: Option<String>) -> 
 #[tauri::command(async)]
 fn open_folder(app: State<'_, App>, which: String) -> Reply<()> {
     let p = &app.paths;
+    if let Some(id) = which.strip_prefix("addon-") {
+        let folder = reply(deps::addon_folder(&p.play, id))?;
+        return reply(rig::show_folder(&folder));
+    }
     let dir = match which.as_str() {
         "logs" => p.play.join("logs"),
         "play" => p.play.clone(),
@@ -1658,6 +1694,7 @@ fn main() {
             set_start,
             set_frame_rate,
             reset_ini_rows,
+            f10_rows,
             install_probe,
             set_install,
             status,

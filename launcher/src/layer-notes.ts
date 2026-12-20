@@ -11,6 +11,66 @@ function note(simple: string, detail: string, why: string, risk: Risk = 'safe', 
 }
 
 export const layerNotes: Record<string, Impact> = {
+  LARP_F10_ORDER: note(
+    "Review in-game settings without starting the game.",
+    "F10, the launch script and the editor honor a final default. Choose an override or hand the row back to the launcher.",
+    "Requires a matching launch script. Turn off to restore the older handling of repeated settings.",
+  ),
+  LARP_DS_RELEASE_RETRY: note(
+    "Clear adaptive trigger resistance after a dropped reset.",
+    "Check the first and last native DualSense reports. At exit, SDL waits for each pad to accept its release and retries a refused packet once.",
+    "Only a failed reset costs an extra write. Native HID needs report retry. SDL needs trigger lifecycle. The exit timeout stays at 200 ms.",
+  ),
+  LARP_WINDOW_REPORT: note(
+    "See when the game window is smaller than the picture.",
+    "The FPS monitor records the output size and the window size together. A desktop change or a remote connection can leave the game rendering far more pixels than fit.",
+    "The report counts smaller windows under load. This cannot measure display refresh, visible frames or input lag.",
+  ),
+  LARP_PANEL_SENSORS: note(
+    "See temperature and board power in the F9 monitor.",
+    "Choose temperature, power or both. The monitor reads the driver once a second. Watts cover the graphics board and can be averaged by the driver.",
+    "This needs one matching NVIDIA GPU and the driver's NVML library. Unavailable readings stay hidden. With this off the panel never loads NVML.",
+  ),
+  LARP_PANEL_PACING: note(
+    "See how frame intervals vary in the F9 monitor.",
+    "See the median, p95, p99 and maximum in milliseconds. The monitor waits for 100 observations before showing p99.",
+    "An optional row, off by default. Streamline reports render intervals only. Submission timing needs Output intervals and a direct provider. Neither measures the display.",
+  ),
+  LARP_MENU_SHORTCUT: note(
+    "Keep F10 free for another menu.",
+    "Choose F6 if the VISE Mods Hub and quick settings open together. A key assigned to first person or photos takes priority. F10 remains the fallback if F6 is taken.",
+    "A disabled menu leaves the pointer captured. Legacy F10 restores the old cursor handoff and key handling.",
+  ),
+  LARP_SHORT_SPIN: note(
+    "Choose how the frame clock finishes a wait.",
+    "With a positive Frame wait margin, the default sleeps until 250 µs before the deadline, then gives other threads a turn. Off uses a busy wait for the chosen margin.",
+    "Both modes sleep normally at a zero margin. Busy waiting can use more CPU. This applies to frame starts, independently of frame generation.",
+  ),
+  LARP_DS_NOTCH: note(
+    "Try a distinct throttle point while driving.",
+    "For an adaptive R2 trigger, request the existing vehicle effect around 70% of the pull. The Triggers switch must be on.",
+    "A controller preference. Off by default. If the vehicle effect is unavailable, the setting has no effect.",
+  ),
+  LARP_SAMPLER_FILL: note(
+    "Keep the fallback filter while loading textures.",
+    "Preserve the linear filter on spare slots when a shader chooses its sampler by index. Size the staging block for the descriptors that still need clearing.",
+    "Turn off to use point sampling everywhere during initialization and the full 65,536-entry scratch block.",
+  ),
+  LARP_WHEEL_RELEASE: note(
+    "Register each mouse wheel notch after a delayed input check.",
+    "Keep a full release between two presses on both keyboard bindings and native actions. Normal wheel timing stays the same.",
+    "Turn this off to time the gap from the planned release. A late check can then merge two presses.",
+  ),
+  LARP_PAD_POLL_MS: note(
+    "Choose how often to sample a controller while playing.",
+    "Take extra readings between regular input checks while a physical controller is in use. Stop in menus, after a second at rest, when using the keyboard or when the game loses focus.",
+    "Choose Standard to keep the original 8 ms interval. Faster checks can use more CPU. They leave vibration and the keyboard and mouse clock unchanged.",
+  ),
+  LARP_WARM_SESSION: note(
+    "Reuse the pipeline index after ordinary settings changes.",
+    "Keep a warm index when you adjust the FPS limit, frame generation, Reflex, audio, mouse or controller. Different shader options, game resolutions and drivers still get a separate index.",
+    "Turn off to include these settings in the index identity again. The first start with a new index can take longer.",
+  ),
   LARP_FENCE_TARGET: note(
     "Resume a blocked thread once its graphics signal arrives.",
     "A published signal releases only its registered waiters. Later GPU work can stay in the queue. Ordinary counter writes still require the usual full wait.",

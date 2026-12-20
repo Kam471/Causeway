@@ -955,7 +955,14 @@ impl HostHeap {
         // used-resource entry names) read a wild address. Every slot starts
         // null instead.
         let started = std::time::Instant::now();
-        if let Err(e) = h.fill_null(kind, size) {
+        static BOUNDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let bounded = crate::perf_flags::env_bool(
+            &BOUNDED,
+            "LARP_SAMPLER_FILL",
+            "preserve sampler fallbacks and size the descriptor staging block",
+        );
+        let (total, chunk) = null_fill_plan(sampler, count, size, bounded);
+        if let Err(e) = h.fill_null(kind, total, chunk) {
             tracing::warn!(error = %e, "host descriptor heap: its slots not made null");
         }
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
@@ -976,15 +983,23 @@ impl HostHeap {
 
     /// Makes the first `total` slots null: one null slot in a CPU-side heap,
     /// doubled by copies to a block, the block copied over the heap.
-    fn fill_null(&self, kind: D3D12_DESCRIPTOR_HEAP_TYPE, total: u32) -> windows::core::Result<()> {
-        const BLOCK: u32 = 1 << 16;
+    fn fill_null(
+        &self,
+        kind: D3D12_DESCRIPTOR_HEAP_TYPE,
+        total: u32,
+        chunk: u32,
+    ) -> windows::core::Result<()> {
+        if total == 0 {
+            return Ok(());
+        }
+        debug_assert_ne!(chunk, 0);
         let Some(host) = host() else { return Ok(()) };
         // SAFETY: plain heap creation and copies inside live heaps.
         unsafe {
             let block: ID3D12DescriptorHeap =
                 host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: kind,
-                    NumDescriptors: BLOCK,
+                    NumDescriptors: chunk,
                     ..Default::default()
                 })?;
             let start = block.GetCPUDescriptorHandleForHeapStart();
@@ -1001,14 +1016,14 @@ impl HostHeap {
             // it on each individual block would leave gaps mid-fill.
             let _fill = crate::d3dmetal::view_batches().fill(self.sampler);
             let mut filled = 1;
-            while filled < BLOCK {
-                let n = filled.min(BLOCK - filled);
+            while filled < chunk {
+                let n = filled.min(chunk - filled);
                 host.device.CopyDescriptorsSimple(n, at(filled), start, kind);
                 filled += n;
             }
             let mut done = 0;
             while done < total {
-                let n = BLOCK.min(total - done);
+                let n = chunk.min(total - done);
                 host.device.CopyDescriptorsSimple(n, self.cpu(done), start, kind);
                 done += n;
             }
@@ -1021,6 +1036,24 @@ impl HostHeap {
     fn null_sampler(&self, index: u32) {
         null_sampler(self.cpu(index));
     }
+}
+
+// Keep the linear-clamp tail written when the heap was created. Only
+// owned slots still need point samplers. ZerefDragnee1l (larpcity
+// da861bfd), via hajrs (VODKA #1272).
+fn null_fill_plan(sampler: bool, count: u32, size: u32, bounded: bool) -> (u32, u32) {
+    const MAX_BLOCK: u32 = 1 << 16;
+    let total = if bounded && sampler {
+        count.min(size)
+    } else {
+        size
+    };
+    let block = if bounded {
+        total.min(MAX_BLOCK)
+    } else {
+        MAX_BLOCK
+    };
+    (total, block)
 }
 
 /// A plain point sampler at `at`.
@@ -4919,6 +4952,23 @@ fn search_order(len: usize, next: usize, n: usize) -> impl Iterator<Item = usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_fill_preserves_linear_samplers_beyond_the_last_owned_slot() {
+        assert_eq!(null_fill_plan(true, 0, 2048, true), (0, 0));
+        assert_eq!(null_fill_plan(true, 17, 2048, true), (17, 17));
+        assert_eq!(null_fill_plan(true, 2048, 2048, true), (2048, 2048));
+        assert_eq!(null_fill_plan(true, 2049, 2048, true), (2048, 2048));
+        assert_eq!(null_fill_plan(true, 17, 2048, false), (2048, 65536));
+    }
+
+    #[test]
+    fn view_fill_covers_extra_slots_and_bounds_scratch_storage() {
+        for (n, chunk) in [(0, 0), (15, 15), (65536, 65536), (65537, 65536)] {
+            assert_eq!(null_fill_plan(false, 0, n, true), (n, chunk));
+            assert_eq!(null_fill_plan(false, 0, n, false), (n, 65536));
+        }
+    }
 
     // Submission-rebind pure tests (larpcity/larp pull request 6873,
     // ExzoTikStyle, GPL-3.0-or-later, adapted: no mock host list here, the

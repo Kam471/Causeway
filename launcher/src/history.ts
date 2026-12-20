@@ -3,8 +3,10 @@
 // node --test can check it. Rows show only what the log actually said; copy text goes
 // through wins.redact so user paths, friend codes and invite codes never leave the launcher.
 
+import { healthLine } from './run-health.ts'
 import { formatDuration, formatWhen } from './recap.ts'
 import type { SessionRecap } from './recap.ts'
+import { memoryTrailLine } from './memory-trail.ts'
 import { redact } from './wins.ts'
 
 /** the backend's history answer, field for field (serde camelCase) */
@@ -158,9 +160,17 @@ export function historyDetailLines(r: SessionRecap, inProgress = false): string[
   return out
 }
 
+function copyBlock(r: SessionRecap, live = false): string {
+  const lines = historyDetailLines(r, live)
+  const memory = memoryTrailLine(r.memoryTrail)
+  if (memory) lines.push(memory)
+  if (r.perf) lines.push(healthLine(r.perf, r.frameCap))
+  return lines.join('\n')
+}
+
 /** one session's detail as a single text block (lines joined, path-scrubbed) */
 export function historyDetailText(r: SessionRecap, secrets: string[] = []): string {
-  return redact(historyDetailLines(r).join('\n'), secrets)
+  return redact(copyBlock(r), secrets)
 }
 
 /**
@@ -170,6 +180,6 @@ export function historyDetailText(r: SessionRecap, secrets: string[] = []): stri
  */
 export function historyCopyText(sessions: SessionRecap[], secrets: string[] = [], inProgressFirst = false): string {
   if (!sessions.length) return redact('Recent sessions: no readable session logs yet.\n', secrets)
-  const blocks = sessions.map((r, i) => historyDetailLines(r, inProgressFirst && i === 0).join('\n'))
+  const blocks = sessions.map((r, i) => copyBlock(r, inProgressFirst && i === 0))
   return redact('Recent sessions (newest first)\n\n' + blocks.join('\n\n') + '\n', secrets)
 }

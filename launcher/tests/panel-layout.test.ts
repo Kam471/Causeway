@@ -3,6 +3,20 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { anchors, defaultLayout, dragAxis, panelEdits, panelKeys, percent, readLayout, swatches } from '../src/panel-layout.ts'
 
+test('GPU sensors are optional and change in one supported operation', () => {
+  for (const raw of ['', 'never', '2']) assert.equal(read({ SENSORS: raw }).sensors, '0')
+  for (const value of ['temp', 'power', '1']) {
+    const withSensors = read({ SENSORS: value })
+    assert.equal(withSensors.sensors, value)
+    assert.deepEqual(panelEdits(defaultLayout, withSensors), [
+      { name: 'LARP_PANEL_SENSORS', on: true, val: '"' + value + '"' },
+    ])
+    assert.deepEqual(panelEdits(withSensors, defaultLayout), [
+      { name: 'LARP_PANEL_SENSORS', on: false, val: null },
+    ])
+  }
+})
+
 const read = (raw: Record<string, string>) => readLayout(key => raw[key.slice('LARP_PANEL_'.length)] ?? '')
 
 test('all F9 controls exist in the shipped script and match the native palette', () => {
@@ -20,7 +34,7 @@ test('all F9 controls exist in the shipped script and match the native palette',
 })
 
 test('F9 defaults and malformed script values leave unrelated edits alone', () => {
-  assert.deepEqual(defaultLayout, { x: 0, y: 0, scale: 100, opacity: 50, tint: 'black', rows: 'full', detail: true })
+  assert.deepEqual(defaultLayout, { x: 0, y: 0, scale: 100, opacity: 50, tint: 'black', rows: 'full', detail: true, pacing: false, sensors: '0' })
   const malformed = read({ COLOR: '__proto__', CORNER: '111x1', SCALE: '-3', OPACITY: '1.2', ROWS: 'g', SMALL_DETAIL: 'yes' })
   assert.deepEqual(malformed, defaultLayout)
   assert.deepEqual(panelEdits(malformed, { ...malformed, tint: 'navy' }), [
@@ -36,6 +50,14 @@ test('F9 defaults and malformed script values leave unrelated edits alone', () =
   assert.equal(read({ SMALL_DETAIL: 'false' }).detail, false)
   assert.equal(read({ CORNER: 'right' }).x, 100)
   assert.deepEqual(panelEdits(defaultLayout, defaultLayout), [])
+})
+
+test('monitor timing is optional and saves separately from the rest of the layout', () => {
+  const draft = read({ PACING: '1' })
+  assert.ok(draft.pacing)
+  assert.deepEqual(panelEdits(defaultLayout, draft), [{name: 'LARP_PANEL_PACING', on: true, val: '"1"'}])
+  assert.deepEqual(panelEdits(draft, defaultLayout), [{name: 'LARP_PANEL_PACING', on: false, val: null}])
+  for (const raw of ['0', '', 'on', '9', 'yes']) assert.deepEqual(read({ PACING: raw }), defaultLayout)
 })
 
 test('F9 layouts round trip free placements and corners, clearing only changed overrides', () => {

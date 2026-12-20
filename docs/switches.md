@@ -772,3 +772,27 @@ what ultimately reaches the game.
 | `LARP_PAGING_SHED` | On | Watch texture residency fences in 50 ms intervals and identify texture preparation waits in the stall report. A long residency wait within the last half second plus less than 256 MiB or one sixteenth of the tighter local limit remaining (whichever is smaller) lets the normal sweep release empty card heaps and eases optional retention. The existing heap and VRAM switches still apply. No timeout permits reading a pending texture. Set to 0 to restore the original waits and cache policy. |
 | `LARP_GAS_RISE_MS` | Off | With keyboard driving on the built-in Mouse + keys layout, W starts at 10% throttle and reaches full pressure in 100–2000 ms. Releasing W or braking with S cuts that input immediately. Other triggers, aircraft and cinematic cameras keep their normal behavior. |
 | `LARP_TRIGGER_KEYS` | Off | With the built-in Mouse + keys layout, hold Z for LT or X for RT. Both start at half pressure. The native shoulder swap moves from X to B while this is enabled. Use the main − and + keys to adjust the most recently held trigger in 5% steps, down to 5%. Release a key to let go. Levels last for this run. A small notice shows both settings. Existing key strength still scales the result. Custom bindings, the map, mouse clicks, driving pedals and real pads retain their controls. |
+
+## Layer v56
+
+Use **Ctrl+K → Edit F10 settings** while the game is closed. **Ctrl+F** searches the
+editor. Filter to **Overrides** to see what the game remembers, or **Changes** to
+see just this draft. Choose the launcher or game default to give a row back.
+Review the differences and save once. **Undo** restores the previous file, so
+use it before making more edits in the game. If the file changes while the
+editor is open, reopen the editor before saving.
+
+| Switch | Default | What it changes |
+|---|---|---|
+| `LARP_F10_ORDER` | On | Opens the editor on a supported script and makes the last valid explicit default clear an earlier value of the same row. The editor uses the daily launcher's data folder. Forcing launcher overrides disables the editor. Set to `0` for the older reader and no editor. |
+| `LARP_MENU_SHORTCUT` | F10 | `f6` moves quick settings to F6 when available. First-person and photo bindings take priority. This lets VISE Mods Hub keep F10. Turn off the menu to leave the pointer alone. `legacy` restores the earlier F10 and pointer behavior. |
+| `LARP_WINDOW_REPORT` | On | Record output and game window dimensions next to local monitor samples. Session reports count loaded samples with a smaller window on either axis. Set to `0` to omit sizes. This measures scaling, not display timing. |
+| `LARP_PANEL_SENSORS` | Off | Choose `temp`, `power` or `1` for both in the F9 monitor. Temperature is in °C and board power is in watts. The panel checks once per second. The driver can average power over time. Requires one NVIDIA GPU, one active D3D12 node and the system NVML library. It matches the active adapter by PCI address, including when remote displays add virtual adapters. Unsupported readings stay hidden. When off, the panel skips the library entirely. |
+| `LARP_PANEL_PACING` | Off | Adds a row to the F9 monitor with sample count, median, p95, p99 and maximum interval in milliseconds. p99 needs 100 samples. Direct NGX, FSR and MVFG can supply submission intervals when gap recording is active. Other paths show rendered intervals. With rendered intervals the footer counts frames over 50 ms in the same window instead of repeating p95. A submission does not prove that a frame reached the display. |
+| `LARP_SHORT_SPIN` | On | With a positive `LARP_FRAME_SPIN`, yield through the last 250 µs. With `0` here, busy-wait for the requested margin, bounded to 100–3000 µs. A zero margin sleeps normally in both modes. Spinning can use more CPU. |
+| `LARP_PAD_POLL_MS` | Unset, 8 ms | `4` or `2` adds controller readings between normal checks while you play. The first input after an idle period can still wait for a normal check. Extra reads stop at rest, on focus loss, during menus or with keyboard and mouse activity. Scripted and keyboard input keep their standard clock. Targets are approximate. |
+| `LARP_DS_RELEASE_RETRY` | On | Retry a missed DualSense trigger reset once. Native HID needs `LARP_DS_HID_RETRY` too. SDL retries at shutdown for each pad using trigger effects. Set to `0` to restore the previous reset policy. |
+| `LARP_DS_NOTCH` | Off | `1` adds a throttle bump near 70% of R2 in a vehicle. A supported controller and active DualSense triggers are required. This exposes an existing layer option. |
+| `LARP_WHEEL_RELEASE` | On | Measure the gap between scroll presses from the poll that released the previous step. A late poll can no longer merge successive notches. Set to `0` to time the gap from the planned release. |
+| `LARP_SAMPLER_FILL` | On | Keep the linear fallback for indices beyond the requested sampler count. Initialize unwritten owned slots with the usual point sampler. Stage only as many entries as needed, up to 65,536. Set to `0` for the old full-heap fill. |
+| `LARP_WARM_SESSION` | On | Reuse the warm pipeline index across 53 named input, sound, frame timing, presentation and read-cache switches. Resolution, shader translation and replacement choices remain separate. Set to `0` to put those runtime switches back into the index identity. This changes the warm index, leaving compiled shader keys intact. |

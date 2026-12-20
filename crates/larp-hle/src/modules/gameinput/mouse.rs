@@ -382,7 +382,8 @@ enum MenuCapture {
 /// F10 arrives as `WM_SYSKEYDOWN` (a system key), and the menu opens a poll
 /// later: the capture is let go here, the menu observed open on a later
 /// message, and taken back off the first mouse message after it closes.
-fn menu_capture_step(
+fn capture_with_key(
+    key: Option<u8>,
     state: u8,
     message: u32,
     wparam: usize,
@@ -406,12 +407,43 @@ fn menu_capture_step(
     if state == MENU_CAP_OPEN && matches!(message, wm::WM_MOUSEMOVE | wm::WM_INPUT) {
         return (MENU_CAP_IDLE, MenuCapture::Recapture);
     }
-    // F10 is the menu's (`super::f10_open`); it also arrives as `WM_KEYDOWN`
-    // from a send rather than the keyboard.
-    if matches!(message, wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN) && wparam == 0x79 && captured {
+    // A disabled menu has no key. Never release the pointer just
+    // because another add-on still uses its old shortcut.
+    if captured
+        && matches!(message, wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN)
+        && key.is_some_and(|k| usize::from(k) == wparam)
+    {
         return (MENU_CAP_F10_PENDING, MenuCapture::Release);
     }
     (state, MenuCapture::Nothing)
+}
+
+#[cfg(test)]
+fn menu_capture_step(
+    state: u8,
+    message: u32,
+    wparam: usize,
+    menu_open: bool,
+    captured: bool,
+) -> (u8, MenuCapture) {
+    capture_with_key(Some(0x79), state, message, wparam, menu_open, captured)
+}
+
+#[test]
+fn unused_menu_key_does_not_release_the_pointer() {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    for message in [wm::WM_KEYDOWN, wm::WM_SYSKEYDOWN] {
+        for (key, press) in [(None, 0x79), (Some(0x75), 0x79), (Some(0x79), 0x75)] {
+            assert_eq!(
+                capture_with_key(key, MENU_CAP_IDLE, message, press, false, true),
+                (MENU_CAP_IDLE, MenuCapture::Nothing)
+            );
+        }
+        assert_eq!(
+            capture_with_key(Some(0x75), MENU_CAP_IDLE, message, 0x75, false, true),
+            (MENU_CAP_F10_PENDING, MenuCapture::Release)
+        );
+    }
 }
 
 /// A window message (through `mnk::window_message`, only while `bindings.ini`
@@ -446,7 +478,8 @@ pub(super) fn handle_window_message(
     // opens and taken back off the first mouse message after it closes
     // (larpcity 2cf1ff7).
     let menu_open = super::f10_open();
-    let (state, step) = menu_capture_step(
+    let (state, step) = capture_with_key(
+        super::menu_shortcut(),
         MENU_CAPTURE.load(Ordering::Relaxed),
         message,
         wparam,

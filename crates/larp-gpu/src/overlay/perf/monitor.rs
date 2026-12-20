@@ -18,11 +18,20 @@ pub(crate) fn enabled() -> bool {
     )
 }
 
+fn window_report() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_WINDOW_REPORT"))
+}
+
+fn usable_sizes(values: &[u32; 4]) -> bool {
+    values.iter().all(|n| (64..=32_768).contains(n))
+}
+
 pub(in crate::overlay) fn provider() -> &'static str {
     provider_name(crate::dlssfg::running())
 }
 
-fn provider_name(source: Option<Generator>) -> &'static str {
+pub(in crate::overlay) fn provider_name(source: Option<Generator>) -> &'static str {
     match source {
         Some(Generator::Streamline) => "Streamline",
         Some(Generator::Dlss) => "NGX",
@@ -76,6 +85,12 @@ impl Counter {
         let busy = gpu().map_or(-1, |v| v.round() as i32);
         let (used, budget) = local_memory().unwrap_or_default();
         let times = encode(frames, intervals);
+        if focus == 1
+            && window_report()
+            && let Some([w, h, cw, ch]) = crate::host::window_pixels().filter(usable_sizes)
+        {
+            tracing::info!(target: "larp_gpu::window", "v1 output={w}x{h} client={cw}x{ch}");
+        }
         if let Some(values) = crate::dlssfg::gaps::sample(source, target, focus == 1) {
             tracing::info!(target: "larp_gpu::pacing", "v1 path={path} target={target} us={values}");
         }
@@ -101,6 +116,14 @@ fn encode(frames: u32, intervals: &[u32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_minimized_or_invalid_window_is_not_a_measurement() {
+        assert!(usable_sizes(&[5120, 1440, 1024, 768]));
+        assert!(!usable_sizes(&[5120, 1440, 0, 0]));
+        assert!(!usable_sizes(&[0, 0, 1024, 768]));
+        assert!(!usable_sizes(&[u32::MAX, 1440, 1024, 768]));
+    }
 
     #[test]
     fn output_counts_only_new_submissions_and_handles_a_reset() {

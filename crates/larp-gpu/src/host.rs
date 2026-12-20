@@ -14722,6 +14722,22 @@ pub(crate) fn frames_generated() {
     }
 }
 
+/// A pair of sizes for the monitor. The swap chain can be larger than
+/// the client area, for example after a remote desktop reconnect. Query
+/// only on a meter tick, and discard a sample that straddled a resize.
+pub(crate) fn window_pixels() -> Option<[u32; 4]> {
+    let hwnd = SHOWN_IN.load(Ordering::Acquire);
+    let size = OUTPUT_SIZE.load(Ordering::Relaxed);
+    if hwnd == 0 || size == 0 {
+        return None;
+    }
+    let (width, height) = client_size(hwnd as isize)?;
+    if SHOWN_IN.load(Ordering::Acquire) != hwnd || OUTPUT_SIZE.load(Ordering::Relaxed) != size {
+        return None;
+    }
+    Some([(size >> 32) as u32, size as u32, width, height])
+}
+
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
 fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {

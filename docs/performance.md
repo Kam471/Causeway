@@ -41,6 +41,39 @@ Use **Freeze** to inspect a gap, or open a saved run and jump to the longest one
 
 The counts under 4 ms and over 16.67 ms use fixed thresholds. At 60 FPS, an interval close to 16.67 ms is normal. Compare the same route and multiplier, and check the game’s own frame time too. Turn off **Output intervals** to skip collection.
 
+### Layer v56 measured on one PC
+
+**Keep the standard frame wait on this setup.** We compared the last 250 µs spent yielding with a 2 ms busy wait. The longer spin raised render p99 in each of three retained pairs. The two settings had nearly identical submission p95.
+
+| Streamline · 30 × 4 | Base FPS | Render p95 | Render p99 | Render gaps over 50 ms | Output p95 | Output p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Yield for 250 µs | 29.425 | 38.92 ms | 43.60 ms | 8 of 2,549 | 9.58 ms | 11.47 ms |
+| Spin for 2 ms | 29.289 | 39.17 ms | 49.24 ms | 26 of 2,531 | 9.57 ms | 11.99 ms |
+
+Six pairs ran with a warm cache and alternating order on an RTX 5070 Ti. Each run followed a 12-second conditioning pass with the same 30-second city flight at 5120 × 1440. We used a 1,500 µs margin with the short-wait switch on and 2,000 µs with it off. The standard path uses the same short yield for every positive margin. The comparison tests the two complete settings together.
+
+Three pairs met the same foreground and background checks as v55. The table averages each run's readings and sums the slow frames. Only one to four complete Reflex windows remained per retained run. One standard run reported 103.7 ms, while the other two were near 62 ms. These samples are too sparse to rank input latency.
+
+#### How often a controller is read
+
+A local diagnostic build recorded the time of each input check. We forced each polling schedule through the same route twice in reverse order on the second pass. For input arriving at a random time, the expected wait until the next sample is the sum of the squared gaps divided by twice the sum of those gaps. A longer gap is more likely to contain a new input.
+
+| Target interval | Estimated wait, first and second run | Time in input work |
+| --- | ---: | ---: |
+| 8 ms | 4.23 and 4.24 ms | 0.17–0.18% |
+| 4 ms | 2.27 and 2.26 ms | 0.30–0.36% |
+| 2 ms | 1.26 and 1.28 ms | 0.51–0.54% |
+
+The percentages are the share of elapsed time spent processing samples. They exclude time asleep. These figures cover scheduling only. They exclude the physical button, wireless link and time to display a frame. A controller that reports more slowly may see little benefit. The shipped modes only request more readings during active controller play. Standard stays at 8 ms.
+
+#### Reading the window measurement
+
+With **FPS monitor** and **Window size in reports** enabled, the report tracks the layer's output and the client area of the game window. A smaller width or height counts as a downscaled sample. The report waits for a minute of monitoring and keeps focused samples with at least 85% GPU load. A short run can end before it qualifies. The game can render a large image and show it in a much smaller area. On one remote desktop a 5120 × 1440 output went to a 1024 × 768 window. A present interval describes the application's pacing. The monitor, compositor and remote stream each have their own timing.
+
+#### What a warm start reuses
+
+Two six-start checks changed controls, frame timing, audio, frame generation and output size. The matching settings loaded 8,312 pipeline entries in 11–12 ms. The first visit to the lower resolution in the sequence rejected the other configuration. Returning to the original size could use its existing index. This is the time to read a manifest. Asset loading and pipeline creation still take time, and the short runs showed no reliable reduction in total loading time.
+
 ### Layer v55 measured on one PC
 
 Direct NGX at 4× now accounts for time already spent on the copy before a group starts. A slow source frame can leave too much time between the first two submissions. The new path shares some of the delay between the two gaps. Switch off **LARP_NGX_OVERLAP** to compare with v54. Keep **LARP_NGX_HANDOFF** on for that comparison. This timing change leaves direct 2×, direct 3× and Streamline alone.

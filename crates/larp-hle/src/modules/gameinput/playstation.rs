@@ -396,6 +396,26 @@ pub(super) fn hid_retry() -> bool {
     *ON
 }
 
+pub(super) fn release_retry() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DS_RELEASE_RETRY"))
+}
+
+/// A normal output report has a next pass on which the native reader can
+/// try a failed write again. Its opening and closing reset reports don't.
+/// Keep the same handle, event and exact packet for a single extra attempt.
+/// A write of either kind must have completed or been cancelled and joined
+/// before another can start. See the write_checked in host.
+#[cfg(any(windows, test))]
+fn send_trigger_reset(retry: bool, packet: &[u8], mut write: impl FnMut(&[u8]) -> bool) -> bool {
+    write(packet) || (retry && write(packet))
+}
+
+#[cfg(any(windows, test))]
+fn reset_complete(retry: bool, sent: u32, expected: usize) -> bool {
+    !retry || sent as usize == expected
+}
+
 /// `LARP_DS_PLAYER_LED`: the native HID output loop lights the DualSense's
 /// centre player LED (Player 1) while the game runs and clears it on release.
 /// On unless `0` or `off`. From larp-duelsense d59d17f (iPrintScreen).
@@ -1952,6 +1972,10 @@ mod host {
     /// `false` when it did not go out (the reader then notices a pad that
     /// went away on its own).
     fn write(handle: HANDLE, event: HANDLE, report: &[u8]) -> bool {
+        write_checked(handle, event, report, false)
+    }
+
+    fn write_checked(handle: HANDLE, event: HANDLE, report: &[u8], check_length: bool) -> bool {
         // SAFETY: plain data; only the event is set.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
         overlapped.hEvent = event;
@@ -1973,7 +1997,7 @@ mod host {
         }
         // SAFETY: the write started above.
         if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, WRITE_MS, 0) } != 0 {
-            return true;
+            return super::reset_complete(check_length, put, report.len());
         }
         // SAFETY: cancel the write and wait for it to end, so nothing reads
         // the report once we return.
@@ -2326,7 +2350,8 @@ mod host {
             super::player_led().then_some(player_on),
             true,
         );
-        if !write(handle, wrote, &report) {
+        let retry = super::hid_retry() && super::release_retry();
+        if !super::send_trigger_reset(retry, &report, |bytes|write_checked(handle, wrote, bytes, retry)) {
             tracing::debug!(
                 pad = kind.name(),
                 bluetooth,
@@ -2448,6 +2473,52 @@ mod host {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn opening_and_closing_resets_retry_once_only_when_needed() {
+        use super::{
+            Sony, Triggers, effect_off, reset_complete, rumble_report_player, send_trigger_reset,
+        };
+        let off = Triggers {
+            left: effect_off(),
+            right: effect_off(),
+        };
+        for (radio, len) in [(false, 48), (true, 78)] {
+            for opening in [true, false] {
+                let request = rumble_report_player(
+                    Sony::DualSense,
+                    radio,
+                    len,
+                    0,
+                    0,
+                    off,
+                    None,
+                    Some(opening),
+                    true,
+                );
+                for (on, first, second, count, expected) in [
+                    (true, true, false, 1, true),
+                    (true, false, true, 2, true),
+                    (true, false, false, 2, false),
+                    (false, false, true, 1, false),
+                    (false, true, true, 1, true),
+                ] {
+                    let mut attempts = 0;
+                    let ok = send_trigger_reset(on, &request, |sent| {
+                        attempts += 1;
+                        assert_eq!(sent, request.as_slice());
+                        if attempts == 1 { first } else { second }
+                    });
+                    assert_eq!(attempts, count);
+                    assert_eq!(ok, expected);
+                }
+                assert!(!reset_complete(true, 0, len));
+                assert!(!reset_complete(true, len as u32 - 1, len));
+                assert!(reset_complete(true, len as u32, len));
+                assert!(reset_complete(false, 0, len));
+            }
+        }
+    }
+
     #[test]
     fn native_hid_slots_keep_rumble_owners_when_a_lower_slot_disconnects() {
         use super::super::{PADS, PadState};

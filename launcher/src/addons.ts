@@ -6,8 +6,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-import { STATUS_TEXT, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError } from './addons-data'
-import type { Addon, GameReport } from './addons-data'
+import { STATUS_TEXT, addonGuide, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError } from './addons-data'
+import type { Addon, GameReport, GuideContext } from './addons-data'
 import { setBannerNote } from './update'
 import { initVise, refreshVise, viseHtml } from './vise'
 import { initUltrawide, uwButton, uwEditor } from './ultrawide'
@@ -126,6 +126,47 @@ function gameRow(): string {
     </div>`
 }
 
+let helpContext: () => GuideContext = () => ({ menu:null, pointer:false, vise:false })
+let helpOpen = false
+const guideRendered = new WeakMap<HTMLElement,string>()
+
+function guideHtml(): string {
+  if (listError || !loaded) return ''
+  const context = helpContext()
+  const hints = list.flatMap(a => {
+    const hint = addonGuide(a, context)
+    if (!hint) return []
+    const open = hint.folder ? `<button type="button" class="btn sm ghost" data-open="addon-${esc(a.id)}" aria-label="Open folder for ${esc(a.name)}">Open folder</button>` : ''
+    return [`<div class="cw-guide-entry">
+      <div><h5>${esc(a.name)}</h5>
+        ${hint.folder ? `<code>play/${esc(hint.folder)}</code>` : ''}
+        <p>${esc(hint.note)}</p>
+        ${hint.warning ? `<p class="cw-guide-hint">${esc(hint.warning)}</p>` : ''}
+      </div>${open}
+    </div>`]
+  })
+  return hints.length ? `<details id="cw-guide"${helpOpen ? ' open' : ''}>
+    <summary>Using your add-ons <span>Shortcuts and bundled folders</span></summary>
+    ${hints.join('')}
+  </details>` : ''
+}
+
+function syncGuide(): void {
+  const at = document.getElementById('cw-guide-slot')
+  if (!at) return
+  const next = guideHtml()
+  if (guideRendered.get(at) === next) return
+  const control = document.activeElement
+  const focus = control instanceof HTMLElement && at.contains(control) ? control : null
+  at.innerHTML = next
+  guideRendered.set(at, next)
+  if (focus) {
+    const match = Array.from(at.querySelectorAll<HTMLButtonElement>('[data-open]')).find(b => b.dataset.open === focus.dataset.open)
+    const target = match ?? at.querySelector<HTMLElement>('summary')
+    target?.focus({ preventScroll:true })
+  }
+}
+
 function sectionInner(): string {
   const rows = listError ? `<p class="cw-addon-err">${esc(listError)}</p><button type="button" class="btn sm" data-cw-addon="retry-list">Try again</button>`
     : addonGroups(list).map(({ label, rows }) => `
@@ -142,6 +183,7 @@ export function addonsSectionHtml(): string {
     <div class="adv-section" id="cw-addons-section">
       <h3 class="adv-section-title" tabindex="-1">Game files and add-ons</h3>
       ${viseHtml()}
+      <div id="cw-guide-slot">${guideHtml()}</div>
       <div id="cw-addons">${sectionInner()}</div>
     </div>`
 }
@@ -201,6 +243,7 @@ async function loadList(): Promise<void> {
   } catch (error) {
     listError = plainError(error)
   }
+  syncGuide()
   redraw()
 }
 
@@ -261,32 +304,46 @@ async function removeOne(id: string): Promise<void> {
 }
 
 /** the quick check: every size and a few small key files */
+// The delayed size check must not replace a more recent full result.
+// A check can finish while a different tab is open. Invalidate the footer,
+// the Play headline and the chip together, including after a successful repair.
+let fileChecks = 0
+function publishCheck(): void {
+  const mismatch = gameMismatch()
+  setBannerNote(mismatch ? `<div class="cw-update-banner is-warn" role="alert"><span>${esc(mismatch)}</span><button type="button" class="btn sm ghost" data-action="open-addons">Check files</button><button type="button" class="btn sm ghost" data-cw-addon="hide-note">Hide</button></div>` : '')
+  redraw()
+  window.dispatchEvent(new CustomEvent('cw-file-check'))
+}
+
 async function quickCheck(): Promise<void> {
+  if (fileChecks) return
+  const revision = ++fileChecks
   try {
-    game = await invoke<GameReport>('game_check_quick')
+    const report = await invoke<GameReport>('game_check_quick')
+    if (revision !== fileChecks) return
+    game = report
     gameError = ''
-    // never blocks play: the game files are only read, and the list is in settings
-    if (!game.ok) {
-      setBannerNote(`<div class="cw-update-banner is-warn" role="alert"><span>${esc(game.message)}. The list is in settings, game files and add-ons.</span><button type="button" class="btn sm ghost" data-cw-addon="hide-note">Hide</button></div>`)
-    }
   } catch (error) {
+    if (revision !== fileChecks) return
     gameError = plainError(error)
   }
-  redraw()
+  publishCheck()
 }
 
 async function fullCheck(): Promise<void> {
   if (gameRun) return
+  fileChecks++
   gameRun = { done: 0, total: 0, file: '' }
   gameError = ''
   redraw()
   try {
     game = await invoke<GameReport>('game_check_full')
+    showDiffs = false
   } catch (error) {
     gameError = plainError(error)
   } finally {
     gameRun = null
-    redraw()
+    publishCheck()
   }
 }
 
@@ -364,11 +421,15 @@ export function playRuntimesHtml(): string {
 let started = false
 
 /** once, from main(): the clicks, the progress events, the list and the quick game check */
-export function initAddons(): void {
+export function initAddons(context: () => GuideContext): void {
   if (started) return
+  helpContext = context
+  document.addEventListener('toggle', e => {
+    if (e.target instanceof HTMLDetailsElement && e.target.id === 'cw-guide' && e.target.isConnected) helpOpen = e.target.open
+  }, true)
   started = true
   initVise()
-  initUltrawide()
+  initUltrawide(() => helpContext().output)
   document.addEventListener('click', onClick)
   window.addEventListener('cw-addons-changed', e => {
     if ((e as CustomEvent).detail?.from !== 'addons') void loadList()
@@ -388,7 +449,8 @@ export function initAddons(): void {
   window.setTimeout(() => void quickCheck(), 2000)
 }
 
-/** the last game check, for a notice: null until it ran or when the files match */
+/** The last completed check or a failed attempt. The check never blocks play. */
 export function gameMismatch(): string | null {
-  return game && !game.ok ? game.message : null
+  if (gameError) return 'File check unavailable. Review game files in Settings.'
+  return game && !game.ok ? game.message.trim() || 'Check game files in Settings.' : null
 }

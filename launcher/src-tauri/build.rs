@@ -1,4 +1,45 @@
+// The shared catalog references larp_core::display. Expose the same
+// dependency-free output table to this build script on every build host.
+extern crate self as larp_core;
+#[path = "../../crates/larp-core/src/display.rs"]
+mod display;
+
+// The launcher and F10 use one source for the names and allowed values.
+// Only the presentation fields below enter the launcher. Build the table
+// without linking the layer, its graphics dependencies or its data files.
+#[allow(dead_code)]
+#[rustfmt::skip]
+#[path = "../../crates/larp-game/src/settings.rs"]
+mod catalog;
+
+fn menu_choices() {
+    use catalog::{Page, SETTINGS, Target};
+    use std::fmt::Write;
+    println!("cargo:rerun-if-changed=../../crates/larp-game/src/settings.rs");
+    println!("cargo:rerun-if-changed=../../crates/larp-core/src/display.rs");
+    let mut out = String::from("const MENU: &[OptionSet] = &[\n");
+    for s in SETTINGS.iter().filter(|s| {
+        s.page == Page::Picture && s.works() && !s.at_launch() && s.target != Target::FrameWarp
+    }) {
+        // Frame Warp has a dedicated runtime check and a different parser.
+        write!(
+            &mut out,
+            "OptionSet {{ key: {:?}, label: {:?}, variable: {:?}, values: &[",
+            s.key, s.label, s.env
+        )
+        .unwrap();
+        for choice in s.choices {
+            write!(&mut out, "({:?}, {:?}),", choice.text, choice.value).unwrap();
+        }
+        out.push_str("] },\n");
+    }
+    out.push_str("];\n");
+    let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(dir.join("f10_choices.rs"), out).unwrap();
+}
+
 fn main() {
+    menu_choices();
     // Linux hosts run the portable Mac profile and process tests without
     // a webview. Still generate native assets when cross-checking an app.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
@@ -6,7 +47,9 @@ fn main() {
     }
     // VODKA 0.8.1. Imports resolve before Rust enters main. Scope this
     // to the launcher binary, never the game, tests or build tools.
-    if cfg!(feature = "system-dlls") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+    if cfg!(feature = "system-dlls")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
         println!("cargo:rustc-link-arg-bin=causeway=/DEPENDENTLOADFLAG:0x800");
     }
     println!("cargo:rerun-if-changed=icons/icon.ico");

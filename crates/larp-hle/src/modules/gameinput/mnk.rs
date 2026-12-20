@@ -278,6 +278,13 @@ struct Wheel {
     free_at: u64,
 }
 
+// VODKA #3702 (Kal0s-design). Both input routes must expose a release
+// before pressing the next notch, even after a late poll.
+pub(crate) fn wheel_release_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_WHEEL_RELEASE"))
+}
+
 impl Wheel {
     /// A delta (positive: up); a turn the other way drops what was left.
     fn scroll(&mut self, delta: i32) {
@@ -297,12 +304,17 @@ impl Wheel {
 
     /// The pseudo key pressed at `ms`, if any.
     fn poll(&mut self, ms: u64) -> Option<u8> {
+        self.poll_at(ms, wheel_release_on())
+    }
+
+    fn poll_at(&mut self, ms: u64, separate: bool) -> Option<u8> {
         if let Some((key, until)) = self.now {
             if ms < until {
                 return Some(key);
             }
             self.now = None;
-            self.free_at = until + WHEEL_GAP_MS;
+            let released = if separate { ms } else { until };
+            self.free_at = released.saturating_add(WHEEL_GAP_MS);
         }
         if ms >= self.free_at
             && let Some(key) = self.queue.pop_front()
@@ -1621,6 +1633,24 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn late_wheel_poll_reports_a_whole_release_before_the_next_press() {
+        use super::{Wheel, WHEEL_UP};
+        for separate in [true, false] {
+            let mut p = Wheel::default();
+            p.scroll(240);
+            assert_eq!(p.poll_at(500, separate), Some(WHEEL_UP));
+            assert_eq!(p.poll_at(550, separate), Some(WHEEL_UP));
+            if separate {
+                assert_eq!(p.poll_at(900, separate), None);
+                assert_eq!(p.poll_at(939, separate), None);
+                assert_eq!(p.poll_at(940, separate), Some(WHEEL_UP));
+            } else {
+                assert_eq!(p.poll_at(900, separate), Some(WHEEL_UP));
+            }
+        }
+    }
+
     #[test]
     fn wheel_keys_yield_to_the_item_wheel_and_the_lean_to_the_gameplay_camera() {
         // Tab held: the radio key keeps its on-foot action (RB at the wheel).

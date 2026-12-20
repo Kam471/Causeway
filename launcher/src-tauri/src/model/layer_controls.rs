@@ -24,6 +24,18 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(56, "LARP_F10_ORDER", r#""0""#),
+    row(56, "LARP_DS_RELEASE_RETRY", r#""0""#),
+    row(56, "LARP_PANEL_SENSORS", r#""1""#),
+    row(56, "LARP_PANEL_PACING", r#""1""#),
+    row(56, "LARP_MENU_SHORTCUT", r#""f6""#),
+    row(56, "LARP_SHORT_SPIN", r#""0""#),
+    row(56, "LARP_DS_NOTCH", r#""1""#),
+    row(56, "LARP_SAMPLER_FILL", r#""0""#),
+    row(56, "LARP_WHEEL_RELEASE", r#""0""#),
+    row(56, "LARP_PAD_POLL_MS", r#""4""#),
+    row(56, "LARP_WARM_SESSION", r#""0""#),
+    row(56, "LARP_WINDOW_REPORT", r#""0""#),
     row(55, "LARP_FENCE_TARGET", r#""0""#),
     row(55, "LARP_URGENT_READS", r#""0""#),
     row(55, "LARP_STREAMED_RANGES", r#""0""#),
@@ -135,6 +147,9 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_CONTROLS" => matches!(value, "auto" | "mnk" | "pad"),
         "LARP_REFLEX_SLEEP" => matches!(value, "depth" | "0" | "1"),
         "LARP_PAD_VIBRATION" => value.len() <= 3 && number(0, 100),
+        "LARP_PAD_POLL_MS" => matches!(value, "2" | "4" | "8"),
+        "LARP_PANEL_SENSORS" => matches!(value, "1" | "temp" | "power"),
+        "LARP_MENU_SHORTCUT" => matches!(value, "f6" | "f10" | "legacy"),
         "LARP_PAD_FACE" => matches!(value, "ab" | "xy" | "both"),
         "LARP_PAD_TUNE" => {
             let mut parts = value.strip_suffix('s').unwrap_or(value).split('x');
@@ -193,7 +208,23 @@ mod tests {
     const SHIPPED: &str = include_str!("../../../../package/play/bin/launch.ps1");
 
     #[test]
+    fn sensor_choices_are_limited_to_supported_readings() {
+        for good in ["temp", "power", "1"] {
+            assert!(allowed("LARP_PANEL_SENSORS", good));
+        }
+        for bad in ["", "0", "2", "other", "temperature", "on"] {
+            assert!(!allowed("LARP_PANEL_SENSORS", bad));
+        }
+    }
+
+    #[test]
     fn controller_choices_are_validated_before_writing_a_run_copy() {
+        for good in ["2", "4", "8"] {
+            assert!(allowed("LARP_PAD_POLL_MS", good));
+        }
+        for bad in ["", "1", "3", "04", "2.0"] {
+            assert!(!allowed("LARP_PAD_POLL_MS", bad));
+        }
         for good in ["0", "1", "100", "99"] {
             assert!(allowed("LARP_PAD_VIBRATION", good));
         }
@@ -277,7 +308,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 91);
+        assert_eq!(names.len(), 103);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
@@ -332,6 +363,7 @@ mod tests {
             ("LARP_CONTROLS", "$value"),
             ("LARP_ALIAS_OWN", "32"),
             ("LARP_WARM", "1.2"),
+            ("LARP_MENU_SHORTCUT", "other"),
             ("LARP_MENU_KEYS", "quick"),
             ("LARP_WORKER_STACK_MB", "129"),
             ("LARP_PANEL_ROWS", "rates\"\n# comment"),

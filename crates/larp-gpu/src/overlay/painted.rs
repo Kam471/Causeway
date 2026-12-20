@@ -5,6 +5,7 @@
 
 mod canvas;
 mod dashboard;
+mod sensors;
 mod paint;
 mod small;
 
@@ -124,6 +125,7 @@ impl Recorder {
             screen_fps: if detailed || times > 1 { screen } else { title },
             counted: lows.is_some(),
             monitor: detailed.then(|| dashboard::Details {
+                since: self.start,
                 width,
                 provider: super::perf::monitor::provider(),
                 seconds: self.minute.front().map_or(0, |&(at, ms)| {
@@ -158,6 +160,7 @@ fn painter(owner: Arc<()>) -> Sender<Snapshot> {
 
 fn paint_loop(from: Receiver<Snapshot>, owner: Arc<()>) {
     let current = |r: &Recorder| Arc::ptr_eq(&r.owner, &owner);
+    let mut sensors = sensors::Sensors::default();
     while let Ok(mut s) = from.recv() {
         // Only the newest.
         while let Ok(newer) = from.try_recv() {
@@ -167,8 +170,9 @@ fn paint_loop(from: Receiver<Snapshot>, owner: Arc<()>) {
             break;
         }
         let mut canvas = if let Some(details) = &s.monitor {
-            dashboard::paint(&s, details, dashboard::System::read())
+            dashboard::paint(&s, details, dashboard::System::read(&mut sensors))
         } else {
+            sensors = sensors::Sensors::default();
             small::paint(&s, s.height)
         };
         let opacity = super::panels::opacity();

@@ -7,7 +7,7 @@ function scenario(kind) {
   localStorage.setItem('causeway.welcome.v2', '1')
   localStorage.setItem('causeway.seen', JSON.stringify({ version: '0.1.0', build: 'ab-1230', names: [] }))
   if (kind === 'pinned') localStorage.setItem('causeway.update.pin', '0.1.0')
-  if (kind === 'restart') localStorage.setItem('causeway.update.restartNow', '1')
+  if (['restart', 'late-game', 'late-review', 'late-prep'].includes(kind)) localStorage.setItem('causeway.update.restartNow', '1')
   if (kind === 'optout') localStorage.setItem('causeway.update.autoInstall', '0')
   if (kind === 'offline') localStorage.setItem('causeway.stayOffline', '1')
   const api = window.__TAURI_INTERNALS__, bridge = api.invoke
@@ -18,7 +18,7 @@ function scenario(kind) {
     if (cmd === 'status' && window.busy) {
       window.busyChecks++
       if (kind === 'probe') throw Error('Status not ready')
-      return { running: kind === 'playing' || kind === 'interrupted', preparing: kind === 'preparing', build: 'ab-1230', srcStamp: '1' }
+      return { running: ['playing','interrupted','late-game'].includes(kind), preparing: ['late-prep','preparing'].includes(kind), build: 'ab-1230', srcStamp: '1' }
     }
     if (cmd === 'update_check') {
       window.upgrades.push({ cmd, args })
@@ -35,6 +35,15 @@ function scenario(kind) {
     if (cmd === 'update_download') {
       window.upgrades.push({ cmd, args })
       if (kind === 'corrupt') throw Error('SHA256 mismatch')
+      if (kind.startsWith('late-') && !window.interrupted) {
+        window.interrupted = true
+        if (kind === 'late-review') {
+          const dialog = document.createElement('dialog')
+          dialog.id = 'review-in-progress'
+          document.body.append(dialog)
+          dialog.showModal()
+        } else window.busy = true
+      }
       if (kind === 'interrupted' && !window.interrupted) {
         window.interrupted = true
         window.busy = true
@@ -82,7 +91,23 @@ export async function verifyUpdateFlow(browser, url, mock) {
         assert.equal(await p.locator('.cw-update-banner').count(), 0)
         await p.evaluate(() => { window.busy = false })
       }
-      if (kind === 'setup' || kind === 'pinned' || kind === 'optout') {
+      if (kind.startsWith('late-')) {
+        await wait('update_download')
+        if (kind === 'late-review') {
+          await p.waitForSelector('#review-in-progress[open]')
+          await p.waitForTimeout(1800)
+        } else await p.waitForFunction(() => window.busyChecks >= 2)
+        assert.deepEqual(await commands(), ['update_check', 'update_download'])
+        await p.evaluate(() => {
+          window.busy = false
+          document.querySelector('#review-in-progress')?.close()
+        })
+        await wait('update_install')
+        assert.deepEqual(await commands(), ['update_check', 'update_download', 'update_check', 'update_download', 'update_install'])
+        const latest = await p.evaluate(() => window.upgrades.slice(-2))
+        assert.equal(latest[0].args.expected, '0.1.1')
+        assert.equal(latest[1].args.path, 'verified.zip')
+      } else if (kind === 'setup' || kind === 'pinned' || kind === 'optout') {
         await p.click('#tab-updates')
         await p.waitForSelector('#cw-update-row [data-cw-update="download"]')
         assert.deepEqual(await commands(), ['update_check'])
@@ -147,8 +172,8 @@ export async function verifyUpdateFlow(browser, url, mock) {
       await p.close()
     }
   }
-  for (const group of [['quiet', 'restart', 'playing'], ['changing', 'corrupt', 'offline'], ['setup', 'pinned', 'optout'], ['probe', 'preparing', 'channel', 'interrupted']]) {
+  for (const group of [['quiet', 'restart', 'playing'], ['changing', 'corrupt', 'offline'], ['setup', 'pinned', 'optout'], ['probe', 'preparing', 'channel', 'interrupted'], ['late-game', 'late-prep', 'late-review']]) {
     await Promise.all(group.map(test))
   }
-  console.log('Launcher update checks passed in 13 isolated sessions.')
+  console.log('Launcher update checks passed in 16 isolated sessions.')
 }

@@ -1,6 +1,7 @@
+import { memoryFacts } from './memory-trail.ts'
 import type { SessionRecap } from './recap.ts'
 import { formatDuration, formatWhen, singleShare } from './recap.ts'
-import { reflexTiming, requestedMode, slowShare, spanText, submissionGroups } from './run-health.ts'
+import { capReference, gapReference, reflexTiming, requestedMode, slowShare, spanText, submissionGroups } from './run-health.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
@@ -88,6 +89,24 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   if (!a.cleanEnd || !b.cleanEnd) alerts.push('Incomplete session')
   if (a.fgBackgroundReports || b.fgBackgroundReports) alerts.push('Background samples')
   const notes: string[] = []
+  const startA = capReference(a.perf, a.frameCap)
+  const startB = capReference(b.perf, b.frameCap)
+  if (startA || startB) {
+    metrics.push(
+      { label: 'Starting frame budget (ms)', a: startA?.budget ?? null, b: startB?.budget ?? null, digits: 2 },
+      { label: 'Render p95 above budget (ms)', a: startA?.p95Over ?? null, b: startB?.p95Over ?? null, digits: 1 },
+    )
+    notes.push('Frame budgets use the starting cap. In-game changes can differ.')
+  }
+  const memA = memoryFacts(a.memoryTrail), memB = memoryFacts(b.memoryTrail)
+  if (memA || memB) {
+    metrics.push(
+      { label: 'Periodic VRAM reports', a: memA?.reports ?? null, b: memB?.reports ?? null, digits: 0 },
+      { label: 'Least room in reports (MiB)', a: memA?.margin ?? null, b: memB?.margin ?? null, digits: 0 },
+      { label: 'First to last VRAM change (MiB)', a: memA?.change ?? null, b: memB?.change ?? null, digits: 0 },
+    )
+    notes.push('Periodic memory reports include loading and background time. Negative room means usage exceeded the Windows budget.')
+  }
   const first = submissionGroups(a.perf), second = submissionGroups(b.perf)
   if (first.length || second.length) {
     const keys = new Set([...first, ...second].map(g => g.provider + ' ' + g.target + '×'))
@@ -96,6 +115,17 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
       const y = second.find(g => g.provider + ' ' + g.target + '×' === key)
       if (x?.p95Ms == null && y?.p95Ms == null) continue
       metrics.push({ primary: true, label: key + ' gap p95 (ms)', a: x?.p95Ms ?? null, b: y?.p95Ms ?? null, digits: 1 })
+      if (x?.p99Ms != null || y?.p99Ms != null) {
+        metrics.push({ label: key + ' gap p99 (ms)', a: x?.p99Ms ?? null, b: y?.p99Ms ?? null, digits: 1 })
+      }
+      const u = x && gapReference(x, a.frameCap), v = y && gapReference(y, b.frameCap)
+      if (x && y && u && v && u.hz === v.hz) {
+        const mark = key + ' at ' + u.hz + ' FPS'
+        metrics.push(
+          { label: mark + ' gaps below ½ interval (%)', a: 100 * u.short / x.count, b: 100 * v.short / y.count, digits: 2 },
+          { label: mark + ' gaps above 1½ intervals (%)', a: 100 * u.long / x.count, b: 100 * v.long / y.count, digits: 2 },
+        )
+      }
       if (x && y && x.count >= 100 && y.count >= 100) {
         metrics.push({ label: key + ' under 4 ms (%)', a: 100 * x.short / x.count, b: 100 * y.short / y.count, digits: 1 },
           { label: key + ' over 16.67 ms (%)', a: 100 * x.long / x.count, b: 100 * y.long / y.count, digits: 1 })
@@ -214,7 +244,10 @@ export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: 
   <div class="run-match">
     <div>${alerts.length ? `<strong>Check before comparing</strong><span>${alerts.join(' · ')}</span>` :
       '<strong>Compare the same route</strong><span>Settings alone cannot confirm a match.</span>'}</div>
-    <button type="button" class="btn sm ghost" data-action="compare-export">Export comparison</button>
+    <span class="run-png-tools">
+      ${a.perf && b.perf ? '<button type="button" class="btn sm ghost" data-action="compare-image" title="Preview a comparison without run names or paths">Image</button>' : ''}
+      <button type="button" class="btn sm ghost" data-action="compare-export">Export comparison</button>
+    </span>
   </div>
   ${changed.length ? `<ul class="run-differences">${changed.map(([key, x, y]) => `<li><strong>${esc(key)}</strong> ${esc(x)} → ${esc(y)}</li>`).join('')}</ul>` : ''}
   ${traceHtml(a, b)}

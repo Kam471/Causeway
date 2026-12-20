@@ -1133,6 +1133,10 @@ fn show_classic(s: &State) {
         "Left/Right choose   A/Enter set   B/Esc cancel"
     } else if menu_keys() {
         "Up/Down move   Left/Right page   A/Enter edit   X/Bksp reset   B/Esc back"
+    } else if crate::modules::gameinput::menu_shortcut() == Some(0x75) {
+        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F6 hide"
+    } else if crate::modules::gameinput::menu_shortcut().is_none() {
+        "Up/Down move   Left/Right page   A/Enter change   B/Esc close"
     } else {
         "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
     };

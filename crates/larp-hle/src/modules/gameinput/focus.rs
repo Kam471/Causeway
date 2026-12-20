@@ -80,6 +80,12 @@ pub(super) struct Guard {
 }
 
 impl Guard {
+    /// A controller-only sample supplies an empty keyboard. Do not count
+    /// that as a release while waiting for a real post-focus key-up.
+    pub(super) fn allow_extra(&self) -> bool {
+        !self.away && self.held_keys == [0; 4]
+    }
+
     /// Poll only GameInput's foreground state, after the app-switch filter.
     /// Keep F9's asynchronous fallback independent of this separate chord.
     pub(super) fn shortcuts(&mut self, keys: &mut Vec<KeyState>) -> bool {
@@ -333,6 +339,30 @@ mod tests {
     #[test]
     fn synthetic_controller_keyboard_and_rumble() {
         verify_input().unwrap();
+    }
+
+    #[test]
+    fn controller_only_polls_wait_for_a_real_key_release_after_focus_returns() {
+        let mut guard = Guard::default();
+        let mut pads = [None; PADS];
+        let mut keys = Vec::new();
+        assert!(guard.allow_extra());
+        guard.update(false, &mut pads, &mut keys);
+        assert!(!guard.allow_extra());
+        for vk in [0x75, 0x79] {
+            guard.update(false, &mut pads, &mut keys);
+            for _ in 0..3 {
+                keys.push(KeyState {
+                    virtual_key: vk,
+                    ..Default::default()
+                });
+                guard.update(true, &mut pads, &mut keys);
+                assert!(keys.is_empty());
+                assert!(!guard.allow_extra());
+            }
+            guard.update(true, &mut pads, &mut keys);
+            assert!(guard.allow_extra());
+        }
     }
 
     #[test]

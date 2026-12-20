@@ -1,6 +1,6 @@
 # Causeway port notes
 
-[Layer v55 and launcher 2.3.0](#layer-v55-and-launcher-230) · [Layer v54 and launcher 2.2.2](#layer-v54-and-launcher-222) · [Layer v53 and launcher 2.2.1](#layer-v53-and-launcher-221) · [Layer v52 and launcher 2.2](#layer-v52-and-launcher-22) · [Layer v46 and launcher 2.1](#17-december-2026--layer-v46-and-launcher-21) · [Credits and licenses](../CREDITS.md)
+[Layer v56 and launcher 2.4.0](#layer-v56-and-launcher-240) · [Layer v55 and launcher 2.3.0](#layer-v55-and-launcher-230) · [Layer v54 and launcher 2.2.2](#layer-v54-and-launcher-222) · [Layer v53 and launcher 2.2.1](#layer-v53-and-launcher-221) · [Layer v52 and launcher 2.2](#layer-v52-and-launcher-22) · [Layer v46 and launcher 2.1](#17-december-2026--layer-v46-and-launcher-21) · [Credits and licenses](../CREDITS.md)
 
 ## Community larp UI port
 
@@ -680,3 +680,23 @@ See [source projects and proposals](../CREDITS.md#causeway-22-and-layer-v52), [t
 - **Launch preparation.** With enough recent pipeline history the default warms previously used and drawn pipelines. A sparse history still uses the full queue. Use `LARP_WARM=all` if an unfamiliar route stutters. The v52 runtime controls do not create a new pipeline cache key.
 - **Controls and displays.** Built-in mouse and keyboard bindings are available when explicitly selected. F10 can edit mouse sensitivity and undo a reset. SDL3 motion input is opt-in. F9 supports free placement, a compact row, reduced monitor layouts and a recent driver latency reading. In-game tests exercised the F9 shortcuts, F10 controls and solo VISE startup. The gyro tests used a virtual pad.
 - **Launcher.** The launcher reads bounded session summaries, keeps private labels and hidden rows out of exports, and can include frame caps in profiles. Changes to the ultrawide options file are guarded against concurrent edits. The VISE updater retains plugins and settings. The co-op checks cover matched packages, local launch, failure and recovery with simulated peers. They do not establish network or voice quality.
+
+## Layer v56 and launcher 2.4.0
+
+### Before and after a session
+
+- The launcher builds its list of 35 F10 settings from the same catalog as the game menu. Review one group or search across all groups. The editor shows which settings the launcher would supply, warns about timing conflicts and keeps a backup beside the edited file. Saving checks for external changes and refuses unsafe scratch files. Undo restores the previous file.
+- The new reader for recognized scripts handles an initial byte order mark and Windows, Unix or classic Mac line endings. A later explicit default can clear an earlier override. The launcher updates its temporary run copy and leaves the installed script intact. Choose the legacy reader with **LARP_F10_ORDER=0**.
+- When play starts during a download, the launcher rechecks whether it can install the update after the game closes. File and cache scans skip busy periods and discard results from a previous game folder or session. The shader preparation message follows the selected mode, folder, build, settings and driver. Clearing the shader cache successfully invalidates the old result.
+- The VI-Ultrawide editor distinguishes an automatic resolution, a manual override and output controlled by the layer. It leaves resolution and upscaling untouched. The centering shortcut uses the active aspect ratio when known. The pinned add-on version stays the same.
+
+### Frames, memory and controls
+
+- The F9 monitor can show a timing row. It uses recent rendered frames or, when available, gaps from direct presentation. It can also show NVIDIA temperature and board power through a PCI-matched device. Both additions are optional. Driver queries run on the monitor thread.
+- The session report adds late and short intervals, the lowest observed video memory margin and output versus window size. Compare two sessions in a local PNG or export a single report. The renderer accepts numeric metrics and a limited set of labels. It omits private file paths, log lines and user-supplied session names.
+- The in-game menu can use F6 instead of F10. Two mouse wheel steps stay distinct after a late input check. Optional active controller polling adds readings during play. DualSense resets retry after a missed release and the optional throttle notch adds resistance to R2.
+
+### Rendering and startup
+
+- Sampler slots beyond the requested count keep linear filtering. Descriptor staging only allocates the required span. The warm index can survive changes to pacing, input and audio while checking rendering settings separately. Shader cache keys stay the same.
+- The default frame wait still yields for the final 250 µs. A switch allows the full positive spin margin for comparison. See the [timing results and limits](performance.md#layer-v56-measured-on-one-pc) and [all twelve switches](switches.md#layer-v56).

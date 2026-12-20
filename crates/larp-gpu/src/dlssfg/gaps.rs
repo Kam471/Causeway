@@ -4,10 +4,10 @@
 use super::Generator;
 use std::time::{Duration, Instant};
 
-const MAX: usize = 240;
+pub(crate) const MAX: usize = 240;
 type Source = (Generator, u32);
 
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::overlay::perf::monitor::enabled()
         && crate::perf_flags::env_bool(
@@ -71,11 +71,19 @@ impl History {
             return None;
         }
         let n = std::mem::take(&mut self.n);
-        (n > 0).then(|| Batch { n, us: self.us })
+        if n == 0 {
+            return None;
+        }
+        Some(Batch {
+            n,
+            us: self.us,
+            last: at,
+        })
     }
 }
 
 struct Batch {
+    last: Instant,
     n: usize,
     us: [u32; MAX],
 }
@@ -101,8 +109,17 @@ impl Batch {
 /// Never block the meter, and never hold the presentation lock while
 /// formatting or writing the log. A missed second is bounded to MAX gaps.
 pub(crate) fn sample(source: Option<Generator>, factor: u32, focused: bool) -> Option<String> {
-    if matches!(source, None | Some(Generator::Streamline)) || !enabled() {
+    let Some(generator @ (Generator::Dlss | Generator::Fsr | Generator::Mvfg)) = source else {
+        if crate::overlay::cadence::enabled() {
+            crate::overlay::cadence::forget();
+        }
         return None;
+    };
+    if !enabled() {
+        return None;
+    }
+    if (!focused || factor < 2) && crate::overlay::cadence::enabled() {
+        crate::overlay::cadence::forget();
     }
     let batch = {
         let mut side = super::PRESENTING.try_lock().ok()?;
@@ -113,6 +130,7 @@ pub(crate) fn sample(source: Option<Generator>, factor: u32, focused: bool) -> O
         }
         p.gaps.take(Instant::now(), source, factor)?
     };
+    crate::overlay::cadence::record(generator, factor, batch.last, batch.values());
     Some(batch.encode())
 }
 

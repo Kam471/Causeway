@@ -53,6 +53,11 @@ test('the index carries actions, pages and switches with their targets', () => {
   assert.equal(shortSwitchName('LARP_FRAME_WARP_FG_FIELD'), 'frame warp fg field')
 })
 
+test('F10 and controller tools open directly from search', () => {
+  assert.equal(searchCommands(INDEX, 'F10 settings')[0]?.action, 'f10-edit')
+  assert.equal(searchCommands(INDEX, 'test and tune')[0]?.action, 'pad-test')
+})
+
 test('an empty query shows actions first, then switches, then pages', () => {
   const all = searchCommands(INDEX, '', 100)
   assert.equal(all.length, INDEX.length)

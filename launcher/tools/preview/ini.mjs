@@ -12,7 +12,7 @@ function setup() {
     { row: 'ray_tracing', var: 'LARP_RAY_TRACING', iniValue: 'off', launcherVal: '"reduced"' },
     { row: 'resolution', var: 'LARP_RESOLUTION', iniValue: '<b>ignore</b>', launcherVal: '"3840x1080"' },
   ]
-  const original = { path: 'settings.ini', stamp: 'first', canUndo: false, rows }
+  const original = { path: 'settings.ini', stamp: 'first', canUndo: false, rows, editable: location.search.includes('editor') }
   if (location.search.includes('savedFrames')) {
     rows.push(
       { row: 'frame_generator', var: 'LARP_FRAME_GENERATOR', iniValue: 'dlss', launcherVal: '"streamline"' },
@@ -22,6 +22,15 @@ function setup() {
   let settings = original
   window.iniEdits = []
   api.invoke = async (cmd, args) => {
+    if (location.search.includes('verifyFiles') && (cmd === 'game_check_quick' || cmd === 'game_check_full')) {
+      const full = cmd === 'game_check_full'
+      if (!full && location.search.includes('delayed')) {
+        await new Promise(resolve => { window.completeOldCheck = resolve })
+      }
+      const ok = full ? (window.checkedOnce ? true : location.search.includes('mismatch')) : false
+      if (full) window.checkedOnce = true
+      return { full, checked: 1, ok, message: ok ? 'All files match' : 'Files differ <strong>test</strong>', differ: [], build: 'test' }
+    }
     if (cmd === 'load' && location.search.includes('savedFrames') && !window.__MOCK_SWITCHES) {
       const switches = structuredClone((await invoke('load')).switches)
       const entry = (name, val, on = true) => ({
@@ -44,6 +53,18 @@ function setup() {
       }
       return { ...structuredClone(await invoke('load')), iniShadows: structuredClone(settings) }
     }
+    if (cmd === 'f10_rows') {
+      window.requestedRows = args
+      const menu = [
+        { key: 'frame_rate', label: 'Frame-rate cap', variable: 'LARP_FRAME_RATE', choices: ['30', '40', '60'], selected: '40', repeated: true },
+        { key: 'ray_tracing', label: 'Ray tracing', variable: 'LARP_RAY_TRACING', choices: ['off', 'reduced', 'full'], selected: 'off' },
+        { key: 'resolution', label: 'Resolution', variable: 'LARP_RESOLUTION', choices: ['3840x1080', '5120x1440'], selected: null },
+        { key: 'mouse_speed', label: 'Mouse speed', variable: null, choices: ['50%', '100%', '125%'], selected: 'default' },
+        { key: 'ds_lightbar', label: 'Light bar', variable: null, choices: ['off', 'dynamic', 'blue', 'red', 'magenta'], selected: 'default' },
+        { key: 'graphics', label: 'Graphics', variable: 'LARP_GRAPHICS', choices: ['ultra'], selected: 'default' },
+      ]
+      return menu.map(m => ({ repeated: false, ...m }))
+    }
     if (cmd === 'reset_ini_rows') {
       window.iniEdits.push(args)
       if (window.simulateStale) {
@@ -52,7 +73,7 @@ function setup() {
       }
       if (args.stamp !== settings.stamp) throw Error('Stale test request')
       settings = args.change.op === 'undo' ? original : {
-        ...original, stamp: 'second', canUndo: true, rows: rows.filter(r => !args.change.rows.includes(r.row)),
+        ...original, stamp: 'second', canUndo: true, rows: args.change.op === 'set' ? rows.map(r => ({ ...r, iniValue: args.change.changes.find(c => c.key === r.row)?.value ?? r.iniValue })) : rows.filter(r => !args.change.rows.includes(r.row)),
       }
     }
     if (cmd === 'load' || cmd === 'reset_ini_rows') {
@@ -151,6 +172,118 @@ export async function verifyIniReview(browser, url, mock) {
   await page.locator('[data-ini-focus="frame_generation"]').first().click()
   assert.equal(await checked.getAttribute('data-ini-row'), 'frame_generation')
   assert.ok(await page.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
+  const launchMenu = page.locator('#play-more')
+  const editor = page.locator('dialog.f10-editor')
+  const open = async () => {
+    await launchMenu.click()
+    await page.locator('#play-menu [data-action="open-f10"]').click()
+    await editor.waitFor()
+  }
+  const view = new URL(url)
+  view.searchParams.set('editor', '1')
+  await page.goto(view.href)
+  await page.keyboard.press('Control+k')
+  await page.locator('#command-input').fill('F10 settings')
+  await page.keyboard.press('Enter')
+  await editor.waitFor()
+  await page.keyboard.press('Escape')
+  await editor.waitFor({ state: 'detached' })
+  await open()
+  assert.ok(await editor.locator('[data-f10=next]').isDisabled())
+  assert.deepEqual(await page.evaluate(() => window.requestedRows),
+    { stamp: 'first', expected: 'test-revision', expectedFrameRate: '30' })
+  assert.equal(await editor.locator('select').count(), 6)
+  const bar = editor.getByLabel('Light bar')
+  await bar.selectOption('magenta')
+  assert.ok(await editor.locator('.f10-light-magenta').isVisible())
+  await bar.selectOption('default')
+  assert.equal(await editor.locator('.f10-light').count(), 0)
+  assert.ok(await editor.locator('[data-f10=next]').isDisabled())
+  assert.match(await editor.innerText(), /Last of multiple entries/)
+  assert.match(await editor.innerText(), /outside the menu/)
+  assert.ok(await editor.evaluate(d => d.scrollWidth === d.clientWidth && d.scrollHeight <= d.clientHeight + 1))
+  await editor.locator('[data-filter="Overrides"]').click()
+  assert.equal(await editor.locator('select').count(), 3)
+  await editor.getByLabel('Frame-rate cap').selectOption('60')
+  assert.match(await editor.innerText(), /16.7 ms per base frame/)
+  await editor.locator('[data-filter="All"]').click()
+  await editor.locator('#f10-find').fill('mouse')
+  assert.equal(await editor.locator('select').count(), 1)
+  await editor.getByLabel('Mouse speed').selectOption('125%')
+  await editor.locator('[data-f10=next]').click()
+  assert.match(await editor.innerText(), /Review F10 changes/)
+  assert.equal(await editor.locator('.f10-impact').count(), 1)
+  assert.match(await editor.locator('.f10-impact').innerText(), /Saved.*25\.0[\s\S]*Next start.*16\.7/s)
+  assert.match(await editor.innerText(), /60 FPS/)
+  assert.equal(await editor.locator('.edited').count(), 2)
+  await editor.getByRole('button', { name: 'Remove change to Mouse speed' }).click()
+  assert.equal(await editor.locator('.edited').count(), 1)
+  assert.ok(await editor.getByRole('button', { name: 'Remove change to Frame-rate cap' }).evaluate(b => b === document.activeElement))
+  await editor.locator('[data-f10=back]').click()
+  assert.equal(await editor.getByLabel('Mouse speed').inputValue(), 'default')
+  await editor.getByLabel('Mouse speed').selectOption('125%')
+  await editor.locator('[data-filter="Changes"]').click()
+  assert.equal(await editor.locator('#f10-find').inputValue(), 'mouse')
+  assert.equal(await editor.locator('select').count(), 1)
+  await editor.locator('#f10-find').fill('')
+  assert.equal(await editor.locator('select').count(), 2)
+  await editor.locator('[data-f10=close]').click()
+  assert.match(await editor.innerText(), /Discard these edits/)
+  await editor.locator('[data-f10=back]').click()
+  assert.equal(await editor.getByLabel('Mouse speed').inputValue(), '125%')
+  assert.deepEqual(await page.evaluate(() => window.iniEdits), [])
+  await editor.locator('[data-f10=next]').click()
+  await editor.locator('[data-f10=next]').click()
+  await editor.waitFor({ state: 'detached' })
+  await btn('undo').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.iniEdits[0]), {
+    stamp: 'first', expected: 'test-revision', expectedFrameRate: '30',
+    change: { op: 'set', changes: [{ key: 'frame_rate', value: '60' }, { key: 'mouse_speed', value: '125%' }] },
+  })
+  const settings = page.locator('[data-action="home-more"]')
+  if (await settings.getAttribute('aria-expanded') !== 'true') await settings.click()
+  await page.click('#game-graphics')
+  await page.locator('[data-action="f10-revert"]').click()
+  await btn('undo').waitFor({ state: 'hidden' })
+  await page.locator('[data-action="f10-revert"]').waitFor({ state: 'hidden' })
+  await page.locator('#canvas [data-action="open-f10"]').first().click()
+  await editor.waitFor()
+  await editor.getByLabel('Frame-rate cap').selectOption('default')
+  await editor.locator('[data-f10=next]').click()
+  await page.evaluate(() => { window.simulateStale = true })
+  await editor.locator('[data-f10=next]').click()
+  await editor.getByText(/Could not save/).waitFor()
+  assert.ok(await editor.locator('[data-f10=next]').isDisabled())
+  await page.keyboard.press('Escape')
+  await editor.getByText('Discard these edits?').waitFor()
+  await editor.getByRole('button', { name: 'Discard', exact: true }).click()
+  await editor.waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => window.iniEdits.length), 3)
+  for (const mode of ['mismatch', 'delayed']) {
+    const checkUrl = new URL(url)
+    checkUrl.searchParams.set('verifyFiles', mode)
+    await page.goto(checkUrl.href)
+    const status = page.locator('button.foot-status')
+    const verify = page.locator('[data-cw-addon=verify]')
+    if (mode === 'mismatch') {
+      await status.getByText('Check game files').waitFor()
+      assert.equal(await page.locator('#topbar-title').textContent(), 'Check game files')
+      await status.click()
+    } else {
+      await page.waitForFunction(() => !!window.completeOldCheck)
+      await page.locator('[data-action=open-addons]').first().click()
+    }
+    await verify.click()
+    if (mode === 'delayed') {
+      await status.getByText('Check game files').waitFor()
+      await page.evaluate(() => window.completeOldCheck())
+      await page.waitForFunction(() => document.querySelector('#cw-addons')?.textContent.includes('Files differ'))
+      await verify.click()
+    }
+    await status.getByText('Ready to play').waitFor()
+    assert.equal(await page.locator('[data-cw-addon=hide-note]').count(), 0)
+    assert.ok(await page.locator('#cw-addons').getByText('All files match', { exact: true }).isVisible())
+  }
   assert.deepEqual(errors, [])
   await page.close()
 }

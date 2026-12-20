@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2.3
+# Causeway 2.4
 
 **A launcher and compatibility layer for the Xbox Series build**
 
@@ -33,9 +33,9 @@ Use an x86-64-v3 CPU with AVX2 and FMA, a Direct3D 12 GPU and several GB free fo
 
 [Portable ZIP](docs/install.md#the-zip-no-installer) · [Quick start in nine languages](docs/quick-start.md) · [Release notes](docs/release-notes.md) · [Switch reference](docs/switches.md)
 
-Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.3](docs/release-notes.md).
+Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.4](docs/release-notes.md).
 
-![Causeway 2.3 in Lagoon with profile and frame cap choices, direct settings shortcuts and a recent session. Example data.](docs/images/launcher-home.png)
+![Causeway 2.4 in Lagoon with profile and frame cap choices, direct settings shortcuts and a recent session. Example data.](docs/images/launcher-home.png)
 
 ## macOS on Apple Silicon
 
@@ -141,6 +141,21 @@ Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the ga
 | Send an advanced settings code | Open **Support** to preview a settings code. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
 | Replay the tour or make a shortcut | **Settings → Appearance** includes the V2 welcome and [Quick Play](launcher/README.md#desktop-shortcut-quick-play). |
 
+### Edit the game menu before you launch
+
+Close the game, press **Ctrl+K** and search for **F10**. Pick **Edit F10 settings**.
+Use **Ctrl+F** to find a setting by its name or value. **Overrides** shows what the
+game remembers. Choose the default to return a row to the launcher.
+
+Nothing changes until you review the differences and click **Save changes**. The
+launcher keeps a backup next to `settings.ini`. **Undo** restores that entire file.
+If another app changes the file while you are editing, reopen the editor first.
+
+![F10 editor in the launcher with a search, filters and a review action. Example settings.](docs/images/launcher-f10.png)
+
+If **F10** opens two menus with a mod installed, choose **F6** in **Quick settings key**.
+First-person and photo bindings keep priority. See the [v56 switches](docs/switches.md#layer-v56) for compatibility options.
+
 With automatic updates enabled, Causeway downloads and verifies a release while idle. **Quit normally** to install it. Closing to the tray keeps the launcher open. Layer updates have a separate switch and custom play scripts keep their existing layer. [Updates and rollback](docs/install.md#automatic-updates)
 
 <details>
@@ -154,7 +169,7 @@ On supported RTX 50 cards, **30 × 4** and **40 × 3** both aim for 120 FPS. Swi
 
 If rendered FPS is low, try a lower render scale, the Fast ray tracing preset or Series S. Try FSR on AMD or Intel. On supported RTX hardware, DLSS Super Resolution and Ray Reconstruction are available. Start with 2× generation on RTX 40 or 50. RTX 50 also supports 3× and 4×. Alternate A, B, A, B with a warm cache, changing one setting at a time.
 
-For 16∶9 or 16∶10, start with native resolution and HDR where supported. For 21∶9 or 32∶9, try the HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). Disabling it keeps `uw-options.ini`. For sharper textures try anisotropic filtering from 2× to 16×. [Optional files and providers](docs/install.md#optional-files)
+For 16∶9 or 16∶10, start with native resolution and HDR where supported. For 21∶9 or 32∶9, try the HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). In the VI-Ultrawide editor, check which component sets the output size. On a wide screen with a known resolution, **Center 16∶9** brings the HUD in from the edges. Disabling the add-on keeps `uw-options.ini`. For sharper textures try anisotropic filtering from 2× to 16×. [Optional files and providers](docs/install.md#optional-files)
 
 ![Windows Switches with search, filters and favorites. All values are examples.](docs/images/launcher-switches.png)
 
@@ -165,7 +180,7 @@ For 16∶9 or 16∶10, start with native resolution and HDR where supported. For
 
 | Control | Action |
 | --- | --- |
-| **F10** | Open in-game settings. Use arrows and Enter, or the d-pad and A. In **Controls**, adjust look and aim independently. Escape or B goes back. |
+| **F10** or optional **F6** | Open in-game settings. Use arrows and Enter, or the d-pad and A. In **Controls**, adjust look and aim independently. Escape or B goes back. |
 | **Backspace**, **X** on Xbox or **Square** on PlayStation | Reset an editable F10 row. Press again on that row to undo. |
 | **F9** | Cycle through compact, monitor, detailed and off. Older layers may have fewer views. |
 | **Shift+F9** | Hide the panel and bring the last view back. |
@@ -183,6 +198,16 @@ Hold both stick buttons to cycle F9. **Gyro aim** is optional. Pick a strength u
 **Settings → Controls → Controller check** distinguishes an available wireless output from a packet sent. Confirm the effect on the controller itself.
 
 </details>
+
+### Compare two runs
+
+1. In **FPS monitor → Design the F9 panel**, enable **Frame intervals**. If you have a supported NVIDIA card, you can also add temperature and board power. Open the F9 monitor in game. Check the source beside the percentiles. A render interval measures game frames. A submission interval measures calls to present frames. The display can still show different timing.
+2. After the run, open **Play → Session history**. Reports use focused samples at 85% GPU load or higher after the first minute of monitoring. Short sessions can have no report. Compare the same route with one change at a time. Look at p95 and p99, where lower values mean shorter delays among the slowest frames. Check the smallest recorded video memory margin as well.
+3. Choose **Image** in the report or comparison to preview a PNG. Copy it or save it locally. Run names, paths, chat and free-form log text stay out of the image. Missing measurements stay blank.
+
+If the report shows a smaller window than the output, the game is drawing a larger image than the window can show. Check your window mode and desktop size, especially if you play through a remote connection. The two sizes alone cannot tell you how many frames reached your display.
+
+If a controller feels slow, try **Controls → Active controller polling → Quick**. It can cut the wait for the next reading while you play. A faster rate may use more CPU. Your frame cap stays the same.
 
 <details>
 <summary><strong>Experimental co-op</strong></summary>

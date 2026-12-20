@@ -383,6 +383,25 @@ export const PREP_MODE_KEY = 'causeway.prepMode'
 /** the build the last whole, uncancelled prepare finished for */
 export const PREP_READY_KEY = 'causeway.shadersReady'
 
+/** Key only the current window's message. The layer still checks the
+ * actual shader inputs and cache stamp at each automatic prepare. */
+export function prepContext(s: {
+  build: string; reviewKey: string; frameRate: string; seriesS: boolean
+  paths: { root: string; src: string; exe: string }
+  iniShadows?: { stamp: string } | null
+}, mode: PrepMode, driver: string): string {
+  return JSON.stringify([
+    s.paths.root, s.paths.src, s.paths.exe, s.build, s.reviewKey, s.frameRate,
+    s.seriesS, s.iniShadows?.stamp, mode, driver,
+  ])
+}
+
+export function prepStatus(note: string, origin: string, current: string, ready: string | null): string {
+  if (note && origin && current === origin) return note
+  return ready ? `Last completed preparation for build ${ready}.` : 'No completed preparation recorded.'
+}
+
+
 export function readPrepMode(raw: string | null): PrepMode {
   if (raw === 'on') return 'full'
   return raw === 'auto' || raw === 'fast' || raw === 'balanced' || raw === 'full' || raw === 'off' ? raw : 'auto'

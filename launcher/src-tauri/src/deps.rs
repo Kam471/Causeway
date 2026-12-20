@@ -494,6 +494,63 @@ fn multiplayer_status(status: crate::coop_recap::SixmInstallStatus) -> Status {
     }
 }
 
+/// Folder shortcuts only expose existing directories in the bundled layout.
+/// Do not follow a link, open an add-on file or create a missing folder.
+pub fn addon_folder(play: &Path, id: &str) -> Result<PathBuf> {
+    let relative = match id {
+        "vise" => "bin/vise",
+        "native-settings" => "bin/vise/plugins",
+        "streamline" => "bin/streamline",
+        "sdl3" | "vi-ultrawide" => "bin",
+        "sixm" => "bin/mods",
+        "variable-weather" => "mods-weather",
+        "frame-warp-runtime" => "bin/dlss",
+        _ => bail!("Unknown add-on folder."),
+    };
+    let dir = play.join(relative);
+    if !deploy::plain(play, &dir)?.is_some_and(|m| m.is_dir()) {
+        bail!("The bundled folder is missing. Refresh Add-ons and check the installation.");
+    }
+    Ok(dir)
+}
+
+#[test]
+fn guide_accepts_only_installed_addon_folders() {
+    let root = std::env::temp_dir().join(format!(
+        "cw-guide-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    for id in [
+        "",
+        "bin",
+        "vise",
+        "streamline",
+        "bin/vise",
+        "../",
+        "vise/../../logs",
+        "vise:stream",
+    ] {
+        assert!(addon_folder(&root, id).is_err());
+    }
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    std::fs::create_dir(root.join("bin")).unwrap();
+    let plugin = root.join("bin/vise");
+    std::fs::write(&plugin, "test").unwrap();
+    assert!(addon_folder(&root, "vise").is_err());
+    std::fs::remove_file(&plugin).unwrap();
+    std::fs::create_dir(&plugin).unwrap();
+    assert_eq!(addon_folder(&root, "vise").unwrap(), plugin);
+    assert!(addon_folder(&root, "native-settings").is_err());
+    std::fs::remove_dir(&plugin).unwrap();
+    std::fs::remove_dir(root.join("bin")).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
 pub fn list(paths: &Paths) -> Vec<DepView> {
     let daily = paths.read_daily().ok();
     let state = daily.as_ref().map(|d| paths.load_state(d)).unwrap_or_default();

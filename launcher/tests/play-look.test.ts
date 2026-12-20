@@ -11,6 +11,18 @@ test('the local Play illustration is the reviewed artwork and stays under 400 Ki
   assert.equal(createHash('sha256').update(art).digest('hex'), '8a0f3d95a384a1e25987e47a0f0846a62ce58f055c7fabf4bec8f88d44416202')
 })
 
+test('the two new README views are the reviewed launcher previews with example data', () => {
+  for (const [view, sha] of [
+    ['home', 'cc88e8087f5bcb5c17f9483558c710621d92bfa08ebb32df263c64d79a3343bb'],
+    ['f10', 'c2919e0fcabd7c5b0f9ce84cd33bc9b32bf182104e71041af04dc003215814b4'],
+  ]) {
+    const png = readFileSync(new URL(`../../docs/images/launcher-${view}.png`, import.meta.url))
+    assert.ok(png.length <= 768 * 1024)
+    assert.equal(png.toString('hex', 0, 8), '89504e470d0a1a0a')
+    assert.equal(createHash('sha256').update(png).digest('hex'), sha, view)
+  }
+})
+
 test('Play screen restores only local choices and Compact leaves the image unloaded', () => {
   assert.equal(artFor('compact', 'classic.svg'), '')
   assert.equal(artFor('classic', 'classic.svg'), 'classic.svg')

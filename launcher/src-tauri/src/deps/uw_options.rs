@@ -1,9 +1,9 @@
 //! Only the presentation controls for a verified VI-Ultrawide installation.
 //! Resolution, the provider and all other INI options stay with their owner.
 //! The webview sees parsed numbers and a revision, never the original file.
-use super::{Dep, Paths, Status, deploy::plain, edit_guard, manifest, ultrawide};
+use super::{deploy::plain, edit_guard, manifest, ultrawide, Dep, Paths, Status};
 use crate::{local_edit, saveshare::sha256_hex};
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io::Read, path::PathBuf, sync::Mutex};
 
@@ -17,6 +17,7 @@ pub struct View {
     revision: String,
     fields: Fields,
     can_undo: bool,
+    resolution: Resolution,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +80,60 @@ fn allowed(key: &str, value: &str) -> bool {
         || (value.len() <= 24
             && value.bytes().all(|b| b.is_ascii_digit() || b == b'.')
             && value.parse::<f64>().is_ok_and(|n| limits.contains(&n)))
+}
+
+/// A read-only hint about VI-Ultrawide's resolution choice. The game can
+/// override this at launch. Keep the original fields out of the edit API.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+enum Resolution {
+    Automatic,
+    Manual { width: u32, height: u32 },
+    Layer,
+    Unknown,
+}
+
+fn display_plan(text: &str) -> Resolution {
+    let mut x = None;
+    let mut y = None;
+    let mut auto = None;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let line = line.split("//").next().unwrap_or_default();
+        let line = line.split(['#', ';']).next().unwrap_or_default();
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let slot = if name.eq_ignore_ascii_case("res_x") {
+            &mut x
+        } else if name.eq_ignore_ascii_case("res_y") {
+            &mut y
+        } else if name.eq_ignore_ascii_case("auto_res") {
+            &mut auto
+        } else {
+            continue;
+        };
+        let value = value.trim();
+        if !value.is_empty() && slot.replace(value).is_some() {
+            return Resolution::Unknown;
+        }
+    }
+    if x.is_some() || y.is_some() {
+        return match (
+            x.and_then(|v| v.parse().ok()),
+            y.and_then(|v| v.parse().ok()),
+        ) {
+            (Some(width @ 640..=7680), Some(height @ 360..=4320)) => {
+                Resolution::Manual { width, height }
+            }
+            _ => Resolution::Unknown,
+        };
+    }
+    match auto.map(str::to_ascii_lowercase).as_deref() {
+        Some("on" | "true" | "yes" | "1") => Resolution::Automatic,
+        Some("off" | "false" | "no" | "0") => Resolution::Layer,
+        _ => Resolution::Unknown,
+    }
 }
 
 fn parse(text: &str) -> Result<Fields> {
@@ -160,6 +215,7 @@ fn view(paths: &Paths, text: &str, previous: Option<&Previous>) -> Result<View> 
         revision,
         fields,
         can_undo,
+        resolution: display_plan(text),
     })
 }
 
@@ -222,6 +278,37 @@ mod tests {
     }
 
     #[test]
+    fn output_plan_is_read_only_and_never_guesses_on_partial_dimensions() {
+        assert_eq!(
+            display_plan("\u{feff}Auto_Res = TRUE // use monitor\nres_y=\n"),
+            Resolution::Automatic
+        );
+        assert_eq!(
+            display_plan("auto_res=0\nres_x = ; unset\nres_y= # same"),
+            Resolution::Layer
+        );
+        assert_eq!(
+            display_plan("AUTO_RES=yes\r\nRes_X=3440\r\nres_Y = 1440 ; display"),
+            Resolution::Manual {
+                width: 3440,
+                height: 1440
+            }
+        );
+        for text in [
+            "",
+            "auto_res=off\nauto_res=on",
+            "res_x=1920\n",
+            "res_x=20000\nres_y=1080",
+            "res_x=5120\nres_y=bad",
+        ] {
+            assert_eq!(display_plan(text), Resolution::Unknown);
+        }
+        for k in ["auto_res", "res_x", "res_y"] {
+            assert!(rewrite("auto_res=1\n", field(k, "1")).is_err());
+        }
+    }
+
+    #[test]
     fn presentation_edits_leave_resolution_comments_and_line_endings_alone() {
         let text = "\u{feff}auto_res = false\r\n// hud_scale = 1.5\n  SafeZone_Min_X  = 0.5   // 32:9\r\nfov_scale =  ; note\r\nother = 🍋";
         let mut edits = field("safezone_min_x", "0.73");
@@ -272,10 +359,10 @@ mod tests {
         }
         assert!(parse("HUD_Scale=1.2\nhud_scale=1.5").is_err());
         assert!(parse("hud_scale=4").is_err());
-        assert!(
-            serde_json::from_str::<Change>(r#"{"op":"undo","revision":"x","path":"anything"}"#)
-                .is_err()
-        );
+        assert!(serde_json::from_str::<Change>(
+            r#"{"op":"undo","revision":"x","path":"anything"}"#
+        )
+        .is_err());
     }
 
     #[test]

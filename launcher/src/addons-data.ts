@@ -47,6 +47,51 @@ export function addonHint(a: Addon): string {
   return a.why
 }
 
+export interface GuideContext {
+  output?: import('./ultrawide-options').OutputHint
+  menu: 'F6' | 'F10' | null
+  pointer: boolean
+  vise: boolean
+}
+
+export type SetupHint = { note: string; folder: string; warning?: string }
+
+/** Describe the bundled layout. Missing, unknown and redirected files must
+ *  not look like a working installation in the guide. */
+export function addonGuide(a: Addon, state: GuideContext): SetupHint | null {
+  if (a.status === 'by-game' && a.id === 'sixm') {
+    return { folder:'', note:'Co-op checks the multiplayer build on launch. Hosts and guests need the same build.' }
+  }
+  if (a.status !== 'installed' && a.status !== 'update' &&
+      !(a.id === 'vi-ultrawide' && a.status === 'disabled')) return null
+  switch (a.id) {
+    case 'vise': {
+      const caution: string[] = []
+      if (state.vise && state.menu === 'F10') caution.push('If the VISE Mods Hub also opens with F10, choose F6 for Quick settings key in Controls.')
+      if (state.vise && state.pointer) caution.push('With the VISE mouse plugin on, F2 can control both mouse modes. Use a single mouse plugin if the cursor jumps.')
+      return {
+        folder:'bin/vise',
+        note:state.vise
+          ? 'The optional VISE Menu uses Insert on new installs or F4 on some upgrades. Check VISE mods to see which plugins and scripts are enabled.'
+          : 'VISE is turned off. Enable Plugin host in Switches to load its plugins and scripts.',
+        warning:caution.join(' '),
+      }
+    }
+    case 'native-settings': return { folder:'bin/vise/plugins', note:state.vise
+      ? 'Look in the pause menu after starting with VISE. NativeSettings and Causeway quick settings are separate menus.'
+      : 'NativeSettings uses the VISE host. It will stay inactive while VISE is off.' }
+    case 'vi-ultrawide': return { folder:'bin', note:a.status === 'disabled'
+      ? 'Your options are saved. Enable the add-on before adjusting camera and safe zone limits.'
+      : 'Change the camera or safe zone from this page while the game is closed. Options are in uw-options.ini.' }
+    case 'streamline': return { folder:'bin/streamline', note:'Choose Streamline in Graphics, then set a supported multiplier. Check reported output in FPS monitor after loading.' }
+    case 'frame-warp-runtime': return { folder:'bin/dlss', note:'Frame Warp also requires a supported GPU and compatible graphics choices. This folder contains the runtime.' }
+    case 'sdl3': return { folder:'bin', note:'Connect your controller before opening Test and tune in Controls. Vibration and trigger resistance are separate.' }
+    case 'sixm': return { folder:'bin/mods', note:'Host and guest builds must match. Use Co-op to host or join. F8 opens the server browser when using the standard FasterMP interface.' }
+    case 'variable-weather': return { folder:'mods-weather', note:'Turn on Variable weather under World for solo play. A launch without mods temporarily skips it.' }
+    default: return null
+  }
+}
+
 /** gamefiles.rs Report */
 export interface GameReport {
   build: string

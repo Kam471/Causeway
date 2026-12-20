@@ -28,6 +28,7 @@ interface OutputGroup extends Counts {
   medianMs: number
   p95Ms: number | null
   p99Ms: number | null
+  gapsByCap?: { belowHalf: number; aboveOneAndAHalf: number }[]
 }
 
 function measured(c?: Counts): c is Counts {
@@ -43,12 +44,55 @@ export function submissionGroups(s?: SessionPerf): OutputGroup[] {
     (g.p99Ms === null || g.count >= 100 && g.p95Ms !== null && valid(g.p99Ms) && g.p99Ms >= g.p95Ms))
 }
 
-function gapSummary(s: SessionPerf): string {
+const launchCaps = [30, 40, 60]
+
+export function capReference(s?: SessionPerf, cap?: number) {
+  if (!s || !cap || !launchCaps.includes(cap) || !Number.isSafeInteger(s.busyMs) || s.busyMs < 15000 ||
+    !Number.isSafeInteger(s.frames) || s.frames < 100 || !Number.isFinite(s.baseFps) || s.baseFps <= 0 ||
+    s.baseFps > 1000 || !Number.isFinite(s.p95Ms) || s.p95Ms <= 0 || s.p95Ms > 1000) return null
+  const budget = 1000 / cap
+  return { cap, budget, p95Over: Math.max(0, s.p95Ms - budget) }
+}
+
+export function capLine(s?: SessionPerf, cap?: number): string {
+  const ref = capReference(s, cap)
+  if (!ref) return ''
+  const over = ref.p95Over
+  const tail = over < 0.05 ? 'p95 within budget at 0.1 ms precision' : 'p95 over by ' + time(over)
+  return 'Starting cap ' + ref.cap + ' FPS · ' + time(ref.budget) + ' per base frame · ' + tail
+}
+
+// Indices mirror the raw sample counts computed in session_perf/gaps.rs.
+// A cap can change in play. Only compare to a labelled starting reference.
+export function gapReference(g: OutputGroup, cap?: number) {
+  const index = launchCaps.indexOf(cap ?? 0)
+  const w = g.gapsByCap
+  if (!cap || index < 0 || !Array.isArray(w) || w.length !== launchCaps.length ||
+      !measured(g) || g.count < 100 || ![2, 3, 4].includes(g.target)) return null
+  const c = w[index]
+  if (!c || ![c.belowHalf, c.aboveOneAndAHalf].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      c.belowHalf + c.aboveOneAndAHalf > g.count) return null
+  const hz = cap * g.target
+  return { hz, short: c.belowHalf, long: c.aboveOneAndAHalf, earlyMs: 500 / hz, lateMs: 1500 / hz }
+}
+
+export function gapLine(g: OutputGroup, cap?: number): string {
+  const ref = gapReference(g, cap)
+  if (!ref) return ''
+  const label = (n: number) => (100 * n / g.count).toFixed(2) + '%'
+  const ms = (v: number) => Number(v.toFixed(2)) + ' ms'
+  return ref.hz + ' FPS reference · ' + ref.short.toLocaleString() + ' under ' + ms(ref.earlyMs) +
+    ' (' + label(ref.short) + ') · ' + ref.long.toLocaleString() + ' over ' + ms(ref.lateMs) + ' (' + label(ref.long) + ')'
+}
+
+function gapSummary(s: SessionPerf, cap?: number): string {
   return submissionGroups(s).map(g => `<p class="rh-latency" title="Accepted DXGI calls under load. These measure submission timing on the CPU.">
     <span>${g.provider} · ${g.target}× target · ${g.count.toLocaleString()} output gaps</span>
     <b>${time(g.medianMs)} median</b>${g.p95Ms != null ? '<b>' + time(g.p95Ms) + ' p95</b>' : ''}
     ${g.p99Ms != null ? '<b>' + time(g.p99Ms) + ' p99</b>' : ''}
-    <span>${g.short.toLocaleString()} under 4 ms · ${g.long.toLocaleString()} over 16.67 ms</span></p>`).join('')
+    ${gapReference(g, cap)
+      ? '<span class="rh-reference" title="Gaps below half or above one and a half times the interval at the starting cap. Counts use exact thresholds.">' + gapLine(g, cap) + '</span>'
+      : `<span>${g.short.toLocaleString()} under 4 ms · ${g.long.toLocaleString()} over 16.67 ms</span>`}</p>`).join('')
 }
 
 export interface Band {
@@ -89,7 +133,24 @@ export function reflexTiming(b?: Band): { windows: number; median: number; p95: 
       t.p95Us < t.medianUs || t.p95Us > 1000000 * t.windows) return null
   return { windows: t.windows, median: t.medianUs / (t.windows * 1000), p95: t.p95Us / (t.windows * 1000) }
 }
+// Only four bounded dimensions and two counts may enter the PNG.
+// Never copy arbitrary text, even from an imported history row.
+export function windowReading(s?: SessionPerf) {
+  const view = s?.window
+  if (!view || !Array.isArray(view.last) || view.last.length !== 4 ||
+      !Array.from(view.last).every(v => Number.isSafeInteger(v) && v >= 64 && v <= 32768) ||
+      typeof view.changed !== 'boolean' || !Number.isSafeInteger(view.samples) ||
+      view.samples < 1 || view.samples > 1e8 || !Number.isSafeInteger(view.scaledDown) ||
+      view.scaledDown < 0 || view.scaledDown > view.samples) return null
+  const [w, h, cw, ch] = view.last
+  return {
+    output: w + '×' + h, client: cw + '×' + ch, changed: view.changed,
+    scaled: view.scaledDown, samples: view.samples,
+  }
+}
+
 export interface SessionPerf extends Band {
+  window?: { last: number[]; samples: number; scaledDown: number; changed: boolean }
   modes?: ModeTime[]
   generatingTargetMs: number
   longestSingleMs: number
@@ -176,12 +237,17 @@ export function memoryGauge(s?: SessionPerf, context = ''): string {
     '</div>' + actions + '</div>'
 }
 
-export function healthLine(s: SessionPerf): string {
+export function healthLine(s: SessionPerf, cap?: number): string {
   const parts = [spanText(s.busyMs) + ' under load', s.baseFps.toFixed(1) + ' base FPS', 'p95 ' + time(s.p95Ms)]
+  const targetLine = capLine(s, cap)
+  if (targetLine) parts.push(targetLine)
   if (s.generatingTargetMs) parts.push(spanText(s.singleMs) + ' at 1×')
   if (s.lowestMarginMib != null) parts.push(spanText(s.overMs) + ' above VRAM budget')
   for (const g of submissionGroups(s)) if (g.p95Ms != null) {
-    parts.push(g.provider + ' ' + g.target + '× target · DXGI gap p95 ' + time(g.p95Ms))
+    parts.push(g.provider + ' ' + g.target + '× target · DXGI gap p95 ' + time(g.p95Ms) +
+      (g.p99Ms == null ? '' : ' · p99 ' + time(g.p99Ms)))
+    const reference = gapLine(g, cap)
+    if (reference) parts.push(reference)
   }
   const rt = reflexTiming(s)
   if (rt) parts.push('Reflex ' + time(rt.median) + ' mean of window medians')
@@ -259,8 +325,10 @@ export function healthCsv(s: SessionPerf): string {
 
 const summaries = new WeakMap<HTMLElement, SessionPerf>()
 // Index points into the typed sessions supplied to the same render. No JSON in HTML.
-export function runHealth(s: SessionPerf | undefined, id: number): string {
+export function runHealth(s: SessionPerf | undefined, id: number, cap?: number): string {
   if (!s?.bands?.length || s.bands.length > 96 || !s.binWidth || !s.busyMs) return ''
+  const size = windowReading(s)
+  const reference = capLine(s, cap)
   const current = notableBand(s)
   const bars = s.bands.map((b, i) => {
     const scale = 100 / Math.max(s.binWidth * 1000, b.busyMs)
@@ -289,11 +357,13 @@ export function runHealth(s: SessionPerf | undefined, id: number): string {
   const reflex = rt ? '<p class="rh-latency"><span>Reflex · sim to GPU</span><b>' + time(rt.median) +
     ' median</b><b>' + time(rt.p95) + ' p95</b><span>Mean across ' + rt.windows +
     (rt.windows === 1 ? ' sample window' : ' sample windows') + '</span></p>' : ''
-  return '<section class="run-health" data-summary="' + id + '" aria-label="Performance under load">' +
+  return '<section class="run-health" data-summary="' + id + '" data-start-cap="' + (cap && launchCaps.includes(cap) ? cap : 0) + '" aria-label="Performance under load">' +
     '<header><h3>Under load <small>' + spanText(s.busyMs) + '</small></h3>' +
-    '<button type="button" class="btn sm ghost" data-action="health-export" title="Save a table of time windows, without log text or file paths">Export CSV</button></header>' +
+    '<span class="run-png-tools"><button type="button" class="btn sm ghost" data-action="health-image" title="Preview a report without log names or paths">Image</button>' +
+    '<button type="button" class="btn sm ghost" data-action="health-export" title="Save a table of time windows, without log text or file paths">Export CSV</button></span></header>' +
     '<div class="rh-stats">' + stat('Base FPS', s.baseFps.toFixed(1)) + (fg ? stat('Reported FPS', s.reportedFps.toFixed(1)) : '') +
-    stat('Frame time p95', time(s.p95Ms)) + stat('Frame time p99', time(s.p99Ms)) + '</div>' + gapSummary(s) + reflex + memoryGauge(s) +
+    stat('Frame time p95', time(s.p95Ms)) + stat('Frame time p99', time(s.p99Ms)) + '</div>' +
+    (reference ? '<p class="rh-reference">' + reference + '</p>' : '') + gapSummary(s, cap) + reflex + memoryGauge(s) +
     '<div class="rh-legend"><span>High load</span>' +
     (fg ? '<span class="rh-single">' + spanText(s.singleMs) + ' at 1× with generation requested</span>' : '') +
     (s.lowestMarginMib != null ? '<span class="rh-over">' + spanText(s.overMs) + ' above VRAM budget</span>' : '') + '</div>' +
@@ -303,6 +373,10 @@ export function runHealth(s: SessionPerf | undefined, id: number): string {
     '<output>' + initial + '</output>' +
     (links ? '<div class="rh-jumps">Jump to' + links + '</div>' : '') +
     (detail ? '<p class="rh-finding">' + detail + '</p>' : '') +
+    (size ? '<p class="rh-method">' + (size.changed ? 'Last output ' : 'Output ') + size.output + ' in a ' +
+      size.client + ' window. ' + (size.scaled
+      ? 'Scaled down in ' + size.scaled + ' of ' + size.samples + ' readings. Check the window and remote desktop size before comparing runs.'
+      : 'No downscaling observed in the paired readings.') + '</p>' : '') +
     '<p class="rh-method">In focus at 85% GPU or higher, after the first minute. Menus can count. Times start at the first valid monitor sample. ' +
     'Frame times use base frames. Reported FPS includes provider estimates.' +
     (rt ? ' Reflex runs from simulation start to the end of GPU rendering. Input devices and display delay are excluded.' : '') +
