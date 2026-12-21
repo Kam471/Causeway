@@ -2643,18 +2643,18 @@ fn parse_hide_banner(value: Option<&str>) -> bool {
 const SHOWN_FROM: u64 = 10;
 
 /// Whether the progress banner should be shown or refreshed: `shown` is the
-/// last count drawn and `dismissed` is the count at which the stuck watchdog
-/// hid it until another pipeline finishes.
+/// last count drawn and `dismissed` is the finished count at which the stuck
+/// watchdog hid it until another pipeline finishes.
 fn progress_banner_wanted(
     hide: bool,
     hold: bool,
     of: u64,
     shown: Option<(u64, u64)>,
     screen: (u64, u64),
-    dismissed: Option<(u64, u64)>,
-    counts: (u64, u64),
+    dismissed: Option<u64>,
+    finished: u64,
 ) -> bool {
-    !hide && (hold || of >= SHOWN_FROM) && shown != Some(screen) && (hold || dismissed != Some(counts))
+    !hide && (hold || of >= SHOWN_FROM) && shown != Some(screen) && (hold || dismissed != Some(finished))
 }
 
 /// Starts the thread that shows the queue's progress across the top of
@@ -2667,7 +2667,7 @@ fn progress() {
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
-        let mut dismissed: Option<(u64, u64)> = None;
+        let mut dismissed: Option<u64> = None;
         let mut last = (0, Instant::now());
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
@@ -2712,7 +2712,7 @@ fn progress() {
                 if shown.take().is_some() {
                     crate::overlay::hide_top();
                 }
-                dismissed = Some((finished, waiting));
+                dismissed = Some(finished);
                 tracing::warn!(left = waiting, "pipelines: stuck, the title gets its input without them");
             }
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
@@ -2750,7 +2750,7 @@ fn progress() {
                 shown,
                 (made, of),
                 dismissed,
-                (finished, waiting),
+                finished,
             ) {
                 shown = Some((made, of));
                 crate::overlay::show_at_top(progress_panel(made, of));
@@ -4437,19 +4437,20 @@ mod tests {
 
     #[test]
     fn stuck_banner_stays_hidden_until_another_pipeline_finishes() {
-        let counts = (100, 10);
+        let finished = 100;
         let screen = (100, 110);
         // Normal background progress of a batch of ten or more is shown once per count.
-        assert!(progress_banner_wanted(false, false, 110, None, screen, None, counts));
-        assert!(!progress_banner_wanted(false, false, 110, Some(screen), screen, None, counts));
-        // The stuck watchdog hides it at these counts and leaves it hidden...
-        assert!(!progress_banner_wanted(false, false, 110, None, screen, Some(counts), counts));
+        assert!(progress_banner_wanted(false, false, 110, None, screen, None, finished));
+        assert!(!progress_banner_wanted(false, false, 110, Some(screen), screen, None, finished));
+        // The stuck watchdog hides it at this finished count and leaves it hidden,
+        // even when more pipelines are queued...
+        assert!(!progress_banner_wanted(false, false, 130, None, (100, 130), Some(finished), finished));
         // ...until another pipeline finishes, or a new held batch asks for it.
-        assert!(progress_banner_wanted(false, false, 110, None, (101, 110), Some(counts), (101, 9)));
-        assert!(progress_banner_wanted(false, true, 110, None, screen, Some(counts), counts));
-        assert!(!progress_banner_wanted(true, true, 110, None, screen, Some(counts), counts));
+        assert!(progress_banner_wanted(false, false, 110, None, (101, 110), Some(finished), 101));
+        assert!(progress_banner_wanted(false, true, 110, None, screen, Some(finished), finished));
+        assert!(!progress_banner_wanted(true, true, 110, None, screen, Some(finished), finished));
         // Tiny post-hold batches still do not flash the banner.
-        assert!(!progress_banner_wanted(false, false, 5, None, (5, 5), None, (5, 5)));
+        assert!(!progress_banner_wanted(false, false, 5, None, (5, 5), None, 5));
     }
 
     #[test]
