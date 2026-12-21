@@ -180,14 +180,97 @@ DLL refusals, 25 non-fatal `MTLCompilerService` helper crashes and 2 metal-shade
 warnings. Main menu and in-world gameplay were not reached.
 
 **Privacy note:** on the crash the title's Breakpad handler attempted an outbound crash-dump
-upload (~0.97 MB). Block outbound crash telemetry in test runs (stub the upload endpoint or
-block it at the firewall).
+upload (~0.97 MB). Play #4 used the fixed head's loopback-only network policy plus proxy
+environment variables as described below; block outbound crash telemetry in test runs (stub
+the upload endpoint or block it at the firewall).
 
-**Next steps:** inspect the local minidump offline to see whether a stubbed online, legal or
-HLE call returned null or whether this is a screen-transition issue; block the Breakpad
-upload; then run Play #4 with fully warm caches (all 60,671 pipelines, 1.94 MB manifest,
-58,316 blob files and 1.2 GiB d3dm cache; 12 GiB free) to test whether the `0xc0000005` crash
-reproduces deterministically.
+**Play #3 next steps (addressed by Play #4 below):** inspect the local minidump offline to see
+whether a stubbed online, legal or HLE call returned null or whether this is a
+screen-transition issue; block the Breakpad upload; then run Play #4 with fully warm caches
+(all 60,671 pipelines, 1.94 MB manifest, 58,316 blob files and 1.2 GiB d3dm cache; 12 GiB
+free) to test whether the `0xc0000005` crash reproduces deterministically.
+
+**Warm Play #4 and offline crash analysis (same fixed head, 18:52:49-19:25:27Z):**
+
+**Outbound crash telemetry:** the fixed head's `larp-hle` networking policy is loopback-only:
+non-loopback Winsock `connect`/`ConnectEx`/datagram sends return `WSAENETUNREACH`, forward DNS
+(except `localhost`/IP literals) returns `WSAHOST_NOT_FOUND`, `WinHttpConnect` to non-loopback
+hosts returns `ERROR_WINHTTP_CANNOT_CONNECT` (12029), `WinHttpOpen` selects
+`WINHTTP_ACCESS_TYPE_NO_PROXY`, and `WINHTTP_OPTION_PROXY`/WPAD/PAC auto-detection are
+ignored; `kernel.rs` also refuses `wininet`/`urlmon`. Play #4 additionally set
+`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (upper- and lowercase) to `http://127.0.0.1:1` and
+`NO_PROXY=localhost,127.0.0.1` (SMB on `/Volumes/GTA6` was unaffected). Caveat: release
+`larp.exe` emitted 0 debug lines with
+`RUST_LOG=info,larp_hle::modules::net=debug,larp_hle::modules::xnetworking=debug,larp_hle::modules::xuser=debug`;
+`BacktraceBreakpad` still logged its local upload payload setup (38 lines, no HTTP response),
+and TX delta matched normal SMB read traffic (60.95 MB for 1.375 GB RX vs 54.38 MB for
+1.309 GB RX in Play #3). Direct `WinHttpConnect` denial logging is not yet
+runtime-confirmed; it needs an opt-in diagnostic or debug build.
+
+**Offline Play #3 minidump analysis:** a local minidump (`crash-*.dmp`, 958,510 B, `MDMP`,
+8 streams, 269 threads, 65 loaded modules), `crashes.log` and the Play #3 log were examined
+offline. The faulting module was the translated game image module, not `larp.exe`,
+D3DMetal/DXGI or Wine. The faulting thread was a worker thread (`tid=324`: 4 frames in the
+game image -> HLE thread entry in `larp.exe` -> `kernel32.dll` -> `ntdll.dll`), not the main
+render/submit thread, which kept presenting at 30.0-30.3 fps for ~11 s after the fault while
+the dump ran. Timing: 18:44:48Z 3.5 fps / 4 draws/frame (Legal Terms init); 18:44:53.484Z
+30.0 fps / 50 draws/frame (Legal Terms drawn); 18:44:53Z `0xc0000005` null read at offset
+`0x38`, `rax=0`. No input arrived since 18:42:55Z; `focus=0` at 18:44:54Z (~1 s after). Title
+state: `Game Running`, `Frame: 6344`, `Streaming Requests: 1`, `TileHeap: 273 / 2400 MiB`,
+0 running script threads, player at origin (UI/init). Earlier warnings were ruled out as the
+immediate trigger: `rpcrt4.dll` host-policy refusal at 18:22:30Z (Wine still loaded its own
+system `rpcrt4.dll`), host view heap null slot at 18:25:38Z, and
+`amd_fidelityfx_upscaler_xbox.dll` refusal at 18:34:03Z. Hypothesis: a worker-thread
+state/lookup pointer is null or invalid during post-`LEGAL NOTICES` init/streaming (offline
+or stubbed service/handle lookup, or uninitialized/unmapped title structure).
+
+**Fully warm Play #4 (32m38s = 1,957.4 s):** settings were identical to Play #3 and all
+caches were reused. Meter delta: 1.375 GB RX (1.280 GiB; 27.5% of the 5 GB budget) / 60.95 MB
+TX (58.13 MiB). The warm manifest loaded 60,656 entries in 3.978 s with 0 `not saved`
+warnings; all 60,673 pipelines were ready at t=145 s (2m25s, 18:55:14Z;
+`skipped_with_blob=57,896`, `manifest_skipped=57,896`, vs ~7m28s in Play #3 and >18m53s in
+Play #2). `loaded_with_blob=2,777` (compute 2,729 in 12.2 s, graphics 20 in 2.22 s, mesh 28
+in 195 ms), `made_without=0`, `no_blob_from_host=0`, `written=0`, and
+`write_failed`/`damaged`/`refused` 0 across all 48 periodic snapshots. The cache grew only 132
+bytes (1,296,344,662 -> 1,296,344,794 B) and the Apple d3dm cache stayed 1.2 GiB.
+`MTLCompilerService` helper crashes were 0 (vs 25 during Play #3's uncached compile,
+confirming they were compile-time-only).
+
+**Play #4 progression:** 18:57:27Z (t=278 s / 4m38s) first 1280x720 swap chain; 19:16:58Z
+(t=24m09s) 19 draws/frame `ACCOUNT PICKER` / `PLAYER (A)` with 0 being made; 19:20:34Z 20 draws/frame
+`UI TEXT SIZE`; 19:20:40Z 23 draws/frame `FINISH SETUP?`; 19:20:45Z 44 draws/frame
+`LEGAL NOTICES` (the user accepted the terms/notices); 19:20:50-19:25:10Z 3 draws/frame
+loading spinner (`50 draws/frame` was never logged in Play #4). Main menu/world was not
+reached.
+
+**Deterministic crash:** Play #4 reproduced `0xc0000005` (`rc=5`). Two first-chance ->
+unhandled faults hit the exact same 7-frame call chain and worker routine inside the game
+image module: at 19:25:07Z a read at offset `0x18` with nothing mapped (`rax` held a non-null
+invalid value, 62 bytes earlier in the same function); at 19:25:08-12Z a read at offset
+`0x38` with nothing mapped (`rax=0`), identical instruction offset and call chain to Play #3.
+Title state at crash: `Game Running`, `Frame: 12675`, `Game Running Time: 0h:30m:58s`,
+`Streaming Requests: 221`, `TileHeap: 250 / 2400 MiB`, 0 running script threads, player at
+origin. The owner had already accepted legal terms and the same routine hit at 3 draws/frame
+(~1.375 GB RX) vs Play #3 at 50 draws/frame (~1.309 GB RX), so it is deterministic in the
+post-`LEGAL NOTICES` boot/init phase, not focus loss, pipeline compile, GPU faults or idle UI
+wait. Teardown was clean (`leftover_wine_procs: []`, all Wine stopped).
+
+**Metrics and conclusion:** UI FPS at >=19 draws/frame (45 samples) was 16.5-30.3 fps, median
+30.0 (setup/UI only, not gameplay); VRAM 569 -> 1,679 max / 5,461 MiB; free disk 11.32 GiB
+start -> 8.93 GiB min -> 10.99 GiB exact / 11 GiB `df` post-exit; swap 3.90/5.12 GiB start ->
+7.23/8.19 peak -> 4.52/6.14 post-exit. There were zero page faults, fence timeouts, device
+removed/DXGI errors, D24/D32 errors, FSR4/`maxUpscaleSize` errors, AGX warnings and manifest
+not-saved warnings. Warnings were 5 GFX10 compute translation failures, 2 host DLL refusals
+(`rpcrt4.dll`, `amd_fidelityfx_upscaler_xbox.dll`), 2 host view heap null-slot warnings, 2
+commit-headroom warnings and 0 bulk-compile throttles. On the M2 Air the graphics stack
+(D3DMetal 4.0b4, enhanced barriers, D24/D32, Present/resize, swap-chain cap and FSR4
+alignment), warm manifest and Metal pipeline library are stable: 100% warm hit, 0 uncached
+compiles and 0 `MTLCompilerService` crashes. The title-side worker-thread null-pointer crash
+in post-`LEGAL NOTICES` init is the only blocker to the main menu/world. Next: inspect the
+faulting function privately on the PC against a known-good Windows Causeway run (HLE return
+value, struct field or worker-thread state; offline `XUser`/`XNetworking`, streaming handle,
+title-data patch) and optionally add an opt-in net diagnostic/debug build to confirm
+`WinHttpConnect` denial. Keep PR #19 draft.
 
 ```sh
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
