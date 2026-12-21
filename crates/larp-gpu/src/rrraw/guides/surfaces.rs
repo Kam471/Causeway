@@ -1575,6 +1575,21 @@ mod tests {
             );
             return;
         }
+        // WARP crashes executing this synthetic GPU sequence; the hardware path is covered on real GPUs.
+        let software = |device: &ID3D12Device| {
+            use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+            use windows::core::Interface;
+            let Ok(dxgi) = device.cast::<IDXGIDevice>() else {
+                return true;
+            };
+            let Ok(adapter) = (unsafe { dxgi.GetAdapter() }) else {
+                return true;
+            };
+            let Ok(desc) = (unsafe { adapter.GetDesc() }) else {
+                return true;
+            };
+            desc.VendorId == 0x1414 && desc.DeviceId == 0x008c
+        };
 
         use crate::rrraw::{
             boot_hit_trace,
@@ -1583,6 +1598,9 @@ mod tests {
         };
 
         let host = crate::host::host().unwrap();
+        if software(&host.device) {
+            return;
+        }
         let list = host.new_list().unwrap();
         let mut f = Fixture::on_device(host.device.clone());
         let render = [4, 2];
