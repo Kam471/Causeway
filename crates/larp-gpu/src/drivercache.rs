@@ -515,6 +515,45 @@ fn warm_views(
     !fresh.is_empty()
 }
 
+/// Shiraz 2.6, for the low RAM guard (`larp_hle` dstorage `lowram`): one
+/// pass that takes the driver's shader cache views out of the process's
+/// working set now, whatever `LARP_DRIVER_CACHE_TRIM` says. With "use spare
+/// RAM" it is 0, so the trimmer never runs and the views stay in the working
+/// set however low the PC's free RAM gets. The pages stay in the system's
+/// file cache and come back when the driver reads them. On its own idle
+/// thread; returns at once, and a pass already running is not doubled.
+pub(crate) fn trim_now(free_mb: u64) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if crate::host::on_wine() || RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let started = std::thread::Builder::new().name("larp-driver-cache-trim".into()).spawn(move || {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE};
+        // SAFETY: this thread's own priority.
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+        }
+        let t0 = std::time::Instant::now();
+        let views = find();
+        let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
+        for view in &views {
+            take_out(view, || {});
+        }
+        tracing::info!(
+            pc_ram_free_mb = free_mb,
+            views = views.len(),
+            mapped_mb = mapped >> 20,
+            elapsed_ms = t0.elapsed().as_millis(),
+            "driver shader cache: taken out of the working set for low free RAM (low RAM guard)"
+        );
+        RUNNING.store(false, Ordering::Release);
+    });
+    if started.is_err() {
+        RUNNING.store(false, Ordering::Release);
+    }
+}
+
 fn run(every: u64) {
     for look in 1..=LOOKS {
         std::thread::sleep(Duration::from_secs(every));

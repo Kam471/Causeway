@@ -779,29 +779,7 @@ impl HostHeap {
             // title's hold a plain sampler.
             let size = count.max(SAMPLERS);
             match make(size) {
-                Ok(heap) => {
-                    // SAFETY: a live heap; slots inside it.
-                    unsafe {
-                        let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
-                        let step = host.device.GetDescriptorHandleIncrementSize(kind) as usize;
-                        let plain = D3D12_SAMPLER_DESC {
-                            Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-                            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                            MaxLOD: f32::MAX,
-                            MaxAnisotropy: 1,
-                            ..Default::default()
-                        };
-                        for i in count..size {
-                            host.device.CreateSampler(
-                                &plain,
-                                D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + i as usize * step },
-                            );
-                        }
-                    }
-                    (heap, count, size)
-                }
+                Ok(heap) => (heap, count, size),
                 Err(e) => {
                     if first_failure {
                         tracing::warn!(error = %e, count, sampler, "host descriptor heap: not made");
@@ -942,8 +920,9 @@ impl HostHeap {
         };
         // A slot never written is undefined: shaders reading one (a slot
         // the title wrote in a way we do not know, or a table entry no
-        // used-resource entry names) read a wild address. Every slot starts
-        // null instead.
+        // used-resource entry names) read a wild address. Initialize every
+        // view slot and only the title slots of a sampler heap, preserving
+        // the linear fallbacks in count..size (VODKA #1272, 1ead03e).
         let started = std::time::Instant::now();
         static BOUNDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let bounded = crate::perf_flags::env_bool(
@@ -951,8 +930,16 @@ impl HostHeap {
             "LARP_SAMPLER_FILL",
             "preserve sampler fallbacks and size the descriptor staging block",
         );
-        let (total, chunk) = null_fill_plan(sampler, count, size, bounded);
-        if let Err(e) = h.fill_null(kind, total, chunk) {
+        let initialized = initialize_slots(
+            sampler, count, size, bounded,
+            // SAFETY: a live sampler heap, indices in count..size.
+            |i, desc| unsafe { host.device.CreateSampler(desc, h.cpu(i)) },
+            |total| {
+                let block_size = if bounded { null_fill_block_size(total) } else { MAX_NULL_BLOCK };
+                h.fill_null(kind, total, block_size)
+            },
+        );
+        if let Err(e) = initialized {
             tracing::warn!(error = %e, "host descriptor heap: its slots not made null");
         }
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
@@ -973,19 +960,18 @@ impl HostHeap {
         &self,
         kind: D3D12_DESCRIPTOR_HEAP_TYPE,
         total: u32,
-        chunk: u32,
+        block_size: u32,
     ) -> windows::core::Result<()> {
-        if total == 0 {
+        if total == 0 || block_size == 0 {
             return Ok(());
         }
-        debug_assert_ne!(chunk, 0);
         let Some(host) = host() else { return Ok(()) };
         // SAFETY: plain heap creation and copies inside live heaps.
         unsafe {
             let block: ID3D12DescriptorHeap =
                 host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: kind,
-                    NumDescriptors: chunk,
+                    NumDescriptors: block_size,
                     ..Default::default()
                 })?;
             let start = block.GetCPUDescriptorHandleForHeapStart();
@@ -998,17 +984,18 @@ impl HostHeap {
                 null_view(start);
             }
             let mut filled = 1;
-            while filled < chunk {
-                let n = filled.min(chunk - filled);
+            while filled < block_size {
+                let n = filled.min(block_size - filled);
                 host.device.CopyDescriptorsSimple(n, at(filled), start, kind);
                 filled += n;
             }
-            let mut done = 0;
-            while done < total {
-                let n = chunk.min(total - done);
-                host.device.CopyDescriptorsSimple(n, self.cpu(done), start, kind);
-                done += n;
-            }
+            copy_null_blocks(
+                total,
+                block_size,
+                None::<&()>,
+                |i, n| host.device.CopyDescriptorsSimple(n, self.cpu(i), start, kind),
+                |_, _, _| {},
+            );
         }
         Ok(())
     }
@@ -1020,28 +1007,77 @@ impl HostHeap {
     }
 }
 
-// Keep the linear-clamp tail written when the heap was created. Only
-// owned slots still need point samplers. ZerefDragnee1l (larpcity
-// da861bfd), via hajrs (VODKA #1272).
-fn null_fill_plan(sampler: bool, count: u32, size: u32, bounded: bool) -> (u32, u32) {
-    const MAX_BLOCK: u32 = 1 << 16;
-    let total = if bounded && sampler {
-        count.min(size)
+/// Initializes a heap's slots: a sampler heap keeps the linear-clamp
+/// fallbacks past the title's slots and point-fills only those slots when
+/// `LARP_SAMPLER_FILL` is on; off (`bounded` false) restores the old fill of
+/// every slot with point samplers.
+fn initialize_slots(
+    sampler: bool,
+    count: u32,
+    size: u32,
+    bounded: bool,
+    mut write_sampler: impl FnMut(u32, &D3D12_SAMPLER_DESC),
+    fill_null: impl FnOnce(u32) -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    if sampler && bounded {
+        let desc = fallback_sampler();
+        for i in count..size {
+            write_sampler(i, &desc);
+        }
+        fill_null(count.min(size))
     } else {
-        size
-    };
-    let block = if bounded {
-        total.min(MAX_BLOCK)
-    } else {
-        MAX_BLOCK
-    };
-    (total, block)
+        fill_null(size)
+    }
+}
+
+fn copy_null_blocks<S>(
+    total: u32,
+    block_size: u32,
+    shadow: Option<&S>,
+    mut copy_visible: impl FnMut(u32, u32),
+    mut copy_shadow: impl FnMut(&S, u32, u32),
+) {
+    debug_assert!(block_size > 0);
+    let mut done = 0;
+    while done < total {
+        let n = block_size.min(total - done);
+        copy_visible(done, n);
+        if let Some(shadow) = shadow {
+            copy_shadow(shadow, done, n);
+        }
+        done += n;
+    }
+}
+
+const MAX_NULL_BLOCK: u32 = 1 << 16;
+
+fn null_fill_block_size(total: u32) -> u32 {
+    total.min(MAX_NULL_BLOCK)
+}
+
+/// Linear clamp for computed indices past the title's sampler slots.
+fn fallback_sampler() -> D3D12_SAMPLER_DESC {
+    D3D12_SAMPLER_DESC {
+        Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        MaxLOD: f32::MAX,
+        MaxAnisotropy: 1,
+        ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
+        ..Default::default()
+    }
 }
 
 /// A plain point sampler at `at`.
 fn null_sampler(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
-    let desc = D3D12_SAMPLER_DESC {
+    // SAFETY: a slot of a sampler heap of ours.
+    unsafe { host.device.CreateSampler(&point_sampler(), at) };
+}
+
+fn point_sampler() -> D3D12_SAMPLER_DESC {
+    D3D12_SAMPLER_DESC {
         Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
         AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
         AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -1049,9 +1085,7 @@ fn null_sampler(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
         MaxAnisotropy: 1,
         ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
         ..Default::default()
-    };
-    // SAFETY: a slot of a sampler heap of ours.
-    unsafe { host.device.CreateSampler(&desc, at) };
+    }
 }
 
 /// Diagnostics: what recording a draw's table entries costs, per frame
@@ -4911,19 +4945,91 @@ mod tests {
     use super::*;
 
     #[test]
-    fn point_fill_preserves_linear_samplers_beyond_the_last_owned_slot() {
-        assert_eq!(null_fill_plan(true, 0, 2048, true), (0, 0));
-        assert_eq!(null_fill_plan(true, 17, 2048, true), (17, 17));
-        assert_eq!(null_fill_plan(true, 2048, 2048, true), (2048, 2048));
-        assert_eq!(null_fill_plan(true, 2049, 2048, true), (2048, 2048));
-        assert_eq!(null_fill_plan(true, 17, 2048, false), (2048, 65536));
+    fn sampler_initialization_preserves_linear_clamp_after_the_last_title_slot() {
+        use std::cell::Cell;
+        for count in [0, 1, 127, 128, SAMPLERS - 1, SAMPLERS] {
+            let slots = vec![Cell::new(None); SAMPLERS as usize];
+            initialize_slots(
+                true, count, SAMPLERS, true,
+                |i, desc| slots[i as usize].set(Some(*desc)),
+                |total| {
+                    assert_eq!(total, count);
+                    assert_eq!(null_fill_block_size(total), count);
+                    for slot in &slots[..total as usize] {
+                        slot.set(Some(point_sampler()));
+                    }
+                    Ok(())
+                },
+            ).unwrap();
+            for (i, slot) in slots.iter().enumerate() {
+                let desc = slot.get().unwrap();
+                if i < count as usize {
+                    assert_eq!(desc.Filter, D3D12_FILTER_MIN_MAG_MIP_POINT);
+                } else {
+                    assert_eq!(desc.Filter, D3D12_FILTER_MIN_MAG_MIP_LINEAR);
+                    assert_eq!((desc.MinLOD, desc.MaxLOD), (0.0, f32::MAX));
+                }
+                for mode in [desc.AddressU, desc.AddressV, desc.AddressW] {
+                    assert_eq!(mode, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+                }
+                assert_eq!(desc.ComparisonFunc, D3D12_COMPARISON_FUNC_NEVER);
+                assert_eq!(desc.MaxAnisotropy, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn sampler_initialization_switch_off_fills_every_slot_point() {
+        let mut written = Vec::new();
+        let mut filled = None;
+        initialize_slots(
+            true, 17, SAMPLERS, false,
+            |i, _| written.push(i),
+            |total| {
+                filled = Some(total);
+                Ok(())
+            },
+        ).unwrap();
+        assert!(written.is_empty(), "the rollback fills every slot with point samplers");
+        assert_eq!(filled, Some(SAMPLERS));
+        assert_eq!(MAX_NULL_BLOCK, 65536);
+        // A sampler heap larger than SAMPLERS keeps its size; count past it fills all.
+        let mut filled = None;
+        initialize_slots(
+            true, SAMPLERS + 1, SAMPLERS, true,
+            |_, _| panic!("no fallback slots past the heap"),
+            |total| {
+                filled = Some(total);
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(filled, Some(SAMPLERS));
+    }
+
+    #[test]
+    fn view_initialization_copies_the_last_partial_block_to_both_heaps() {
+        let mut visible = Vec::new();
+        let mut shadow = Vec::new();
+        initialize_slots(
+            false, 1024, 131_073, true,
+            |_, _| panic!("sampler in view heap"),
+            |total| {
+                copy_null_blocks(
+                    total, null_fill_block_size(total), Some(&()),
+                    |i, n| visible.push((i, n)),
+                    |_, i, n| shadow.push((i, n)),
+                );
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(visible, [(0, 65536), (65536, 65536), (131072, 1)]);
+        assert_eq!(shadow, visible);
     }
 
     #[test]
     fn view_fill_covers_extra_slots_and_bounds_scratch_storage() {
         for (n, chunk) in [(0, 0), (15, 15), (65536, 65536), (65537, 65536)] {
-            assert_eq!(null_fill_plan(false, 0, n, true), (n, chunk));
-            assert_eq!(null_fill_plan(false, 0, n, false), (n, 65536));
+            assert_eq!(null_fill_block_size(n), chunk);
         }
     }
 

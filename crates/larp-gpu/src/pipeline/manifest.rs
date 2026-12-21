@@ -492,6 +492,12 @@ const RUNTIME_ONLY: &[&str] = &[
     // (LARP_RT_SHORT_SCRATCH, Legend 0fe08e19): build scratch selection only;
     // no pipeline description follows.
     "LARP_RT_SHORT_SCRATCH",
+    // Shiraz 2.7 (VODKA 0.9.0-rc.4): the driver's background work after pipelines are made.
+    "LARP_D3D12_BG_MODE",
+    // Shiraz 2.6/2.7: HLE runtime knobs, none reaches a pipeline description.
+    "LARP_SAVE_RETRY",
+    "LARP_STORE_MIN_FREE_GB",
+    "LARP_LOW_RAM_GUARD",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

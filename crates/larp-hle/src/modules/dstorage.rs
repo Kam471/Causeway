@@ -35,6 +35,7 @@ use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
 mod destinations;
+mod lowram;
 mod prefetch;
 mod same; // LARP_DSTORAGE_SAME: a repeat into a destination that holds it completes at once
 mod stats;
@@ -869,6 +870,7 @@ fn run_job<'a>(
         result = Err(WORKER_PANICKED);
     }
     stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+    lowram::check();
     // Release the file handle before taking the scheduler lock and before
     // `Lanes::finish` publishes status completion.
     job.request.release_file();
