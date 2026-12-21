@@ -426,8 +426,9 @@ fn commit(
 }
 
 /// `LARP_SAVE_RETRY` (default on, `0` or `off` restores): a save whose files
-/// another process holds is tried again. Source: ReVIctory 330fd13
-/// (SovietBearz0r, from MiniXS #501), GPL-3.0.
+/// another process holds is tried again, both reads and commits. Source:
+/// ReVIctory 330fd13 (SovietBearz0r, from MiniXS #501), GPL-3.0; read
+/// retries from Shiraz 2.6.
 fn save_retry_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| larp_core::switch_on("LARP_SAVE_RETRY"))
@@ -439,10 +440,74 @@ const SAVE_RETRIES: u32 = 8;
 /// for a moment, not for seconds.
 const SAVE_RETRY_MS: u64 = 290;
 
-/// Whether `error` is one a save may be tried again after: Windows holds a
-/// file it is scanning with `ERROR_ACCESS_DENIED` (5), `ERROR_SHARING_VIOLATION`
-/// (32) or `ERROR_LOCK_VIOLATION` (33). Every other error (a full disk, a
-/// quota) is the save's own.
+/// Shiraz 2.6: a save file another program holds for a moment (a virus
+/// scanner or the search indexer opening it as the game reads, which Windows
+/// answers with a sharing or lock violation) is read again a few times, up to
+/// about 0.4 s in all, before the call fails. Each retry is in the log.
+const READ_RETRY_WAITS_MS: [u64; 4] = [25, 50, 100, 200];
+
+/// Whether `error` is one a save read may be tried again after: Windows
+/// holds a file it is scanning with `ERROR_SHARING_VIOLATION` (32),
+/// `ERROR_LOCK_VIOLATION` (33) or `ERROR_USER_MAPPED_FILE` (1224), or the
+/// read was interrupted or timed out.
+fn transient_read(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(32 | 33 | 1224))
+        || matches!(error.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::TimedOut)
+}
+
+/// Runs `io`, retrying transient read failures up to `waits_ms.len()` times.
+fn retry_read_with<T>(
+    operation: &str,
+    waits_ms: &[u64],
+    enabled: bool,
+    mut sleep: impl FnMut(u64),
+    mut io: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match io() {
+            Ok(value) => {
+                if tries > 0 {
+                    tracing::info!(
+                        operation,
+                        retries = tries,
+                        "game save: read after retries (the file was busy)"
+                    );
+                }
+                return Ok(value);
+            }
+            Err(e) if enabled && transient_read(&e) && tries < waits_ms.len() => {
+                let wait = waits_ms[tries];
+                tracing::info!(
+                    operation,
+                    error = %e,
+                    attempt = tries + 1,
+                    retries = waits_ms.len(),
+                    "game save: a save file is busy; trying again"
+                );
+                sleep(wait);
+                tries += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// [`retry_read_with`] with the process's switch and waits.
+fn retry_read<T>(operation: &str, io: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    retry_read_with(
+        operation,
+        &READ_RETRY_WAITS_MS,
+        save_retry_on(),
+        |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+        io,
+    )
+}
+
+/// Whether `error` is one a save commit may be tried again after: Windows
+/// holds a file it is scanning with `ERROR_ACCESS_DENIED` (5),
+/// `ERROR_SHARING_VIOLATION` (32) or `ERROR_LOCK_VIOLATION` (33). Every other
+/// error (a full disk, a quota) is the save's own.
 fn transient(error: &std::io::Error) -> bool {
     matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
@@ -488,7 +553,8 @@ fn commit_retried(
 /// the old one-file-per-blob layout are converted first.
 fn containers(root: &Path) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+    let entries = retry_read("scan_provider", || std::fs::read_dir(root));
+    for entry in entries.into_iter().flatten().flatten() {
         let path = entry.path();
         let file = entry.file_name().to_string_lossy().into_owned();
         if !path.is_dir() {
@@ -497,7 +563,7 @@ fn containers(root: &Path) -> Vec<(String, PathBuf)> {
         if file.ends_with(".gone") {
             let _ = std::fs::remove_dir_all(&path);
         } else if file.contains('~') {
-            if let Ok(Some(v)) = current(&path) {
+            if let Ok(Some(v)) = retry_read("scan_provider", || current(&path)) {
                 out.push((v.name, path));
             }
         } else if let Some(name) = decode(&file)
@@ -564,7 +630,7 @@ fn migrate(root: &Path, name: &str, old: &Path) -> Option<PathBuf> {
 fn used_bytes(root: &Path) -> u64 {
     containers(root)
         .iter()
-        .filter_map(|(name, dir)| current_named(dir, name).ok().flatten())
+        .filter_map(|(name, dir)| retry_read("scan_provider", || current_named(dir, name)).ok().flatten())
         .map(|v| v.sizes().iter().map(|(_, size)| size).sum::<u64>())
         .sum()
 }
@@ -917,7 +983,7 @@ fn delete(root: &Path, name: &str) -> HRESULT {
 /// Reads the named blobs (all of them for `None`) of a container.
 fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
     let _saves = saves_lock();
-    let version = current_named(&c.dir, &c.name)
+    let version = retry_read("load_read_base", || current_named(&c.dir, &c.name))
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
     let names = names.unwrap_or_else(|| version.blobs.clone());
@@ -928,7 +994,8 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
             let data = if blob_size_check() {
                 read_blob(&c.dir, &version.blob(i), &name)?
             } else {
-                std::fs::read(version.blob(i)).map_err(|e| io_error(&c.dir, &e))?
+                retry_read("read_blob", || std::fs::read(version.blob(i)))
+                    .map_err(|e| io_error(&c.dir, &e))?
             };
             Ok((name, data))
         })
@@ -963,32 +1030,55 @@ fn read_blob(dir: &Path, path: &Path, name: &str) -> Result<Vec<u8>, HRESULT> {
     if !read_length_check() {
         return read_blob_legacy(dir, path, name);
     }
-    let mut file = std::fs::File::open(path).map_err(|e| io_error(dir, &e))?;
-    let len = file.metadata().map_err(|e| io_error(dir, &e))?.len();
-    #[cfg(test)]
-    read_tests::resize_after_metadata(path).map_err(|e| io_error(dir, &e))?;
-    read_blob_from(&mut file, len, dir, name)
+    let result = retry_read("read_blob", || -> std::io::Result<Result<Vec<u8>, HRESULT>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        #[cfg(test)]
+        read_tests::resize_after_metadata(path)?;
+        match read_blob_from_io(&mut file, len, dir, name) {
+            Ok(data) => Ok(Ok(data)),
+            Err(BlobReadError::Io(e)) => Err(e),
+            Err(BlobReadError::Refused(hr)) => Ok(Err(hr)),
+        }
+    });
+    match result {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err(hr)) => Err(hr),
+        Err(e) => Err(io_error(dir, &e)),
+    }
 }
 
 /// The pre-fix blob read, verbatim, for `LARP_XGAMESAVE_READ_LENGTH=0`.
 fn read_blob_legacy(dir: &Path, file: &Path, name: &str) -> Result<Vec<u8>, HRESULT> {
-    let mut file = std::fs::File::open(file).map_err(|e| io_error(dir, &e))?;
-    let len = file.metadata().map_err(|e| io_error(dir, &e))?.len();
-    if reportable_size(len).is_none() {
-        tracing::warn!(dir = %dir.display(), blob = name, len, "game save: blob too large to read");
-        return Err(NO_ACCESS);
+    let result = retry_read("read_blob", || -> std::io::Result<Result<Vec<u8>, HRESULT>> {
+        let mut f = std::fs::File::open(file)?;
+        let len = f.metadata()?.len();
+        if reportable_size(len).is_none() {
+            tracing::warn!(dir = %dir.display(), blob = name, len, "game save: blob too large to read");
+            return Ok(Err(NO_ACCESS));
+        }
+        let mut data = Vec::with_capacity(len as usize);
+        std::io::Read::read_to_end(&mut f, &mut data)?;
+        Ok(Ok(data))
+    });
+    match result {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err(hr)) => Err(hr),
+        Err(e) => Err(io_error(dir, &e)),
     }
-    let mut data = Vec::with_capacity(len as usize);
-    std::io::Read::read_to_end(&mut file, &mut data).map_err(|e| io_error(dir, &e))?;
-    Ok(data)
 }
 
-fn read_blob_from<R: std::io::Read>(
+enum BlobReadError {
+    Io(std::io::Error),
+    Refused(HRESULT),
+}
+
+fn read_blob_from_io<R: std::io::Read>(
     mut reader: R,
     expected_len: u64,
     dir: &Path,
     name: &str,
-) -> Result<Vec<u8>, HRESULT> {
+) -> Result<Vec<u8>, BlobReadError> {
     use std::io::Read as _;
     use std::sync::Once;
 
@@ -1002,13 +1092,13 @@ fn read_blob_from<R: std::io::Read>(
                 "game save: blob too large to read (said once)"
             );
         });
-        return Err(NO_ACCESS);
+        return Err(BlobReadError::Refused(NO_ACCESS));
     }
 
     // Reserve the probe byte too: appending it to a full buffer in
     // read_to_end could otherwise abort on allocation failure.
-    let expected = usize::try_from(expected_len).map_err(|_| NO_ACCESS)?;
-    let cap = expected.checked_add(1).ok_or(NO_ACCESS)?;
+    let expected = usize::try_from(expected_len).map_err(|_| BlobReadError::Refused(NO_ACCESS))?;
+    let cap = expected.checked_add(1).ok_or(BlobReadError::Refused(NO_ACCESS))?;
     let mut data = Vec::new();
     data.try_reserve_exact(cap).map_err(|e| {
         static NO_MEMORY: Once = Once::new();
@@ -1021,12 +1111,12 @@ fn read_blob_from<R: std::io::Read>(
                 "game save: could not reserve the blob buffer (said once)"
             );
         });
-        NO_ACCESS
+        BlobReadError::Refused(NO_ACCESS)
     })?;
     std::io::Read::by_ref(&mut reader)
         .take(expected_len.saturating_add(1))
         .read_to_end(&mut data)
-        .map_err(|e| io_error(dir, &e))?;
+        .map_err(BlobReadError::Io)?;
     if data.len() != expected {
         static RESIZED: Once = Once::new();
         RESIZED.call_once(|| {
@@ -1038,9 +1128,22 @@ fn read_blob_from<R: std::io::Read>(
                 "game save: blob length in bytes changed during read (said once)"
             );
         });
-        return Err(NO_ACCESS);
+        return Err(BlobReadError::Refused(NO_ACCESS));
     }
     Ok(data)
+}
+
+#[cfg(test)]
+fn read_blob_from<R: std::io::Read>(
+    reader: R,
+    expected_len: u64,
+    dir: &Path,
+    name: &str,
+) -> Result<Vec<u8>, HRESULT> {
+    read_blob_from_io(reader, expected_len, dir, name).map_err(|e| match e {
+        BlobReadError::Io(e) => io_error(dir, &e),
+        BlobReadError::Refused(hr) => hr,
+    })
 }
 
 /// One blob as the public API lays it out: name, size, data.
@@ -1107,7 +1210,7 @@ fn report(root: &Path, keep: impl Fn(&str) -> bool, context: *mut c_void, callba
         containers(root)
             .into_iter()
             .filter(|(name, _)| keep(name))
-            .filter_map(|(name, dir)| current_named(&dir, &name).ok().flatten())
+            .filter_map(|(name, dir)| retry_read("scan_provider", || current_named(&dir, &name)).ok().flatten())
             .map(|v| {
                 let modified = std::fs::metadata(v.dir.join(MANIFEST))
                     .and_then(|m| m.modified())
@@ -1267,7 +1370,7 @@ extern "system" fn enumerate_blobs(
     let prefix = text(prefix).unwrap_or_default();
     let blobs = {
         let _saves = saves_lock();
-        let version = current_named(&c.dir, &c.name).ok().flatten();
+        let version = retry_read("enumerate_blobs", || current_named(&c.dir, &c.name)).ok().flatten();
         version.map(|v| v.sizes()).unwrap_or_default()
     };
     for (name, size) in blobs.into_iter().filter(|(n, _)| n.starts_with(&prefix)) {
@@ -1728,6 +1831,63 @@ fn a_held_save_is_retried_eight_times_290_ms_apart() {
         assert_eq!(retry_wait(attempt), Some(std::time::Duration::from_millis(290)), "try {attempt}");
     }
     assert_eq!(retry_wait(SAVE_RETRIES), None);
+}
+
+#[cfg(test)]
+#[test]
+fn a_busy_save_read_is_retried_four_times_25_50_100_200_ms_apart() {
+    assert_eq!(READ_RETRY_WAITS_MS, [25, 50, 100, 200]);
+    for code in [32, 33, 1224] {
+        assert!(transient_read(&std::io::Error::from_raw_os_error(code)), "error {code}");
+    }
+    for code in [2, 5, 39, 87, 112] {
+        assert!(!transient_read(&std::io::Error::from_raw_os_error(code)), "error {code}");
+    }
+    for kind in [std::io::ErrorKind::Interrupted, std::io::ErrorKind::TimedOut] {
+        assert!(transient_read(&std::io::Error::from(kind)), "{kind:?}");
+    }
+    assert!(!transient_read(&std::io::Error::from(std::io::ErrorKind::NotFound)));
+
+    let sharing = || std::io::Error::from_raw_os_error(32);
+    // A file held twice, then readable: three calls, two waits.
+    let mut waits = Vec::new();
+    let mut calls = 0;
+    let got = retry_read_with("test", &READ_RETRY_WAITS_MS, true, |ms| waits.push(ms), || {
+        calls += 1;
+        if calls < 3 { Err(sharing()) } else { Ok(7) }
+    });
+    assert_eq!(got.unwrap(), 7);
+    assert_eq!(calls, 3);
+    assert_eq!(waits, [25, 50]);
+
+    // A missing file is not retried.
+    let mut calls = 0;
+    let got: std::io::Result<()> = retry_read_with("test", &READ_RETRY_WAITS_MS, true, |_| unreachable!(), || {
+        calls += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    });
+    assert!(got.is_err());
+    assert_eq!(calls, 1);
+
+    // Still held after every retry: 1 + 4 calls, all four waits.
+    let mut waits = Vec::new();
+    let mut calls = 0;
+    let got: std::io::Result<()> = retry_read_with("test", &READ_RETRY_WAITS_MS, true, |ms| waits.push(ms), || {
+        calls += 1;
+        Err(sharing())
+    });
+    assert!(got.is_err());
+    assert_eq!(calls, 1 + READ_RETRY_WAITS_MS.len());
+    assert_eq!(waits, READ_RETRY_WAITS_MS);
+
+    // `LARP_SAVE_RETRY=0`: one try, no wait.
+    let mut calls = 0;
+    let got: std::io::Result<()> = retry_read_with("test", &READ_RETRY_WAITS_MS, false, |_| unreachable!(), || {
+        calls += 1;
+        Err(sharing())
+    });
+    assert!(got.is_err());
+    assert_eq!(calls, 1);
 }
 
 /// `LARP_SAVE_WRITER=1` on real files (from soggybiscot 14dec): a queue of

@@ -2492,6 +2492,11 @@ static WARMING_CACHE: AtomicBool = AtomicBool::new(false);
 /// until the batch is made, the count at the top ([`progress`]).
 pub fn wait_until_all_made() {
     if !waits() {
+        // Shiraz 2.7 (VODKA 0.9.0-rc.4): even with no wait, apply it once
+        // the title's phases are created.
+        if let Some(h) = crate::host::host() {
+            crate::host::apply_background_mode(h);
+        }
         return;
     }
     let began = Instant::now();
@@ -2511,6 +2516,11 @@ pub fn wait_until_all_made() {
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     PHASES_DONE.store(true, Ordering::Relaxed);
+    // Shiraz 2.7 (VODKA 0.9.0-rc.4): after the drain, so a quick start that
+    // leaves pipelines to make in the world applies it too.
+    if let Some(h) = crate::host::host() {
+        crate::host::apply_background_mode(h);
+    }
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
