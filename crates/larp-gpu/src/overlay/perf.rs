@@ -21,6 +21,32 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub(crate) mod monitor;
 
+/// The configured host virtual key for the performance overlay. The default
+/// is F9; zero disables the shortcut and leaves the key to the game.
+static PANEL_KEY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0x78);
+
+/// The key read by [`poll_key`] and by `larp_hle`'s gameinput.
+pub fn panel_key() -> u8 {
+    PANEL_KEY.load(Ordering::Relaxed)
+}
+
+/// Changes the overlay key live. A key held across the change must be
+/// released before it can cycle the panel again.
+pub fn set_panel_key(vk: u8) {
+    if PANEL_KEY.swap(vk, Ordering::AcqRel) != vk {
+        RELEASE_FIRST.store(vk != 0, Ordering::Release);
+    }
+}
+
+/// Set when the configured key changed: the next held state primes the edge
+/// without toggling, and clears once the key is seen released.
+static RELEASE_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `vk` is the configured overlay shortcut (off means no key).
+pub fn is_panel_key(vk: u8) -> bool {
+    vk != 0 && vk == panel_key()
+}
+
 /// F9 keeps the compact readout first. Turning off the monitor restores
 /// the original three choices, including the original names in settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,29 +117,80 @@ pub fn size() -> Size {
     Size::of(toggles())
 }
 
-/// Whether F9 is held, as last seen.
+/// Whether the performance overlay key is held, as last seen.
 static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// F9 seen held or not (by the title's input or by [`poll_key`]): a press shows the next size.
+/// The edge rule for [`key`] and [`prime`]: `(toggle, new_release_first)`.
+/// A configured key change primes the held state without toggling until the
+/// key has been released once.
+pub fn edge_action(enabled: bool, release_first: bool, held_before: bool, held_now: bool) -> (bool, bool) {
+    if !enabled {
+        return (false, false);
+    }
+    if release_first {
+        return (false, held_now);
+    }
+    (!held_before && held_now, false)
+}
+
+fn apply_key(held: bool, allow_toggle: bool) {
+    let enabled = panel_key() != 0;
+    let release_first = RELEASE_FIRST.load(Ordering::Acquire);
+    let before = HELD.load(Ordering::Acquire);
+    let (mut toggle, next_release) = edge_action(enabled, release_first, before, held);
+    if !allow_toggle {
+        toggle = false;
+    }
+    HELD.store(if enabled { held } else { false }, Ordering::Release);
+    RELEASE_FIRST.store(next_release, Ordering::Release);
+    if toggle {
+        trigger();
+    }
+}
+
+/// The overlay key seen held or not (by the title's input or by [`poll_key`]):
+/// a press shows the next size.
 pub fn key(held: bool) {
-    if HELD.swap(held, Ordering::AcqRel) != held && held {
-        // Only query modifiers on the F9 edge. A pad chord still cycles normally.
-        let down = |vk| {
-            // SAFETY: VK_SHIFT or VK_CONTROL, a plain key state query.
-            (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) }) < 0
-        };
-        match shortcut(guide(), down(0x10), down(0x11)) {
-            Shortcut::Cycle => toggle(),
-            Shortcut::Hide => quick_hide(),
-            Shortcut::Reset => {
-                // Keep the view and last quick-hide selection. Reset both
-                // histories under the same lock order as a size change.
-                let mut held = sampler::lock();
-                *held = None;
-                super::painted::sized(Size::Off);
-            }
+    apply_key(held, true);
+}
+
+/// Updates the key state without cycling the panel (used while F10 keeps
+/// Page Up / Page Down as its tab keys).
+pub fn prime(held: bool) {
+    apply_key(held, false);
+}
+
+fn trigger() {
+    // Only query modifiers on the overlay key edge. A pad chord still cycles normally.
+    let down = |vk| {
+        // SAFETY: VK_SHIFT or VK_CONTROL, a plain key state query.
+        (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) }) < 0
+    };
+    match shortcut(guide(), down(0x10), down(0x11)) {
+        Shortcut::Cycle => toggle(),
+        Shortcut::Hide => quick_hide(),
+        Shortcut::Reset => {
+            // Keep the view and last quick-hide selection. Reset both
+            // histories under the same lock order as a size change.
+            let mut held = sampler::lock();
+            *held = None;
+            super::painted::sized(Size::Off);
         }
     }
+}
+
+#[test]
+fn key_edges_prime_across_live_changes_and_off_disables() {
+    assert_eq!(edge_action(false, false, false, true), (false, false));
+    assert_eq!(edge_action(true, false, false, true), (true, false));
+    assert_eq!(edge_action(true, false, true, true), (false, false));
+    assert_eq!(edge_action(true, false, true, false), (false, false));
+    // The first state after a key change never toggles, even if held.
+    assert_eq!(edge_action(true, true, false, true), (false, true));
+    assert_eq!(edge_action(true, true, true, true), (false, true));
+    // Release clears the prime; the next press toggles.
+    assert_eq!(edge_action(true, true, true, false), (false, false));
+    assert_eq!(edge_action(true, false, false, true), (true, false));
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -177,7 +254,7 @@ fn compact_alias_and_shift_f9_restore_the_view_without_changing_the_cycle() {
     }
 }
 
-/// F9 read while the game's window has the focus, at most every [`POLL_EVERY_MS`]: the title does not
+/// The overlay key read while the game's window has the focus, at most every [`POLL_EVERY_MS`]: the title does not
 /// poll its input at every moment (at the start, while it loads), and a press then was lost. (A
 /// press is held for longer than that, and the queries are system calls: not made at each present.)
 fn poll_key() {
@@ -189,6 +266,11 @@ fn poll_key() {
         return;
     }
     LAST.store(now, Ordering::Relaxed);
+    let vk = panel_key();
+    if vk == 0 {
+        key(false);
+        return;
+    }
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let mut pid = 0u32;
@@ -199,11 +281,11 @@ fn poll_key() {
     };
     if ours {
         // SAFETY: as above.
-        key(unsafe { GetAsyncKeyState(0x78) } as u16 & 0x8000 != 0);
+        key(unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0);
     }
 }
 
-/// The time between two readings of F9 by [`poll_key`].
+/// The time between two readings of the overlay key by [`poll_key`].
 const POLL_EVERY_MS: u64 = 50;
 
 /// The next size: small, medium, off, and small again.

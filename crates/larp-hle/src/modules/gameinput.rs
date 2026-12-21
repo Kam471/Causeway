@@ -839,15 +839,62 @@ fn photo_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
-/// The performance panel's key, F9 (`larp_gpu::overlay::perf`): each
-/// press shows or hides the panel. The title is not given the key.
+/// Whether `vk` is the configured performance overlay key (F9 by default;
+/// off means no key).
+pub(crate) fn is_perf_key(vk: u8) -> bool {
+    larp_gpu::overlay::perf::is_panel_key(vk)
+}
+
+/// Changes the performance overlay shortcut live. Causeway's flight keys
+/// are fixed (not resolved per binding), so there is no reservation table to
+/// refresh here.
+pub(crate) fn set_perf_key(vk: u8) {
+    larp_gpu::overlay::perf::set_panel_key(vk);
+}
+
+/// The performance panel's key (`larp_gpu::overlay::perf`): each press
+/// shows or hides the panel. The title is not given the key. While F10 is
+/// open, Page Up / Page Down stay available as its tab keys even when one
+/// of them is also the overlay key.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
+    let key = larp_gpu::overlay::perf::panel_key();
+    if key == 0 {
+        larp_gpu::overlay::perf::key(false);
+        return keys;
+    }
+    let held = keys.iter().any(|k| k.virtual_key == key);
+    if mnk::menu_open() && matches!(key, 0x21 | 0x22) {
+        // Keep the shared edge state in sync without cycling or taking the key.
+        larp_gpu::overlay::perf::prime(held);
+        return keys;
+    }
     // (The panel also reads the key itself now and then, for when the title
     // does not poll; both go through `perf::key` so one press is one step.)
-    larp_gpu::overlay::perf::key(keys.iter().any(|k| k.virtual_key == F9));
-    keys.retain(|k| k.virtual_key != F9);
+    larp_gpu::overlay::perf::key(held);
+    keys.retain(|k| k.virtual_key != key);
     keys
+}
+
+/// The edge/policy half of [`perf_key`] for the pure tests: given the
+/// configured key, whether it is currently held, whether F10 is open, the
+/// last seen held state and the key state after a live change, returns
+/// `(consume, prime, report_held, toggle)`.
+#[cfg(test)]
+fn perf_key_step(
+    key: u8,
+    held: bool,
+    menu_open: bool,
+    release_first: bool,
+    held_before: bool,
+) -> (bool, bool, bool, bool) {
+    if key == 0 {
+        return (false, false, false, false);
+    }
+    if menu_open && matches!(key, 0x21 | 0x22) {
+        return (false, true, held, false);
+    }
+    let (toggle, _) = larp_gpu::overlay::perf::edge_action(true, release_first, held_before, held);
+    (true, false, held, toggle)
 }
 
 /// The key that switches the first-person view (`first_person`): F8, or what
@@ -912,8 +959,8 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     static HELD: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
     let first_person = first_person_key();
     let taken = [
-        first_person != Some(KEYS[0]),
-        larp_gpu::passrec::on() && first_person != Some(KEYS[1]),
+        first_person != Some(KEYS[0]) && !is_perf_key(KEYS[0]),
+        larp_gpu::passrec::on() && first_person != Some(KEYS[1]) && !is_perf_key(KEYS[1]),
     ];
     for (i, key) in KEYS.into_iter().enumerate() {
         if !taken[i] {
@@ -2775,6 +2822,34 @@ mod photo_key_tests {
             assert_eq!(photo_key_of(Some(off)), None, "{off}");
         }
         assert_eq!(photo_key_of(Some("PrintScreen")), None);
+    }
+}
+
+#[cfg(test)]
+mod perf_key_tests {
+    use super::perf_key_step;
+
+    /// The overlay key edge is physical: a key held across a live key
+    /// change does not toggle until released and pressed again, off consumes
+    /// nothing, and F10 keeps Page Up / Page Down while it is open.
+    #[test]
+    fn overlay_key_edges_handle_off_live_changes_and_menu_tabs() {
+        // Off: never consumed, no toggle.
+        assert_eq!(perf_key_step(0, true, false, false, false), (false, false, false, false));
+        // Fresh F9 press, then held: one toggle.
+        assert_eq!(perf_key_step(0x78, true, false, false, false), (true, false, true, true));
+        assert_eq!(perf_key_step(0x78, true, false, false, true), (true, false, true, false));
+        // Key changed to F12 while F12 was already held: primed, no toggle.
+        assert_eq!(perf_key_step(0x7b, true, false, true, false), (true, false, true, false));
+        assert_eq!(perf_key_step(0x7b, false, false, true, true), (true, false, false, false));
+        assert_eq!(perf_key_step(0x7b, true, false, false, false), (true, false, true, true));
+        // Page Up / Page Down stay F10's tab keys while the menu is open.
+        for vk in [0x21, 0x22] {
+            assert_eq!(perf_key_step(vk, true, true, false, false), (false, true, true, false));
+            assert_eq!(perf_key_step(vk, true, false, false, false), (true, false, true, true));
+        }
+        // F9 still toggles while F10 is open.
+        assert_eq!(perf_key_step(0x78, true, true, false, false), (true, false, true, true));
     }
 }
 

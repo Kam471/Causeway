@@ -82,6 +82,8 @@ pub enum Target {
     Rumble,
     /// Layer-only scale on top of the player's mouse bindings.
     MouseSpeed { aiming: bool },
+    /// Host virtual key for cycling the performance overlay. Zero disables it.
+    PanelKey,
     /// The first-person camera's horizontal field of view at 16:9
     /// (`larp_hle::firstperson::set_fov`): 70 to 120 degrees, 0 the title's
     /// own.
@@ -141,6 +143,7 @@ impl Target {
             Target::FirstPerson => Some("off"),
             Target::Rumble => Some("on"),
             Target::MouseSpeed { .. } => Some("100%"),
+            Target::PanelKey => Some("f9"),
             Target::FirstPersonFov => Some("the game's own"),
             Target::Launch => Some("off"),
         }
@@ -174,6 +177,7 @@ impl Target {
             | Target::FirstPersonFov
             | Target::Launch
             | Target::MouseSpeed { .. }
+            | Target::PanelKey
             | Target::Rumble => false,
         }
     }
@@ -255,6 +259,28 @@ pub struct Setting {
 }
 
 impl Setting {
+    /// Shared by settings.ini readers in the menu and runtime. Aliases
+    /// resolve only to declared choices, never an arbitrary virtual key.
+    pub fn choice_index(&self, value: &str) -> Option<usize> {
+        let value = if self.target == Target::PanelKey {
+            match value.to_ascii_lowercase().as_str() {
+                "none" | "disabled" => "off",
+                "ins" => "insert",
+                "pgup" | "page up" => "pageup",
+                "pgdn" | "page down" => "pagedown",
+                "scrlk" | "scroll lock" => "scrolllock",
+                "prtsc" | "print screen" => "printscreen",
+                _ => value,
+            }
+        } else {
+            value
+        };
+        self.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)).or_else(|| {
+            let number = value.parse::<f64>().ok()?;
+            self.choices.iter().position(|c| (c.value - number).abs() < 1e-4)
+        })
+    }
+
     /// Whether the option is given at the launch alone, by its environment
     /// variable: one the title takes only at its start ([`When::Start`]).
     /// It is in neither the file nor the menu, where a choice would do
@@ -295,6 +321,30 @@ const fn c(text: &'static str, value: f64) -> Choice {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+
+// Virtual keys in menu order. F10 belongs to the settings menu.
+const PANEL_KEYS: &[Choice] = &[
+    c("f1", 0x70 as f64),
+    c("f2", 0x71 as f64),
+    c("f3", 0x72 as f64),
+    c("f4", 0x73 as f64),
+    c("f5", 0x74 as f64),
+    c("f6", 0x75 as f64),
+    c("f7", 0x76 as f64),
+    c("f8", 0x77 as f64),
+    c("f9", 0x78 as f64),
+    c("f11", 0x7A as f64),
+    c("f12", 0x7B as f64),
+    c("insert", 0x2D as f64),
+    c("home", 0x24 as f64),
+    c("end", 0x23 as f64),
+    c("pageup", 0x21 as f64),
+    c("pagedown", 0x22 as f64),
+    c("pause", 0x13 as f64),
+    c("scrolllock", 0x91 as f64),
+    c("printscreen", 0x2C as f64),
+    c("off", 0x00 as f64),
+];
 
 const MOUSE_SPEED: &[Choice] = &[
     c("25%", 0.25), c("40%", 0.4), c("50%", 0.5), c("60%", 0.6), c("70%", 0.7),
@@ -684,6 +734,16 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "panel_key",
+        page: Page::Picture,
+        label: "Performance overlay key",
+        about: "Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut. F10 stays the settings menu key.",
+        target: Target::PanelKey,
+        choices: PANEL_KEYS,
+        when: When::Now,
+        env: Some("LARP_PANEL_KEY"),
+    },
+    Setting {
         key: "ultrawide_hud",
         page: Page::Picture,
         label: "Ultrawide HUD",
@@ -951,5 +1011,55 @@ mod when_tests {
         assert_eq!(last.value, 2.0);
         assert!(s.choices.iter().all(|c| c.value <= 2.0), "4.0 exhausted the culling-record pool");
         assert!(s.about.contains("capped at 2"), "{}", s.about);
+    }
+}
+
+#[cfg(test)]
+mod panel_key_tests {
+    use super::{SETTINGS, Target};
+
+    fn def() -> &'static super::Setting {
+        SETTINGS.iter().find(|s| s.key == "panel_key").expect("panel_key setting")
+    }
+
+    #[test]
+    fn panel_key_choices_exclude_f10_and_default_to_f9() {
+        let s = def();
+        assert_eq!(s.target, Target::PanelKey);
+        assert_eq!(s.target.layer_default(), Some("f9"));
+        assert_eq!(s.env, Some("LARP_PANEL_KEY"));
+        assert!(!s.target.in_block());
+        assert_eq!(s.choice_index("default"), None);
+        assert_eq!(s.choice_index("f9"), Some(8));
+        assert_eq!(s.choices[8].value, 0x78 as f64);
+        assert!(s.choices.iter().all(|c| c.text != "f10" && c.value != 0x79 as f64));
+    }
+
+    #[test]
+    fn panel_key_aliases_resolve_only_to_declared_choices() {
+        let s = def();
+        for (name, vk) in [
+            ("F9", 0x78),
+            ("f12", 0x7b),
+            ("Ins", 0x2d),
+            ("PGUP", 0x21),
+            ("PgDn", 0x22),
+            ("ScrLk", 0x91),
+            ("PrtSc", 0x2c),
+            ("Off", 0),
+            ("none", 0),
+            ("DISABLED", 0),
+            ("page up", 0x21),
+            ("Page Down", 0x22),
+            ("scroll lock", 0x91),
+            ("print screen", 0x2c),
+            ("120", 0x78),
+        ] {
+            let pick = s.choice_index(name).unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(s.choices[pick].value, vk as f64, "{name}");
+        }
+        for invalid in ["f10", "F10", "121", "0x79", "F13", "Space", ""] {
+            assert_eq!(s.choice_index(invalid), None, "{invalid}");
+        }
     }
 }

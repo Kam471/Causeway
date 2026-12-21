@@ -90,6 +90,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &["gamma", "taa", "motion_blur", "motion_blur_limit", "motion_blur_scale", "ray_tracing", "graphics"],
             ),
             ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*time", "*preset", "*freeze", "*wset", "*wcycle"]),
+            ("look.section.panels", &["panel_key"]),
         ],
     ),
     (
@@ -755,7 +756,8 @@ fn view(s: &State) -> View {
                         // Fixed by the launcher's variable: its value, said to be the launcher's,
                         // not a dead row.
                         Some((text, _)) => {
-                            let value = larp_core::i18n::format("look.env.value", &[&text.as_str()]);
+                            let shown = super::choice_display(opt.def, text);
+                            let value = larp_core::i18n::format("look.env.value", &[&shown.as_str()]);
                             Line::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
                         }
                         None => {
@@ -855,7 +857,8 @@ fn view(s: &State) -> View {
             match (&opt.env, super::env_var(opt.def)) {
                 (Some((text, _)), Some(var)) => {
                     // The launcher's value for now; a choice here is saved and wins at the next start.
-                    notes.push(larp_core::i18n::format("look.env.about", &[&var, &text.as_str()]))
+                    let shown = super::choice_display(opt.def, text);
+                    notes.push(larp_core::i18n::format("look.env.about", &[&var, &shown.as_str()]))
                 }
                 _ if !opt.def.works() => notes.push(t("look.not_working").to_owned()),
                 _ if menu::live_prompts_row(opt.def) => notes.push(t("look.prompts.live").to_owned()),
