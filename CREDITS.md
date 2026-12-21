@@ -286,3 +286,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ### Causeway 2.9.0
 
 - [larp-more-better v0.8.1](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.8.1) (`82a3657af3`, GPL-3.0-or-later), which carries Beer's `D16_S8` depth-bias scaling (from clancy-larp `87084edf`) and the later form of [VODKA PR #4020](https://github.com/skuza-oss/vodka/pull/4020)'s complete-mip repair: scaling the console's 16-bit depth bias by 256 on the host's 24-bit depth (`LARP_D16_BIAS`), keeping a complete streamed texture when a growth misses a level or slice, and bringing a volume's whole missing suffix when a gap is possible (under `LARP_MIPS_COMPLETE_REPAIR`). The rest of v0.8.1 was reviewed and deferred; see the port notes.
+
+### Causeway 2.10.0
+
+- [Legend](https://github.com/fixafail/Legend) (GPL-3.0-or-later) commits `e3ea0d4c` (compute-queue write layouts count as written, `LARP_BARRIER_COMPUTE_WRITES`), `670542c9` (NVAPI loaded from System32), `9d4645d6` (a mod's DLL finds the libraries beside it), `94d6d58b`/`f43baaa6`/`0ce9ab04`/`37df2b61` (Reflex pre-tick SleepGuard, `LARP_REFLEX_SLEEP_GUARD`), and `0fe08e19` (short-title-scratch fallback, `LARP_RT_SHORT_SCRATCH`); [Ryuki V1.4](https://github.com/YukiRyuu/ryuki-v1) (`lod_scale`/object detail distance capped at 2.0, crash guardrail); CNF 1.0.17's F10 reset debounce was audited against the existing `LARP_F10_SETTLE` settle and required no change. See the port notes for what was deferred.

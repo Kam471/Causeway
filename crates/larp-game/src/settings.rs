@@ -836,7 +836,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("hair_gpu_memory_budget", "Hair memory budget", "Memory budget of hair on the card.", 0x51c, Kind::I32, QUALITY, When::Now),
     untested("hair_simulation_quality", "Hair simulation quality", "Quality of the hair simulation.", 0x520, Kind::I32, QUALITY, When::Now),
-    untested("lod_scale", "Object detail distance", "Distance scale of object detail.", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("lod_scale", "Object detail distance", "Distance scale of object detail (capped at 2; 4 exhausted the title's fixed culling-record pool).", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0)], When::Now),
     untested("tex_lod_scale_global", "Texture distance, all", "Texture detail distance scale, all textures.", 0x528, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("tex_lod_scale_mat_high", "Texture distance, high mat.", "Texture detail distance scale, high-detail materials.", 0x52c, Kind::F32, &[c("0.0625", 0.0625), c("0.125", 0.125), c("0.1875", 0.1875), c("0.25", 0.25), c("0.375", 0.375), c("0.5", 0.5), c("1", 1.0)], When::Now),
     untested("tex_lod_scale_mat_med", "Texture distance, medium mat.", "Texture detail distance scale, medium-detail materials.", 0x530, Kind::F32, &[c("0.125", 0.125), c("0.25", 0.25), c("0.375", 0.375), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("2", 2.0)], When::Now),
@@ -941,5 +941,15 @@ mod when_tests {
         }
         assert_eq!(SETTINGS.iter().filter(|s| !s.works()).count(), super::NOT_WORKING.len());
         assert!(SETTINGS.iter().find(|s| s.key == "frame_rate").is_some_and(|s| s.works()));
+    }
+
+    #[test]
+    fn object_detail_distance_stops_at_two() {
+        let s = SETTINGS.iter().find(|s| s.key == "lod_scale").expect("lod_scale is modelled");
+        let last = s.choices.last().expect("choices");
+        assert_eq!(last.text, "2");
+        assert_eq!(last.value, 2.0);
+        assert!(s.choices.iter().all(|c| c.value <= 2.0), "4.0 exhausted the culling-record pool");
+        assert!(s.about.contains("capped at 2"), "{}", s.about);
     }
 }

@@ -479,6 +479,18 @@ const RUNTIME_ONLY: &[&str] = &[
     // before the 1 ms sleep (LARP_DESC_READ_YIELD, VODKA 7a812223):
     // scheduling only; no pipeline description follows.
     "LARP_DESC_READ_YIELD",
+    // Compute-queue write layouts count as written for host queue ordering
+    // (LARP_BARRIER_COMPUTE_WRITES, Legend e3ea0d4c): barrier bookkeeping
+    // only; no pipeline description follows.
+    "LARP_BARRIER_COMPUTE_WRITES",
+    // Reflex pre-tick sleeps are given up after five long ones in a row until
+    // the mode or frame generation changes (LARP_REFLEX_SLEEP_GUARD, Legend
+    // 94d6d58b..37df2b61): sleep scheduling only; no pipeline description.
+    "LARP_REFLEX_SLEEP_GUARD",
+    // A build with too little title scratch takes the layer's scratch buffer
+    // (LARP_RT_SHORT_SCRATCH, Legend 0fe08e19): build scratch selection only;
+    // no pipeline description follows.
+    "LARP_RT_SHORT_SCRATCH",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1280,6 +1292,7 @@ mod tests {
             "LARP_ALIAS_SYNC", "LARP_FG_RESET_KEPT", "LARP_PAGER_SMALL_BUDGETS", "LARP_MVFG_GRID_SCALE", "LARP_DEFER_UPSCALER_RESET",
             "LARP_ALIAS_LET_GO",
             "LARP_REFLEX_FIRST_FLIP", "LARP_XMEM_STALE_RESERVATIONS", "LARP_DESC_READ_YIELD",
+            "LARP_BARRIER_COMPUTE_WRITES", "LARP_REFLEX_SLEEP_GUARD", "LARP_RT_SHORT_SCRATCH",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
