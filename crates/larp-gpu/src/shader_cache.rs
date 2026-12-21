@@ -18,6 +18,49 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use larp_pipeline::{Cache, Converter};
+// larp-fast-key-begin
+use larp_pipeline::Durability;
+
+/// Entries whose trailer did not match their bytes ([`larp_pipeline::Entry::Torn`]),
+/// translated again.
+static TORN: AtomicU64 = AtomicU64::new(0);
+
+/// Whether `LARP_SHADER_CACHE_FAST_WRITE` asks for the checksummed write:
+/// only `1`/`on`/`true`/`yes` (trimmed, any case); unset, off words and
+/// unknown values keep the per-entry flush.
+fn fast_write_on(value: Option<&str>) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()) {
+        Some(v) if matches!(v.as_str(), "1" | "on" | "true" | "yes") => true,
+        Some(v) if v.is_empty() || matches!(v.as_str(), "0" | "off" | "false" | "no") => false,
+        Some(v) => {
+            tracing::warn!(value = %v, "shader cache: LARP_SHADER_CACHE_FAST_WRITE is not a switch word, off");
+            false
+        }
+        None => false,
+    }
+}
+
+/// How a new translation is written (`LARP_SHADER_CACHE_FAST_WRITE`, read
+/// once, off by default): by default flushed to the disk before it is
+/// published, one flush per translation ([`Durability::SyncEach`]); with the
+/// switch on, published without flushing the disk, ended with a checksum its
+/// reads check ([`Durability::Checked`]). Ported from clancy-larp v1.11.0
+/// (`44a5481`, `a333a8c`; GPL-3.0-or-later).
+fn durability() -> Durability {
+    const NAME: &str = "LARP_SHADER_CACHE_FAST_WRITE";
+    let fast = fast_write_on(std::env::var(NAME).ok().as_deref());
+    tracing::info!(
+        fast,
+        "shader cache: new translations {} ({NAME})",
+        if fast {
+            "written without a flush of the disk each, ended with a checksum their reads check"
+        } else {
+            "flushed to the disk each before they are kept"
+        }
+    );
+    if fast { Durability::Checked } else { Durability::SyncEach }
+}
+// larp-fast-key-end
 use larp_shader::emit::{HostShader, StaticSampler, UserData};
 use larp_shader::resource::RootIndexedView;
 use larp_shader::{HwStage, RootType};
@@ -30,6 +73,9 @@ static MISSES: AtomicU64 = AtomicU64::new(0);
 pub fn use_shader_cache(dir: PathBuf) {
     match Cache::open(dir) {
         Ok(cache) => {
+            // larp-fast-key-begin
+            let cache = cache.with_durability(durability());
+            // larp-fast-key-end
             let _ = CACHE.set(cache);
         }
         Err(e) => tracing::warn!(error = %e, "shader cache: cannot be opened, every shader is translated afresh"),
@@ -247,6 +293,18 @@ fn cached(
             let _zone = larp_tracy::zone!("shader cache: read");
             std::fs::read(&path).ok().and_then(|b| decode(&b))
         };
+        // larp-fast-key-begin
+        if read.is_none() && matches!(larp_pipeline::read_entry(&path), Ok(larp_pipeline::Entry::Torn)) {
+            let torn = TORN.fetch_add(1, Ordering::Relaxed) + 1;
+            if torn == 1 {
+                tracing::warn!(
+                    path = %path.display(),
+                    "shader cache: an entry fails its checksum, a write cut short by a crash of the \
+                     system or a power loss; translated again (said once)"
+                );
+            }
+        }
+        // larp-fast-key-end
         if let Some(shader) = read {
             let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
                 (&MISSES, "translated and cached")
@@ -379,6 +437,11 @@ fn encode(s: &HostShader) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8]) -> Option<HostShader> {
+    // larp-fast-key-begin
+    // A checked entry ends in a trailer of its BLAKE3 and a mark: read the
+    // payload, and refuse a torn one (none) so the caller translates again.
+    let bytes = larp_pipeline::entry_payload(bytes)?;
+    // larp-fast-key-end
     struct Reader<'a>(&'a [u8]);
     impl<'a> Reader<'a> {
         fn take(&mut self, n: usize) -> Option<&'a [u8]> {
@@ -523,3 +586,90 @@ fn page_boundary_shader_cache_replays_dispatch() {
     assert_eq!(counts(), (before.0 + 1, before.1 + 1), "warm dispatch must load from disk");
     std::fs::remove_dir_all(dir).expect("remove test shader cache");
 }
+// larp-fast-key-begin
+#[cfg(test)]
+mod fast_write_tests {
+    use super::{Durability, HostShader, UserData, cached, fast_write_on};
+    use larp_pipeline::{Cache, Entry, read_entry};
+    use larp_shader::emit::StaticSampler;
+    use larp_shader::resource::RootIndexedView;
+    use larp_shader::{HwStage, RootType};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn fast_write_is_off_unless_asked() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("FALSE"), Some(" no "), Some("maybe")] {
+            assert!(!fast_write_on(off), "{off:?}");
+        }
+        for on in [Some("1"), Some("on"), Some("TRUE"), Some(" yes ")] {
+            assert!(fast_write_on(on), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn an_entry_cut_short_is_translated_again_under_either_durability() {
+        let stub = |tag: u8| HostShader {
+            stage: HwStage::Ps,
+            dxil: vec![0x44, 0x58, 0x42, 0x43, tag, 0, 0, 0],
+            user_data: vec![UserData { index: 2, slot: 1, root: RootType::Table, dword: 3 }],
+            samplers: Vec::new(),
+            static_samplers: Vec::<StaticSampler>::new(),
+            root_cbvs: vec![4],
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::<RootIndexedView>::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0, 0],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+        };
+        for durability in [Durability::SyncEach, Durability::Checked] {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("larp-shader-cut-{}-{unique}", std::process::id()));
+            let cache = Cache::open(&dir).expect("open cache").with_durability(durability);
+            let translations = AtomicUsize::new(0);
+            let look = |container: &[u8], tag: u8| {
+                cached(&cache, "shader.dxil", &[7; 32], false, false, &[0; 32], container, |_| {
+                    translations.fetch_add(1, Ordering::Relaxed);
+                    Ok(stub(tag))
+                })
+                .expect("translation")
+            };
+            assert_eq!(look(b"program", 1), stub(1));
+            let n = translations.load(Ordering::Relaxed);
+            assert_eq!(look(b"program", 9), stub(1), "{durability:?}: a hit");
+            assert_eq!(translations.load(Ordering::Relaxed), n);
+            let entry = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .flat_map(|d| std::fs::read_dir(d.path()).unwrap().filter_map(Result::ok))
+                .map(|e| e.path())
+                .find(|p| p.is_file())
+                .expect("the entry on disk");
+            let whole = std::fs::read(&entry).unwrap();
+            let half = whole.len() / 2;
+            let cuts: [Vec<u8>; 4] = [
+                vec![0; whole.len()],
+                [vec![0; half], whole[half..].to_vec()].concat(),
+                [whole[..half].to_vec(), vec![0; whole.len() - half]].concat(),
+                whole[..whole.len() - 3].to_vec(),
+            ];
+            for (k, cut) in cuts.iter().enumerate() {
+                std::fs::write(&entry, cut).unwrap();
+                let before = translations.load(Ordering::Relaxed);
+                assert_eq!(look(b"program", 2 + k as u8), stub(2 + k as u8), "{durability:?}: cut {k}");
+                assert_eq!(translations.load(Ordering::Relaxed), before + 1, "{durability:?}: cut {k} translated again");
+                assert_eq!(look(b"program", 99), stub(2 + k as u8), "{durability:?}: cut {k} kept again");
+                if durability == Durability::Checked {
+                    assert_eq!(read_entry(&entry).unwrap(), Entry::Output(super::encode(&stub(2 + k as u8))));
+                }
+            }
+            std::fs::remove_dir_all(dir).expect("remove test cache");
+        }
+    }
+}
+// larp-fast-key-end

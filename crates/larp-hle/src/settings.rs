@@ -25,6 +25,7 @@
 mod file;
 mod look;
 mod menu;
+mod display;
 /// `LARP_NS_XML`: native-settings' `NativeSettings.xml` from this build's options.
 pub(crate) mod nsxml;
 pub(crate) mod extras;
@@ -131,6 +132,16 @@ impl Opt {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
             },
+        }
+    }
+
+    /// The value the menu shows: the display-mode row shows what the window
+    /// is now (`display::row_mode`), other rows their wanted value.
+    fn shown(&self) -> String {
+        if self.def.target == Target::DisplayMode {
+            display::row_mode(self.wanted).to_owned()
+        } else {
+            self.text(self.wanted)
         }
     }
 
@@ -346,6 +357,12 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if s.target == Target::FrameWarp {
         return larp_gpu::framewarp::Mode::parse(value).map(|m| Some(m as usize));
     }
+    if s.target == Target::DisplayMode
+        && let Some(mode) = display::mode_named(value)
+        && let Some(i) = s.choices.iter().position(|c| c.text == mode)
+    {
+        return Some(Some(i));
+    }
     s.choice_index(value).map(Some)
 }
 
@@ -379,6 +396,11 @@ fn rt_preset(key: &str, fast: bool) -> Option<f64> {
 
 /// The variable that fixes `def` when [`env`] gave it a value: its own, else the preset's.
 fn env_var(def: &Setting) -> Option<&'static str> {
+    if def.target == Target::DisplayMode
+        && let Some(var) = display::env_var()
+    {
+        return Some(var);
+    }
     def.env.or_else(|| rt_preset(def.key, true).map(|_| RT_PRESET_VAR))
 }
 
@@ -404,6 +426,9 @@ fn scale_names(value: Option<&str>) -> bool {
 /// The environment's value for `s`, if a variable fixes it (its own variable, else the
 /// `fast` ray-tracing preset for the rows it covers).
 fn env(s: &Setting) -> Option<(String, f64)> {
+    if s.target == Target::DisplayMode {
+        return display::env_value();
+    }
     if s.env.is_none()
         && let Some(v) = rt_preset(s.key, rt_preset_fast())
     {
@@ -443,7 +468,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::Reflex | Target::Fullscreen | Target::MfgUnlocker | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::Reflex | Target::Fullscreen | Target::DisplayMode | Target::MfgUnlocker | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // A switch, by 0 or 1 as well as by its choices' text.
         Target::MouseSpeed { .. } => None, // never forced by an environment variable
         Target::FirstPerson | Target::Rumble => match text.trim() {
@@ -528,6 +553,11 @@ fn ours(def: &Setting, value: Option<f64>) {
     use larp_gpu::reflex::{self, Mode};
     match def.target {
         Target::Fullscreen => larp_gpu::ask_fullscreen(value == Some(1.0)),
+        Target::DisplayMode => {
+            let mode = display::mode_of(value);
+            display::note_chosen(mode);
+            let _ = larp_gpu::set_borderless(mode != "windowed");
+        }
         Target::MfgUnlocker => larp_gpu::dlss::allow_mfg_unlocker(value != Some(0.0)),
         Target::RayTracing => RT_MODE.store(value.map_or(2, |v| v as u8), std::sync::atomic::Ordering::Relaxed),
         Target::Graphics => GFX_ULTRA.store(value == Some(1.0), std::sync::atomic::Ordering::Relaxed),
@@ -595,7 +625,7 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameWarp => larp_gpu::framewarp::status(),
-        Target::Fullscreen | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics | Target::FirstPerson | Target::FirstPersonFov | Target::DsLightbar | Target::DsHapticsGain | Target::DsTriggerRumble | Target::Launch | Target::PanelKey => String::new(),
+        Target::Fullscreen | Target::DisplayMode | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics | Target::FirstPerson | Target::FirstPersonFov | Target::DsLightbar | Target::DsHapticsGain | Target::DsTriggerRumble | Target::Launch | Target::PanelKey => String::new(),
         // Whether the row can change them while the game runs, and whether
         // they play now.
         Target::DsHaptics => {
@@ -669,7 +699,7 @@ fn menu_values(settings: &Path) -> BTreeMap<String, String> {
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 pub fn load(path: PathBuf) {
-    let text = match std::fs::read_to_string(&path) {
+    let mut text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let text = file::default_text();
@@ -693,6 +723,18 @@ pub fn load(path: PathBuf) {
             String::new()
         }
     };
+    // The display-mode row: decide the start's mode, migrate the old
+    // `fullscreen` option out of settings.ini once, then read the file as
+    // it stands. With `LARP_DISPLAY_MODE_ROW=0` nothing of this runs.
+    let display_start = if larp_game::settings::display_mode_row() {
+        let start = display::at_start(Some(&path), true);
+        if let Ok(now) = std::fs::read_to_string(&path) {
+            text = now;
+        }
+        Some(start)
+    } else {
+        None
+    };
     let file = file::File::parse(&text);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
@@ -702,7 +744,7 @@ pub fn load(path: PathBuf) {
             running: None,
             queued: None,
             title: None,
-            env: env(def),
+            env: if larp_game::settings::active(def) { env(def) } else { None },
         })
         .collect();
     for line in file.strays() {
@@ -727,6 +769,11 @@ pub fn load(path: PathBuf) {
             );
             continue;
         };
+        if !larp_game::settings::active(o.def) {
+            // The inactive half of the display-mode pair (the old Fullscreen
+            // row or the new row), handled by the migration above.
+            continue;
+        }
         if o.def.at_launch() {
             // Not read from the file; `default` there asks for nothing.
             if !e.value.eq_ignore_ascii_case("default") {
@@ -752,17 +799,33 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    // An old `on` that chose the start's mode still starts borderless even
+    // where the migration could not write it to the row.
+    if let Some(start) = display_start {
+        if start.from == display::DisplayFrom::OldOption
+            && start.mode != "windowed"
+            && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::DisplayMode)
+            && o.env.is_none()
+            && o.wanted.is_none()
+        {
+            o.wanted = Some(display::pick_of(start.mode));
+        }
+        let _ = display::old_option_left(&file);
+    }
     for o in &mut opts {
         o.running = o.wanted;
-        ours(o.def, o.written());
+        if larp_game::settings::active(o.def) {
+            ours(o.def, o.written());
+        }
     }
     let set: Vec<String> = opts
         .iter()
-        .filter(|o| o.wanted.is_some())
+        .filter(|o| o.wanted.is_some() && larp_game::settings::active(o.def))
         .map(|o| format!("{}={}", o.def.key, o.text(o.wanted)))
         .collect();
     let fixed: Vec<String> = opts
         .iter()
+        .filter(|o| larp_game::settings::active(o.def))
         .filter_map(|o| {
             o.env
                 .as_ref()
@@ -778,7 +841,7 @@ pub fn load(path: PathBuf) {
             format!(
                 "{} of {} options set: {}",
                 set.len(),
-                opts.iter().filter(|o| !o.def.at_launch()).count(),
+                opts.iter().filter(|o| !o.def.at_launch() && larp_game::settings::active(o.def)).count(),
                 set.join(", ")
             )
         },
@@ -806,7 +869,50 @@ pub fn load(path: PathBuf) {
         live: false,
         applied: false,
     });
+    larp_gpu::on_alt_enter(alt_enter_switched);
     extras::start(path);
+}
+
+/// Alt+Enter switched the window, on the window's thread
+/// (`larp_gpu::on_alt_enter`): the display mode is kept in settings.ini as
+/// the menu's row keeps it, so the row shows what is on the screen and the
+/// next start opens in it. Nothing is kept while the environment fixes the
+/// option, as it goes first at the next start anyway.
+fn alt_enter_switched(borderless: bool) {
+    if !larp_game::settings::display_mode_row() {
+        return;
+    }
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    let Some(o) = s.opts.iter().position(|o| o.def.target == Target::DisplayMode) else { return };
+    if s.opts[o].env.is_some() {
+        return;
+    }
+    let kept = s.opts[o].wanted.map_or("windowed", |i| s.opts[o].def.choices[i].text);
+    let wanted = if borderless {
+        display::shown_mode(Some(true), kept, display::over())
+    } else {
+        "windowed"
+    };
+    let to = display::pick_of(wanted);
+    let old_left = display::old_option_left(&s.file);
+    let target = if to == 0 && !old_left { None } else { Some(to) };
+    if s.opts[o].wanted == target {
+        return;
+    }
+    s.opts[o].wanted = target;
+    s.opts[o].running = target;
+    if to != 0 {
+        display::note_chosen(wanted);
+    }
+    if file::reread() {
+        s.file.reread(std::fs::read_to_string(&s.path));
+    }
+    s.file.set(display::ROW, target.map_or("default", |_| wanted), larp_game::settings::Page::Picture);
+    match save(&s.path, &s.file.text()) {
+        Ok(()) => println!("settings       Alt+Enter: display_mode -> {wanted} (kept for the next start)"),
+        Err(e) => tracing::warn!("settings: Alt+Enter's display_mode not written to {} ({e})", s.path.display()),
+    }
 }
 
 /// The title's settings manager is hooked: its apply always, its update's
@@ -965,6 +1071,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
+            | Target::DisplayMode
             | Target::RayTracing
             | Target::Graphics
             | Target::MfgUnlocker
@@ -1010,6 +1117,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
+            | Target::DisplayMode
             | Target::RayTracing
             | Target::Graphics
             | Target::MfgUnlocker

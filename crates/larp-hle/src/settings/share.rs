@@ -78,6 +78,9 @@ fn entry(section: &'static str, key: &str, value: impl Into<String>) -> Entry {
 pub(super) fn snapshot(s: &State) -> Vec<Entry> {
     let mut out = Vec::new();
     for o in &s.opts {
+        if !larp_game::settings::active(o.def) {
+            continue;
+        }
         let text = o.wanted.map_or("default", |i| o.def.choices[i].text);
         out.push(entry(SETTINGS_SECTION, o.def.key, text));
     }
@@ -211,6 +214,7 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
         match l.section.as_str() {
             SETTINGS_SECTION => match SETTINGS.iter().position(|d| d.key == l.key) {
                 None => plan.ignored.push(name),
+                Some(i) if !larp_game::settings::active(&SETTINGS[i]) => plan.ignored.push(name),
                 Some(i) => match parse_choice(&SETTINGS[i], &l.value) {
                     Some(pick) => plan.settings.push((i, pick)),
                     None => bad(&mut plan),
@@ -643,7 +647,7 @@ mod tests {
     #[test]
     fn a_choice_of_every_option_round_trips() {
         // Each option's every value, as the export would write it.
-        for def in SETTINGS.iter() {
+        for def in SETTINGS.iter().filter(|d| larp_game::settings::active(d)) {
             let mut texts = vec!["default"];
             texts.extend(def.choices.iter().map(|c| c.text));
             for (n, text) in texts.iter().enumerate() {

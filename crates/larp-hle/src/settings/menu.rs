@@ -380,7 +380,8 @@ pub(super) fn switch_style(s: &mut State) {
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
 
 pub(super) fn available(def: &Setting) -> bool {
-    !matches!(def.target, Target::MouseSpeed { .. }) || crate::modules::gameinput::tuning::enabled()
+    larp_game::settings::active(def)
+        && (!matches!(def.target, Target::MouseSpeed { .. }) || crate::modules::gameinput::tuning::enabled())
 }
 
 /// The options of page `page`, by index into the state's: not one given
@@ -893,6 +894,17 @@ fn give_choice(s: &mut State, o: usize) -> String {
 
 /// Save the choice immediately. A live picture reset can wait for input to settle.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
+    // Where the settings file could not drop the old `fullscreen` option,
+    // the display-mode row keeps even a window explicitly, so the old option
+    // never counts again at the next start.
+    let to = if s.opts[o].def.target == Target::DisplayMode
+        && to.is_none()
+        && super::display::old_option_left(&s.file)
+    {
+        Some(0)
+    } else {
+        to
+    };
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;
@@ -1058,7 +1070,8 @@ fn show_classic(s: &State) {
         let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
-                spans.push(span(VALUE_AT, text.clone(), Tone::Value));
+                let text = if opt.def.target == Target::DisplayMode { opt.shown() } else { text.clone() };
+                spans.push(span(VALUE_AT, text, Tone::Value));
                 spans.push(span(WHEN_AT, "launcher", Tone::Fixed));
             }
             (None, Some(e)) => {
@@ -1071,7 +1084,8 @@ fn show_classic(s: &State) {
                 spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
-                spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
+                let value = if opt.def.target == Target::DisplayMode { opt.shown() } else { opt.text(opt.wanted) };
+                spans.push(span(VALUE_AT, value, Tone::Value));
                 let (w, t) = if !opt.def.works() {
                     ("no effect", Tone::Fixed)
                 } else if live_prompts_row(opt.def) {
