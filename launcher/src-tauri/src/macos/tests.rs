@@ -1019,6 +1019,23 @@ fn truncating_or_removing_a_log_does_not_lose_the_child() {
 }
 
 #[test]
+fn saved_app_bundle_error_names_the_resolved_crossover_wrapper_path() {
+    let home = Sandbox::new();
+    let desktop = home.desktop();
+    let mut profile = home.profile();
+    let app = home.0.join("Apps/CrossOver.app");
+    fs::create_dir_all(&app).unwrap();
+    profile.choose(Selection::Wine, Some(app));
+    profile.save(&desktop.dirs).unwrap();
+    let saved = fs::read(desktop.dirs.support.join("macos.json")).unwrap();
+    let loaded = Profile::load(&desktop.dirs).unwrap();
+    let message = format!("{:#}", loaded.validate(Selection::Wine).unwrap_err());
+    assert!(message.contains("not the .app bundle"));
+    assert!(message.contains("Contents/SharedSupport/CrossOver/bin/wine"));
+    assert_eq!(fs::read(desktop.dirs.support.join("macos.json")).unwrap(), saved);
+}
+
+#[test]
 fn bundle_picker_uses_only_the_selected_app_and_known_binary_names() {
     let home = Sandbox::new();
     let app = home.0.join("Wine Stable.app");

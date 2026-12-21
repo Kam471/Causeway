@@ -6,7 +6,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use larp_core::{config::MacDirs, ensure_outside_repo, i18n};
 use serde::{Deserialize, Serialize};
 
@@ -388,6 +388,12 @@ impl Profile {
                     .context("Choose the Windows package containing play/bin/larp.exe")?;
             }
             Selection::Wine => {
+                if path.is_dir() && path.extension().is_some_and(|ext| ext == "app") {
+                    bail!(
+                        "Select the resolved Wine executable inside the app, not the .app bundle. For CrossOver use {}/Contents/SharedSupport/CrossOver/bin/wine; for standard Wine use the wine or wine64 executable inside Contents/Resources.",
+                        path.display()
+                    );
+                }
                 ensure!(
                     matches!(
                         path.file_name().and_then(|s| s.to_str()),

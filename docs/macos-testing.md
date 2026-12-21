@@ -111,7 +111,13 @@ the x64 path independently of the arm64 app.
 
 This step needs Zig 0.15.2, a trusted Wine installation, a dedicated test prefix and x64
 translation capable of x86-64-v3. The [guest build](macos.md#build-a-test-guest) uses
-public stubs. Keep it separate from Windows and existing play folders.
+public stubs. Keep it separate from Windows and existing play folders. Real D3DMetal
+shader preparation and Play additionally require D3DMetal 4.0 beta 3 or newer (enhanced
+barriers and D24 depth copies; see [D3DMetal compatibility](macos.md#d3dmetal-compatibility)).
+A stub guest stops in Play with a missing pieces table. For a combined test with your own
+local title data, keep the kit's stock `Guest` folder for verification and select a
+separate title-data guest folder as described in
+[Build a guest with real local title data](macos.md#build-a-guest-with-real-local-title-data).
 
 ```sh
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
@@ -167,9 +173,9 @@ live output.
 | [Pipeline libraries](macos.md#pipeline-libraries) | Optional after a successful baseline. Turn on **D3DMetal → Cache → Pipeline libraries**, rerun **D3D12 frame** and look for `libraryWords` 64 and `libraryPixels` 33153. Turn off after any refusal. |
 | [Sparse geometry](macos.md#sparse-geometry) | Optional after a successful baseline. Expect `tileTier` 2 or higher and `tileWords` 262144. Turn it off after any fault or missing geometry. Keep the Wine sparse guard at its default. |
 | [Wide tile passes](macos.md#wide-tile-passes) | With the D3DMetal switch on, expect 259,200 groups across four parts and a reset to group zero. Check `indirectGroups` and `groupParts` in the report. |
-| Depth | Look for six true results each on D32 and D24. Missing or zero copies with a working clear can point to [D3DMetal depth copy support](macos.md#build-a-test-guest). Record the exact version. |
-| Graphics runtime | Compare `profile` with `d3d12Provider`, `d3d12CoreProvider` and `dxgiProvider`. Check [library hints](macos.md#d3dmetal-compatibility) before comparing graphics results. |
-| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), [416 offset sample values in 13 programs](macos.md#texture-sample-offsets) on D3DMetal, four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
+| Depth | Look for six true results each on D32 and D24. Missing or zero copies with a working clear point to [D3DMetal depth copy support](macos.md#d3dmetal-compatibility); D3DMetal 3.0 fails D24 copy/upload/clone, so use D3DMetal 4.0 beta 3 or newer. Record the exact runtime version. |
+| Graphics runtime | Compare `profile` with `d3d12Provider`, `d3d12CoreProvider` and `dxgiProvider`. Check [library hints](macos.md#d3dmetal-compatibility) before comparing graphics results. D3DMetal 3.0 can pass most synthetic checks but reports enhanced barriers false and cannot create a host device for shader preparation or Play. |
+| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), [416 offset sample values in 13 programs](macos.md#texture-sample-offsets) on D3DMetal, four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features still block this stage; D3DMetal 3.0 lacks enhanced barriers and D24 copies, so real preparation and Play need D3DMetal 4.0 beta 3 or newer. |
 
 If you also have a trusted game installation, the separate [**Check imports…**](macos.md#check-game-imports)
 button lets you test mapping it without playing. After the D3D12 check, try
