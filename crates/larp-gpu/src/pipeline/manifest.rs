@@ -402,8 +402,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // 269de6f): HLE read path only.
     "LARP_DSTORAGE_DIRECT_MIP",
     // The driver's shader cache is warmed at loading end (LARP_DRIVER_CACHE_WARM,
-    // clancy-larp 36fe69f): a background probe pipeline of its own; no title
-    // pipeline description follows.
+    // clancy-larp 36fe69f; bounded startup hold with the indirect clamp, vodka
+    // 0a38d9b1): a probe pipeline of our own and the indirect-draw clamp; no
+    // title pipeline description follows.
     "LARP_DRIVER_CACHE_WARM",
     // An already-enlarged NVIDIA shader-heap profile value is preserved
     // (LARP_NVPROFILE_PRESERVE_HEAP, VIctory-MA b3816bd1): driver profile only.
