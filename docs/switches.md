@@ -774,3 +774,11 @@ editor is open, reopen the editor before saving.
 | Switch | Default | What it changes |
 |---|---|---|
 | `LARP_ALIAS_LET_GO` | On | After the title gives back its alias-pool reservation (a live render-scale or upscaler reset), the host copies placed in the superseded layout's heaps that only mirrored shader-visible slots still keep are let go once every layer submission started before the supersede has finished: the slot is made null again from its record (the same null the layer makes when a record names a released resource) and the kept reference is dropped, so the old heap is freed about a second after the reset instead of lingering for 15 to 50 seconds while another reset arrives. Set to `0` to keep old host copies until their slots are rewritten, as before. |
+
+## Layer v60
+
+| Switch | Default | What it changes |
+|---|---|---|
+| `LARP_REFLEX_FIRST_FLIP` | On | The Reflex simulation-end marker is sent at the first frame heap flip instead of waiting for the game tick to return. A tick that builds no frame still ends at tick return, and each open simulation ends only once. Set to `0` or `off` to restore simulation end at tick return. Adapted from VODKA `3b363637` (from larp-more-better v0.8.0). |
+| `LARP_XMEM_STALE_RESERVATIONS` | On | A new XMem reservation forgets stale overlapping reservation entries, and a successful release of a 32-bit reservation removes its exact entry while serialized with reuse, so physical-page placement cannot follow an old range. Set to `0` or `off` to restore the old bookkeeping. Adapted from VODKA `3d4510e6` (from larp-more-better v0.8.0). |
+| `LARP_DESC_READ_YIELD` | On | A descriptor record read that keeps losing its stripe to a preempted writer yields to other runnable threads every 16 retries from 64 to 128 spins before the 1 ms sleep (four yields). `LARP_DESC_SPIN_YIELD=0` keeps its old no-yield 2048-spin budget. Set `LARP_DESC_READ_YIELD` to `0` or `off` to restore the single yield at 64 spins. Adapted from VODKA `7a812223` (from larp-more-better v0.8.0). |

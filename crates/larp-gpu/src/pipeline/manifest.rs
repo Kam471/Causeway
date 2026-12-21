@@ -467,6 +467,18 @@ const RUNTIME_ONLY: &[&str] = &[
     // are let go after a reset (LARP_ALIAS_LET_GO): descriptor and heap
     // lifetime only; no pipeline description follows.
     "LARP_ALIAS_LET_GO",
+    // Reflex simulation end moves to the first heap flip, with tick return
+    // the fallback (LARP_REFLEX_FIRST_FLIP, VODKA 3b363637 / larp-more-better
+    // v0.8.0): timing markers only; no pipeline description follows.
+    "LARP_REFLEX_FIRST_FLIP",
+    // Stale XMem reservation entries are pruned on reuse and successful
+    // release (LARP_XMEM_STALE_RESERVATIONS, VODKA 3d4510e6): host memory
+    // bookkeeping only; no pipeline description follows.
+    "LARP_XMEM_STALE_RESERVATIONS",
+    // Contended descriptor record reads give preempted writers brief yields
+    // before the 1 ms sleep (LARP_DESC_READ_YIELD, VODKA 7a812223):
+    // scheduling only; no pipeline description follows.
+    "LARP_DESC_READ_YIELD",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1267,6 +1279,7 @@ mod tests {
             "LARP_RAIN_FIX", "LARP_WEATHER_FIX", "LARP_RAIN_ATMOSPHERE_SYNC",
             "LARP_ALIAS_SYNC", "LARP_FG_RESET_KEPT", "LARP_PAGER_SMALL_BUDGETS", "LARP_MVFG_GRID_SCALE", "LARP_DEFER_UPSCALER_RESET",
             "LARP_ALIAS_LET_GO",
+            "LARP_REFLEX_FIRST_FLIP", "LARP_XMEM_STALE_RESERVATIONS", "LARP_DESC_READ_YIELD",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();

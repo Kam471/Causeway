@@ -1,18 +1,20 @@
-## Causeway 2.7.0 · Layer v59
+## Causeway 2.8.0 - Layer v60
 
-**Old alias pool memory is freed after a live reset.** Changing the render scale or upscaler while you play makes the game rebuild its alias pool. The layer used to keep the previous pool's memory alive until its descriptor slots were rewritten, so two or three pools could sit in video memory at once and a change of scale could spike memory about 1.7-1.9 GB over the budget and stall for two to three seconds. Layer v59 lets those old copies go about a second after the next reset, once earlier work has finished. Your play folder, profiles and saves stay as they are.
+**Upstream fixes for timing, memory bookkeeping and descriptor contention.** This release ports three small changes from VODKA 0.9.0-rc.3 (adapted from larp-more-better v0.8.0). Your play folder, profiles, settings and saves stay as they are.
 
-### Rendering and memory
+### Timing and memory
 
-- After a live render-scale or upscaler reset, mirrored descriptor slots the layer alone still kept for the old pool are made null again once earlier submissions have finished, so the old pool layout is freed about a second later instead of lingering. Switch `LARP_ALIAS_LET_GO` (on by default; `0` restores the old keeping).
-- Measured on one PC in an isolated road drive with a render-scale change every 16 seconds (test hook, not shipped): the peak fell from 16.8-17.0 GB to 14.9-15.3 GB against a 15.1 GB budget, rendered frames rose from 22.6-22.8 to 23.9-25.1 FPS and the slowest frame from 2.7-2.9 s to 1.6-2.2 s. Normal city and road drives were unchanged.
+- **Reflex simulation ends at the first frame heap flip.** The layer now places the Reflex simulation-end marker at the first heap flip instead of waiting for the game tick to return; a tick that builds no frame still ends at tick return. Switch `LARP_REFLEX_FIRST_FLIP` (on by default; `0` or `off` restores the old tick-return end).
+- **Stale XMem reservations are pruned.** Reusing an address forgets stale overlapping reservation entries, and a successful release of a 32-bit reservation removes its exact entry while serialized with reuse. Switch `LARP_XMEM_STALE_RESERVATIONS` (on by default; `0` or `off` restores the old bookkeeping).
+- **Contended descriptor record reads yield more.** A reader that keeps losing a stripe to a preempted writer now yields every 16 retries from 64 to 128 spins before sleeping for 1 ms. Switch `LARP_DESC_READ_YIELD` (on by default; `0` or `off` restores the single yield at 64 spins).
+
+Checked in two A/B pairs of isolated road flyovers (Streamline 4x, 30 cap): all runs complete, 0 log errors, rendered frames within noise, and the simulation marker moved earlier as intended; no latency improvement is claimed on this PC.
 
 ### Known issues
 
-- A single-second moment at a reset can still reach slightly over the budget (up to about 0.2 GB in the test) while the game builds its new G-buffer.
-- The layer's `regions` stale-read warnings at resets are separate and unchanged.
-- If you prefer not to reset the upscaler live at all, `LARP_DEFER_UPSCALER_RESET=1` still keeps upscaler and render-scale changes for the next start.
+- The single-second reset transient and the layer's `regions` stale-read warnings from 2.7.0 remain unchanged.
+- Title-data and shader-cache-dependent upstream items remain deferred; see the handoff notes and port notes.
 
-Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.7.0/docs/switches.md#layer-v59).
+Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.8.0/docs/switches.md#layer-v60).
 
-[Port notes](https://github.com/Kam471/Causeway/blob/v2.7.0/docs/port-notes.md) · [Switches](https://github.com/Kam471/Causeway/blob/v2.7.0/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.7.0/CREDITS.md)
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.8.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.8.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.8.0/CREDITS.md)

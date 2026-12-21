@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_COMMITMENT_LIMIT, ERROR_INVALID_ADDRESS, GetLastError, HANDLE,
@@ -231,7 +231,7 @@ fn virtual_alloc_with(
         // What physical pages are mapped into, for their places
         // ('Physical::wanted').
         if kind & MEM_RESERVE_PLACEHOLDER != 0 && !at.is_null() {
-            physical().reservations.insert(at as usize, size);
+            physical().insert_reservation(at as usize, size);
         }
         return at;
     }
@@ -372,7 +372,7 @@ fn virtual_alloc_with(
                     .as_ref()
                     .is_some_and(is_placeholder);
             }
-            physical.reservations.insert(start, size);
+            physical.insert_reservation(start, size);
             physical.placeholders.one(start, size);
         }
     }
@@ -532,7 +532,16 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
     // whole reservation, or a header-prefixed block.
     unsafe {
         if attributes & ALLOC_32BIT != 0 {
-            VirtualFree(address, 0, MEM_RELEASE);
+            // `LARP_XMEM_STALE_RESERVATIONS` (default on; `0`/`off` restores
+            // the old bookkeeping): keep release serialized with registration
+            // and forget the exact reservation only after the release lands.
+            if stale_reservations_on() {
+                physical().release_reservation(address as usize, || {
+                    VirtualFree(address, 0, MEM_RELEASE) != 0
+                });
+            } else {
+                VirtualFree(address, 0, MEM_RELEASE);
+            }
             return;
         }
         let user = address.cast::<u8>();
@@ -838,7 +847,42 @@ impl Placeholders {
     }
 }
 
+/// Whether stale reservation entries are pruned on reuse and successful
+/// 32-bit release (`LARP_XMEM_STALE_RESERVATIONS`, default on; `0`/`off`
+/// restores the old bookkeeping). Adapted from VODKA 3d4510e6 (which adapted
+/// larp-more-better v0.8.0).
+fn stale_reservations_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch_on("LARP_XMEM_STALE_RESERVATIONS");
+        tracing::info!(
+            on,
+            "xmem: stale reservation entries are pruned on reuse and successful release (LARP_XMEM_STALE_RESERVATIONS)"
+        );
+        on
+    })
+}
+
 impl Physical {
+    /// The title can release placeholders directly through VirtualFree. A new
+    /// reservation is proof that any overlapping predecessor is stale.
+    fn insert_reservation(&mut self, base: usize, size: usize) {
+        if stale_reservations_on()
+            && let Some(end) = base.checked_add(size)
+        {
+            forget_allocations(&mut self.reservations, base, end);
+        }
+        self.reservations.insert(base, size);
+    }
+
+    /// Remove the exact reservation once its host release succeeds, while the
+    /// physical lock keeps reuse from registering the same address first.
+    fn release_reservation(&mut self, base: usize, release: impl FnOnce() -> bool) {
+        if release() {
+            self.reservations.remove(&base);
+        }
+    }
+
     /// A release may cover just one piece of a reservation split by a
     /// mapping or private commit. Keep both surviving pieces usable.
     fn forget_range(&mut self, base: usize, len: usize) {
@@ -2394,6 +2438,38 @@ mod tests {
             p.placeholders.exact(base + 3 * PAGE, PAGE),
             "the neighbour placeholder survives"
         );
+    }
+
+    #[test]
+    fn reused_reservation_prunes_both_edges_and_preserves_neighbors() {
+        let mut phys = Physical::default();
+        for (base, pages) in [(1, 1), (2, 3), (5, 1), (6, 3), (9, 1)] {
+            phys.insert_reservation(base * PAGE, pages * PAGE);
+        }
+        phys.insert_reservation(3 * PAGE, 5 * PAGE);
+        assert_eq!(phys.reservations.len(), 3);
+        assert_eq!(phys.wanted(PAGE), Some(0));
+        assert_eq!(phys.wanted(2 * PAGE), None);
+        assert_eq!(phys.wanted(7 * PAGE), Some(4));
+        assert_eq!(phys.wanted(8 * PAGE), None);
+        assert_eq!(phys.wanted(9 * PAGE), Some(0));
+        phys.insert_reservation(3 * PAGE, PAGE);
+        assert_eq!(phys.wanted(4 * PAGE), None);
+    }
+
+    #[test]
+    fn only_successful_release_removes_the_exact_reservation() {
+        let mut phys = Physical::default();
+        phys.insert_reservation(PAGE, 2 * PAGE);
+        phys.insert_reservation(3 * PAGE, PAGE);
+        phys.release_reservation(PAGE, || false);
+        assert_eq!(phys.wanted(2 * PAGE), Some(1));
+        phys.release_reservation(PAGE, || true);
+        assert_eq!(phys.wanted(PAGE), None);
+        assert_eq!(phys.wanted(3 * PAGE), Some(0));
+        phys.insert_reservation(PAGE, PAGE);
+        assert_eq!(phys.wanted(PAGE), Some(0));
+        assert_eq!(phys.wanted(2 * PAGE), None);
     }
 
     #[test]

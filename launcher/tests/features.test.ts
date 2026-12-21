@@ -139,6 +139,8 @@ const INVERTED = [
   'LARP_ALIAS_SYNC', 'LARP_FG_RESET_KEPT', 'LARP_PAGER_SMALL_BUDGETS', 'LARP_MVFG_GRID_SCALE',
   // layer v59: on by default, a "0" line turns it off
   'LARP_ALIAS_LET_GO',
+  // layer v60: on by default, a "0" line turns them off
+  'LARP_DESC_READ_YIELD', 'LARP_REFLEX_FIRST_FLIP', 'LARP_XMEM_STALE_RESERVATIONS',
   // ab-1226: on in the build, a "0" line turns them off
   'LARP_AUDIO_MMCSS',
   'LARP_BARRIER_MERGE',
