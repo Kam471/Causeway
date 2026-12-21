@@ -234,6 +234,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_DESC_READ_YIELD = "0"  # v60 On by default. Yield to preempted writers at 64, 80, 96 and 112 spins before the 1 ms descriptor read wait; uncomment for the single yield at 64.
 # $env:LARP_REFLEX_FIRST_FLIP = "0"  # v60 On by default. End Reflex simulation at the first frame heap flip, or at tick return when a tick builds no frame; uncomment for tick-return end.
 # $env:LARP_XMEM_STALE_RESERVATIONS = "0"  # v60 On by default. Forget stale XMem reservation entries on reuse and successful 32-bit release; uncomment for the old bookkeeping.
+# $env:LARP_D16_BIAS = "0"  # v61 On by default. Scale the console's 16-bit depth bias x256 when hosted as 24-bit depth; uncomment to keep the title's bias as given.
 # $env:LARP_MENU_SHORTCUT = "f6"  # v56 Use F6 to keep F10 free, or legacy for the earlier shortcut behavior.
 # $env:LARP_MENU_KEYS = "0"  # v52 Disable reset, undo and device-aware prompts in F10.
 # $env:LARP_MENU_PAD = "1"  # v52 Optional, View + Menu on one controller opens F10. The game may see the first press.

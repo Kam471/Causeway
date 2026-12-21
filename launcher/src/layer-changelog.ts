@@ -25,6 +25,15 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 61,
+    addedSwitches: ['LARP_D16_BIAS'],
+    name: 'Shadow bias units and complete streamed textures',
+    summary: 'Scale the console\'s 16-bit depth bias for the host\'s 24-bit depth, and keep a complete streamed texture when a growth arrives with a level or slice missing.',
+    groups: [
+      { title: 'Shadows and textures', items: ['Depth bias on 16-bit shadow passes is multiplied by 256 for the host\'s 24-bit depth, removing concentric headlight shadow ripples.', 'A texture already shown complete stays on screen when a later mip growth arrives incomplete.', 'A volume texture change asks for its whole missing suffix when a gap is possible.'] },
+    ],
+  },
+  {
     version: 60,
     addedSwitches: ['LARP_DESC_READ_YIELD', 'LARP_REFLEX_FIRST_FLIP', 'LARP_XMEM_STALE_RESERVATIONS'],
     name: 'Steadier Reflex timing and memory bookkeeping',

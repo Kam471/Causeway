@@ -923,7 +923,8 @@ pub fn set_levels(handle: u64, first: u32) {
         let Ok(r) = record_in(&mut m.slots, handle) else { return };
         let before = r.target;
         add(if first < before { GROWN } else { SHRUNK }, 1);
-        open_change(&mut m.store, r, first, (first, before.max(first)));
+        let delta = change_delta(r, first, complete_repair_on());
+        open_change(&mut m.store, r, first, delta);
     });
 }
 
@@ -1231,6 +1232,52 @@ fn complete_repair_on() -> bool {
     })
 }
 
+/// The delta a change opened to `first` brings, from the title's target range
+/// before it: a volume read must supply the entire suffix if a failed or
+/// queued change could leave a gap between the requested delta and the shown
+/// levels (VODKA PR #4020 via larp-more-better v0.8.1).
+fn level_delta_rule(
+    first: u32,
+    before: u32,
+    three_d: bool,
+    shown_whole: bool,
+    shown_base: Option<u32>,
+    queued_beyond: bool,
+    levels: u32,
+) -> (u32, u32) {
+    if first < before
+        && three_d
+        && (!shown_whole || shown_base.is_none_or(|base| base > before) || queued_beyond)
+    {
+        (first, levels.max(first))
+    } else {
+        (first, before.max(first))
+    }
+}
+
+/// The delta for a change opened to `first` on `r`.
+fn level_delta(r: &Record, first: u32) -> (u32, u32) {
+    level_delta_rule(
+        first,
+        r.target,
+        r.key[0] == D3D12_RESOURCE_DIMENSION_TEXTURE3D.0 as u32,
+        r.shown_whole,
+        r.shown.as_ref().map(|(base, ..)| *base),
+        r.changes.iter().any(|c| c.first > r.target),
+        levels_of(r),
+    )
+}
+
+/// The delta a change to `first` brings: [`level_delta`] with the complete-read
+/// repair on, the old `(first, target)` delta with `LARP_MIPS_COMPLETE_REPAIR` off.
+fn change_delta(r: &Record, first: u32, repair: bool) -> (u32, u32) {
+    if repair {
+        level_delta(r, first)
+    } else {
+        (first, r.target.max(first))
+    }
+}
+
 /// Whether a complete read of `len` bytes at `offset` extends this change to
 /// the full mip chain: `Some((first, layout_mips))` when it does.
 #[allow(clippy::too_many_arguments)]
@@ -1330,6 +1377,15 @@ fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
 /// `done`; only then is the change's new range advanced.
 fn repair_pieces_complete(current: (u32, u32), new: (u32, u32), slices: u32, done: &[u16]) -> bool {
     new.1 > current.1 && missing_in_range(done, new, slices) == 0
+}
+
+/// Whether a completed change keeps the texture shown instead of publishing
+/// its own incomplete growth: a volume, or a texture shown whole before,
+/// keeps its complete source when the growth missed a level or slice (or
+/// carries no levels up to the layout's mips). Initial 2D uploads may still
+/// show incomplete (VODKA PR #4020 via larp-more-better v0.8.1).
+fn keep_complete_source(three_d: bool, shown_whole: bool, whole: bool, first: u32, mips: u32) -> bool {
+    (three_d || shown_whole) && (!whole || first >= mips)
 }
 
 /// Records the pieces a landed buffer detiled; with `repair` on, advances the
@@ -1929,7 +1985,8 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
         return;
     }
     let layout = shape.layout();
-    let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
+    let three_d = layout.desc.dimension == larp_formats::texture::Dimension::Tex3d;
+    let slices = if three_d { 1 } else { layout.slices };
     let missing = missing_in_range(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
@@ -1947,7 +2004,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     // Whether it will hold every piece of its levels, and their hashes.
     let mut whole = missing == 0;
     let mut hashes = c.hashes;
-    let mut ops = Vec::new();
+    let mut copy = None;
     let kept: Vec<u32> = (c.first..layout.desc.mips).filter(|l| !(c.new.0..c.new.1).contains(l)).collect();
     if !kept.is_empty() {
         match &r.shown {
@@ -1955,13 +2012,11 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 whole &= r.shown_whole;
                 let mut subresources = Vec::new();
                 let mut lacking = 0;
-                let mut bytes = 0;
                 for &level in &kept {
                     for slice in 0..slices {
                         match (subresource(old_shape, old, level, slice), subresource(&shape, &hosted, level, slice)) {
                             (Some(from), Some(to)) => {
                                 subresources.push((from, to));
-                                bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
                                 if let Some(&h) = r.shown_hashes.as_ref().and_then(|h| h.get(&(level, slice))) {
                                     hashes.insert((level, slice), h);
                                 }
@@ -1974,10 +2029,8 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                     whole = false;
                     premise(PLACE, || format!("handle {handle:#x}: {lacking} pieces of the levels it keeps are not in its texture"));
                 }
-                add(CARD_COPIES, subresources.len() as u64);
-                add(CARD_BYTES, bytes);
                 if !subresources.is_empty() {
-                    ops.push(Op::Copy { from: old.clone(), into: hosted.clone(), subresources });
+                    copy = Some((old, subresources));
                 }
             }
             None => {
@@ -1987,6 +2040,20 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 });
             }
         }
+    }
+    // Preserve the complete source for later retained copies if this growth
+    // missed a level or slice. Initial 2D uploads can still show. The repair
+    // switch off restores the old completion path. (VODKA PR #4020 via
+    // larp-more-better v0.8.1.)
+    if complete_repair_on() && keep_complete_source(three_d, r.shown_whole, whole, c.first, layout.desc.mips) {
+        return;
+    }
+    let mut ops = Vec::new();
+    if let Some((old, subresources)) = copy {
+        add(CARD_COPIES, subresources.len() as u64);
+        let bytes: u64 = subresources.iter().map(|&(_, to)| footprint(hosted.desc(), to).map_or(0, |f| f.3)).sum();
+        add(CARD_BYTES, bytes);
+        ops.push(Op::Copy { from: old.clone(), into: hosted.clone(), subresources });
     }
     exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
@@ -3867,9 +3934,140 @@ mod make_ahead_tests {
 #[cfg(test)]
 mod complete_repair_tests {
     use super::{
-        Kind, PieceMasks, level_mask, mark_pieces, missing_in_range, repair_pieces_complete,
-        repair_read_extends,
+        Kind, PieceMasks, keep_complete_source, level_delta_rule, level_mask, mark_pieces,
+        missing_in_range, repair_pieces_complete, repair_read_extends,
     };
+
+    #[test]
+    fn a_volume_change_brings_the_whole_suffix_only_when_a_gap_is_possible() {
+        // A growth of a 3D texture whose shown texture is missing levels, is
+        // coarser than the change, or has a queued change beyond the target,
+        // takes the whole suffix; otherwise the normal delta is kept.
+        assert_eq!(level_delta_rule(1, 3, true, false, Some(1), false, 7), (1, 7));
+        assert_eq!(level_delta_rule(1, 3, true, true, None, false, 7), (1, 7));
+        assert_eq!(level_delta_rule(1, 3, true, true, Some(4), false, 7), (1, 7));
+        assert_eq!(level_delta_rule(1, 3, true, true, Some(1), true, 7), (1, 7));
+        // An already complete, finely based, wholly shown volume keeps (1, 3).
+        assert_eq!(level_delta_rule(1, 3, true, true, Some(1), false, 7), (1, 3));
+        assert_eq!(level_delta_rule(1, 3, true, true, Some(3), false, 7), (1, 3));
+        // A 2D texture, a drop or same-target change, and a read past the
+        // target do not extend.
+        assert_eq!(level_delta_rule(1, 3, false, true, Some(1), true, 7), (1, 3));
+        assert_eq!(level_delta_rule(3, 1, true, false, None, true, 7), (3, 3));
+        assert_eq!(level_delta_rule(4, 3, true, false, None, true, 7), (4, 4));
+        // The suffix never goes below the requested first level.
+        assert_eq!(level_delta_rule(1, 3, true, false, None, false, 0), (1, 1));
+    }
+
+    #[test]
+    fn a_complete_source_is_kept_when_a_growth_misses_a_piece() {
+        // 2D initial upload (not shown whole before): incomplete may still show.
+        assert!(!keep_complete_source(false, false, false, 2, 7));
+        // A growth of a texture that was shown whole keeps its complete source.
+        assert!(keep_complete_source(false, true, false, 1, 7));
+        // A complete growth still publishes.
+        assert!(!keep_complete_source(false, true, true, 1, 7));
+        // A volume never publishes an incomplete or empty growth.
+        assert!(keep_complete_source(true, false, false, 0, 7));
+        assert!(keep_complete_source(true, true, true, 7, 7));
+        assert!(!keep_complete_source(true, false, true, 0, 7));
+    }
+
+    #[test]
+    fn the_repair_switch_gates_the_volume_suffix_delta() {
+        use super::{Record, Range, change_delta, level_delta};
+        let make = |three_d: bool| {
+            // RGBA8 with seven mip levels.
+            let mut key = [3, 0, 0, 0, 64, 0, 64, (7 << 16) | 1, 28, 1, 0, 0x109, 0, 0];
+            if three_d {
+                key[0] = 4; // D3D12_RESOURCE_DIMENSION_TEXTURE3D
+            }
+            let layout = crate::resource::placed_layout(&key).expect("known layout");
+            assert_eq!(layout.desc.mips, 7);
+            assert_eq!(layout.desc.dimension == larp_formats::texture::Dimension::Tex3d, three_d);
+            Record {
+                range: Range {
+                    kind: Kind::InPlace,
+                    texinfo: 0,
+                    class: 0,
+                    desc: key,
+                    first: 2,
+                    size: layout.size,
+                    cpu_read: false,
+                    shifted: false,
+                    content: None,
+                },
+                key,
+                shown: None,
+                shown_name: None,
+                shown_whole: false,
+                shown_hashes: None,
+                target: 3,
+                changes: std::collections::VecDeque::new(),
+                next_change: 0,
+                cpu_slices: std::collections::BTreeMap::new(),
+                cpu_image: None,
+                loaded: None,
+            }
+        };
+        let volume = make(true);
+        assert_eq!(level_delta(&volume, 1), (1, 7));
+        assert_eq!(change_delta(&volume, 1, true), (1, 7));
+        assert_eq!(change_delta(&volume, 1, false), (1, 3));
+        let flat = make(false);
+        assert_eq!(level_delta(&flat, 1), (1, 3));
+        assert_eq!(change_delta(&flat, 1, true), (1, 3));
+    }
+
+    #[test]
+    fn a_rejected_growth_leaves_coherent_ranges_for_the_next_change() {
+        use super::{Record, Range, change_delta};
+        let make = |three_d: bool, target: u32, shown_whole: bool| {
+            let mut key = [3, 0, 0, 0, 64, 0, 64, (7 << 16) | 1, 28, 1, 0, 0x109, 0, 0];
+            if three_d {
+                key[0] = 4; // D3D12_RESOURCE_DIMENSION_TEXTURE3D
+            }
+            let layout = crate::resource::placed_layout(&key).expect("known layout");
+            Record {
+                range: Range {
+                    kind: Kind::InPlace,
+                    texinfo: 0,
+                    class: 0,
+                    desc: key,
+                    first: 2,
+                    size: layout.size,
+                    cpu_read: false,
+                    shifted: false,
+                    content: None,
+                },
+                key,
+                shown: None,
+                shown_name: None,
+                shown_whole,
+                shown_hashes: None,
+                target,
+                changes: std::collections::VecDeque::new(),
+                next_change: 0,
+                cpu_slices: std::collections::BTreeMap::new(),
+                cpu_image: None,
+                loaded: None,
+            }
+        };
+        // complete() leaves `target` at the requested first when it rejects an
+        // incomplete growth (the title's logical level set still advanced).
+        // A later finer request has a non-empty delta (a complete read can
+        // repair it), while a coarser request needs no new levels.
+        let flat = make(false, 1, true);
+        assert_eq!(change_delta(&flat, 0, true), (0, 1));
+        assert_eq!(change_delta(&flat, 2, true), (2, 2));
+        let flat_off = make(false, 1, true);
+        assert_eq!(change_delta(&flat_off, 0, false), (0, 1));
+        // A volume after a rejected growth brings its whole suffix when the
+        // repair switch is on, so the next read can supply every missing level.
+        let volume = make(true, 1, true);
+        assert_eq!(change_delta(&volume, 0, true), (0, 7));
+        assert_eq!(change_delta(&volume, 0, false), (0, 1));
+    }
 
     #[test]
     fn complete_2d_read_extends_only_the_missing_tail_at_the_expected_base() {

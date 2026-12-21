@@ -431,6 +431,7 @@ export const META: Record<string, Meta> = {
   LARP_DESC_READ_YIELD: ['Yield descriptor readers', 'performance', 'On by default. Yield more while a descriptor record read is contested.', INV],
   LARP_REFLEX_FIRST_FLIP: ['End Reflex simulation on flip', 'frames', 'On by default. End the Reflex simulation at the first heap flip.', INV],
   LARP_XMEM_STALE_RESERVATIONS: ['Prune stale XMem reservations', 'performance', 'On by default. Prune stale XMem reservations on reuse and release.', INV],
+  LARP_D16_BIAS: ['16-bit depth shadow bias', 'picture', 'On by default. Scale 16-bit depth bias x256 on 24-bit host depth.', INV],
   LARP_F10_ORDER: ['F10 settings editor', 'game', 'Review saved F10 choices on Play and respect the last setting in each file.', INV],
   LARP_DS_RELEASE_RETRY: ['Retry DualSense release', 'input', 'Try once more after a missed DualSense trigger reset.', INV],
   LARP_WINDOW_REPORT: ['Window size in reports', 'frames', 'Include output and window sizes in session reports. Needs the FPS monitor.', INV],
