@@ -81,6 +81,37 @@ pub(crate) struct Caps {
     pub(crate) typed_uav_loads: bool,
 }
 
+/// `LARP_METAL_MESH_NATIVE` (opt-in, default off on D3DMetal): whether
+/// D3DMetal receives native mesh-shader PSOs. Its mesh descriptor compilation
+/// can crash AGX compiler helpers and leave pipeline workers blocked inside
+/// creation; compute mesh replay uses ordinary compute and vertex PSOs.
+/// `1`/`on`/`true`/`yes` restores native mesh pipelines for A/B.
+fn parse_native_mesh(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+fn native_mesh_on_d3dmetal() -> bool {
+    use crate::d3dmetal::{Backend, backend};
+    static ON: OnceLock<bool> = OnceLock::new();
+    if backend() != Backend::D3DMetal {
+        return true;
+    }
+    *ON.get_or_init(|| {
+        let on = parse_native_mesh(std::env::var("LARP_METAL_MESH_NATIVE").ok().as_deref());
+        if on {
+            tracing::info!("LARP_METAL_MESH_NATIVE=1: native D3DMetal mesh pipelines enabled");
+        } else {
+            tracing::info!(
+                "D3DMetal: native mesh pipelines off; using compute mesh replay when supported (LARP_METAL_MESH_NATIVE=1 restores native mesh)"
+            );
+        }
+        on
+    })
+}
+
 impl Caps {
     /// Everything the layer uses (the card `pretend` hides from).
     #[cfg(test)]
@@ -122,6 +153,13 @@ impl Caps {
         backend() == Backend::D3DMetal
             && *ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_MESH_REPLAY"))
             && self.replay_features()
+    }
+
+    /// Whether D3DMetal replaces native mesh PSOs with compute and vertex
+    /// replay. Only when replay is available and native mesh was not asked
+    /// for with `LARP_METAL_MESH_NATIVE=1`.
+    pub(crate) fn mesh_replay_forced(&self) -> bool {
+        self.mesh_replay() && !native_mesh_on_d3dmetal()
     }
 
     /// The replay vertex stage can send the triangle basis and its
@@ -350,6 +388,16 @@ mod tests {
         assert!(pretend_of(Some(" GTX1080Ti ")));
         assert!(!pretend_of(Some("turing")));
         assert!(!pretend_of(None));
+    }
+
+    #[test]
+    fn native_mesh_on_d3dmetal_is_opt_in() {
+        for raw in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no"), Some("auto")] {
+            assert!(!parse_native_mesh(raw), "{raw:?}");
+        }
+        for raw in [Some("1"), Some("on"), Some(" TRUE "), Some("yes")] {
+            assert!(parse_native_mesh(raw), "{raw:?}");
+        }
     }
 
     #[test]

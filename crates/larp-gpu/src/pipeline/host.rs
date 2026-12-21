@@ -967,20 +967,28 @@ impl HostPipeline {
             stages.extend(quad_stage.as_ref().map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL, false)));
             stages
         };
-        let mut replay_mesh = mesh.is_some() && !host()?.mesh_shaders();
-        if replay_mesh && !crate::hostcaps::of(&host()?.device).mesh_replay() {
-            return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
-        }
+        let host = host()?;
+        // What the card lacks (`crate::hostcaps`): said here once a reason, not left to the
+        // driver's refusal of each pipeline.
+        let caps = crate::hostcaps::of(&host.device);
+        let mut replay_mesh = if mesh.is_some() {
+            if !host.mesh_shaders() {
+                if !caps.mesh_replay() {
+                    return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
+                }
+                true
+            } else {
+                caps.mesh_replay_forced()
+            }
+        } else {
+            false
+        };
         fn translation(s: &Shader, quad: bool) -> Option<&Translated> {
             if quad { s.quad_translated() } else { s.translated() }
         }
         for &(s, _, quad) in &stages {
             translation(s, quad)?;
         }
-        let host = host()?;
-        // What the card lacks (`crate::hostcaps`): said here once a reason, not left to the
-        // driver's refusal of each pipeline.
-        let caps = crate::hostcaps::of(&host.device);
         let mut supply_weights = false;
         let mut geometry_weights = false;
         for &(s, visibility, quad) in &stages {
@@ -1255,11 +1263,13 @@ impl HostPipeline {
             tracing::debug!(?shaders, "D3DMetal: mesh translated to compute and vertex");
             crate::host::name(&replay.draw, || format!("{shaders:?} mesh replay"));
             return Some(HostPipeline {
+                hair_resolve: false,
                 compute: false,
                 mesh: true,
                 pso: replay.draw.clone(),
                 root: replay.graphics_root.clone(),
                 replay: Some(replay),
+                sibling: None,
                 stages: bound,
                 name: format!("{shaders:?}"),
                 slots: 0,
@@ -1776,9 +1786,16 @@ fn rr_raw_sibling(
         CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
         ..Default::default()
     };
-    let made = super::blobs::pipeline(&name(code), "compute", |cached| unsafe {
-        device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-    });
+    let made = super::blobs::pipeline(
+        &name(code),
+        "compute",
+        // SAFETY: the same live signature and code as for creation.
+        |lib, key| unsafe { lib.LoadComputePipeline(key, &desc) },
+        // SAFETY: the description points at live data; the cached blob outlives the call.
+        |cached| unsafe {
+            device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+        },
+    );
     match made {
         Ok(pso) => {
             crate::host::name(&pso, || format!("{hash} rr raw {keep:03x}"));
