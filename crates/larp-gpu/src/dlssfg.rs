@@ -1132,6 +1132,59 @@ pub(crate) fn camera_matrices(planes: [f32; 2], fov: f32, depth_inverted: bool) 
 
 pub(crate) type M4 = [[f64; 4]; 4];
 
+/// Far plane past which the projection switches to the infinite-far form (ported from LMB
+/// v0.8.1).
+const FAR_LIMIT: f64 = 1e30;
+
+/// Left-handed row-vector perspective (`+X` right, `+Y` up, `+Z` forward), matching NVIDIA NGX
+/// DLSS-G and Streamline (`sl::Constants`) conventions. Depth maps to `[0, 1]` (or `[1, 0]` when
+/// `depth_inverted` is true). Ported from LMB v0.8.1 for the raw-reflection trace camera.
+pub(crate) fn perspective_lh(
+    near: f64,
+    far: f64,
+    fov: f64,
+    aspect: f64,
+    depth_inverted: bool,
+) -> Option<(M4, M4, f32)> {
+    if !(near.is_finite()
+        && !far.is_nan()
+        && near > 0.0
+        && near < far.min(FAR_LIMIT)
+        && fov.is_finite()
+        && fov > 0.01
+        && fov < 3.1
+        && aspect.is_finite()
+        && aspect > 0.1
+        && aspect < 10.0)
+    {
+        return None;
+    }
+    let sy = 1.0 / (fov * 0.5).tan();
+    let sx = sy / aspect;
+    let (a, b) = match (far >= FAR_LIMIT, depth_inverted) {
+        (false, false) => (far / (far - near), -near * far / (far - near)),
+        (false, true) => (-near / (far - near), near * far / (far - near)),
+        (true, false) => (1.0, -near),
+        (true, true) => (0.0, near),
+    };
+    let to_clip = [
+        [sx, 0.0, 0.0, 0.0],
+        [0.0, sy, 0.0, 0.0],
+        [0.0, 0.0, a, 1.0],
+        [0.0, 0.0, b, 0.0],
+    ];
+    let from_clip = [
+        [1.0 / sx, 0.0, 0.0, 0.0],
+        [0.0, 1.0 / sy, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0 / b],
+        [0.0, 0.0, 1.0, -a / b],
+    ];
+    if !to_clip.iter().chain(&from_clip).flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    Some((to_clip, from_clip, far.min(FAR_LIMIT) as f32))
+}
+
 fn mul(a: &M4, b: &M4) -> M4 {
     let mut out = [[0.0; 4]; 4];
     for (i, row) in out.iter_mut().enumerate() {
@@ -1219,6 +1272,66 @@ impl View {
         let to_clip = [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, a, -1.0], [0.0, 0.0, b, 0.0]];
         let from_clip = [[1.0 / sx, 0.0, 0.0, 0.0], [0.0, 1.0 / sy, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0 / b], [0.0, 0.0, -1.0, a / b]];
         Some(View { to_world, from_world, to_clip, from_clip, near: near as f32, far: far as f32, fov: fov as f32, aspect: aspect as f32 })
+    }
+
+    /// From the title's camera parts, with left-handed `+Z` forward view space and the
+    /// projection the dispatch's planes and FOV name (ported from LMB v0.8.1 for the raw
+    /// reflection trace camera).
+    pub(crate) fn of_parts(camera: &Camera, planes: [f32; 2], dispatch_fov: f32, depth_inverted: bool) -> Option<View> {
+        let m = camera.matrix;
+        let axis = |i: usize| [f64::from(m[i][0]), f64::from(m[i][1]), f64::from(m[i][2])];
+        let (right, up, back, at) = (axis(0), axis(1), axis(2), axis(3));
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let all = [right, up, back, at];
+        if !all.iter().flatten().all(|v| v.is_finite()) {
+            return None;
+        }
+        let unit = |a: [f64; 3]| (dot(a, a) - 1.0).abs() < 0.02;
+        let square = |a: [f64; 3], b: [f64; 3]| dot(a, b).abs() < 0.02;
+        if !(unit(right) && unit(up) && unit(back) && square(right, up) && square(up, back) && square(back, right)) {
+            return None;
+        }
+        // Whichever way round the record has them (the title swaps the
+        // dispatch's two when its depth is inverted).
+        if camera.near.is_nan() || camera.far.is_nan() || planes.iter().any(|p| p.is_nan()) {
+            return None;
+        }
+        let (near, far) = (f64::from(camera.near.min(camera.far)), f64::from(camera.near.max(camera.far)));
+        let fov = f64::from(camera.fov_degrees).to_radians();
+        let aspect = f64::from(camera.aspect);
+        let (least, most) = (f64::from(planes[0].min(planes[1])), f64::from(planes[0].max(planes[1])));
+        let close = |a: f64, b: f64| {
+            (a >= FAR_LIMIT && b >= FAR_LIMIT) || (a - b).abs() <= 1e-3 * a.abs().max(b.abs())
+        };
+        if !(close(near, least) && close(far, most) && close(fov, f64::from(dispatch_fov))) {
+            return None;
+        }
+        let (to_clip, from_clip, far_clamped) = perspective_lh(near, far, fov, aspect, depth_inverted)?;
+        // Convert the title's `-Z` forward basis into DLSS-G's `+Z` forward LH view space.
+        let forward = [-back[0], -back[1], -back[2]];
+        let to_world = [
+            [right[0], right[1], right[2], 0.0],
+            [up[0], up[1], up[2], 0.0],
+            [forward[0], forward[1], forward[2], 0.0],
+            [at[0], at[1], at[2], 1.0],
+        ];
+        // The inverse of an orthonormal basis and translation.
+        let from_world = [
+            [right[0], up[0], forward[0], 0.0],
+            [right[1], up[1], forward[1], 0.0],
+            [right[2], up[2], forward[2], 0.0],
+            [-dot(at, right), -dot(at, up), -dot(at, forward), 1.0],
+        ];
+        Some(View {
+            to_world,
+            from_world,
+            to_clip,
+            from_clip,
+            near: near as f32,
+            far: far_clamped,
+            fov: fov as f32,
+            aspect: aspect as f32,
+        })
     }
 
     /// This camera's clip space to `other`'s.

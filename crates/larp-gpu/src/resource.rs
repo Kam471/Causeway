@@ -1633,6 +1633,10 @@ pub(crate) struct HostTexture {
     /// layer records of its own on the texture at a submission brackets
     /// from it (`crate::barriers::bracket`).
     layouts: std::sync::Mutex<Layouts>,
+    /// Latest host layout recorded for subresource 0 on any command list (ported from LMB v0.8.1
+    /// `HostList::stated_all`), used by `HostList::guide_layout_of_now` when a producer list has
+    /// recorded a non-undefined layout but not yet submitted.
+    recorded_layout0: std::sync::atomic::AtomicU32,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
     /// The bytes the host gives it.
@@ -1671,6 +1675,55 @@ pub(crate) struct HostTexture {
     /// in, which holds the views' reads and the copies out of it). None
     /// for a title texture's host copy.
     rest: Option<u32>,
+    /// It lies in the shared alias pool's heap (`crate::poolheap::pooled` in LMB v0.8.1).
+    /// This fork does not pool title texture host copies, so real title textures are never pooled;
+    /// the field and `new_pooled_for_test` keep the raw-reflection refusal path testable.
+    pooled: bool,
+}
+
+/// A texture object at `address` for raw-reflection tests (ported from LMB v0.8.1).
+#[cfg(test)]
+pub(crate) fn texture_at_address_for_test(address: u64, format: u32, flags: u32, size: [u32; 2]) -> This {
+    let desc = ResourceDesc {
+        dimension: 3,
+        alignment: 0,
+        width: u64::from(size[0]),
+        height: size[1],
+        depth_or_array_size: 1,
+        mip_levels: 1,
+        format,
+        sample_count: 1,
+        sample_quality: 0,
+        layout: 0,
+        flags,
+    };
+    let mut this = std::ptr::null();
+    // SAFETY: the description is well formed; the out pointer is ours.
+    let hr = create_at_address(
+        std::ptr::null_mut(),
+        address,
+        &desc,
+        0,
+        std::ptr::null(),
+        &RESOURCE_IIDS[0],
+        &mut this,
+    );
+    assert_eq!(hr, S_OK);
+    this
+}
+
+/// A placed view of the texture at `address` for raw-reflection tests (ported from LMB v0.8.1).
+#[cfg(test)]
+pub(crate) fn placed_view_for_test(address: u64, format: u32, size: [u32; 2]) -> This {
+    texture_at(address, &[3, 0, 0, 0, size[0], 0, size[1], 0x10001, format, 1, 0, 0, 0, 0])
+        .expect("a placed view")
+}
+
+/// Releases a test texture created by [`texture_at_address_for_test`] (ported from LMB v0.8.1).
+#[cfg(test)]
+#[inline(never)]
+pub(crate) fn release_paging_test_texture(this: This) {
+    assert_eq!(resource_release(this), 0);
 }
 
 /// The layouts of a host texture's subresources ([`HostTexture::layouts`]):
@@ -2406,6 +2459,7 @@ impl HostTexture {
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
+            recorded_layout0: std::sync::atomic::AtomicU32::new(layout),
             shape: shape_of(&texture, &desc),
             texture,
             bytes,
@@ -2417,7 +2471,26 @@ impl HostTexture {
             casts: Box::default(),
             cast_viewed: std::sync::atomic::AtomicBool::new(false),
             rest: None,
+            pooled: false,
         }
+    }
+
+    /// The host copy of a title texture, made in host layout `layout`: for tests that need a
+    /// `HostTexture` around a live host resource (ported from LMB v0.8.1).
+    #[cfg(test)]
+    pub(crate) fn new_for_test(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout: u32) -> HostTexture {
+        Self::new(texture, layout)
+    }
+
+    /// A pooled host copy for tests (`require_own` refuses these).
+    #[cfg(test)]
+    pub(crate) fn new_pooled_for_test(
+        texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+        layout: u32,
+    ) -> Self {
+        let mut copy = Self::new_for_test(texture, layout);
+        copy.pooled = true;
+        copy
     }
 
     /// A texture of the layer's own that rests in legacy state `rest`
@@ -2444,6 +2517,38 @@ impl HostTexture {
     /// ([`HostTexture::rest`]).
     pub(crate) fn rest(&self) -> Option<u32> {
         self.rest
+    }
+
+    /// Whether it lies in the alias pool's heap (LMB v0.8.1 `HostTexture::pooled`).
+    pub(crate) fn pooled(&self) -> bool {
+        self.pooled
+    }
+
+    /// The layout of flattened subresource `subresource` after the lists submitted so far, or
+    /// `None` if out of range for `self.shape` (ported from LMB v0.8.1).
+    pub(crate) fn layout_of(&self, subresource: u32) -> Option<u32> {
+        let [mips, slices, planes] = self.shape;
+        let total = mips.checked_mul(slices)?.checked_mul(planes)?;
+        if subresource >= total {
+            return None;
+        }
+        let layouts = self.layouts.lock().unwrap_or_else(|e| e.into_inner());
+        if layouts.each.is_empty() {
+            Some(layouts.all)
+        } else {
+            layouts.each.get(subresource as usize).copied()
+        }
+    }
+
+    /// Records the latest host layout covering subresource 0 written during open-list barrier
+    /// translation (ported from LMB v0.8.1).
+    pub(crate) fn note_recorded_layout0(&self, layout: u32) {
+        self.recorded_layout0.store(layout, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The latest host layout covering subresource 0 recorded on any open command list.
+    pub(crate) fn recorded_layout0(&self) -> u32 {
+        self.recorded_layout0.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The layout each of its subresources has after the lists submitted
@@ -4156,6 +4261,7 @@ pub(crate) mod copyback_tests {
         Arc::new(HostTexture {
             texture: resource_interface(),
             layouts: std::sync::Mutex::new(Layouts { all: 0, each: Vec::new() }),
+            recorded_layout0: 0.into(),
             shape: [1; 3],
             bytes: 0,
             flags: 0,
@@ -4166,6 +4272,7 @@ pub(crate) mod copyback_tests {
             casts: Box::default(),
             cast_viewed: false.into(),
             rest: None,
+            pooled: false,
         })
     }
 

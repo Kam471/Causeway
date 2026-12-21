@@ -4841,6 +4841,28 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
     copy
 }
 
+/// The copy of the innermost title buffer holding `[address, address + max(len, 1))`, made on
+/// first use without the diagnostics of a demand ask (ported from LMB v0.8.1 `shadow::find_ahead`
+/// for the raw-reflection guide reads).
+pub(crate) fn find_ahead(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    find(address, len)
+}
+
+/// Observe an existing bound copy without creating or promoting title memory (ported from LMB
+/// v0.8.1 `shadow::peek_existing`; this fork has no gut-UMA copy).
+pub(crate) fn peek_existing(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    let end = address.checked_add(len.max(1))?;
+    if crate::pieces::holds(address, len) {
+        return crate::pieces::answer(address);
+    }
+    if let Some(copy) = kept(address, end, |copy| Arc::clone(copy.as_ref())) {
+        return Some(copy);
+    }
+    let map = buffers();
+    let key = holding(&map, address, end)?;
+    map.get(&key).and_then(|entry| entry.shadow.clone())
+}
+
 /// [`find`], with the span of asks the same copy answers while the table
 /// is as it is: `(copy, from, until, end)`, any ask `[a, a + l)` with
 /// `from <= a < until` and `a + l <= end` (`LARP_CPU_WAVE1`, vodka 8d16ed3:

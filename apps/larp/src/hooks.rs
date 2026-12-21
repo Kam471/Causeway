@@ -1733,6 +1733,10 @@ extern "system" fn upscaler_mode_picked() -> u32 {
     let caps = unsafe { (UPSCALER_CAPS.load(Ordering::Relaxed) as *const u8).read_volatile() };
     let answered = if picked == 6 && caps & 0x40 != 0 && larp_hle::dlss::answers() { 7 } else { picked };
     larp_hle::dlss::mode_picked(picked, answered);
+    if !larp_hle::rrtitle::route_picked(answered) {
+        tracing::error!(answered, "Beer RR raw lost the FidelityFX route and requires a restart");
+        std::process::exit(1);
+    }
     answered
 }
 
@@ -2384,6 +2388,36 @@ pub fn settings(blake3_hex: &str, base: usize) {
         }
     }
     larp_hle::settings::hooked(m, live);
+}
+
+/// Installs RT Ultra's guards/hooks and arms the raw-reflection title mode when asked for
+/// (ported from LMB v0.8.1). Inert unless `LARP_RR_RAW` or `LARP_RR_RAW_TITLE` asks for it or
+/// the upscaler is DLSS Ray Reconstruction with raw reflections requested.
+pub fn rt_ultra(blake3_hex: &str, base: usize) -> anyhow::Result<()> {
+    if !larp_hle::rrraw::requested() && larp_hle::rrtitle::title_mode() == larp_hle::rrtitle::TitleMode::Off {
+        return Ok(());
+    }
+    if larp_game::hooks::hooks(blake3_hex).is_none() {
+        tracing::warn!("RT Ultra: skipped (not the retail build)");
+        larp_hle::rrtitle::refuse_at_boot("not_retail_build");
+        return Ok(());
+    }
+    let reset_hooked = larp_hle::rtultra::install(base);
+    larp_hle::rrtitle::arm_at_boot(base, reset_hooked).map_err(anyhow::Error::msg)?;
+    if larp_hle::settings::live() {
+        return Ok(());
+    }
+    larp_hle::rrtitle::probe_unavailable("no_frame_hook");
+    let started = std::thread::Builder::new()
+        .name("causeway-rt-ultra".to_owned())
+        .spawn(|| loop {
+            larp_hle::rtultra::frame();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        });
+    if let Err(error) = started {
+        tracing::warn!("RT Ultra: fallback thread did not start: {error}");
+    }
+    Ok(())
 }
 
 /// Mip streaming's decisions as they were, for the diagnostics counts

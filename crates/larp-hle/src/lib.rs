@@ -57,6 +57,8 @@ macro_rules! assert_layout {
 mod achievements;
 mod presence;
 pub mod coop;
+pub mod rrtitle;
+pub mod rtultra;
 mod host;
 pub mod firstperson;
 /// `LARP_JOIN_WAKE=1|report|all` (unset or `0`: nothing placed): wake sleeping job workers
@@ -95,6 +97,8 @@ pub mod vise;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;
+pub use larp_gpu::rrraw;
+pub use larp_gpu::rrhit;
 pub use larp_gpu::cardmem;
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;

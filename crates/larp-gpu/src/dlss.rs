@@ -139,6 +139,11 @@ fn asked_upscaler() -> u32 {
     pick(ASKED_UPSCALER.load(Relaxed), ready)
 }
 
+/// The upscaler asked for this run (ported from LMB v0.8.1 for the raw-reflection title checks).
+pub fn effective_upscaler() -> u32 {
+    asked_upscaler()
+}
+
 fn pick(asked: u32, ready: impl Fn(u32) -> bool) -> u32 {
     match asked {
         u if u != DEFAULT && ready(u) => u,
@@ -174,6 +179,10 @@ const NATIVE: f32 = 0.98;
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
     let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DLSS_RR)).unwrap_or(DEFAULT);
+    if crate::rrraw::state::boot_mode() && which != DLSS_RR {
+        tracing::warn!("changing the upscaler while Beer RR raw is armed requires a restart");
+        return;
+    }
     ASKED_UPSCALER.store(which, Relaxed);
 }
 
@@ -269,6 +278,7 @@ fn taken() -> u64 {
 /// first test (module comment), and at every frame until the reset has
 /// taken it.
 pub fn render_frame_begins() {
+    crate::rrraw::guides::surfaces::render_frame_begins();
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
     if request != 0 && taken != NOT_TAKEN && taken != asked_for() {
@@ -307,7 +317,18 @@ pub fn external_active() -> bool {
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
     crate::slotfree::frame_reset();
+    crate::rrhit::invalidate();
+    crate::rrhit::clear_camera();
     let asked = asked_for();
+    let next_upscaler = upscaler_of(asked);
+    if crate::rrraw::state::boot_mode() && next_upscaler != DLSS_RR {
+        crate::host::fail(format_args!("Beer RR raw lost its DLSS RR backend at frame reset"));
+    }
+    if next_upscaler == DLSS_RR {
+        crate::rrraw::state::reset_boot_generation();
+    } else {
+        crate::rrraw::clear();
+    }
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
         tracing::info!(
@@ -1317,8 +1338,11 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         max_upscale = format_args!("{}x{}", ctx.max_upscale[0], ctx.max_upscale[1]),
         "upscaler: the title made its FidelityFX context"
     );
+    let (max_render, max_upscale, rr) = (ctx.max_render, ctx.max_upscale, ctx.rr);
+    let raw = Box::into_raw(Box::new(ctx));
+    register_live_context(raw as usize, max_render, max_upscale, rr);
     // SAFETY: the title's slot for the context.
-    unsafe { context.write(Box::into_raw(Box::new(ctx)).cast()) };
+    unsafe { context.write(raw.cast()) };
     code
 }
 
@@ -1332,6 +1356,7 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
     if ctx.is_null() {
         return FFX_PARAMETER;
     }
+    unregister_live_context(ctx as usize);
     // SAFETY: made by `create_context`; the title destroys it once.
     let ctx = unsafe { Box::from_raw(ctx.cast::<Context>()) };
     if ctx.rr {
@@ -1672,6 +1697,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     for (i, v) in render.iter().chain(&upscale).enumerate() {
         SIZES[i].store(*v, Relaxed);
     }
+    record_dispatched_sizes(render, upscale);
     {
         let mut j = JITTER.lock().unwrap_or_else(|e| e.into_inner());
         let j = j.get_or_insert([f32::MAX, f32::MIN, f32::MAX, f32::MIN]);
@@ -2027,6 +2053,140 @@ fn rr_broke(why: &'static str) {
     if !RR_BROKEN.swap(true, Relaxed) {
         tracing::warn!("DLSS Ray Reconstruction failed ({why}); DLSS Super Resolution does the upscaling from now on");
     }
+}
+
+/// Whether DLSS Ray Reconstruction is actively denoising this run (ported from LMB v0.8.1).
+pub fn rr_active() -> bool {
+    crate::gbuffer::watching() && !RR_BROKEN.load(Relaxed)
+}
+
+/// Whether a Ray Reconstruction call has failed at any point in this boot (ported from LMB
+/// v0.8.1; this fork latches `RR_BROKEN` for the run).
+pub(crate) fn rr_broken() -> bool {
+    RR_BROKEN.load(Relaxed)
+}
+
+/// Whether Ray Reconstruction is denoising the frames right now (ported from LMB v0.8.1). This
+/// fork has no sustained-fallback state, so an active, unbroken RR is denoising.
+pub fn rr_denoising() -> bool {
+    rr_active()
+}
+
+static LIVE_CONTEXTS: Mutex<Vec<(usize, [u32; 2], [u32; 2], bool)>> = Mutex::new(Vec::new());
+static LIVE_MAX_RENDER_DIMS: AtomicU64 = AtomicU64::new(0);
+static LIVE_MAX_OUTPUT_DIMS: AtomicU64 = AtomicU64::new(0);
+static LAST_DISPATCH_RENDER_DIMS: AtomicU64 = AtomicU64::new(0);
+static LAST_DISPATCH_OUTPUT_DIMS: AtomicU64 = AtomicU64::new(0);
+
+fn pack_dims(dims: [u32; 2]) -> u64 {
+    (u64::from(dims[0]) << 32) | u64::from(dims[1])
+}
+
+fn unpack_dims(packed: u64) -> [u32; 2] {
+    [(packed >> 32) as u32, packed as u32]
+}
+
+/// Recomputes the live contexts' largest render and output sizes (ported from LMB v0.8.1).
+fn sync_live_max_sizes(contexts: &[(usize, [u32; 2], [u32; 2], bool)]) {
+    let mut mr = [0u32; 2];
+    let mut mo = [0u32; 2];
+    for &(_, r, o, _) in contexts {
+        mr[0] = mr[0].max(r[0]);
+        mr[1] = mr[1].max(r[1]);
+        mo[0] = mo[0].max(o[0]);
+        mo[1] = mo[1].max(o[1]);
+    }
+    if crate::rrraw::state::boot_mode() {
+        let old = LIVE_MAX_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+        if old != 0 && old != pack_dims(mr) {
+            crate::rrraw::state::reset_boot_generation();
+        }
+    }
+    LIVE_MAX_RENDER_DIMS.store(pack_dims(mr), std::sync::atomic::Ordering::Release);
+    LIVE_MAX_OUTPUT_DIMS.store(pack_dims(mo), std::sync::atomic::Ordering::Release);
+    if contexts.is_empty() {
+        LAST_DISPATCH_OUTPUT_DIMS.store(0, std::sync::atomic::Ordering::Release);
+        LAST_DISPATCH_RENDER_DIMS.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn record_dispatched_sizes(render: [u32; 2], upscale: [u32; 2]) {
+    if render[0] == 0 || render[1] == 0 || upscale[0] == 0 || upscale[1] == 0 {
+        return;
+    }
+    LAST_DISPATCH_OUTPUT_DIMS.store(pack_dims(upscale), std::sync::atomic::Ordering::Release);
+    LAST_DISPATCH_RENDER_DIMS.store(pack_dims(render), std::sync::atomic::Ordering::Release);
+}
+
+fn register_live_context(ptr: usize, render: [u32; 2], output: [u32; 2], rr: bool) {
+    let mut guard = LIVE_CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|&(p, _, _, _)| p != ptr);
+    guard.push((ptr, render, output, rr));
+    sync_live_max_sizes(&guard);
+}
+
+fn unregister_live_context(ptr: usize) {
+    let mut guard = LIVE_CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|&(p, _, _, _)| p != ptr);
+    sync_live_max_sizes(&guard);
+}
+
+/// Returns the actively dispatched `(render, upscale)` dimensions (clamped up to live context
+/// maxima) only when a live upscaler context has dispatched (ported from LMB v0.8.1).
+pub(crate) fn live_sizes() -> Option<([u32; 2], [u32; 2])> {
+    let lr = LIVE_MAX_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    let lo = LIVE_MAX_OUTPUT_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    let dr = LAST_DISPATCH_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    let do_ = LAST_DISPATCH_OUTPUT_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    if lr == 0 || lo == 0 || dr == 0 || do_ == 0 {
+        return None;
+    }
+    let l_render = unpack_dims(lr);
+    let d_render = unpack_dims(dr);
+    let output = unpack_dims(do_);
+    let render = [l_render[0].max(d_render[0]), l_render[1].max(d_render[1])];
+    (render[0] > 0 && render[1] > 0 && output[0] > 0 && output[1] > 0).then_some((render, output))
+}
+
+/// The last dispatched render size, else the live contexts' largest render size (ported from LMB
+/// v0.8.1).
+pub(crate) fn raw_render() -> Option<[u32; 2]> {
+    let dispatched = LAST_DISPATCH_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    let live = LIVE_MAX_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    if dispatched != 0 {
+        Some(unpack_dims(dispatched))
+    } else {
+        (live != 0).then(|| unpack_dims(live))
+    }
+}
+
+/// Converts the trace pose through the same handedness and translation path as the stock resolve
+/// camera (ported from LMB v0.8.1).
+pub(crate) fn raw_trace_camera_matrices(
+    camera: crate::rrraw::hit::Camera,
+    render: [u32; 2],
+    planes: [f32; 2],
+    fov: f32,
+    depth_inverted: bool,
+) -> Option<[[[f32; 4]; 4]; 2]> {
+    if (camera.projection[3][2] > 0.0) != depth_inverted {
+        return None;
+    }
+    let scale = [camera.projection[0][0], camera.projection[1][1]];
+    let camera = crate::rrhit::GpuCamera::from_rh_pose(camera.world_to_view, camera.position, scale)?;
+    if planes.iter().any(|p| p.is_nan()) || render[0] == 0 || render[1] == 0 {
+        return None;
+    }
+    let near = f64::from(planes[0].min(planes[1]));
+    let far = f64::from(planes[0].max(planes[1]));
+    let aspect = if camera.scale[0] > 0.0 && camera.scale[1] > 0.0 {
+        f64::from(camera.scale[1] / camera.scale[0])
+    } else {
+        f64::from(render[0]) / f64::from(render[1])
+    };
+    let (to_clip_f64, _, _) = crate::dlssfg::perspective_lh(near, far, f64::from(fov), aspect, depth_inverted)?;
+    let to_clip = to_clip_f64.map(|row| row.map(|v| v as f32));
+    Some([camera.world_to_view_lh, to_clip])
 }
 
 /// `LARP_RR_HOLD_FRAMES`: while the RR feature still answers (Super

@@ -8,6 +8,7 @@
 //! code does read, and adds to the array pointer) is set to 0.
 
 use std::ffi::c_void;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Result, bail};
 use larp_pe::ImageInfo;
@@ -27,6 +28,71 @@ const THUNK_SIZE: usize = 32;
 /// The TLS index the OS gave the title's image (`u32::MAX`: none yet).
 static TITLE_INDEX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 
+static REWRITES: Mutex<Vec<Rewrite>> = Mutex::new(Vec::new());
+
+/// One run of title code [`redirect`] changed: the bytes it found at `at` and the bytes it wrote there
+/// (ported from LMB v0.8.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewrite {
+    pub at: usize,
+    pub original: Box<[u8]>,
+    pub written: Box<[u8]>,
+}
+
+/// The runs where `now` differs from `orig` (both mapped at `at`), runs closer than one load apart joined into one
+/// (ported from LMB v0.8.1; this fork has no dirty-page scan, the sites are short).
+pub fn rewrites_between(at: usize, orig: &[u8], now: &[u8]) -> Vec<Rewrite> {
+    assert_eq!(orig.len(), now.len());
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, (&before, &after)) in orig.iter().zip(now).enumerate() {
+        if before == after {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if i - run.1 < LOAD_LEN => run.1 = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    runs.into_iter()
+        .map(|(start, end)| Rewrite { at: at + start, original: orig[start..end].into(), written: now[start..end].into() })
+        .collect()
+}
+
+/// `live` (mapped at `at`) with every run of the sorted `log` whose written bytes still stand put back to its original bytes
+/// (ported from LMB v0.8.1).
+pub fn before_rewrites(at: usize, live: &[u8], log: &[Rewrite]) -> Vec<u8> {
+    let end = at + live.len();
+    let mut view = live.to_vec();
+    let first = log.partition_point(|r| r.at + r.written.len() <= at);
+    for r in log[first..].iter().take_while(|r| r.at < end) {
+        let (lo, hi) = (r.at.max(at), (r.at + r.written.len()).min(end));
+        let (logged, here) = (lo - r.at..hi - r.at, lo - at..hi - at);
+        if live[here.clone()] == r.written[logged.clone()] {
+            view[here].copy_from_slice(&r.original[logged]);
+        }
+    }
+    view
+}
+
+/// The title's code at `at` as its image held it before [`redirect`] rewrote its TLS loads, read from the `live` bytes there
+/// (ported from LMB v0.8.1).
+pub fn title_code_before_tls(at: usize, live: &[u8]) -> Vec<u8> {
+    before_rewrites(at, live, &REWRITES.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+fn record_rewrites(mut log: Vec<Rewrite>) {
+    log.sort_unstable_by_key(|r| r.at);
+    *REWRITES.lock().unwrap_or_else(PoisonError::into_inner) = log;
+}
+
+/// Rewrites every `mov r64, gs:[0x58]` in `code` (mapped at `at`) as a call into `thunks`, as the zero-index redirect does,
+/// and returns the loads patched with the runs it changed (ported from LMB v0.8.1).
+pub fn redirect_loads(code: &mut [u8], at: usize, thunks: usize) -> Result<(usize, Vec<Rewrite>)> {
+    let orig = code.to_vec();
+    let patched = patch(code, at, thunks);
+    Ok((patched, rewrites_between(at, &orig, code)))
+}
+
 /// The slot of the thread's TLS array that holds the title's static TLS
 /// block (`gs:[0x58]` then `[index]`): what the title's `[gs:58h][0]`
 /// reads once its loads are redirected. `None` before the image is mapped,
@@ -42,6 +108,7 @@ pub fn title_tls_index() -> Option<u32> {
 /// # Safety
 /// `base` is the image `info` describes, mapped and not yet running.
 pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
+    record_rewrites(Vec::new());
     let Some(tls) = &info.tls else { return Ok(0) };
     // SAFETY: the TLS directory and the index it points to are in the image;
     // the OS relocated the pointer and wrote the index.
@@ -56,6 +123,7 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     }
     let thunks = thunks(near(base, info.size_of_image as usize)?, index)?;
     let mut patched = 0;
+    let mut log = Vec::new();
     for section in info
         .sections
         .iter()
@@ -73,7 +141,9 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
         }
         // SAFETY: writable now, and no title code runs yet.
         let code = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, len) };
+        let orig = code.to_vec();
         patched += patch(code, start, thunks);
+        log.extend(rewrites_between(start, &orig, code));
         // SAFETY: restoring the protection we changed; flushing our own code.
         unsafe {
             VirtualProtect(start as _, len, old, &mut old);
@@ -82,6 +152,7 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     }
     // SAFETY: see `index_at`; `.data` is writable.
     unsafe { index_at.write(0) };
+    record_rewrites(log);
     tracing::debug!(index, patched, "static TLS: redirected");
     Ok(patched)
 }
