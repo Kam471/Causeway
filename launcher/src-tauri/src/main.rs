@@ -30,6 +30,7 @@ mod saveshare;
 mod shortcut;
 mod update;
 mod varweather;
+mod window_state;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -1707,7 +1708,11 @@ fn main() {
             pcsetup::warm_system_probe();
             app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), history: Mutex::new(Default::default()), in_game: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
             let window = &app.config().app.windows[0];
-            tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
+            let built = tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
+            #[cfg(windows)]
+            if !window.decorations {
+                window_state::install(&built);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
