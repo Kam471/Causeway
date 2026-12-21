@@ -676,6 +676,17 @@ pub(crate) fn host_counts() -> [u64; 4] {
     [blobs::MADE.load(Relaxed), blobs::LOADED.load(Relaxed), make::making_now(), make::waiting()]
 }
 
+/// Lets host pipelines no draw has used for minutes go under memory
+/// pressure (`created::cold`, `make::sweep_cold`): their slots emptied,
+/// the host pipelines retired behind every recording and submission that
+/// may name them, made again from their blobs at their next draw. Sweeps at
+/// most once a second whoever calls (the pipelines' own sweeper thread, a
+/// 1 Hz memory tick), a load and a clock read otherwise; never from a draw
+/// thread. How many were let go.
+pub(crate) fn sweep_cold_now() -> usize {
+    make::sweep_cold()
+}
+
 /// Draws and dispatches dropped since the last [`take_drops`], by reason
 /// (diagnostics).
 #[cfg(feature = "diagnostics")]
