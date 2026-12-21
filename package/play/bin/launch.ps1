@@ -230,6 +230,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_PAGER_SMALL_BUDGETS = "0"  # v58 On by default when the stream pool budget is lowered. Keep small map and interface stream budgets; uncomment to scale every category.
 # $env:LARP_MVFG_GRID_SCALE = "0"  # v58 On by default. Scale MVFG history motion to the current render grid after a render-scale change; uncomment for the old behaviour.
 # $env:LARP_DEFER_UPSCALER_RESET = "1"  # v58 Optional. Keep upscaler and render-scale changes for the next start instead of resetting live in F10; uncomment to defer.
+# $env:LARP_ALIAS_LET_GO = "0"  # v59 On by default. After a live render-scale or upscaler reset, free the previous alias pool layout once earlier submissions have finished; uncomment for the old keeping.
 # $env:LARP_MENU_SHORTCUT = "f6"  # v56 Use F6 to keep F10 free, or legacy for the earlier shortcut behavior.
 # $env:LARP_MENU_KEYS = "0"  # v52 Disable reset, undo and device-aware prompts in F10.
 # $env:LARP_MENU_PAD = "1"  # v52 Optional, View + Menu on one controller opens F10. The game may see the first press.

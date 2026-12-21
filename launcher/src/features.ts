@@ -427,6 +427,7 @@ export const META: Record<string, Meta> = {
   LARP_PAGER_SMALL_BUDGETS: ['Keep small stream budgets', 'performance', 'On by default on a lowered pool. Keep small map and interface budgets.', INV],
   LARP_MVFG_GRID_SCALE: ['MVFG scale change motion', 'frames', 'On by default. Match history motion to the render grid after a scale change.', INV],
   LARP_DEFER_UPSCALER_RESET: ['Defer upscaler changes', 'game', 'Off by default. Save upscaler and render-scale changes for the next start.', B],
+  LARP_ALIAS_LET_GO: ['Release old alias pool memory', 'performance', 'On by default. Free an old alias pool layout about a second after a reset.', INV],
   LARP_F10_ORDER: ['F10 settings editor', 'game', 'Review saved F10 choices on Play and respect the last setting in each file.', INV],
   LARP_DS_RELEASE_RETRY: ['Retry DualSense release', 'input', 'Try once more after a missed DualSense trigger reset.', INV],
   LARP_WINDOW_REPORT: ['Window size in reports', 'frames', 'Include output and window sizes in session reports. Needs the FPS monitor.', INV],

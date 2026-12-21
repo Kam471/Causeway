@@ -768,3 +768,9 @@ editor is open, reopen the editor before saving.
 | `LARP_PAGER_SMALL_BUDGETS` | On | When the streamed-memory pool budget is lowered (`--stream-budget` or the automatic small-card headroom), stream categories of at most 64 MiB keep the title's budget and the larger ones absorb the difference, so the map and interface loading screens keep their budgets. A pool too small for the small ones alone lowers every category as before. Set to `0` to scale every category in the pool's ratio. |
 | `LARP_MVFG_GRID_SCALE` | On | Scale the history frame's motion-vector multiplier from its render grid to the current frame's render grid before MVFG compares them, so the first generated frame after a render-scale change does not use mis-scaled history motion. Set to `0` for the old behaviour. |
 | `LARP_DEFER_UPSCALER_RESET` | Off | `1` keeps changes to the Upscaler and Upscaler mode rows in F10 (and the render scale) for the next start instead of resetting the picture live. The choice is still saved and other live options, including frame generation, still switch at once. An opt-in mitigation if changing the upscaler during play loses the GPU device or hits the live scale-change memory spike. |
+
+## Layer v59
+
+| Switch | Default | What it changes |
+|---|---|---|
+| `LARP_ALIAS_LET_GO` | On | After the title gives back its alias-pool reservation (a live render-scale or upscaler reset), the host copies placed in the superseded layout's heaps that only mirrored shader-visible slots still keep are let go once every layer submission started before the supersede has finished: the slot is made null again from its record (the same null the layer makes when a record names a released resource) and the kept reference is dropped, so the old heap is freed about a second after the reset instead of lingering for 15 to 50 seconds while another reset arrives. Set to `0` to keep old host copies until their slots are rewritten, as before. |
