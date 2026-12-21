@@ -64,6 +64,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
     "LARP_RETIRE_GROUPS",
+    // Constant-view reads and raw-view lengths only; no pipeline description follows.
+    "LARP_PROMOTED_CBV_BOUNDS",
     "LARP_FG_REPORT",
     "LARP_FPS_MONITOR",
     "LARP_F9_GUIDE",
@@ -422,6 +424,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // 0a38d9b1): a probe pipeline of our own and the indirect-draw clamp; no
     // title pipeline description follows.
     "LARP_DRIVER_CACHE_WARM",
+    // The driver cache trim on physical RAM pressure onset (Tequila 0.5.0
+    // 049a896, adapted): background working-set maintenance only; no
+    // pipeline description follows.
+    "LARP_DRIVER_CACHE_PRESSURE_TRIM",
     // An already-enlarged NVIDIA shader-heap profile value is preserved
     // (LARP_NVPROFILE_PRESERVE_HEAP, VIctory-MA b3816bd1): driver profile only.
     "LARP_NVPROFILE_PRESERVE_HEAP",

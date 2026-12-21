@@ -1378,6 +1378,11 @@ struct Built {
     /// entries the build found anew, a bit by the entry's slot of the table
     /// (their work was done by the build; the carried ones' is owed work).
     found: Vec<u64>,
+    /// Entries of the table whose constant views must stay out of the title
+    /// heap raw view (`LARP_PROMOTED_CBV_BOUNDS`): their reads at computed
+    /// offsets or past the view's size are bounded by a raw view of the exact
+    /// descriptor size instead of reading neighbouring title memory.
+    bounds: Vec<u32>,
 }
 
 /// The counts a list's entries were walked under ([`Built`]):
@@ -1451,6 +1456,7 @@ impl Built {
         reuse_built_vec(&mut self.before);
         reuse_built_vec(&mut self.before_bytes);
         reuse_built_vec(&mut self.found);
+        reuse_built_vec(&mut self.bounds);
     }
 }
 
@@ -2052,19 +2058,128 @@ fn fed_table_constants(
     }
 }
 
+/// Whether a table's constant view at `dword` (`entry k` is dword `k * 8`)
+/// is read where its actual descriptor size cannot bound it: at an offset
+/// the code computes, or at a fixed offset past `size`. The console range-
+/// checks a table CBV against the view's size and reads zeros past it; the
+/// title heap raw view and the old 256-byte-rounded raw copy would return
+/// the neighbouring bytes instead (`LARP_PROMOTED_CBV_BOUNDS`).
+fn constant_needs_bound(reads: &[(u32, u32, u32)], dword: u32, size: u32) -> bool {
+    reads
+        .iter()
+        .any(|&(d, end, computed)| d == dword && (computed > 0 || end > size))
+}
+
+/// Entries (`k`, dword `k * 8`) of a table whose constant views need a raw
+/// view bounded by their actual descriptor size: reads at computed offsets
+/// or past the view's size.
+fn constant_bounds_for(reads: &[(u32, u32, u32)], view: impl Fn(u32) -> Option<View>) -> Vec<u32> {
+    let mut bounds = Vec::new();
+    for &(dword, _, _) in reads {
+        let Some(k) = dword.checked_div(8) else {
+            continue;
+        };
+        let Some(View::Constant(_, size)) = view(k) else {
+            continue;
+        };
+        if constant_needs_bound(reads, dword, size) {
+            bounds.push(k);
+        }
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+    bounds
+}
+
+/// [`constant_bounds_for`], empty with `LARP_PROMOTED_CBV_BOUNDS` off.
+fn constant_bounds(reads: &[(u32, u32, u32)], view: impl Fn(u32) -> Option<View>) -> Vec<u32> {
+    if !crate::perf_flags::promoted_cbv_bounds() {
+        return Vec::new();
+    }
+    constant_bounds_for(reads, view)
+}
+
+/// Bytes a raw view of a table's constant view is made with: the view's
+/// actual descriptor size with the bounds fix on, else the old 256-byte
+/// window each host source reserves (`LARP_PROMOTED_CBV_BOUNDS`).
+fn constant_raw_len_for(size: u32, bounds: bool) -> u64 {
+    if bounds {
+        u64::from(size)
+    } else {
+        u64::from(size).next_multiple_of(256)
+    }
+}
+
+fn constant_raw_len(size: u32) -> u64 {
+    constant_raw_len_for(size, crate::perf_flags::promoted_cbv_bounds())
+}
+
+#[cfg(test)]
+mod constant_view_bounds_tests {
+    use super::{View, constant_bounds_for, constant_needs_bound, constant_raw_len_for};
+
+    fn constant(size: u32) -> Option<View> {
+        Some(View::Constant(0x1000_0000, size))
+    }
+
+    #[test]
+    fn a_constant_view_is_bounded_only_when_its_reads_leave_its_size() {
+        let reads = [(0, 16, 0), (8, 260, 0), (16, 20, 2), (24, 256, 0)];
+        assert!(!constant_needs_bound(&reads, 0, 16));
+        assert!(!constant_needs_bound(&reads, 0, 32));
+        assert!(constant_needs_bound(&reads, 0, 8), "end 16 past size 8");
+        assert!(constant_needs_bound(&reads, 8, 16), "fixed read past the view");
+        assert!(!constant_needs_bound(&reads, 8, 260));
+        assert!(constant_needs_bound(&reads, 16, 64), "computed offset read");
+        assert!(!constant_needs_bound(&reads, 24, 256));
+        assert!(!constant_needs_bound(&reads, 32, 16), "unread entry");
+    }
+
+    #[test]
+    fn bounds_name_the_constant_view_entries_with_unbounded_reads() {
+        let reads = [(0, 16, 0), (8, 260, 0), (16, 20, 2), (24, 64, 0)];
+        let sizes = [16u32, 16, 64, 64];
+        let view = |k: u32| constant(*sizes.get(k as usize)?);
+        // Entry 1 (dword 8): fixed 260 > size 16; entry 2: computed read.
+        assert_eq!(constant_bounds_for(&reads, view), [1, 2]);
+        // A non-constant view at the same entry is not a constant-view bound.
+        let non_constant = |k: u32| (k == 1).then_some(View::Shader(0x1000, None)).or_else(|| view(k));
+        assert_eq!(constant_bounds_for(&reads, non_constant), [2]);
+        // Deduplicated and sorted even if a reads list repeats a dword.
+        let repeated = [(0, 16, 0), (8, 300, 0), (8, 260, 0)];
+        assert_eq!(constant_bounds_for(&repeated, view), [1]);
+        assert!(constant_bounds_for(&[], view).is_empty());
+    }
+
+    #[test]
+    fn raw_view_length_is_the_view_size_with_bounds_else_256_rounded() {
+        assert_eq!(constant_raw_len_for(16, true), 16);
+        assert_eq!(constant_raw_len_for(16, false), 256);
+        assert_eq!(constant_raw_len_for(256, true), 256);
+        assert_eq!(constant_raw_len_for(256, false), 256);
+        assert_eq!(constant_raw_len_for(300, true), 300);
+        assert_eq!(constant_raw_len_for(300, false), 512);
+        assert_eq!(constant_raw_len_for(65536, true), 65536);
+    }
+}
+
 /// Where a table's constant view of `size` bytes at `address` reads its
 /// constants for a draw of `list`: in the heap view of `host`, the title's
 /// graphics heap fed in the card's memory; the copy on the card where
 /// flights write them; the host copy of memory the GPU owns (inside a
 /// piece, off 256 bytes: the list's scratch memory, filled now from the
 /// piece's system copy); else the list's scratch memory, filled
-/// when it is submitted (none without scratch memory).
+/// when it is submitted (none without scratch memory). With `bounded`, the
+/// view's reads leave its descriptor size (`LARP_PROMOTED_CBV_BOUNDS`), so
+/// the title heap's in-place view (which has no end) is not used: a raw
+/// view of the exact bytes is made instead.
 fn table_constants(
     list: &HostList,
     host: &crate::descriptor::host::HostHeap,
     memo: &mut Memo,
     address: u64,
     size: u32,
+    bounded: bool,
 ) -> Option<Constants> {
     #[cfg(feature = "diagnostics")]
     use crate::descriptor::host::drawstat;
@@ -2077,7 +2192,9 @@ fn table_constants(
         && let Some(shadow) = memo.find(address, u64::from(size), Asker::Constants)
         && shadow.fed()
     {
-        if let Some(units) = host.heap_view(address, size) {
+        if !bounded
+            && let Some(units) = host.heap_view(address, size)
+        {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
             count_card_constants(None);
             #[cfg(feature = "diagnostics")]
@@ -6714,6 +6831,10 @@ impl State {
                 &selected[..]
             };
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
+            // Constant views of this table whose reads leave their descriptor
+            // size (`LARP_PROMOTED_CBV_BOUNDS`): their table-list word must
+            // name a bounded raw view rather than the title heap's offset.
+            let bounds = constant_bounds(&table_plan.constant_reads, |k| crate::descriptor::view(table + u64::from(k) * 32));
             // (`LARP_CPU_WAVE3`, vodka 6ccc959) A list that stands, under the
             // counts it was walked under, with no work owed, read whole by the
             // stage with no twin and no bytes' slot shown as a view: what
@@ -6736,6 +6857,7 @@ impl State {
                 && built.counts == now
                 && built.owed == 0
                 && built.found.is_empty()
+                && built.bounds.as_slice() == bounds.as_slice()
                 && reach as usize <= built.words.len()
                 && (built.bytes.is_empty() || !(table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0)))
             {
@@ -6753,7 +6875,8 @@ impl State {
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
-            let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
+            let stood =
+                self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &bounds, &mut built);
             self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
             stood?;
             // The entries at which the shader is shown the unsigned twin of
@@ -6964,6 +7087,7 @@ impl State {
         (table, first, described): (u64, u32, Described),
         now: Counts,
         reads: Reads<'_>,
+        bounds: &[u32],
         built: &mut Built,
     ) -> Option<()> {
         use crate::tablefill::{self, N};
@@ -6971,16 +7095,17 @@ impl State {
             Described::Persistent(i) => tablefill::writes(i),
             _ => 0,
         };
+        // The entries with a record: those in the heap ([`entries_in`]).
+        let in_heap = entries_in(heap, table);
+        let title = |k: u32| (k < in_heap).then_some(first + k);
+        let handle = |k: u32| table + u64::from(k) * 32;
         let stands = built.made
             && built.part == self.part
             && built.list == list.id()
             && built.live == self.live.serial()
             && built.heap == heap_key
-            && built.writes == writes;
-        // The entries with a record: those in the heap ([`entries_in`]).
-        let in_heap = entries_in(heap, table);
-        let title = |k: u32| (k < in_heap).then_some(first + k);
-        let handle = |k: u32| table + u64::from(k) * 32;
+            && built.writes == writes
+            && built.bounds.as_slice() == bounds;
         if !stands {
             // Built from the list of the fill before at this root slot
             // ([`Built`]), where that list would stand now but for the new
@@ -7058,16 +7183,23 @@ impl State {
                 let was_bytes = from_before && built.before_bytes.get(next_bytes) == Some(&slot);
                 next_bytes += usize::from(was_bytes);
                 // Carried: a staged view's slot or the null slot, bytes'
-                // place, the place of constants the card reads in place.
+                // place, the place of constants the card reads in place
+                // (unless this entry's constant reads out of its size).
+                let bounded = bounds.binary_search(&k).is_ok();
                 let carries = |old: u32| match Own::of(old) {
                     Own::None => true,
-                    Own::Place => was_bytes || built.words[k as usize] & larp_shader::emit::CONSTANTS_IN_HEAP != 0,
+                    Own::Place => {
+                        was_bytes || (!bounded && built.words[k as usize] & larp_shader::emit::CONSTANTS_IN_HEAP != 0)
+                    }
                     Own::View | Own::Refused => false,
                 };
                 let kept = match before {
                     Some(old) if carries(old) => {
                         #[cfg(feature = "diagnostics")]
-                        self.carry_checked(list, title(k), host, heap_key, staged_here, handle(k), old, built.words[k as usize], was_bytes);
+                        self.carry_checked(
+                            list, title(k), host, heap_key, staged_here, handle(k), old, built.words[k as usize],
+                            was_bytes, bounded,
+                        );
                         built.entries[i] = match Lasts::of(old) {
                             Lasts::Counts if emptied => old | OWED,
                             Lasts::Opening if opened => old | OWED,
@@ -7094,7 +7226,10 @@ impl State {
                         Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
                     }
                     None => {
-                        self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), kept)?
+                        self.list_entry(
+                            list, title(k), host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), bounded,
+                            kept,
+                        )?
                     }
                 };
                 changed |= entry.word != built.words[k as usize];
@@ -7110,6 +7245,8 @@ impl State {
             (built.part, built.list, built.live, built.heap, built.writes) =
                 (self.part, list.id(), self.live.serial(), heap_key, writes);
             (built.counts, built.count, built.layout, built.made) = (now, count, layout, true);
+            built.bounds.clear();
+            built.bounds.extend_from_slice(bounds);
             built.idle = 0;
             tablefill::add(if matches!(described, Described::Persistent(_)) { N::BuiltPersistent } else { N::BuiltTransient }, 1);
             tablefill::add(N::Entries, built.entries.len() as u64);
@@ -7142,7 +7279,10 @@ impl State {
                     own => Some((own, *word)),
                 };
                 let entry =
-                    self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(*e), reads.has(k), kept);
+                    self.list_entry(
+                        list, title(k), host, heap_key, staged_here, handle(k), entry_kind(*e), reads.has(k),
+                        bounds.binary_search(&k).is_ok(), kept,
+                    );
                 let Some(entry) = entry else {
                     built.made = false;
                     return None;
@@ -7247,12 +7387,13 @@ impl State {
         old: u32,
         word: u32,
         was_bytes: bool,
+        bounded: bool,
     ) {
         use crate::tablefill::{self, N};
         let found = if was_bytes {
             bytes_word(list, host, handle)
         } else {
-            self.list_entry(list, title, host, heap_key, staged_here, handle, entry_kind(old), false, None)
+            self.list_entry(list, title, host, heap_key, staged_here, handle, entry_kind(old), false, bounded, None)
                 .filter(|e| e.own == Own::of(old))
                 .map(|e| e.word)
         };
@@ -7467,6 +7608,7 @@ impl State {
         handle: u64,
         kind: ResourceType,
         read: bool,
+        bounded: bool,
         kept: Option<(Own, u32)>,
     ) -> Option<Entry> {
         use crate::descriptor::stage::{self, Found, Got};
@@ -7607,9 +7749,12 @@ impl State {
         };
         let constants = |word: u32| Some(Entry { word, owed: false, lasts: Lasts::List, own: Own::Place });
         // A constant view's place, kept: its bytes were asked for when it was
-        // made.
+        // made. A word read through the title heap view is not kept for an
+        // entry whose reads leave its descriptor size (`bounded`): it must go
+        // through a raw view of the exact bytes instead.
         if matches!(view, Some(View::Constant(..)))
             && let Some(word) = kept_as(Own::Place)
+            && !(bounded && word & larp_shader::emit::CONSTANTS_IN_HEAP != 0)
         {
             count(constant_kind);
             return constants(word);
@@ -7631,7 +7776,7 @@ impl State {
             }
             // A constant view: where its constants lie, for the shader's
             // raw loads (`larp_shader::emit::SLOT_TABLES`).
-            Some(View::Constant(address, size)) => match table_constants(list, host, &mut self.memo, address, size) {
+            Some(View::Constant(address, size)) => match table_constants(list, host, &mut self.memo, address, size, bounded) {
                 Some(Constants::InHeap(units)) => {
                     count(constant_kind);
                     // Diagnostics: the bytes kept for the compare once the
@@ -7651,8 +7796,9 @@ impl State {
                     } else {
                         let index = self.single(heap_key, host)?;
                         // (With the room a constant buffer view of them had:
-                        // each source holds them on 256 bytes.)
-                        host.raw_at(index, &buffer, offset, u64::from(size).next_multiple_of(256));
+                        // each source holds them on 256 bytes, or with the
+                        // bounds fix on only the view's actual bytes.)
+                        host.raw_at(index, &buffer, offset, constant_raw_len(size));
                         index
                     };
                     count(constant_kind);
@@ -7805,8 +7951,10 @@ impl State {
         size: u32,
     ) -> Option<u32> {
         let index = self.single(heap_key, host)?;
-        // Each source holds the constants on 256 bytes.
-        let len = u64::from(size).next_multiple_of(256);
+        // Each source holds the constants on 256 bytes; with the bounds fix
+        // on the raw view is the view's actual descriptor size instead so a
+        // read past it returns zero, as the console's range check does.
+        let len = constant_raw_len(size);
         if host.raw_at(index, buffer, offset, len).is_none()
             && crate::perf_flags::srv_refusal_fix()
         {

@@ -993,6 +993,14 @@ impl SystemCommit {
     }
 }
 
+/// Windows commit and available physical RAM headroom in bytes
+/// `(commit headroom, free physical memory)`: the RAM pressure sample for
+/// the driver cache trim (`crate::drivercache::second`). Same source as
+/// Tequila 0.5.0's `pipeline::avail_memory_headroom`.
+pub(crate) fn avail_memory_headroom() -> Option<(u64, u64)> {
+    SystemCommit::sample().map(|s| (s.headroom(), s.phys_free))
+}
+
 /// Graphics pipelines kept for the draws that asked for them, compute
 /// pipelines (all kept), and the graphics pipelines released as soon as
 /// made because nothing had asked ([`Pending::make`]).

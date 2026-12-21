@@ -1136,6 +1136,12 @@ pub fn save_pipeline_cache() {
     blobs::save_created();
 }
 
+/// Windows commit and available physical RAM headroom in bytes:
+/// `(commit headroom, free physical memory)` (`make::avail_memory_headroom`).
+pub(crate) fn avail_memory_headroom() -> Option<(u64, u64)> {
+    make::avail_memory_headroom()
+}
+
 /// The diagnostics report's line of the pipeline blobs (`blobs::report`).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn blobs_report() {
