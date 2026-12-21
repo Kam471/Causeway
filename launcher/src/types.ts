@@ -129,6 +129,8 @@ export interface Snapshot {
   payloadStatus?: string | null
   /** a bundled layer update waiting for a Yes/No choice (pipelines) or a manual click */
   layerPending?: { version: number | null; build: string | null; rebuild: boolean } | null
+  /** external MFG Unlocker DLL names present in play\bin\mfg */
+  mfgUnlocker?: { installed: string[]; downloadLabel?: string }
 }
 
 export interface Status {

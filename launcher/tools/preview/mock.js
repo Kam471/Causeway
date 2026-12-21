@@ -57,6 +57,7 @@
     eff: { on: !!eOn, val: q(eVal) },
     overridden: dOn !== eOn || dVal !== eVal,
   }))
+  let mfgInstalled = []
   const snapshot = () => ({
     paths: { root: 'C:\\GTA6', play: 'C:\\GTA6\\play', bin: 'C:\\GTA6\\play\\bin', src: 'C:\\GTA6\\play\\launch-200-fix.ps1', run: 'C:\\GTA6\\play\\run.ps1', options: 'C:\\GTA6\\play\\options.json', state: 'C:\\GTA6\\play\\launcher.json', exe: 'C:\\GTA6\\play\\bin\\game.exe', log: 'C:\\GTA6\\play\\logs\\latest.log', logs: 'C:\\GTA6\\play\\logs' },
     error: null,
@@ -80,6 +81,7 @@
     running: false,
     build: 'ab-1230',
     version: '0.1.0',
+    mfgUnlocker: { installed: [...mfgInstalled], downloadLabel: 'Download MFG-Unlocker 1.7.3' },
   })
   const now = Date.now()
   const slot = (s, m, p, a) => ({ slot: s, mission: m, percent: p, autosave: a })
@@ -129,6 +131,23 @@
     pc_fix_all: a => (a?.ids ?? []).map(id => ({ id, ok: true, text: 'done.' })),
     launch_safe: () => null,
     launch: () => null,
+    mfg_download: () => {
+      if (window.__MOCK_MFG_FAIL === 'download') throw Error('Verified download failed')
+      mfgInstalled = ['MFGUnlocker.dll']
+      return { snapshot: snapshot(), message: 'Installed MFG Unlocker: bin\\mfg\\MFGUnlocker.dll. The F10 MFG Unlocker setting still controls whether the layer allows it.' }
+    },
+    mfg_install: args => {
+      if (window.__MOCK_MFG_FAIL === 'install') throw Error('The unlocker DLL is not a 64-bit DLL')
+      const picked = String(args?.path ?? '').toLowerCase()
+      mfgInstalled = [picked.replaceAll('/', '\\').endsWith('winmm.dll') ? 'winmm.dll' : 'MFGUnlocker.dll']
+      return { snapshot: snapshot(), message: 'Installed MFG Unlocker: bin\\mfg\\' + mfgInstalled[0] + '.' }
+    },
+    mfg_remove: () => {
+      if (window.__MOCK_MFG_FAIL === 'remove') throw Error('The DLL is in use')
+      const removed = mfgInstalled.length > 0
+      mfgInstalled = []
+      return { snapshot: snapshot(), message: removed ? 'Removed MFGUnlocker.dll from bin\\mfg.' : 'No MFG Unlocker DLL found in bin\\mfg.' }
+    },
     launch_rejoin: () => null,
     next_start: () => null,
     coop_crash: () => null,
@@ -190,6 +209,7 @@
     'plugin:window|inner_size': () => ({ width: 1280, height: 800 }),
     'plugin:window|scale_factor': () => 1,
     'plugin:window|is_maximized': () => false,
+    'plugin:dialog|open': () => window.__MOCK_PICK ?? null,
     'plugin:event|listen': a => { (listeners[a.event] ??= []).push(a.handler); return a.handler },
     'plugin:event|unlisten': () => null,
     'plugin:webview|set_webview_zoom': () => null,

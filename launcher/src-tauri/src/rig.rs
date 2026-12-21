@@ -230,6 +230,9 @@ impl Paths {
     fn write_start(&self, daily: &Daily, state: &State, solo: bool) -> Result<Vec<String>> {
         let (mut lines, mut changed) = model::rewrite(daily, state);
         crate::f10::upgrade_run(&mut lines, daily, state);
+        if !solo {
+            crate::mfg_unlocker::inject_launch_env(&self.play, &mut lines);
+        }
         // variable weather (solo only): one line after the multiplayer step, this run only
         if !solo && let Some(line) = crate::varweather::apply(self, daily, state, &mut lines)? {
             changed.push(line);

@@ -17,6 +17,7 @@ import { verifyHardwarePresets } from './presets.mjs'
 import { verifyHistory } from './edits.mjs'
 import { verifyQuietGame } from './quiet.mjs'
 import { verifyForeignFiles } from './foreign.mjs'
+import { verifyMfgUnlocker } from './mfg.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const mock = readFileSync(new URL('./mock.js', import.meta.url), 'utf8')
@@ -1101,6 +1102,7 @@ try {
   await verifyWelcome(browser, url, mock)
   await verifyCoop(browser, url, mock, shipped)
   await verifyForeignFiles(browser, url, mock)
+  await verifyMfgUnlocker(browser, url, mock)
 } finally {
   await browser?.close()
   await server.close()
