@@ -682,6 +682,10 @@ impl Stage {
 }
 
 pub(crate) struct HostPipeline {
+    /// Whether its program is one of the hair colour-table resolves, which
+    /// name the two colour textures whose uploads are snapshotted at
+    /// recording (`crate::hairtables`).
+    pub(crate) hair_resolve: bool,
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
@@ -1085,6 +1089,7 @@ impl HostPipeline {
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
+                hair_resolve: crate::hairtables::resolves(&shaders[0].hash),
                 compute: true,
                 mesh: false,
                 pso,
@@ -1151,6 +1156,7 @@ impl HostPipeline {
             tracing::trace!(?shaders, "host mesh pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
+                hair_resolve: false,
                 compute: false,
                 mesh: true,
                 pso,
@@ -1280,6 +1286,7 @@ impl HostPipeline {
             "host pipeline: graphics state"
         );
         Some(HostPipeline {
+            hair_resolve: false,
             compute: false,
             mesh: false,
             pso,

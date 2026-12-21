@@ -526,6 +526,14 @@ const RUNTIME_ONLY: &[&str] = &[
     // Decode-buffer allocation reclaim only changes failure-path retry; no
     // pipeline description follows from it.
     "LARP_DSTORAGE_INFLATE_RECLAIM",
+    // Hair colour-table uploads are snapshotted at recording
+    // (LARP_HAIR_TABLES, VODKA 31c12b6f / 2d2073ba): recording/copy
+    // bookkeeping only; no pipeline description follows.
+    "LARP_HAIR_TABLES",
+    // Unaligned fed frame-heap CBVs copy from the fed card buffer
+    // (LARP_FED_CBV_SNAPSHOT, VODKA c29e1426 / 85f93228): copy bookkeeping
+    // only; no pipeline description follows.
+    "LARP_FED_CBV_SNAPSHOT",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1525,6 +1533,8 @@ mod tests {
             ("LARP_OPT_LIST_REUSE", "0"),
             ("LARP_OPT_RELEASE_HELD", "1"),
             ("LARP_FAST_HEAP_TABLES", "0"),
+            ("LARP_HAIR_TABLES", "0"),
+            ("LARP_FED_CBV_SNAPSHOT", "0"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
