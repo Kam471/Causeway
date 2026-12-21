@@ -13,6 +13,7 @@ import { verifyIniReview } from './ini.mjs'
 import { checkPrepStatus } from './prep.mjs'
 import { verifyController } from './controller.mjs'
 import { verifyProfiles } from './profiles.mjs'
+import { verifyHardwarePresets } from './presets.mjs'
 import { verifyHistory } from './edits.mjs'
 import { verifyQuietGame } from './quiet.mjs'
 import { verifyForeignFiles } from './foreign.mjs'
@@ -1092,6 +1093,7 @@ try {
   await checkPrepStatus(browser, url, mock)
   await verifyController(browser, url, mock)
   await verifyProfiles(browser, url, mock)
+  await verifyHardwarePresets(browser, url, mock)
   await verifyHistory(browser, url, mock)
   await verifyQuietGame(browser, url, mock)
   console.log('Launcher interaction checks passed with ' + shipped.length + ' shipped switches.')
