@@ -980,7 +980,7 @@ Validation on \work/v2.12\ (2026-12-21): \larp-core --lib\ 29 pass (also with \-
 
 Launcher-only update: the one-click Beer RR hardware preset in \launcher/src-tauri/src/presets.rs\ now also sets \LARP_ALIAS_SHARE=0\. Live Beer RR route validation on rig build Ƈ6b4a2\ showed \LARP_RR_RAW_TITLE mode=beer ok=0 reason=alias_pool_shared\ when the play folder's custom script had \LARP_ALIAS_SHARE=1\, while the same route with \LARP_ALIAS_SHARE=0\ armed \ok=1\ and produced raw=true verdicts (4842/4855; later nightdrive/city/house runs complete with raw=true 1275/1280, 1351/1353, 1759/1762 and 0 errors). The preset now turns alias sharing off with raw reflections and restore puts the previous choice back. Layer stays v64; no layer code, shader or title-data change.
 
-## Layer v65 batch (work in progress, 2026-12-22)
+## Layer v65 and launcher 2.13.0 (2026-12-22)
 
 Bounded night-batch ports from larp-more-better v0.8.1 and Tequila v0.5.x on `work/v2.13-rrcomplete`; no new switches or shader changes.
 
@@ -1010,3 +1010,8 @@ Adapted from CNF Inevitable Build 1.0.17's `outside_taken`/`let_go_windows_over`
 - **`shadow.rs`:** `Shadow::copy` now leaves taken subranges out for every non-owned loose window (`copy_parts`), including windows whose own ask met a taken buffer (the old `skip_taken=false` path that produced the 307 `stale_read` ERROR lines); the `skip_taken` field is removed. `insert` calls `let_go_windows_over` when a buffer is taken, retiring non-owned loose windows that overlap the new buffer, telling `descriptor::stage::changed`, and retiring their copies (`windows_over`, `WINDOW_MOST`). `loose` rechecks `reach(address, end)`: if a buffer taken since the table read now holds the ask (`Reach::Held`), it drops the `LOOSE` lock and looks the ask up again so the buffer's own copy answers it.
 - **Pure tests:** `outside_taken_returns_only_parts_in_no_taken_buffer`, `copy_parts_leaves_taken_ranges_out_only_for_non_owned_windows`, `windows_over_finds_only_overlapping_windows_within_the_longest`.
 - **Expected effect:** H2 `window_over_taken` ERROR lines remain (the ask itself still meets a taken buffer, an inherent stale-view symptom), but the window copy no longer reads GPU-owned title memory, so the paired `stale_read` errors at `shadow.rs::copy` are gone; windows that predate a take are retired instead of serving stale bytes. QA swap measurement pending.
+
+### Validation on this branch (2026-12-22)
+
+- `cargo test --locked -p larp-core --lib` 29 passed; `larp-gpu --lib` 1412 passed/26 ignored; `larp-hle --lib` 539 passed/4 ignored; `larp-game --lib` 73 passed; `larp` 63 passed; `cargo check --locked -p larp-gpu --features diagnostics --tests` and `cargo check --locked -p larp` finished; launcher `npm test` 354 passed; `cargo xtask policy` 831 files ok.
+- Rig release layer and live route validation for layer v65 are recorded in the handoff and ledger.
