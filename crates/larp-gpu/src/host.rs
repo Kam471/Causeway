@@ -2104,6 +2104,8 @@ fn create() -> windows::core::Result<Host> {
         let device = host_device()?;
         // The card's maker and wave size, before Streamline and any translation.
         crate::vendor::at_device(&device);
+        // The MFG unlocker's architecture comes from the host device's adapter.
+        crate::mfg::set_device_adapter(device.GetAdapterLuid());
         crate::posfetch::after_device(&device);
         // The title's static samplers in one fixed order, before
         // Streamline/NGX has the device and before the world's first

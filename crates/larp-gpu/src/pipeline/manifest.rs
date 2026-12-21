@@ -519,11 +519,13 @@ const RUNTIME_ONLY_INPUT: [&str; 10] = [
 /// identity as before.
 const RUNTIME_ONLY_ALIAS: [&str; 1] = ["LARP_ALIAS_SHARE"];
 
-/// Nor do `LARP_FG_MIDFRAME` (where a generated picture is inserted: present timing only) and
+/// Nor do `LARP_FG_MIDFRAME` (where a generated picture is inserted: present timing only),
 /// `LARP_SHADER_SAVE` (shader dump output only) (larpcity 22e84b85 Yahia Kemari and 485281ae
-/// mihalij, GPL-3.0). `LARP_WARM_MANIFEST_KNOBS` (on unless `0` or `off`); off leaves them in the
-/// identity as before.
-const RUNTIME_ONLY_KNOBS: [&str; 2] = ["LARP_FG_MIDFRAME", "LARP_SHADER_SAVE"];
+/// mihalij, GPL-3.0), and `LARP_MFG_BUILTIN` (built-in MFG unlocker rollback switch: frame
+/// generation's offered maximum only; no pipeline description follows)
+/// (larp-more-better v0.8.1). `LARP_WARM_MANIFEST_KNOBS` (on unless `0` or `off`); off leaves
+/// them in the identity as before.
+const RUNTIME_ONLY_KNOBS: [&str; 3] = ["LARP_FG_MIDFRAME", "LARP_SHADER_SAVE", "LARP_MFG_BUILTIN"];
 
 /// Nor do the launcher/menu start options and host fast paths of the
 /// larpcity ports below (tasoby 729379e1, ExzoTikStyle 79b713e0;
