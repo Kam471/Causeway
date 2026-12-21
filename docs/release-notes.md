@@ -1,25 +1,21 @@
-## Causeway 2.10.0 - Layer v62
+## Causeway 2.10.1 - Launcher update (Layer v62)
 
-**Steadier barrier ordering, fewer hung Reflex sleeps, a ray-tracing scratch fallback and a crash guardrail for Object detail distance.** This release bundles bounded fixes from Legend, Ryuki and CNF's published backlog. Your play folder, profiles, settings and saves stay as they are.
+**Your launcher now names foreign files that hook or replace the game, and asks what to do before starting.** This is a launcher-only safety update: the game layer stays at v62, and no layer switches or shader caches change. Your play folder, profiles, settings, saves and add-ons stay as they are.
 
-### GPU ordering, Reflex and ray tracing
+### Files that are not part of Causeway
 
-- **Compute-queue write layouts count as written.** Barriers that leave a texture in a compute unordered-access or copy-destination layout now count when the layer orders work between its queues, instead of falling outside the written-layout table. Switch `LARP_BARRIER_COMPUTE_WRITES` (on by default; `0` or `off` restores the old list).
-- **Reflex sleeps that keep hanging are given up.** If five pre-tick Reflex sleeps in a row each take longer than 250 ms, the layer stops asking the driver to sleep until the mode or frame generation changes and says so once. Normal pacing and single long sleeps are untouched. Switch `LARP_REFLEX_SLEEP_GUARD` (on by default; `0` or `off` keeps asking on every tick).
-- **Too little title scratch no longer drops a ray-tracing build.** A structure build whose title scratch range is smaller than the host needs now runs in the layer's shared scratch buffer; if that buffer cannot be made, only the builds that need the layer's scratch wait. Switch `LARP_RT_SHORT_SCRATCH` (on by default; `0` or `off` restores the old refusal). The opt-in `LARP_RT_REFIT_LEASE` stays off.
+- **OptiScaler, ReShade, MFG Unlocker, Special K and other loaders are named before you play.** Causeway scans `play\bin` and tool-identified files in `play\bin\mods`, reading file names, PE version information and sibling `OptiScaler.ini` / `ReShade.ini` files. Stock runtime libraries, the usual VI-Ultrawide `dxgi.dll` proxy, and ordinary native and weather mods are left alone.
+- **Choose once per set of files.**
+  - **Move aside and play** moves the named files to `play\mods-off\<time>\...` with their folder layout kept, so you can move them back. It refuses while the game is running.
+  - **Keep them and play** remembers that exact set, so you are not asked again until it changes.
+  - **Cancel** stops the start.
+- **PC setup shows the same finding** as a warning row, with a non-elevated **Move them aside** fix. Unknown loaders beside the game are listed as Other; a plain `dxgi.dll` without a tool identity stays in the optional proxy note instead of being treated as foreign.
 
-### Loading and settings
+### Unchanged from 2.10.0
 
-- **Object detail distance tops out at 2.** The 4 choice exhausted the title's fixed culling-record pool and crashed; the F10 option now offers up to 2 only.
-- **NVAPI comes from System32 only**, so a proxy DLL beside the game cannot stand in for the driver's NVAPI.
-- **A mod finds its own libraries first:** a mod DLL now looks beside itself for bundled dependencies before falling back to the plain Windows search.
-- The existing F10 settle (`LARP_F10_SETTLE`, 240 ms after input stops and held keys are waited out) already covers the same ground as CNF's reset debounce; no new debounce was added.
+- The layer remains v62 with the same switches and shader/title data.
+- The single-second reset VRAM transient and the layer's `regions` stale-read diagnostics remain unchanged and open; the root-cause analysis and deferred design are recorded in the port notes.
 
-### Known issues
+Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.10.1/docs/switches.md#layer-v62).
 
-- The single-second reset transient and the layer's `regions` stale-read diagnostics remain unchanged and open (log triage in the port notes).
-- Title-data and shader-cache-dependent upstream items remain deferred; see the handoff notes and port notes.
-
-Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.10.0/docs/switches.md#layer-v62).
-
-[Port notes](https://github.com/Kam471/Causeway/blob/v2.10.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.10.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.10.0/CREDITS.md)
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.10.1/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.10.1/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.10.1/CREDITS.md)

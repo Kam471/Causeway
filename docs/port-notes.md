@@ -823,7 +823,7 @@ Launcher 2.6.1 adds the five v58 switches to the versioned layer-control catalog
 
 No title data, shader translator or shader-cache changes in v62. Residual single-second reset transient and `larp_gpu::regions` stale-read diagnostics remain open.
 
-## Launcher Batch C and residual analysis (post-2.10.0, on work/batch-c)
+## Launcher 2.10.1 (layer v62): Batch C and residual analysis
 
 ### `larp_gpu::regions` stale-read cluster - root-cause analysis (read-only, no layer change)
 
