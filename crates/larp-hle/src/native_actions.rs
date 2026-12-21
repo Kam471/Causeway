@@ -1370,6 +1370,7 @@ fn our_window_in_front() -> bool {
 fn vk_down(vk: u8) -> bool {
     match vk {
         0 => false,
+        _ if crate::modules::gameinput::is_perf_key(vk) => false,
         1..=6 => mnk::mouse_button_held(vk),
         // Generic Shift / Ctrl / Alt match either side.
         0x10 => unsafe { GetAsyncKeyState(0xA0) < 0 || GetAsyncKeyState(0xA1) < 0 },

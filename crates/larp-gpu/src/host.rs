@@ -134,6 +134,9 @@ pub(crate) struct Host {
     /// With `LARP_D3D12_DEBUG` set: the debug layer's messages.
     messages: Option<ID3D12InfoQueue>,
     presenter: Mutex<Option<Presenter>>,
+    /// Shared only by the direct presenter and the frame-generation pacer,
+    /// never by submission: serializes swap-chain Present calls.
+    pub(crate) present_lock: Mutex<()>,
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
@@ -2183,8 +2186,15 @@ fn create() -> windows::core::Result<Host> {
         // Streamline/NGX has the device and before the world's first
         // pipelines.
         crate::pipeline::samplers::prime(&device);
-        // Before any swap chain is made.
-        crate::streamline::init(&device);
+        // Before any swap chain is made. Skip Streamline unless DLSS frame
+        // generation was requested at startup or explicitly preloaded; the
+        // F10 row explains a restart when it is needed later.
+        let requested = crate::dlssfg::dlss_asked_at_start() || crate::streamline::preload_requested();
+        if crate::vendor::vendor() == crate::vendor::NVIDIA && !requested {
+            crate::streamline::skip_for_fg_off();
+        } else {
+            crate::streamline::init(&device);
+        }
         crate::tdr::log();
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
@@ -2272,6 +2282,7 @@ fn create() -> windows::core::Result<Host> {
             rtv_size,
             messages,
             presenter: Mutex::new(None),
+            present_lock: Mutex::new(()),
             adapter,
         })
     }
@@ -14675,19 +14686,142 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
+/// The swap chain's buffer count before the three-buffer native policy
+/// and the fallback when `LARP_SWAPCHAIN_BUFFERS` is `2` or `off`.
 pub(crate) const BUFFERS: u32 = 2;
+const NATIVE_BUFFERS_DEFAULT: u32 = 3;
 
-/// The swap chain's buffers: two for the layer's own presents; Streamline's
-/// DLSS-G, which makes the swap chain its own and queues the pictures it
-/// generates through it, gets the four upstream gives it (so its pacer has a
-/// slot for the real and the generated frame of one present), and
-/// `LARP_SL_BUFFERS` asks for another count (2 to 8).
-pub(crate) fn buffers() -> u32 {
-    match std::env::var("LARP_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
-        Some(asked) => asked.clamp(2, 8),
-        None if crate::dlssfg::streamline_selected() => 4,
-        None => BUFFERS,
+/// `LARP_SWAPCHAIN_BUFFERS`: native (non-Streamline) buffer count, 2 to 4.
+/// Unset defaults to 3 as upstream; `off` or `0` restores the old count of 2.
+fn parse_swapchain_buffers(raw: Option<&str>) -> u32 {
+    match raw.map(str::trim) {
+        None => NATIVE_BUFFERS_DEFAULT,
+        Some(v) if v.eq_ignore_ascii_case("off") || v == "0" => BUFFERS,
+        Some(v) => v.parse::<u32>().ok().map_or(NATIVE_BUFFERS_DEFAULT, |n| n.clamp(2, 4)),
     }
+}
+
+/// The swap chain's buffers: Streamline's DLSS-G gets the four upstream
+/// gives it (so its pacer has a slot for the real and the generated frame of
+/// one present), `LARP_SL_BUFFERS` asks for another count (2 to 8) on any
+/// path, and the native path defaults to three with `LARP_SWAPCHAIN_BUFFERS`
+/// (2/off restores the old two).
+pub(crate) fn buffers() -> u32 {
+    if let Some(asked) = std::env::var("LARP_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        return asked.clamp(2, 8);
+    }
+    if crate::dlssfg::streamline_selected() {
+        return 4;
+    }
+    static NATIVE: OnceLock<u32> = OnceLock::new();
+    *NATIVE.get_or_init(|| parse_swapchain_buffers(std::env::var("LARP_SWAPCHAIN_BUFFERS").ok().as_deref()))
+}
+
+fn frame_generation_off() -> bool {
+    crate::dlssfg::asked() == 0
+}
+
+/// Zero leaves the existing present flight queue unbounded.
+fn parse_present_max_inflight(value: &str) -> usize {
+    match value.trim().parse::<usize>() {
+        Ok(limit @ 0..=8) => limit,
+        _ => {
+            tracing::warn!(value, "LARP_PRESENT_MAX_INFLIGHT expects 0 (disabled) or 1 through 8, disabling the limit");
+            0
+        }
+    }
+}
+
+/// The present flight limit: an explicit `LARP_PRESENT_MAX_INFLIGHT` wins
+/// (zero disables it); otherwise the native path with frame generation off
+/// and no Reflex present frame keeps at most `buffers - 2` presents in the
+/// air (one with the default three buffers).
+fn paced_in_flight(explicit: Option<usize>, streamline: bool, fg_off: bool, reflex_frame: u64, asked: u32) -> usize {
+    explicit.unwrap_or_else(|| {
+        if !streamline && fg_off && reflex_frame == 0 { asked.saturating_sub(2) as usize } else { 0 }
+    })
+}
+
+fn present_max_inflight() -> usize {
+    static LIMIT: OnceLock<Option<usize>> = OnceLock::new();
+    let explicit = *LIMIT.get_or_init(|| {
+        std::env::var_os("LARP_PRESENT_MAX_INFLIGHT")
+            .map(|value| parse_present_max_inflight(&value.to_string_lossy()))
+    });
+    paced_in_flight(
+        explicit,
+        crate::streamline::active(),
+        frame_generation_off(),
+        crate::reflex::presenting_frame(),
+        buffers(),
+    )
+}
+
+/// Slots are reused out of order. Wait only for the oldest outstanding
+/// submission when the next copy would exceed the limit.
+fn oldest_excess_flight<T>(ahead: &[(T, u64)], finished: u64, limit: usize) -> Option<u64> {
+    if limit == 0 {
+        return None;
+    }
+    let mut count = 0;
+    let mut oldest = u64::MAX;
+    for &(_, flown) in ahead {
+        if flown > finished {
+            count += 1;
+            oldest = oldest.min(flown);
+        }
+    }
+    (count >= limit).then_some(oldest)
+}
+
+#[test]
+fn present_native_buffer_count_defaults_to_three_and_clamps() {
+    assert_eq!(parse_swapchain_buffers(None), 3);
+    assert_eq!(parse_swapchain_buffers(Some("invalid")), 3);
+    assert_eq!(parse_swapchain_buffers(Some("1")), 2);
+    assert_eq!(parse_swapchain_buffers(Some(" 3 ")), 3);
+    assert_eq!(parse_swapchain_buffers(Some("8")), 4);
+    // Rollback to the old two-buffer count.
+    assert_eq!(parse_swapchain_buffers(Some("2")), 2);
+    assert_eq!(parse_swapchain_buffers(Some("off")), 2);
+    assert_eq!(parse_swapchain_buffers(Some(" OFF ")), 2);
+    assert_eq!(parse_swapchain_buffers(Some("0")), 2);
+}
+
+#[test]
+fn present_max_inflight_overrides_the_native_pacing_default() {
+    for asked in 2..=4 {
+        assert_eq!(paced_in_flight(None, false, true, 0, asked), (asked - 2) as usize);
+        for (sl, off, frame) in [(true, true, 0), (false, false, 0), (false, true, 42)] {
+            assert_eq!(paced_in_flight(None, sl, off, frame, asked), 0);
+            assert_eq!(paced_in_flight(Some(3), sl, off, frame, asked), 3);
+        }
+        assert_eq!(paced_in_flight(Some(0), false, true, 0, asked), 0);
+        assert_eq!(paced_in_flight(Some(4), false, true, 0, asked), 4);
+    }
+}
+
+#[test]
+fn present_max_inflight_accepts_only_disabled_or_one_through_eight() {
+    for limit in 0..=8 {
+        assert_eq!(parse_present_max_inflight(&format!(" {limit} ")), limit);
+    }
+    for value in ["", "-1", "9", "1.5", "yes", "18446744073709551616"] {
+        assert_eq!(parse_present_max_inflight(value), 0);
+    }
+}
+
+#[test]
+fn present_max_inflight_waits_for_oldest_unfinished_flight_in_reused_slots() {
+    let ahead = [((), 14), ((), 0), ((), 9), ((), 12), ((), 7)];
+    assert_eq!(oldest_excess_flight(&ahead, 0, 0), None);
+    assert_eq!(oldest_excess_flight(&ahead, 7, 4), None);
+    assert_eq!(oldest_excess_flight(&ahead, 7, 3), Some(9));
+    assert_eq!(oldest_excess_flight(&ahead, 7, 2), Some(9));
+    assert_eq!(oldest_excess_flight(&ahead, 9, 2), Some(12));
+    assert_eq!(oldest_excess_flight(&ahead, 12, 2), None);
+    assert_eq!(oldest_excess_flight(&ahead, 12, 1), Some(14));
+    assert_eq!(oldest_excess_flight(&ahead, 14, 1), None);
 }
 
 /// Whether the swap chain was made to present without waiting for the
@@ -15111,7 +15245,14 @@ impl Host {
             // its own, one whose last flight has finished or a new one.
             let mut air = 0;
             let slot = if late() && !read_now {
-                let finished = FINISHED.load(Ordering::Acquire);
+                let mut finished = FINISHED.load(Ordering::Acquire);
+                let limit = present_max_inflight();
+                while let Some(oldest) = oldest_excess_flight(&p.ahead, finished, limit) {
+                    // The relay publishes FINISHED before waking us. relay_wait
+                    // accounts the GPU wait without draining unrelated flights.
+                    relay_wait(WHY_MOST, |_| FINISHED.load(Ordering::Acquire) >= oldest);
+                    finished = FINISHED.load(Ordering::Acquire);
+                }
                 air = p.ahead.iter().filter(|(_, flown)| *flown > finished).count() as u64;
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
                     let list = self.new_list().ok()?;
@@ -15291,7 +15432,10 @@ impl Host {
                 let held = present_vblanks(p.hwnd, base, flags, false);
                 let sync_interval = vblanks::effective_sync(base, held);
                 let called = std::time::Instant::now();
-                let hr = crate::reflex::present(Some(&mut reflex), || p.swap_chain.Present(sync_interval, flags));
+                let hr = {
+                    let _guard = self.present_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::reflex::present(Some(&mut reflex), || p.swap_chain.Present(sync_interval, flags))
+                };
                 presented(hr);
                 crate::hitch::note_us(crate::hitch::PRESENT, called.elapsed().as_micros() as u64);
                 if held > 1 && hr.0 == 0 && !crate::frame::adaptive_holding() {

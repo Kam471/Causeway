@@ -222,6 +222,17 @@ pub(crate) mod report;
 /// 3 MVFG, 4 DLSS through Streamline, 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
+fn asks_dlss_at_start(asked: u32, generator: u32) -> bool {
+    (asked != 0 && matches!(generator, 0 | 1)) || generator == 4
+}
+
+/// Settings are loaded before the gameplay device is made. Streamline is
+/// started for Auto/DLSS frame generation, or when Streamline's generator
+/// is explicitly chosen so F10 can turn generation on later.
+pub(crate) fn dlss_asked_at_start() -> bool {
+    asks_dlss_at_start(ASKED.load(Relaxed), ASKED_GENERATOR.load(Relaxed))
+}
+
 /// [`prepare`]'s findings by generator: the most frames it generates to one
 /// of the title's, or why it is not there.
 static OFFERED: [OnceLock<Result<u32, String>>; 4] = [const { OnceLock::new() }; 4];
@@ -440,7 +451,7 @@ fn rollback_switch_and_effective_max_map_generators_to_their_cap() {
 }
 
 /// What was asked for.
-fn asked() -> u32 {
+pub(crate) fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
 
@@ -672,6 +683,19 @@ fn input_sizes_fit(render: [u32; 2], vectors: [u32; 2], made_for: [(u64, u32, i3
 }
 
 #[cfg(test)]
+#[test]
+fn streamline_start_is_requested_only_for_dlss_or_explicit_streamline() {
+    assert!(asks_dlss_at_start(1, 0));
+    assert!(asks_dlss_at_start(3, 1));
+    assert!(!asks_dlss_at_start(0, 0));
+    assert!(!asks_dlss_at_start(0, 1));
+    assert!(!asks_dlss_at_start(1, 2));
+    assert!(!asks_dlss_at_start(1, 3));
+    // Explicit Streamline generator is kept so F10 can enable it live.
+    assert!(asks_dlss_at_start(0, 4));
+    assert!(asks_dlss_at_start(2, 4));
+}
+
 #[test]
 fn mvfg_context_matches_the_motion_grid_for_both_vector_resolutions() {
     let render = [1280, 720];
@@ -1717,7 +1741,7 @@ impl Presenting {
                     self.boundary = crate::ngx_present::Boundary::Kept(Instant::now());
                 }
             }
-            self.present(reflex);
+            self.present(host, reflex);
         } else {
             self.break_cadence();
         }
@@ -1731,12 +1755,13 @@ impl Presenting {
         self.boundary = crate::ngx_present::Boundary::Idle;
     }
 
-    fn present(&mut self, reflex: Option<&mut crate::reflex::Presentation>) {
+    fn present(&mut self, host: &Host, reflex: Option<&mut crate::reflex::Presentation>) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let mut at = None;
         let (sync_interval, flags) = crate::host::present_params();
         let hr = crate::reflex::present(reflex, || {
             if gaps::enabled() { at = Some(Instant::now()); }
+            let _guard = host.present_lock.lock().unwrap_or_else(|e| e.into_inner());
             // SAFETY: our swap chain, whose current buffer a list on the queue writes.
             unsafe { self.swap_chain.Present(sync_interval, flags) }
         });
@@ -2632,7 +2657,7 @@ pub(crate) fn present(
         // The evaluation list itself painted the first picture into the
         // back buffer: its signal already stood, so submission ends here.
         reflex.submitted();
-        p.present(Some(reflex));
+        p.present(host, Some(reflex));
     }
     // The steps start when the card has made that picture (`pacer`). While
     // the midframe wait bound is on, an earlier pending anchor is
@@ -3972,7 +3997,7 @@ fn pacer() {
                 continue;
             }
             p.boundary = crate::ngx_present::Boundary::Submitted(Instant::now());
-            p.present(None);
+            p.present(host, None);
         }
         // The first generated picture not yet made: once the card has made
         // it, the pictures that wait move by the time that took, so that

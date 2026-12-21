@@ -401,6 +401,36 @@ pub fn status() -> Option<String> {
     }
 }
 
+/// `LARP_SL_PRELOAD=1`: start Streamline even when DLSS frame generation was
+/// not requested at startup (diagnostics or an explicit override).
+fn preload_requested_from(value: Option<&str>) -> bool {
+    value.map(str::trim) == Some("1")
+}
+
+pub(crate) fn preload_requested() -> bool {
+    preload_requested_from(std::env::var("LARP_SL_PRELOAD").ok().as_deref())
+}
+
+/// Leaves Streamline unloaded when frame generation was not requested at
+/// startup: the swap chain stays the system's and Reflex the driver's own.
+/// A later F10 change to DLSS-G needs a restart (the menu says why).
+pub(crate) fn skip_for_fg_off() {
+    let found = API.get_or_init(|| {
+        let installed = folder().is_some_and(|d| d.join("sl.interposer.dll").is_file());
+        Err(if installed {
+            "skipped at startup (frame generation off; restart with frame generation on or LARP_SL_PRELOAD=1 to use Streamline)".to_owned()
+        } else {
+            "no sl.interposer.dll in the Streamline folder".to_owned()
+        })
+    });
+    if let Err(why) = found {
+        tracing::info!(
+            "Streamline: not set up ({why}); no DLSS frame generation through Streamline, Reflex is the driver's own, \
+             the swap chain the system's"
+        );
+    }
+}
+
 /// Sets Streamline up for `device`: right after the host device is made,
 /// before any swap chain.
 pub(crate) fn init(device: &ID3D12Device) {
@@ -1659,6 +1689,15 @@ mod port_tests {
         // a missing leaf still checks the nearest existing parent
         let result = check_ngx_path(path, |p| Err(if p == path { NotFound } else { PermissionDenied }.into()));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn preload_requires_exactly_one() {
+        assert!(preload_requested_from(Some("1")));
+        assert!(preload_requested_from(Some(" 1 ")));
+        for other in [None, Some(""), Some("0"), Some("on"), Some("true"), Some("2")] {
+            assert!(!preload_requested_from(other), "{other:?}");
+        }
     }
 
     #[test]

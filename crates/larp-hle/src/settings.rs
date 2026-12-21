@@ -122,8 +122,8 @@ impl Opt {
 
     fn text(&self, pick: Pick) -> String {
         match pick {
-            Some(i) => self.def.choices[i].text.to_owned(),
-            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            Some(i) => choice_display(self.def, self.def.choices[i].text),
+            None if let Some(ours) = self.def.target.layer_default() => format!("default ({})", choice_display(self.def, ours)),
             None if self.def.key == "taa" && larp_gpu::dlss::external_active() && !keep_game_taa() => {
                 "default (0)".to_owned()
             }
@@ -316,6 +316,27 @@ fn launch_env_on(key: &str, text: &str) -> bool {
     }
 }
 
+/// The menu's label for a choice: the file's word, with the overlay keys
+/// spelled out for people (e.g. `pageup` as `Page Up`).
+fn choice_display(def: &Setting, text: &str) -> String {
+    if def.target != Target::PanelKey {
+        return text.to_owned();
+    }
+    match text {
+        "pageup" => "Page Up".to_owned(),
+        "pagedown" => "Page Down".to_owned(),
+        "scrolllock" => "Scroll Lock".to_owned(),
+        "printscreen" => "Print Screen".to_owned(),
+        name => {
+            let mut label = name.to_owned();
+            if let Some(first) = label.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            label
+        }
+    }
+}
+
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
@@ -325,18 +346,7 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if s.target == Target::FrameWarp {
         return larp_gpu::framewarp::Mode::parse(value).map(|m| Some(m as usize));
     }
-    if let Some(i) = s
-        .choices
-        .iter()
-        .position(|c| c.text.eq_ignore_ascii_case(value))
-    {
-        return Some(Some(i));
-    }
-    let n = value.parse::<f64>().ok()?;
-    s.choices
-        .iter()
-        .position(|c| (c.value - n).abs() < 1e-4)
-        .map(Some)
+    s.choice_index(value).map(Some)
 }
 
 /// The launcher's ray-tracing preset switch.
@@ -480,6 +490,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // A start switch: on or off as its feature reads the variable.
         Target::Launch => Some(if launch_env_on(s.key, &text) { 1.0 } else { 0.0 }),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
+        Target::PanelKey => {
+            return panel_key_env(s, var, &text);
+        }
         // The levels down, 0 to 2, or one of the option's own values.
         Target::TextureDetail => match text.trim() {
             "0" => Some(0.0),
@@ -495,6 +508,18 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             None
         }
     }
+}
+
+/// `LARP_PANEL_KEY`: a declared key or alias; an invalid value warns and
+/// falls back to the default F9 (F10 stays the settings menu key).
+fn panel_key_env(s: &Setting, var: &str, text: &str) -> Option<(String, f64)> {
+    let pick = parse(s, text.trim()).unwrap_or_else(|| {
+        tracing::warn!("settings: {var}={text} is not a supported overlay key (F10 is reserved), using F9");
+        None
+    });
+    let index = pick.or_else(|| s.choice_index(s.target.layer_default()?))?;
+    let choice = s.choices[index];
+    Some((choice_display(s, choice.text), choice.value))
 }
 
 /// Gives the layer the value of one of its own options that takes effect
@@ -546,6 +571,14 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::FirstPersonFov => crate::firstperson::set_fov(value.map(|v| v as f32)),
         Target::Rumble => crate::modules::gameinput::set_rumble_enabled(value != Some(0.0)),
         Target::MouseSpeed { aiming } => crate::modules::gameinput::tuning::set(aiming, value),
+        Target::PanelKey => {
+            let default = def.target.layer_default().unwrap_or("f9");
+            let vk = value.map_or_else(
+                || def.choices.iter().find(|c| c.text == default).map_or(0x78, |c| c.value as u8),
+                |v| v as u8,
+            );
+            crate::modules::gameinput::set_perf_key(vk);
+        }
         // Read once by its feature ([`launch_switch`]); kept for it here.
         Target::Launch => {
             let mut launch = LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -562,7 +595,7 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameWarp => larp_gpu::framewarp::status(),
-        Target::Fullscreen | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics | Target::FirstPerson | Target::FirstPersonFov | Target::DsLightbar | Target::DsHapticsGain | Target::DsTriggerRumble | Target::Launch => String::new(),
+        Target::Fullscreen | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics | Target::FirstPerson | Target::FirstPersonFov | Target::DsLightbar | Target::DsHapticsGain | Target::DsTriggerRumble | Target::Launch | Target::PanelKey => String::new(),
         // Whether the row can change them while the game runs, and whether
         // they play now.
         Target::DsHaptics => {
@@ -943,6 +976,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DsTriggerRumble
             | Target::Rumble
             | Target::MouseSpeed { .. }
+            | Target::PanelKey
             | Target::FirstPersonFov
             | Target::Launch
             | Target::FirstPerson => None,
@@ -987,6 +1021,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DsTriggerRumble
             | Target::Rumble
             | Target::MouseSpeed { .. }
+            | Target::PanelKey
             | Target::FirstPersonFov
             | Target::Launch
             | Target::FirstPerson => {}
@@ -1557,6 +1592,62 @@ mod upscaler_when_tests {
         let upscaler = SETTINGS.iter().find(|s| s.target == Target::Upscaler).unwrap();
         let opt = Opt { def: upscaler, wanted: None, running: None, queued: None, title: None, env: None };
         assert_eq!(opt.when(true), upscaler_when(larp_gpu::dlss::live(), defer_upscaler_reset()));
+    }
+}
+
+#[cfg(test)]
+mod panel_key_tests {
+    use super::{SETTINGS, choice_display, panel_key_env, parse};
+
+    fn def() -> &'static larp_game::settings::Setting {
+        SETTINGS.iter().find(|s| s.key == "panel_key").expect("panel_key setting")
+    }
+
+    #[test]
+    fn panel_key_file_choices_accept_aliases_and_exclude_f10() {
+        let def = def();
+        assert_eq!(parse(def, "DEFAULT"), Some(None));
+        for (name, vk) in [
+            ("F9", 0x78),
+            ("f12", 0x7b),
+            ("Ins", 0x2d),
+            ("PGUP", 0x21),
+            ("PgDn", 0x22),
+            ("ScrLk", 0x91),
+            ("PrtSc", 0x2c),
+            ("Off", 0),
+            ("none", 0),
+            ("DISABLED", 0),
+        ] {
+            let pick = parse(def, name).unwrap().unwrap();
+            assert_eq!(def.choices[pick].value, vk as f64, "{name}");
+        }
+        for invalid in ["f10", "F10", "121", "0x79", "F13", "Space"] {
+            assert_eq!(parse(def, invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn panel_key_environment_is_strict_and_falls_back_to_f9() {
+        let def = def();
+        for (text, value, label) in [
+            ("F12", 0x7b, "F12"),
+            ("disabled", 0, "Off"),
+            ("PgUp", 0x21, "Page Up"),
+            ("PgDn", 0x22, "Page Down"),
+            ("ScrLk", 0x91, "Scroll Lock"),
+            ("PrtSc", 0x2c, "Print Screen"),
+            ("default", 0x78, "F9"),
+            ("space", 0x78, "F9"),
+            ("F10", 0x78, "F9"),
+        ] {
+            let (shown, vk) = panel_key_env(def, "LARP_PANEL_KEY", text).unwrap();
+            assert_eq!(vk, value as f64, "{text}");
+            assert_eq!(shown, label, "{text}");
+        }
+        assert_eq!(choice_display(def, "ins"), "Ins");
+        assert_eq!(choice_display(def, "off"), "Off");
+        assert_eq!(choice_display(def, "insert"), "Insert");
     }
 }
 

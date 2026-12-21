@@ -87,6 +87,12 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RESIDENCY_ALIAS_POOL",
     // Of the vodka 12-12 ports: runtime knobs and diagnostics, none reaches a pipeline's description.
     "LARP_FENCE_NO_INIT",
+    // Present buffer count and in-flight limit: runtime scheduling only.
+    "LARP_SWAPCHAIN_BUFFERS",
+    "LARP_PRESENT_MAX_INFLIGHT",
+    // Forcing Streamline startup when DLSS frame generation is not requested:
+    // startup selection only.
+    "LARP_SL_PRELOAD",
     "LARP_TEX_BLOCK_STREAMING",
     "LARP_TEX_BLOCK_MB",
     "LARP_UPLOAD_ARENA_SHARED",
@@ -570,7 +576,9 @@ const RUNTIME_ONLY_KNOBS: [&str; 3] = ["LARP_FG_MIDFRAME", "LARP_SHADER_SAVE", "
 /// listed; upstream's LARP_SESSION_WATCH, LARP_OWNED_COPY_STATS,
 /// LARP_TITLE_MEMORY, LARP_SKIP_INTRO and LARP_SKIP_BINK have no reader
 /// here and are not exempted.
-const RUNTIME_ONLY_LCITY: [&str; 19] = [
+const RUNTIME_ONLY_LCITY: [&str; 20] = [
+    // The panel and settings overlay variables change presentation only.
+    "LARP_PANEL_KEY",
     "LARP_PERF_OVERLAY",
     "LARP_PANEL_SCALE",
     "LARP_PANEL_CORNER",
@@ -1315,6 +1323,10 @@ mod tests {
             "LARP_F10_SETTLE",
             "LARP_MAP_KEYS",
             "LARP_PANEL_SECONDS",
+            "LARP_PANEL_KEY",
+            "LARP_SWAPCHAIN_BUFFERS",
+            "LARP_PRESENT_MAX_INFLIGHT",
+            "LARP_SL_PRELOAD",
             "LARP_F10_ORDER", "LARP_DS_RELEASE_RETRY", "LARP_PANEL_PACING", "LARP_PANEL_SENSORS", "LARP_MENU_SHORTCUT", "LARP_SHORT_SPIN", "LARP_DS_NOTCH", "LARP_SAMPLER_FILL", "LARP_WHEEL_RELEASE", "LARP_PAD_POLL_MS", "LARP_WARM_SESSION", "LARP_WINDOW_REPORT",
             "LARP_PAD_TUNE", "LARP_PAD_FACE", "LARP_DPAD_KEYS", "LARP_PAD_VIBRATION",
             "LARP_DS_PS5_FEEL",
@@ -1494,6 +1506,7 @@ mod tests {
         let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
         for (key, value) in [
             ("LARP_PERF_OVERLAY", "mini"),
+            ("LARP_PANEL_KEY", "f12"),
             ("LARP_PANEL_SCALE", "150"),
             ("LARP_PANEL_CORNER", "bottom-right"),
             ("LARP_PANEL_OPACITY", "0"),
