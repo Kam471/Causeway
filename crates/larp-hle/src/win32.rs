@@ -43,7 +43,6 @@ macro_rules! assert_layout {
 
 mod achievements;
 mod presence;
-pub mod coop;
 pub mod rrtitle;
 pub mod rtultra;
 mod host;
