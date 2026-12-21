@@ -36,6 +36,9 @@
 //!   stays there. Not by the view's kind alone: a program can hold a
 //!   writable view of memory its read-only views lie in (one of the whole
 //!   graphics heap, where its constants are).
+//! - [`BARRIERS`]: redundant TGSM-only `dx.op.barrier(9)` calls.
+//! - [`FINITE_MUL`]: zero-guards on a legacy multiply proven finite.
+//! - [`REG_OPT`]: register-pressure relief (sinking, CBV remat, UR promotion).
 //!
 //! Which passes run is `emit::shader_opt()` (`LARP_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
@@ -73,6 +76,17 @@ pub const FIRST: u32 = 32;
 /// with the same lanes may move speculatively; otherwise the move is limited
 /// to value-only math (a derivative reads the active quad lanes, so it stays).
 pub const LICM: u32 = 128;
+/// Redundant / dead TGSM-only `dx.op.barrier(9)` elimination
+/// (`LARP_WAVEC_BARRIERS`, default on). Clear the bit for the old output.
+pub const BARRIERS: u32 = 1 << 8;
+/// Proven-finite `v_mul_legacy_f32` zero-guard elimination
+/// (`LARP_FINITE_LEGACY_MUL`, default on except AMD). Clear the bit for the
+/// old output.
+pub const FINITE_MUL: u32 = 1 << 9;
+/// 0-ULP register-pressure relief: input sinking, immutable `cb0`
+/// rematerialization, uniform-register promotion (`LARP_REG_OPT`, default
+/// on). Clear the bit for the old output.
+pub const REG_OPT: u32 = 1 << 10;
 /// `LARP_SHADER_OPT` bit 2048 (vodka's `GUARDS`, same number): a per-lane
 /// register select whose every use needs only the lanes on one of its sides
 /// gives that side's value; the demand is traced back through lane-local
@@ -103,8 +117,20 @@ pub const WIDE: u32 = 4096;
 /// old output.
 pub const INT_RANGE: u32 = 1 << 14;
 /// The passes over the module.
-pub const MODULE: u32 =
-    DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | LICM | GUARDS | DOM_LOADS | WIDE | INT_RANGE;
+pub const MODULE: u32 = DEAD
+    | FOLD
+    | REUSE
+    | FACTS
+    | LOADS
+    | FIXED
+    | LICM
+    | BARRIERS
+    | FINITE_MUL
+    | REG_OPT
+    | GUARDS
+    | DOM_LOADS
+    | WIDE
+    | INT_RANGE;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
 
@@ -365,14 +391,14 @@ enum UsageCall {
 
 /// The blocks reached from the entry, each after the blocks that dominate
 /// it, and each block's children in the dominator tree.
-struct Tree {
-    order: Vec<usize>,
-    children: Vec<Vec<usize>>,
+pub(super) struct Tree {
+    pub(super) order: Vec<usize>,
+    pub(super) children: Vec<Vec<usize>>,
     /// Per block: the reached blocks that branch to it, once per edge.
-    preds: Vec<Vec<usize>>,
+    pub(super) preds: Vec<Vec<usize>>,
     /// Immediate dominator per block (`usize::MAX` if unreachable; `0` for
     /// the entry).
-    idom: Vec<usize>,
+    pub(super) idom: Vec<usize>,
 }
 
 /// Whether block `a` dominates block `b` in the dominator tree `idom`.
@@ -545,7 +571,7 @@ fn signed(bits: u32, x: u64) -> i64 {
 }
 
 /// What `v` stands for after the replacements so far.
-fn resolve(repl: &[Option<V>], mut v: V) -> V {
+pub(super) fn resolve(repl: &[Option<V>], mut v: V) -> V {
     while let V::Inst(i) = v {
         match repl[i as usize] {
             Some(r) => v = r,
@@ -556,7 +582,7 @@ fn resolve(repl: &[Option<V>], mut v: V) -> V {
 }
 
 /// Replaces every value `op` reads by `f` of it.
-fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
+pub(super) fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
     match op {
         Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
             *a = f(*a);
@@ -651,6 +677,30 @@ impl Module {
         } else if passes & WIDE != 0 {
             self.coalesce_raw_loads();
         }
+        let mut tier2_changed = false;
+        if passes & FINITE_MUL != 0 {
+            tier2_changed |= self.simplify_finite_legacy_muls();
+        }
+        if passes & BARRIERS != 0 {
+            tier2_changed |= self.optimize_tgsm_barriers();
+        }
+        if tier2_changed && passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DOM_LOADS | INT_RANGE | WIDE) != 0 {
+            // Re-run the clean-up after removing redundant guards or barriers:
+            // values that met only at a guard, or loads separated only by a dead
+            // TGSM barrier, can now be one.
+            for _ in 0..2 {
+                let mut changed = self.merge(passes);
+                if passes & FOLD != 0 {
+                    changed |= self.prune();
+                }
+                if passes & WIDE != 0 {
+                    changed |= self.coalesce_raw_loads();
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
         if passes & (GUARDS | DEAD) == (GUARDS | DEAD) && !self.blocks.is_empty() {
             self.drop_dead();
             if self.remove_guarded_selects() {
@@ -658,6 +708,9 @@ impl Module {
             }
         }
         if passes & DEAD != 0 {
+            self.drop_dead();
+        }
+        if passes & REG_OPT != 0 && self.relieve_register_pressure() && passes & DEAD != 0 {
             self.drop_dead();
         }
         if passes & INT_RANGE != 0 && passes & DEAD == 0 && !self.fast_fp {
@@ -828,7 +881,7 @@ impl Module {
         seen
     }
 
-    fn dominator_tree(&self) -> Tree {
+    pub(super) fn dominator_tree(&self) -> Tree {
         let n = self.blocks.len();
         let succs = |b: usize| successors(self.blocks[b].term);
         // Reverse postorder, as `write` lays the blocks out.
@@ -1266,7 +1319,7 @@ impl Module {
         }
     }
 
-    fn int_bits(&self, ty: Ty) -> Option<u32> {
+    pub(super) fn int_bits(&self, ty: Ty) -> Option<u32> {
         match self.types[ty.0 as usize] {
             TypeDef::Int(bits) => Some(bits),
             _ => None,

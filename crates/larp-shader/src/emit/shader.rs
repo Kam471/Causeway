@@ -5,6 +5,18 @@
 use super::bitcode::{Attr, Md, Module, Ty, V};
 use super::container::{self, Binding, Psv, SigElement};
 
+/// Programs whose `WaveSize` pin was left out so far: the host's waves are
+/// larger than the pin, or it refused the pin. A pin is set only where the
+/// program reads other lanes or shares LDS within one console wave, so such
+/// a program runs at another lane count than the console's and may compute
+/// different results. The host layer says the count (`larp-gpu` meter).
+static DROPPED_WAVE_PINS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`DROPPED_WAVE_PINS`].
+pub fn dropped_wave_pins() -> u64 {
+    DROPPED_WAVE_PINS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 thread_local! {
     /// `(sampler, nonuniform)` of each view-heap handle made on this thread
@@ -825,6 +837,9 @@ impl Shader {
                     self.flags &= !flag;
                 }
             }
+            if used.wave_ops {
+                self.flags |= flags::WAVE_OPS;
+            }
         }
         let mut resources = None;
         let mut bindings = Vec::new();
@@ -1107,6 +1122,9 @@ impl Shader {
         let pinned = self
             .wave_size
             .filter(|&n| !(super::lower::unpinned_on() && super::lower::pin_droppable(n)));
+        if self.wave_size.is_some() && pinned.is_none() {
+            DROPPED_WAVE_PINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(n) = pinned {
             props.push(i32c(&mut self, 11));
             let n = Some(i32c(&mut self, n));

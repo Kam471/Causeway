@@ -348,6 +348,11 @@ const BOUNDED_SCALAR_READS: &[u64] = &[];
 /// name (`local`) holds entries; see there.
 const ROUNDED_POINT_SAMPLES: &[u64] = &[];
 
+/// Programs whose HDR passes keep the full `v_mul_legacy_f32` zero-guards even when an
+/// operand is provably finite (`bitcode::opt::passes::simplify_finite_legacy_muls`).
+/// Only the local list of that name (`local`) holds entries; see there.
+const SOUND_LEGACY_MULS: &[u64] = &[];
+
 /// Rule lists whose entries are kept on the owner's PC, not in git (the program hashes are game
 /// data): `$LARP_BY_HASH_DIR/<name>.txt`, one 16-digit hex hash per line, `#` starts a comment.
 /// Without the variable, or without the file, a list is empty and the program translates as it
@@ -364,6 +369,7 @@ mod local {
         RoundedPoints,
         LanePairsNvidia,
         RoadNormals,
+        SoundLegacyMuls,
     }
 
     impl Kind {
@@ -374,6 +380,7 @@ mod local {
                 Kind::RoundedPoints => "rounded_point_samples.txt",
                 Kind::LanePairsNvidia => "lane_pairs_nvidia.txt",
                 Kind::RoadNormals => "road_normal_gradients.txt",
+                Kind::SoundLegacyMuls => "sound_legacy_muls.txt",
             }
         }
 
@@ -384,13 +391,15 @@ mod local {
                 Kind::RoundedPoints => "LARP_ROUNDED_POINT_SAMPLES",
                 Kind::LanePairsNvidia => "LARP_LANE_PAIRS_NVIDIA",
                 Kind::RoadNormals => "LARP_ROAD_NORMAL_GRADIENTS",
+                Kind::SoundLegacyMuls => "LARP_SOUND_LEGACY_MULS",
             }
         }
     }
 
     /// Whether the list's switch is on: unset, or anything but `0` / `off`.
     pub(super) fn on(kind: Kind) -> bool {
-        static CELLS: [OnceLock<bool>; 5] = [
+        static CELLS: [OnceLock<bool>; 6] = [
+            OnceLock::new(),
             OnceLock::new(),
             OnceLock::new(),
             OnceLock::new(),
@@ -405,7 +414,8 @@ mod local {
 
     /// The hashes of a list's file (empty when there is none).
     pub(super) fn list(kind: Kind) -> &'static [u64] {
-        static CELLS: [OnceLock<Vec<u64>>; 5] = [
+        static CELLS: [OnceLock<Vec<u64>>; 6] = [
+            OnceLock::new(),
             OnceLock::new(),
             OnceLock::new(),
             OnceLock::new(),
@@ -484,6 +494,15 @@ pub(super) fn road_normals_of(h: u64) -> bool {
 /// Whether the program being emitted on this thread is on the road-normal list.
 pub(super) fn road_normals_current() -> bool {
     road_normals_of(current_hash())
+}
+
+/// Whether the program being emitted is on [`SOUND_LEGACY_MULS`].
+pub(crate) fn current_sound_legacy_mul() -> bool {
+    sound_legacy_mul_of(current_hash())
+}
+
+fn sound_legacy_mul_of(h: u64) -> bool {
+    h != 0 && listed(SOUND_LEGACY_MULS, local::Kind::SoundLegacyMuls, h)
 }
 
 /// The lowering details switched on for one program. The default switches nothing on.
@@ -746,6 +765,10 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(6);
         any = true;
     }
+    if sound_legacy_mul_of(h) {
+        f.u64(26);
+        any = true;
+    }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
     if road_normals_of(h) {
@@ -820,7 +843,12 @@ mod tests {
     /// The compiled lists hold no entries: the programs' hashes live in the owner's local files.
     #[test]
     fn local_only_lists_are_empty_in_the_source() {
-        assert!(BOUNDED_SCALAR_READS.is_empty() && ROUNDED_POINT_SAMPLES.is_empty());
+        assert!(
+            BOUNDED_SCALAR_READS.is_empty()
+                && ROUNDED_POINT_SAMPLES.is_empty()
+                && SOUND_LEGACY_MULS.is_empty()
+        );
+        assert!(!sound_legacy_mul_of(0));
     }
 
     #[cfg(larp_title_data)]
