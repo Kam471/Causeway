@@ -189,6 +189,25 @@ fn gate(queue: &ID3D12CommandQueue) {
     }
 }
 
+/// `LARP_RESIDENCY_FAST_SETTLE` (default on; `0` restores pruning every
+/// pending fence before the lookup): query only the matching paging fence
+/// during normal descriptor publication (Tequila v0.5.2, adapted).
+fn fast_settle_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_RESIDENCY_FAST_SETTLE");
+        crate::said_switch(
+            "LARP_RESIDENCY_FAST_SETTLE",
+            on,
+            "residency: descriptor publication only queries its matching paging fence",
+        )
+    })
+}
+
+fn settle_ready(done: Option<u64>, value: u64) -> bool {
+    done.is_some_and(|done| done >= value)
+}
+
 /// Before a view of `resource` is written where a list already sent may
 /// read it: waits (on this thread) until the resource is resident, if its
 /// residency is still pending.
@@ -200,12 +219,35 @@ pub(crate) fn settle(resource: &ID3D12Resource) {
     let key = resource.as_raw() as usize;
     let wait = {
         let mut p = paging();
-        prune(&mut p, &mut retired);
-        p.pending
-            .iter()
-            .find(|e| e.resource.as_raw() as usize == key)
-            .map(|e| (e.fence.clone(), e.value))
+        if fast_settle_on() {
+            let Some(i) = p.pending.iter().position(|e| e.resource.as_raw() as usize == key) else {
+                return;
+            };
+            let (fence, value, done) = {
+                let entry = &p.pending[i];
+                // SAFETY: a plain query on the entry's live fence.
+                let done = unsafe { entry.fence.GetCompletedValue() };
+                (entry.fence.clone(), entry.value, done)
+            };
+            if settle_ready(Some(done), value) {
+                let done = p.pending.swap_remove(i);
+                retired.push(done.resource);
+                p.free.push(PagingFence { fence: done.fence, value: done.value });
+                PENDING.store(p.pending.len() as u64, Ordering::Release);
+                drop(p);
+                drop(retired);
+                return;
+            }
+            Some((fence, value))
+        } else {
+            prune(&mut p, &mut retired);
+            p.pending
+                .iter()
+                .find(|e| e.resource.as_raw() as usize == key)
+                .map(|e| (e.fence.clone(), e.value))
+        }
     };
+    drop(retired);
     if let Some((fence, value)) = wait {
         ASYNC_COUNTS[2].fetch_add(1, Ordering::Relaxed);
         let _zone = larp_tracy::zone!("residency: a view waits for its texture");
@@ -235,4 +277,17 @@ fn wait_for(fence: &ID3D12Fence, value: u64) {
 /// enqueues refused, views that waited, queue waits.
 pub(crate) fn async_counts() -> [u64; 4] {
     ASYNC_COUNTS.each_ref().map(|c| c.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settle_ready;
+
+    #[test]
+    fn only_a_reached_fence_counts_as_ready() {
+        assert!(!settle_ready(None, 4));
+        assert!(!settle_ready(Some(3), 4));
+        assert!(settle_ready(Some(4), 4));
+        assert!(settle_ready(Some(u64::MAX), 4));
+    }
 }

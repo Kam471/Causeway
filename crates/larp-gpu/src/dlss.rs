@@ -1333,7 +1333,11 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
         return FFX_PARAMETER;
     }
     // SAFETY: made by `create_context`; the title destroys it once.
-    drop(unsafe { Box::from_raw(ctx.cast::<Context>()) });
+    let ctx = unsafe { Box::from_raw(ctx.cast::<Context>()) };
+    if ctx.rr {
+        crate::rrdecode::release_unused_targets();
+    }
+    drop(ctx);
     // SAFETY: the title's slot.
     unsafe { context.write(std::ptr::null_mut()) };
     tracing::debug!("upscaler: the title destroyed its FidelityFX context");
@@ -1833,6 +1837,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 // Super Resolution from the next frame on, not no picture.
                 rr_broke("its feature could not be made");
             }
+            // Tequila v0.5.0: a refused or failed RR feature leaves no guide
+            // targets resident; lists that decoded them keep their own share.
+            if ctx.rr {
+                crate::rrdecode::release_unused_targets();
+            }
             if made_here {
                 // A failed creation may have set heaps, a root signature or
                 // a pipeline of NGX's: the title's next draw sets its own.
@@ -1840,6 +1849,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             return;
         };
+        if !feature.rr {
+            crate::rrdecode::release_unused_targets();
+        }
         // A held miss leaves the picture untouched, and a freshly made RR
         // feature starts with no history of its own (`LARP_RR_FEATURE_RESET`,
         // Vertex 3.1.2 G3): both ask this evaluation to reset RR history.
@@ -2011,6 +2023,7 @@ fn rr_fell_back(why: Option<&'static str>, render: [u32; 2], seen: Option<([u32;
 }
 
 fn rr_broke(why: &'static str) {
+    crate::rrdecode::release_unused_targets();
     if !RR_BROKEN.swap(true, Relaxed) {
         tracing::warn!("DLSS Ray Reconstruction failed ({why}); DLSS Super Resolution does the upscaling from now on");
     }

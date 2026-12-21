@@ -10,7 +10,12 @@
 //! cores of a faster class.
 //!
 //! `LARP_CORES` says what is done:
-//! - `fast`, the default: the threads that run the title are bound to the
+//! - `split` (default on AMD, also `auto`): on multi-CCD AMD hosts the title
+//!   keeps its preferred L3 domain and the layer's frame and background
+//!   workers run on the other CCD when at least eight fastest-class
+//!   processors remain; otherwise the same as `fast`. `LARP_CORES=fast`
+//!   restores the old placement.
+//! - `fast`: the threads that run the title are bound to the
 //!   host's better cores ([`better`]), with the layer's threads that do a
 //!   frame's work beside them, and the title's masks are not passed on: the
 //!   host's scheduler spreads those threads over those cores. Every other
@@ -235,26 +240,43 @@ fn better() -> Option<(u64, u64)> {
     Some((preferred, fast))
 }
 
-/// What `LARP_CORES` asks for (the module's text).
+/// What `LARP_CORES` asks for (the module's text). `Split` is the default on
+/// AMD multi-CCD hosts: title threads keep the preferred L3 domain while
+/// layer frame and background workers run on the other CCD when at least
+/// eight fastest-class processors remain. `LARP_CORES=fast` restores the old
+/// placement. Adapted from Tequila v0.5.x (NEAT/VODKA, GPL-3.0-or-later).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
+    Split,
     Fast,
     Title,
     Free,
+}
+
+fn parse_mode(raw: Option<&str>) -> Option<Mode> {
+    match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "" | "auto" | "split" => Some(Mode::Split),
+        "fast" => Some(Mode::Fast),
+        "title" => Some(Mode::Title),
+        "free" => Some(Mode::Free),
+        _ => None,
+    }
 }
 
 /// The mode, read when first asked ([`start`]).
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = match std::env::var("LARP_CORES").as_deref().map(str::trim) {
-            Ok("title") => Mode::Title,
-            Ok("free") => Mode::Free,
-            Ok("fast") | Err(_) => Mode::Fast,
-            Ok(other) => {
-                tracing::warn!("thread placement: LARP_CORES={other} is none of fast, title and free; fast is used");
-                Mode::Fast
-            }
+        let raw = std::env::var("LARP_CORES").ok();
+        let mode = parse_mode(raw.as_deref()).unwrap_or_else(|| {
+            tracing::warn!(?raw, "thread placement: unknown LARP_CORES; fast is used (split, auto, fast, title or free)");
+            Mode::Fast
+        });
+        // Other vendors can have multiple L3 domains without Ryzen CCDs.
+        let mode = if mode == Mode::Split && larp_gpu::cpus::cpu_vendor() != larp_gpu::cpus::CpuVendor::Amd {
+            Mode::Fast
+        } else {
+            mode
         };
         if mode == Mode::Free {
             tracing::info!("thread placement: LARP_CORES=free; nothing is bound");
@@ -263,17 +285,20 @@ fn mode() -> Mode {
     })
 }
 
-/// Reads the mode and, in [`Mode::Fast`], which processors threads are
-/// bound to, and has the layer's frame threads bound as they start. Called
-/// once, before any title code runs.
+/// Reads the mode and the processors threads are bound to, and has the
+/// layer's frame threads bound as they start. Called once, before any title
+/// code runs.
 pub fn start() {
-    if bound_to().is_some() {
+    let selected = placement();
+    if selected.frame_threads.is_some() {
         larp_gpu::on_frame_thread(frame_thread);
-        if background_ecores_mask().is_some() {
-            larp_gpu::on_background_thread(bind_background_ecores);
-        }
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(report);
+    }
+    // Decoupled from binding: background workers go to the chosen background
+    // processors in every mode, bound title threads or not.
+    if background_ecores_mask().is_some() {
+        larp_gpu::on_background_thread(bind_background_ecores);
     }
     recordside::start();
 }
@@ -328,51 +353,110 @@ pub(crate) fn bind_background_ecores(ecores_only: bool) {
         tracing::info!(
             ecores = listed(bg_mask as u64),
             count = bg_mask.count_ones(),
-            "thread placement: background decompression and in-world pipeline workers offloaded to E-cores (LARP_BG_ECORES=1)"
+            "thread placement: background decompression and in-world pipeline workers offloaded to background processors (LARP_BG_ECORES=1)"
         );
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    /// Title mask. Frame threads share it unless a split is active.
+    bound: Option<usize>,
+    /// Separate frame pool only when the topology allows a hard split.
+    layer: Option<usize>,
+    /// Effective logical processor count of the frame pool.
+    frame_threads: Option<usize>,
+}
+
+/// Chooses the title and layer masks for a topology and `allowed` mask.
+/// Pure, so the split rules are tested without a host.
+fn select_placement(cores: &[(u8, u64)], allowed: u64, preferred: u64, fast: u64, mode: Mode) -> Placement {
+    // A process may have only the second sibling, or only a different L3 domain.
+    let mut title = preferred & allowed;
+    if title == 0 {
+        title = fast & allowed;
+    }
+    if title == 0 {
+        title = allowed;
+    }
+    // Only the other fastest-class processors are eligible; a hybrid's
+    // E-cores never count toward the split.
+    let rest = fast & allowed & !title;
+    let split = mode == Mode::Split
+        && (title == preferred || title.count_ones() >= CONSOLE_PROCESSORS as u32)
+        && rest.count_ones() >= 8
+        && cores.iter().all(|&(_, mask)| mask & !fast == 0);
+    let frame = if split { rest } else { title };
+    let restrict = |mask: u64| (mask != 0 && mask != allowed).then_some(mask as usize);
+    let bound = match mode {
+        Mode::Split if split => restrict(title),
+        Mode::Split | Mode::Fast => {
+            restrict(title).filter(|mask| mask.count_ones() as usize >= CONSOLE_PROCESSORS)
+        }
+        Mode::Title | Mode::Free => None,
+    };
+    let layer = split.then_some(frame as usize);
+    let frame_threads = match mode {
+        Mode::Split | Mode::Fast => layer
+            .or(bound)
+            .or_else(|| restrict(frame))
+            .map(|mask| mask.count_ones() as usize),
+        Mode::Title | Mode::Free => None,
+    };
+    Placement { bound, layer, frame_threads }
 }
 
 /// The processors the title's threads and the layer's frame threads are
-/// bound to (the module's text): in [`Mode::Fast`] the host's better cores
-/// within the process's processors, where they are fewer than those;
-/// otherwise none, and nothing is bound.
-fn bound_to() -> Option<usize> {
-    static BOUND: OnceLock<Option<usize>> = OnceLock::new();
-    *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
+/// bound to (the module's text), computed once.
+fn placement() -> Placement {
+    static SELECTED: OnceLock<Placement> = OnceLock::new();
+    *SELECTED.get_or_init(|| {
+        let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+        let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+        let (mut allowed, mut system) = (0usize, 0usize);
+        if get(process, &mut allowed, &mut system) == 0 {
+            tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
+            return Placement::default();
+        }
+        let Some((better, fast)) = better() else {
+            tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
+            return Placement::default();
+        };
+        let cores = classed_cores().unwrap_or_default();
+        let selected = select_placement(&cores, allowed as u64, better, fast, mode());
+        let background = selected
+            .layer
+            .map_or_else(|| spare_cores(allowed as u64, fast), |layer| layer as u64);
+        BACKGROUND_MASK.store(background, Relaxed);
+        if selected.bound.is_none() && selected.layer.is_none() {
+            tracing::info!(
+                processors = listed(allowed as u64),
+                "thread placement: the host's cores are all alike to the process (or too few better processors to bind); nothing is bound"
+            );
+        } else {
+            tracing::info!(
+                bound = ?selected.bound.map(|m| listed(m as u64)),
+                layer = ?selected.layer.map(|m| listed(m as u64)),
+                split = selected.layer.is_some(),
+                free = listed(allowed as u64),
+                background = ?background_ecores_mask().map(|m| listed(m as u64)),
+                "thread placement: selected title, layer and background processors"
+            );
+        }
+        selected
+    })
 }
 
-fn chosen() -> Option<usize> {
-    let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
-    let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
-    let (mut allowed, mut system) = (0usize, 0usize);
-    if get(process, &mut allowed, &mut system) == 0 {
-        tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
-        return None;
-    }
-    let Some((better, fast)) = better() else {
-        tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
-        return None;
-    };
-    // (Inside what the process was started with.)
-    let wanted = better & allowed as u64;
-    if wanted == 0 || wanted == allowed as u64 {
-        tracing::info!(
-            processors = listed(allowed as u64),
-            "thread placement: the host's cores are all alike to the process; nothing is bound"
-        );
-        return None;
-    }
-    BACKGROUND_MASK.store(spare_cores(allowed as u64, fast), Relaxed);
-    tracing::info!(
-        bound = listed(wanted),
-        free = listed(allowed as u64),
-        background = ?background_ecores_mask().map(|m| listed(m as u64)),
-        "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
-         as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
-         libraries' threads) runs on all of the process's processors"
-    );
-    Some(wanted as usize)
+fn bound_to() -> Option<usize> {
+    placement().bound
+}
+
+/// Effective logical processor count available to title threads (the title
+/// CCD in a split, else the bound pool or all processors).
+pub(crate) fn effective_title_threads() -> usize {
+    placement()
+        .bound
+        .map_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get()), |mask| mask.count_ones() as usize)
 }
 
 /// Whose a bound thread is.
@@ -386,9 +470,14 @@ enum Side {
 /// the host refused.
 static BOUND_THREADS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
-/// Binds `thread` to [`bound_to`]'s processors, if any.
+/// Binds `thread` to its side's processors, if any.
 fn bind(thread: *mut c_void, side: Side) {
-    let Some(mask) = bound_to() else { return };
+    let selected = placement();
+    let mask = match side {
+        Side::Title => selected.bound,
+        Side::Layer => selected.layer.or(selected.bound),
+    };
+    let Some(mask) = mask else { return };
     let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
     if set(thread, mask) == 0 {
         if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
@@ -583,7 +672,7 @@ fn place_affinity_mask(mode: Mode, mask: usize, place_title: impl FnOnce(u64) ->
     }
     match mode {
         Mode::Title => place_title(mask as u64),
-        Mode::Fast | Mode::Free => Placed::Dropped,
+        Mode::Split | Mode::Fast | Mode::Free => Placed::Dropped,
     }
 }
 
@@ -991,6 +1080,72 @@ mod tests {
             |_, _, _| {},
         );
         assert_eq!((forwarded, returned), (Some((thread, 0x30)), 0xffff));
+    }
+
+    #[test]
+    fn split_is_automatic_on_amd_and_parses_all_modes() {
+        use super::parse_mode;
+        for raw in [None, Some(""), Some("auto"), Some(" Split ")] {
+            assert_eq!(parse_mode(raw), Some(Mode::Split));
+        }
+        assert_eq!(parse_mode(Some("fast")), Some(Mode::Fast));
+        assert_eq!(parse_mode(Some("PRIMARY")), None);
+        assert_eq!(parse_mode(Some("title")), Some(Mode::Title));
+        assert_eq!(parse_mode(Some("free")), Some(Mode::Free));
+        assert_eq!(parse_mode(Some("unknown")), None);
+    }
+
+    #[test]
+    fn split_partitions_equal_and_asymmetric_ccds_within_process_affinity() {
+        let cores: Vec<_> = (0..16).map(|i| (1, 3u64 << (i * 2))).collect();
+        let fast = cores.iter().fold(0, |all, &(_, mask)| all | mask);
+        let (first, second) = (0xffff, 0xffff_0000);
+        let equal = largest_cache_mask(&[(32, first), (32, second)], fast);
+        let split = |allowed| select_placement(&cores, allowed, equal, fast, Mode::Split);
+        let both = split(fast);
+        assert_eq!((both.bound, both.layer), (Some(0xffff), Some(0xffff_0000)));
+        assert_eq!(both.frame_threads, Some(16));
+        let x3d = largest_cache_mask(&[(32, first), (96, second)], fast);
+        let reversed = select_placement(&cores, fast, x3d, fast, Mode::Split);
+        assert_eq!((reversed.bound, reversed.layer), (both.layer, both.bound));
+
+        // Exactly eight spare threads suffice. Seven fall back to fast.
+        let partial = split(0xff_ffff);
+        assert_eq!(partial.layer, Some(0xff_0000));
+        assert_eq!(partial.frame_threads, Some(8));
+        assert_eq!(split(0x7f_ffff).layer, None);
+        let restricted = split(second | 1);
+        assert_eq!((restricted.bound, restricted.layer), (None, None));
+        assert_eq!(split(second).bound, None);
+        assert_eq!(split(second).layer, None);
+        for mode in [Mode::Fast, Mode::Free, Mode::Title] {
+            assert_eq!(select_placement(&cores, fast, equal, fast, mode).layer, None);
+        }
+
+        // 7900X3D: six cores per CCD, only one with the larger cache.
+        let fast = 0xff_ffff;
+        let preferred = largest_cache_mask(&[(96, 0xfff), (32, 0xff_f000)], fast);
+        let six = select_placement(&cores[..12], fast, preferred, fast, Mode::Split);
+        assert_eq!((six.bound, six.layer), (Some(0xfff), Some(0xff_f000)));
+        assert_eq!(six.frame_threads, Some(12));
+        // 7900X: two small equal domains still keep their existing union.
+        let equal = largest_cache_mask(&[(32, 0xfff), (32, 0xff_f000)], fast);
+        let all = select_placement(&cores[..12], fast, equal, fast, Mode::Split);
+        assert_eq!((all.bound, all.layer), (None, None));
+    }
+
+    #[test]
+    fn split_leaves_single_ccd_and_hybrid_frame_pools_unchanged() {
+        let mut cores: Vec<_> = (0..8).map(|i| (1, 3u64 << (i * 2))).collect();
+        let single = select_placement(&cores, 0xffff, 0xffff, 0xffff, Mode::Split);
+        assert_eq!((single.bound, single.layer, single.frame_threads), (None, None, None));
+        cores.extend((16..24).map(|i| (0, 1 << i)));
+        let fast = cores.iter().filter(|c| c.0 == 1).fold(0, |all, &(_, mask)| all | mask);
+        let hybrid = select_placement(&cores, 0xff_ffff, fast, fast, Mode::Split);
+        assert_eq!((hybrid.bound, hybrid.layer, hybrid.frame_threads), (Some(0xffff), None, Some(16)));
+        assert_eq!(super::spare_cores(0xff_ffff, fast), 0xff_0000);
+        let small = select_placement(&cores, 0xff_0fff, fast, fast, Mode::Split);
+        assert_eq!((small.bound, small.layer, small.frame_threads), (None, None, Some(12)));
     }
 
     #[test]

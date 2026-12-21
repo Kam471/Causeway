@@ -143,28 +143,57 @@ impl Record {
     }
 
     fn body(&self) -> Vec<u8> {
-        let mut body = vec![self.count];
+        let state = self.state.as_deref().unwrap_or_default();
+        let mut body = Vec::with_capacity(2 + self.shaders.len() + state.len());
+        body.push(self.count);
         body.extend_from_slice(&self.shaders);
         body.push(u8::from(self.state.is_some()));
-        body.extend_from_slice(self.state.as_deref().unwrap_or_default());
+        body.extend_from_slice(state);
         body
     }
 }
 
 /// This run's creations: their keys and their shaders' hashes, and what
 /// of them is not looked up in the files yet (records by key, containers
-/// by hash); and the key lists ([`KEY_FILES`]).
+/// by hash).
 #[derive(Default)]
 struct Noted {
     /// Shared after the first successful scan, when
     /// LARP_CREATED_RECORD_SKIP is on. Only the saver takes the disk lock.
     indexed: Option<Arc<HashSet<String>>>,
-    keys: HashSet<String>,
+    keys: crate::host::FastSet<String>,
     fresh: Vec<(String, Vec<u8>)>,
-    shaders: HashSet<String>,
+    shaders: crate::host::FastSet<String>,
     fresh_shaders: Vec<Arc<Shader>>,
-    listed: [HashSet<String>; 3],
+}
+
+/// Draw-time key lists ([`KEY_FILES`]) kept apart from creation records so a
+/// first draw need not wait for record serialization or grow the creation
+/// sets (Tequila v0.5.2, adapted).
+#[derive(Default)]
+struct Hints {
+    listed: [crate::host::FastSet<String>; 3],
     fresh_listed: [Vec<String>; 3],
+}
+
+impl Hints {
+    fn note(&mut self, list: usize, key: &str) {
+        if self.listed[list].insert(key.to_owned()) {
+            self.fresh_listed[list].push(key.to_owned());
+        }
+    }
+}
+
+fn hints_split_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_CREATED_HINTS_SPLIT");
+        crate::said_switch(
+            "LARP_CREATED_HINTS_SPLIT",
+            on,
+            "pipeline creation: draw hints are kept apart from creation records",
+        )
+    })
 }
 
 impl Noted {
@@ -193,6 +222,7 @@ impl Noted {
 }
 
 static NOTED: Mutex<Option<Noted>> = Mutex::new(None);
+static HINTS: std::sync::LazyLock<Mutex<Hints>> = std::sync::LazyLock::new(Mutex::default);
 
 /// The title created the pipeline with `key`, described by `record`, of
 /// `shaders`: put aside for the next save, with the containers of its
@@ -202,8 +232,15 @@ pub(crate) fn note(key: &str, record: &Record, shaders: &[Arc<Shader>]) {
     if super::blobs::dir().is_none() {
         return;
     }
-    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
-    noted.get_or_insert_with(Noted::default).note(key, record, shaders);
+    if hints_split_on() {
+        let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+        noted.get_or_insert_with(Noted::default).note(key, record, shaders);
+    } else {
+        // Rollback: one lock path for records and hints, as before.
+        let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+        let _hints = HINTS.lock().unwrap_or_else(|e| e.into_inner());
+        noted.get_or_insert_with(Noted::default).note(key, record, shaders);
+    }
 }
 
 /// A draw asked for the quad mask variant of the pipeline with `key`.
@@ -228,20 +265,32 @@ fn note_key(list: usize, key: &str) {
     if super::blobs::dir().is_none() {
         return;
     }
-    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
-    let noted = noted.get_or_insert_with(Noted::default);
-    if noted.listed[list].insert(key.to_owned()) {
-        noted.fresh_listed[list].push(key.to_owned());
+    if hints_split_on() {
+        let mut hints = HINTS.lock().unwrap_or_else(|e| e.into_inner());
+        hints.note(list, key);
+    } else {
+        let _noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut hints = HINTS.lock().unwrap_or_else(|e| e.into_inner());
+        hints.note(list, key);
     }
 }
 
 /// Whether anything waits for a save.
 pub(crate) fn waiting() -> bool {
-    NOTED
+    let notes = NOTED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .is_some_and(|n| !n.fresh.is_empty() || !n.fresh_shaders.is_empty() || n.fresh_listed.iter().any(|l| !l.is_empty()))
+        .is_some_and(|n| !n.fresh.is_empty() || !n.fresh_shaders.is_empty());
+    if notes {
+        return true;
+    }
+    HINTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .fresh_listed
+        .iter()
+        .any(|l| !l.is_empty())
 }
 
 /// The files as the saves of this run know them: the keys of the list's
@@ -379,34 +428,44 @@ pub(crate) fn save() -> Option<io::Result<(usize, usize)>> {
     let dir = super::blobs::dir()?;
     // Held over the writes: one save at a time.
     let mut disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
-    save_to(dir, &mut disk, &NOTED, append_shaders)
+    save_to(dir, &mut disk, &NOTED, &HINTS, append_shaders)
 }
 
 fn save_to(
     dir: &Path,
     disk: &mut Option<Disk>,
     noted: &Mutex<Option<Noted>>,
+    hints: &Mutex<Hints>,
     append_shaders: impl FnOnce(&Path, u64, &[Arc<Shader>]) -> io::Result<u64>,
 ) -> Option<io::Result<(usize, usize)>> {
-    let (fresh, fresh_shaders, fresh_listed) = {
+    // Lock order: creation records, then hints (same as note/note_key).
+    let (fresh, fresh_shaders) = {
         let mut noted = noted.lock().unwrap_or_else(|e| e.into_inner());
-        let noted = noted.as_mut()?;
-        (
-            std::mem::take(&mut noted.fresh),
-            std::mem::take(&mut noted.fresh_shaders),
-            std::mem::take(&mut noted.fresh_listed),
-        )
+        match noted.as_mut() {
+            Some(noted) => (
+                std::mem::take(&mut noted.fresh),
+                std::mem::take(&mut noted.fresh_shaders),
+            ),
+            None => (Vec::new(), Vec::new()),
+        }
+    };
+    let fresh_listed = {
+        let mut hints = hints.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut hints.fresh_listed)
     };
     if fresh.is_empty() && fresh_shaders.is_empty() && fresh_listed.iter().all(Vec::is_empty) {
         return None;
     }
-    let put_back = |new_shaders, new, new_listed: [Vec<String>; 3]| {
-        if let Some(noted) = noted.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    let put_back = |new_shaders: Vec<Arc<Shader>>, new: Vec<(String, Vec<u8>)>, new_listed: [Vec<String>; 3]| {
+        if !new_shaders.is_empty() || !new.is_empty() {
+            let mut noted = noted.lock().unwrap_or_else(|e| e.into_inner());
+            let noted = noted.get_or_insert_with(Noted::default);
             noted.fresh_shaders.extend::<Vec<_>>(new_shaders);
             noted.fresh.extend::<Vec<_>>(new);
-            for (fresh, new) in noted.fresh_listed.iter_mut().zip(new_listed) {
-                fresh.extend(new);
-            }
+        }
+        let mut hints = hints.lock().unwrap_or_else(|e| e.into_inner());
+        for (fresh, new) in hints.fresh_listed.iter_mut().zip(new_listed) {
+            fresh.extend(new);
         }
     };
     let disk = match disk {
@@ -1048,6 +1107,23 @@ mod tests {
     }
 
     #[test]
+    fn hints_deduplicate_draw_keys_apart_from_creation_records() {
+        let mut hints = Hints::default();
+        hints.note(DRAWN, "alpha");
+        hints.note(DRAWN, "alpha");
+        hints.note(USED, "beta");
+        assert_eq!(hints.fresh_listed[DRAWN], ["alpha"]);
+        assert_eq!(hints.fresh_listed[USED], ["beta"]);
+        let mut noted = Noted::default();
+        let record = Record::new(false);
+        let shader = super::super::shader("compute", b"hints apart from records");
+        noted.note("key", &record, std::slice::from_ref(&shader));
+        assert_eq!(noted.fresh.len(), 1);
+        assert_eq!(noted.fresh_shaders.len(), 1);
+        assert!(hints.fresh_listed[DRAWN] == ["alpha"]);
+    }
+
+    #[test]
     fn only_an_initial_encoding_mark_is_ignored_in_pipeline_history() {
         let key = "ab".repeat(16);
         let line = format!("\u{feff}{key}");
@@ -1100,22 +1176,22 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut listed: [HashSet<String>; 3] = Default::default();
-        listed[DRAWN] = HashSet::from(["aaa".to_owned(), "bbb".to_owned()]);
+        let mut listed: [crate::host::FastSet<String>; 3] = Default::default();
+        listed[DRAWN] = ["aaa".to_owned(), "bbb".to_owned()].into_iter().collect();
         let mut fresh_listed: [Vec<String>; 3] = Default::default();
         fresh_listed[DRAWN] = vec!["aaa".to_owned(), "bbb".to_owned()];
-        let noted = Mutex::new(Some(Noted { listed, fresh_listed, ..Noted::default() }));
+        let hints = Mutex::new(Hints { listed, fresh_listed });
+        let noted = Mutex::new(Some(Noted::default()));
         let mut disk = None;
-        assert!(matches!(save_to(&dir, &mut disk, &noted, append_shaders), Some(Ok((0, 0)))));
+        assert!(matches!(save_to(&dir, &mut disk, &noted, &hints, append_shaders), Some(Ok((0, 0)))));
         assert_eq!(read_keys(&dir, DRAWN), HashSet::from(["aaa".to_owned(), "bbb".to_owned()]));
         // Re-noting an existing key and a new key appends only the new key on disk.
         {
-            let mut guard = noted.lock().unwrap();
-            let n = guard.as_mut().unwrap();
-            n.fresh_listed[DRAWN].push("aaa".to_owned());
-            n.fresh_listed[DRAWN].push("ccc".to_owned());
+            let mut guard = hints.lock().unwrap();
+            guard.fresh_listed[DRAWN].push("aaa".to_owned());
+            guard.fresh_listed[DRAWN].push("ccc".to_owned());
         }
-        assert!(matches!(save_to(&dir, &mut disk, &noted, append_shaders), Some(Ok((0, 0)))));
+        assert!(matches!(save_to(&dir, &mut disk, &noted, &hints, append_shaders), Some(Ok((0, 0)))));
         let raw = std::fs::read_to_string(dir.join(KEY_FILES[DRAWN])).unwrap();
         let lines: Vec<&str> = raw.lines().collect();
         assert_eq!(lines, vec!["aaa", "bbb", "ccc"]);

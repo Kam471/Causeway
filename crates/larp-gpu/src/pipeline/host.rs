@@ -18,6 +18,20 @@ use windows::core::{Interface, PCSTR};
 use super::{Shader, Translated};
 use crate::host::{FastMap, host};
 
+/// `LARP_PIPELINE_LOOKUP_FAST` (default on; `0`/`off` restores allocating a
+/// fresh root key and formatting the shader name at each use): Tequila v0.5.2.
+fn lookup_fast_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_PIPELINE_LOOKUP_FAST");
+        crate::said_switch(
+            "LARP_PIPELINE_LOOKUP_FAST",
+            on,
+            "pipeline creation: root-key lookup buffers are reused and shader names formatted once",
+        )
+    })
+}
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -837,7 +851,9 @@ impl HostPipeline {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
         // has on disk from here on.
-        super::blobs::label(format!("{shaders:?}"));
+        let cached_name = lookup_fast_on().then(|| format!("{shaders:?}"));
+        let shader_name = || cached_name.clone().unwrap_or_else(|| format!("{shaders:?}"));
+        super::blobs::label(shader_name());
         let find = |stage| shaders.iter().find(|s| s.stage == stage);
         let compute = match shaders {
             [cs] if cs.stage == "compute" => Some(cs),
@@ -1085,7 +1101,7 @@ impl HostPipeline {
                 }
             };
             tracing::trace!(?shaders, "host pipeline: made");
-            crate::host::name(&pso, || format!("{shaders:?}"));
+            crate::host::name(&pso, || shader_name());
             return Some(HostPipeline {
                 hair_resolve: crate::hairtables::resolves(&shaders[0].hash),
                 compute: true,
@@ -1093,7 +1109,7 @@ impl HostPipeline {
                 pso,
                 root,
                 stages: bound,
-                name: format!("{shaders:?}"),
+                name: shader_name(),
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
@@ -1152,7 +1168,7 @@ impl HostPipeline {
                 }
             };
             tracing::trace!(?shaders, "host mesh pipeline: made");
-            crate::host::name(&pso, || format!("{shaders:?}"));
+            crate::host::name(&pso, || shader_name());
             return Some(HostPipeline {
                 hair_resolve: false,
                 compute: false,
@@ -1160,7 +1176,7 @@ impl HostPipeline {
                 pso,
                 root,
                 stages: bound,
-                name: format!("{shaders:?}"),
+                name: shader_name(),
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
@@ -1272,7 +1288,7 @@ impl HostPipeline {
             }
         };
         tracing::trace!(?shaders, "host pipeline: made");
-        crate::host::name(&pso, || format!("{shaders:?}"));
+        crate::host::name(&pso, || shader_name());
         tracing::trace!(
             ?shaders,
             depth = ?g.depth,
@@ -1290,7 +1306,7 @@ impl HostPipeline {
             pso,
             root,
             stages: bound,
-            name: format!("{shaders:?}"),
+            name: shader_name(),
             slots: g.slots(),
             inputs: g.elements(),
             rects: rect_gs.is_some(),
@@ -1593,6 +1609,13 @@ struct RootKey {
     samplers: Vec<SamplerKey>,
 }
 
+// Reuse only the lookup buffers. No borrowed descriptor pointers survive a
+// lookup; a miss moves the complete key into the map, where equality still
+// checks every field.
+thread_local! {
+    static ROOT_SCRATCH: std::cell::Cell<RootKey> = std::cell::Cell::default();
+}
+
 /// A root signature the cache holds, with its serialised blob (the bytes
 /// the pipeline blob's name is hashed from).
 struct CachedRoot(ID3D12RootSignature, Vec<u8>);
@@ -1605,13 +1628,6 @@ unsafe impl Sync for CachedRoot {}
 /// Off, the map stays empty and every pipeline creates its own.
 static ROOT_CACHE: LazyLock<RwLock<FastMap<RootKey, CachedRoot>>> = LazyLock::new(RwLock::default);
 
-// Reuse only the lookup buffers (Tequila 34a52b7). No thread-local COM
-// references or borrowed descriptor pointers survive a lookup. Misses move
-// the complete key into the map, where equality still checks every field.
-thread_local! {
-    static ROOT_SCRATCH: std::cell::Cell<RootKey> = std::cell::Cell::default();
-}
-
 /// The cache's key for the description ([`ROOT_CACHE`]). Two descriptions
 /// that serialise to the same bytes have the same key; the reverse holds
 /// because every field the serialisation writes is in it.
@@ -1621,7 +1637,11 @@ fn root_key(
     samplers: &[D3D12_STATIC_SAMPLER_DESC],
     compute: bool,
 ) -> RootKey {
-    let mut key = ROOT_SCRATCH.take();
+    let mut key = if lookup_fast_on() {
+        ROOT_SCRATCH.with(|cell| cell.take())
+    } else {
+        RootKey::default()
+    };
     key.device = device;
     key.compute = compute;
     key.params.clear();
@@ -1701,8 +1721,11 @@ fn root_signature(
         && let Some(cached) = ROOT_CACHE.read().unwrap_or_else(|e| e.into_inner()).get(k)
     {
         let root = (cached.0.clone(), cached.1.clone());
-        ROOT_SCRATCH.set(key.take().expect("key"));
+        if lookup_fast_on() {
+            ROOT_SCRATCH.set(key.take().expect("key"));
+        }
         return Ok(root);
+    }
     }
     let input = if compute {
         D3D12_ROOT_SIGNATURE_FLAG_NONE
@@ -1807,29 +1830,31 @@ mod root_key_tests {
     }
 
     #[test]
+    fn root_lookup_reuses_storage_but_clears_previous_layout() {
+        if !lookup_fast_on() {
+            return;
+        }
+        let a = constants(1, 4);
+        let key = root_key(1, &[a], &[], true);
+        let storage = (key.params.as_ptr(), key.samplers.as_ptr());
+        ROOT_SCRATCH.with(|cell| cell.set(key));
+        let empty = root_key(2, &[], &[], false);
+        assert_eq!((empty.device, empty.compute), (2, false));
+        assert!(empty.params.is_empty() && empty.samplers.is_empty());
+        assert_eq!((empty.params.as_ptr(), empty.samplers.as_ptr()), storage);
+        ROOT_SCRATCH.with(|cell| cell.set(empty));
+        let again = root_key(1, &[a], &[], true);
+        assert_eq!((again.params.as_ptr(), again.samplers.as_ptr()), storage);
+        assert_eq!(again, root_key(1, &[a], &[], true));
+    }
+
+    #[test]
     fn a_table_keys_its_ranges() {
         let mut ranges = Vec::new();
         let one = table(1, 1, &mut ranges);
         let two = table(1, 2, &mut ranges);
         assert_eq!(root_key(1, &[one], &[], false), root_key(1, &[one], &[], false));
         assert_ne!(root_key(1, &[one], &[], false), root_key(1, &[two], &[], false), "a range's count");
-    }
-
-    #[test]
-    fn root_lookup_reuses_storage_but_clears_previous_layout() {
-        let params = [constants(0, 4)];
-        let samplers = [D3D12_STATIC_SAMPLER_DESC::default()];
-        let key = root_key(1, &params, &samplers, false);
-        let storage = (key.params.as_ptr(), key.samplers.as_ptr());
-        ROOT_SCRATCH.set(key);
-        let empty = root_key(2, &[], &[], true);
-        assert_eq!((empty.device, empty.compute), (2, true));
-        assert!(empty.params.is_empty() && empty.samplers.is_empty());
-        assert_eq!((empty.params.as_ptr(), empty.samplers.as_ptr()), storage);
-        ROOT_SCRATCH.set(empty);
-        let again = root_key(1, &params, &samplers, false);
-        assert_eq!((again.params.as_ptr(), again.samplers.as_ptr()), storage);
-        assert!(again == root_key(1, &params, &samplers, false));
     }
 }
 

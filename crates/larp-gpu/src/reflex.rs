@@ -62,7 +62,8 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -480,6 +481,13 @@ fn give(wanted: u8) {
         BUILT.store(0, Relaxed);
         PRESENTING.store(0, Relaxed);
     }
+    // A mode given to the driver starts a new generation: the CPU-bound
+    // verdict and the per-frame waits of the old one no longer count.
+    GENERATION.fetch_add(1, Relaxed);
+    SINCE.store(LAST.load(Relaxed), Relaxed);
+    PAUSED.store(false, Relaxed);
+    CPU_BOUND.store(0, Relaxed);
+    reset_load_counters();
     let on = wanted != Mode::Off as u8;
     if crate::streamline::active() {
         // Through Streamline, whose markers DLSS-G needs whatever the mode:
@@ -851,10 +859,504 @@ fn sleep_guard_on() -> bool {
     *ON.get_or_init(|| crate::portswitch::env_on("LARP_REFLEX_SLEEP_GUARD"))
 }
 
+// CPU-load adaptive sleep (Tequila v0.5.0, adapted). While the processor
+// limits the frame rate there is no queue in front of the card to keep
+// short, and the driver's sleep only delays the next frame. When the
+// driver's own reports show the card idle, the tick goes without the sleep
+// and the driver's low latency mode is paused with it; the markers go on.
+
+/// Generation of the mode as given to the driver, the last frame number
+/// before it, and the highest frame number whose present has begun.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static SINCE: AtomicU64 = AtomicU64::new(0);
+static PRESENTED_FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// The generation whose ticks go without the driver's sleep; 0 for none.
+static CPU_BOUND: AtomicU64 = AtomicU64::new(0);
+/// Whether the driver's low latency mode is paused for a CPU-bound stretch.
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Waits of the frame being presented, in microseconds.
+static GPU_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static DXGI_US: AtomicU64 = AtomicU64::new(0);
+static PACED_US: AtomicU64 = AtomicU64::new(0);
+static PRESENT_STARTED: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+/// `LARP_REFLEX_CPU_SLEEP`: the driver's sleep while the processor limits
+/// the frame rate, through NVAPI only (`auto` default, `always` restores
+/// the old sleep every tick, `never` skips it unless frame generation or a
+/// limit needs it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CpuSleep {
+    Auto,
+    Always,
+    Never,
+}
+
+fn parse_cpu_sleep(value: &str) -> CpuSleep {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => CpuSleep::Auto,
+        "always" => CpuSleep::Always,
+        "never" => CpuSleep::Never,
+        _ => {
+            tracing::warn!(value, "Invalid LARP_REFLEX_CPU_SLEEP, using auto");
+            CpuSleep::Auto
+        }
+    }
+}
+
+fn cpu_sleep_policy() -> CpuSleep {
+    static POLICY: OnceLock<CpuSleep> = OnceLock::new();
+    *POLICY.get_or_init(|| parse_cpu_sleep(&std::env::var("LARP_REFLEX_CPU_SLEEP").unwrap_or_default()))
+}
+
+/// Whether a tick sleeps through NVAPI. `held`: frame generation or a limit
+/// paces the frames by this sleep, so it stays in every policy.
+const fn should_sleep(policy: CpuSleep, cpu_bound: bool, held: bool) -> bool {
+    held || match policy {
+        CpuSleep::Auto => !cpu_bound,
+        CpuSleep::Always => true,
+        CpuSleep::Never => false,
+    }
+}
+
+fn sleep_held() -> bool {
+    LIMIT_GIVEN.load(Relaxed) != 0 || crate::dlssfg::running().is_some()
+}
+
+/// One presented frame's waits, in microseconds.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Load {
+    gpu_wait_us: u64,
+    present_us: u64,
+    paced_us: u64,
+}
+
+/// The card's busy share by the driver's reports of its last frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Reading {
+    busy: u64,
+    newest: u64,
+    behind: u64,
+}
+
+impl Reading {
+    fn at(self, presented: u64) -> Result<Self, Unread> {
+        let behind = presented.wrapping_sub(self.newest);
+        if behind > STALE {
+            Err(Unread::Stale(behind))
+        } else {
+            Ok(Self { behind, ..self })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unread {
+    Not,
+    NoFunction,
+    Refused(i32),
+    Few,
+    Stale(u64),
+    Frozen(u64),
+    Disordered,
+    Untimed,
+}
+
+const STALE: u64 = 32;
+
+/// The card's busy share from the driver's reports: active microseconds
+/// over frame microseconds, over the newest [`WINDOW`] reports past `since`.
+fn gpu_busy(reports: &[Report; 64], since: u64, presented: u64) -> Result<Reading, Unread> {
+    let newest = &reports[64 - WINDOW..];
+    if newest.iter().any(|r| r.frame_id <= since) {
+        return Err(Unread::Few);
+    }
+    if newest.windows(2).any(|pair| pair[0].frame_id >= pair[1].frame_id)
+        || newest.iter().any(|r| r.frame_id > presented)
+    {
+        return Err(Unread::Disordered);
+    }
+    let untimed = |r: &Report| {
+        r.gpu_render_start_time == 0
+            || r.gpu_render_end_time <= r.gpu_render_start_time
+            || r.gpu_active_render_time_us == 0
+            || r.gpu_frame_time_us == 0
+    };
+    if newest.iter().any(untimed) {
+        return Err(Unread::Untimed);
+    }
+    let sum = |of: fn(&Report) -> u32| newest.iter().map(|r| u64::from(of(r))).sum::<u64>();
+    let busy = sum(|r| r.gpu_active_render_time_us) * 100 / sum(|r| r.gpu_frame_time_us);
+    Reading { busy: busy.min(100), newest: newest[WINDOW - 1].frame_id, behind: 0 }.at(presented)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeps {
+    Pacing = 0,
+    Unread = 1,
+    GpuBusy = 2,
+    GpuWait = 3,
+    Present = 4,
+    Cap = 5,
+}
+
+impl Keeps {
+    const fn card(self) -> bool {
+        !matches!(self, Self::Pacing | Self::Cap)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Begins,
+    Ends(Keeps),
+}
+
+/// Tells the stretches in which the processor limits the frame rate.
+struct CpuBound {
+    presents: [u64; WINDOW],
+    at: usize,
+    calm: u32,
+    need: u32,
+    without: Option<u32>,
+    kept: [u32; 6],
+}
+
+const WINDOW: usize = 4;
+const CALM_FRAMES: u32 = 16;
+const SHORT_STRETCH: u32 = 240;
+const CALM_MOST: u32 = 512;
+const BUSY_PERCENT: [u64; 2] = [88, 96];
+const WAIT_US: [u64; 2] = [500, 2_000];
+const PRESENT_US: [u64; 2] = [2_000, 5_000];
+
+impl CpuBound {
+    const fn new() -> Self {
+        Self { presents: [0; WINDOW], at: 0, calm: 0, need: CALM_FRAMES, without: None, kept: [0; 6] }
+    }
+
+    fn present_us(&self) -> u64 {
+        self.presents.iter().sum::<u64>() / WINDOW as u64
+    }
+
+    fn keeps(&self, load: Load, busy: Option<u64>, held: bool) -> Option<Keeps> {
+        let level = usize::from(self.without.is_some());
+        if held {
+            return Some(Keeps::Pacing);
+        }
+        let Some(busy) = busy else { return Some(Keeps::Unread) };
+        [
+            (busy >= BUSY_PERCENT[level], Keeps::GpuBusy),
+            (load.gpu_wait_us >= WAIT_US[level], Keeps::GpuWait),
+            (self.present_us() >= PRESENT_US[level], Keeps::Present),
+            (load.paced_us >= WAIT_US[level], Keeps::Cap),
+        ]
+        .into_iter()
+        .find_map(|(over, why)| over.then_some(why))
+    }
+
+    fn frame(&mut self, load: Load, busy: Option<u64>, held: bool) -> Option<Change> {
+        self.presents[self.at] = load.present_us;
+        self.at = (self.at + 1) % WINDOW;
+        let keeps = self.keeps(load, busy, held);
+        if let Some(why) = keeps {
+            self.kept[why as usize] += 1;
+        }
+        let Some(frames) = self.without else {
+            self.calm = if keeps.is_none() { self.calm + 1 } else { 0 };
+            if self.calm < self.need {
+                return None;
+            }
+            self.calm = 0;
+            self.without = Some(0);
+            return Some(Change::Begins);
+        };
+        let Some(why) = keeps else {
+            let frames = frames.saturating_add(1);
+            self.without = Some(frames);
+            if frames >= SHORT_STRETCH {
+                self.need = CALM_FRAMES;
+            }
+            return None;
+        };
+        if why.card() && frames < SHORT_STRETCH {
+            self.need = (self.need * 2).min(CALM_MOST);
+        }
+        self.without = None;
+        Some(Change::Ends(why))
+    }
+}
+
+struct Watch {
+    generation: u64,
+    bound: CpuBound,
+    reading: Result<Reading, Unread>,
+    seen: u64,
+    next: usize,
+    since: u64,
+    readings: u64,
+    usable: u64,
+    busy_sum: u64,
+    read_us: u64,
+    read_longest_us: u64,
+    results: Option<Box<NvLatency>>,
+}
+
+static WATCH: Mutex<Watch> = Mutex::new(Watch::new());
+
+impl Watch {
+    const fn new() -> Self {
+        Self {
+            generation: 0,
+            bound: CpuBound::new(),
+            reading: Err(Unread::Not),
+            seen: 0,
+            next: 0,
+            since: 0,
+            readings: 0,
+            usable: 0,
+            busy_sum: 0,
+            read_us: 0,
+            read_longest_us: 0,
+            results: None,
+        }
+    }
+
+    fn reset(&mut self, generation: u64, since: u64) {
+        self.generation = generation;
+        self.bound = CpuBound::new();
+        self.reading = Err(Unread::Not);
+        self.seen = 0;
+        self.next = 0;
+        self.since = self.since.max(since);
+    }
+
+    fn due(&mut self) -> bool {
+        let due = self.next == 0;
+        self.next = if due { WINDOW - 1 } else { self.next - 1 };
+        due
+    }
+
+    fn read(&mut self, api: &Api, presented: u64) {
+        let Some(latency) = api.get_latency else {
+            self.reading = Err(Unread::NoFunction);
+            return;
+        };
+        let params = self.results.get_or_insert_with(|| {
+            Box::new(NvLatency { version: 0, frame_report: [NvReport::default(); 64], reserved: [0; 32] })
+        });
+        let ptr: *mut NvLatency = &mut **params;
+        // SAFETY: integer-only layout; clear stale rows and reserved fields
+        // before restoring the version word.
+        unsafe { std::ptr::write_bytes(ptr, 0, 1) };
+        params.version = version::<NvLatency>();
+        let before = Instant::now();
+        // SAFETY: the host device and a structure of the version it names.
+        let status = unsafe { latency(api.device as *mut c_void, ptr) };
+        let us = before.elapsed().as_micros() as u64;
+        self.read_us += us;
+        self.read_longest_us = self.read_longest_us.max(us);
+        self.readings += 1;
+        self.reading = if status == 0 {
+            let mut reports = [Report::default(); 64];
+            for (report, frame) in reports.iter_mut().zip(&params.frame_report) {
+                *report = frame.report;
+            }
+            gpu_busy(&reports, self.since, presented)
+        } else {
+            Err(Unread::Refused(status))
+        };
+        let Ok(reading) = self.reading else { return };
+        if reading.newest <= self.seen && self.bound.without.is_none() {
+            self.reading = Err(Unread::Frozen(reading.newest));
+            return;
+        }
+        self.seen = self.seen.max(reading.newest);
+        self.usable += 1;
+        self.busy_sum += reading.busy;
+    }
+
+    fn frame(
+        &mut self,
+        api: &Api,
+        load: Load,
+        held: bool,
+        stamp: impl Fn() -> (u64, u64, u64),
+    ) -> Option<Change> {
+        let (generation, since, presented) = stamp();
+        if self.generation != generation {
+            self.reset(generation, since);
+        }
+        if self.due() {
+            self.read(api, presented);
+            let after = stamp();
+            if self.generation != after.0 {
+                self.reset(after.0, after.1);
+                return None;
+            }
+        }
+        self.reading = self.reading.and_then(|r| r.at(presented));
+        self.bound.frame(load, self.reading.ok().map(|r| r.busy), held)
+    }
+}
+
+const fn cpu_bound_in(verdict: u64, generation: u64) -> bool {
+    generation != 0 && verdict == generation
+}
+
+const fn follows_cpu_bound(active: bool, streamline: bool, policy: CpuSleep) -> bool {
+    active && !streamline && matches!(policy, CpuSleep::Auto)
+}
+
+fn follows_cpu_bound_now() -> bool {
+    follows_cpu_bound(ACTIVE.load(Relaxed), crate::streamline::active(), cpu_sleep_policy())
+}
+
+fn current_stamp() -> (u64, u64, u64) {
+    (
+        GENERATION.load(Relaxed),
+        SINCE.load(Relaxed),
+        PRESENTED_FRAME.load(Relaxed),
+    )
+}
+
+/// One presented frame: advance the automatic CPU-bound watch and pause or
+/// resume the driver's low latency mode as needed.
+pub(crate) fn frame_load(load: Load) {
+    if cpu_sleep_policy() != CpuSleep::Auto {
+        return;
+    }
+    let mut watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let api = if follows_cpu_bound_now() {
+        API.get().and_then(|api| api.as_ref().ok())
+    } else {
+        None
+    };
+    let Some(api) = api else {
+        CPU_BOUND.store(0, Relaxed);
+        watch.reset(0, LAST.load(Relaxed));
+        return;
+    };
+    let held = sleep_held();
+    let Some(change) = watch.frame(api, load, held, current_stamp) else { return };
+    CPU_BOUND.store(if change == Change::Begins { watch.generation } else { 0 }, Relaxed);
+    let sleeps = pace_nvapi(api);
+    let reading = watch.reading;
+    let present_us = watch.bound.present_us();
+    let need = watch.bound.need;
+    drop(watch);
+    match (change, sleeps) {
+        (Change::Begins, false) => tracing::info!(
+            ?reading,
+            present_us,
+            "Reflex: the processor limits the frame rate; low latency mode paused, game ticks go without the driver's sleep"
+        ),
+        (Change::Ends(why), true) => tracing::info!(
+            ?why,
+            ?reading,
+            present_us,
+            gpu_wait_us = load.gpu_wait_us,
+            paced_us = load.paced_us,
+            next = need,
+            "Reflex: low latency mode resumed, the driver's sleep is back before each game tick"
+        ),
+        _ => tracing::warn!(
+            ?change,
+            sleeps,
+            ?reading,
+            present_us,
+            "Reflex: the driver refused the low latency mode transition, retrying next tick"
+        ),
+    }
+}
+
+/// Pause or resume the driver's low latency mode for the automatic policy;
+/// returns whether its ticks sleep now (the state the driver really has).
+fn pace_nvapi(api: &Api) -> bool {
+    let held = sleep_held();
+    let policy = cpu_sleep_policy();
+    let verdict = CPU_BOUND.load(Relaxed);
+    let generation = GENERATION.load(Relaxed);
+    let sleeps = should_sleep(policy, cpu_bound_in(verdict, generation), held);
+    let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
+    if !ACTIVE.load(Relaxed) {
+        return sleeps;
+    }
+    let paused = PAUSED.load(Relaxed);
+    if sleeps == paused {
+        let boost = GIVEN.load(Relaxed) == Mode::Boost as u8;
+        let limit = LIMIT_GIVEN.load(Relaxed);
+        let mut mode = SleepMode {
+            version: version::<SleepMode>(),
+            low_latency: u8::from(sleeps),
+            boost: u8::from(sleeps && boost),
+            minimum_interval_us: if sleeps { limit } else { 0 },
+            use_markers: 1,
+            use_min_queue_time: 0,
+            reserved: [0; 30],
+        };
+        // SAFETY: the host device and a structure of the version it names.
+        let status = unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) };
+        if status == 0 {
+            PAUSED.store(!sleeps, Relaxed);
+            if sleeps {
+                tracing::info!("Reflex: low latency mode resumed, the driver's sleep is back before each game tick");
+            } else {
+                tracing::info!(
+                    "Reflex: the processor limits the frame rate; low latency mode paused, game ticks go without the driver's sleep"
+                );
+            }
+        } else {
+            REFUSED.fetch_add(1, Relaxed);
+        }
+    }
+    !PAUSED.load(Relaxed)
+}
+
+/// Waits of the frame's presentation, counted independently of the optional
+/// hitch diagnostics (`crate::hitch::note_us` forwards them before its gate).
+pub(crate) fn note_wait(slot: usize, us: u64) {
+    if us != 0 && ACTIVE.load(Relaxed) && !crate::streamline::active() {
+        match slot {
+            crate::hitch::GPU_WAIT => &GPU_WAIT_US,
+            crate::hitch::PRESENT => &DXGI_US,
+            crate::hitch::FRAME_WAIT => &PACED_US,
+            _ => return,
+        }
+        .fetch_add(us, Relaxed);
+    }
+}
+
+fn load_after_present(elapsed_us: u64) {
+    if !ACTIVE.load(Relaxed) || crate::streamline::active() {
+        return;
+    }
+    let dxgi = DXGI_US.swap(0, Relaxed);
+    frame_load(Load {
+        gpu_wait_us: GPU_WAIT_US.swap(0, Relaxed),
+        present_us: if dxgi == 0 { elapsed_us } else { dxgi },
+        paced_us: PACED_US.swap(0, Relaxed),
+    });
+}
+
+fn reset_load_counters() {
+    GPU_WAIT_US.store(0, Relaxed);
+    DXGI_US.store(0, Relaxed);
+    PACED_US.store(0, Relaxed);
+    *PRESENT_STARTED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
     let Some(api) = api() else { return };
+    // Pause/resume the driver's low latency mode for the automatic CPU-load
+    // policy before taking any token (lock order: GIVING alone).
+    let driver_sleeps = match api {
+        Backend::Nvapi(api) => pace_nvapi(api),
+        Backend::Streamline => true,
+    };
     // Sampled before this tick's number: the frames ticked and not yet
     // presented, i.e. those the sleep would have to overlap.
     let depth = LAST.load(Relaxed).saturating_sub(PRESENTED.load(Relaxed));
@@ -864,7 +1366,7 @@ pub fn tick_begin() {
     // reset checks, and held over the sleep and the first marker.
     let _token = reset_defer().then(Token::acquire).flatten();
     let frame = number();
-    let asked = sleeps(mode, depth, LAST_PC_US.load(Relaxed));
+    let asked = sleeps(mode, depth, LAST_PC_US.load(Relaxed)) && driver_sleeps;
     let generating = crate::dlssfg::running().is_some();
     let guard = sleep_guard_on();
     let may_sleep = if guard { sleep_guard().may_sleep(asked, generating) } else { asked };
@@ -998,6 +1500,8 @@ pub(crate) fn present_begin() -> u64 {
     mark(api, frame, Kind::SubmitEnd);
     mark(api, frame, Kind::PresentStart);
     PRESENTING.store(frame, Relaxed);
+    PRESENTED_FRAME.fetch_max(frame, Relaxed);
+    *PRESENT_STARTED.lock().unwrap_or_else(PoisonError::into_inner) = Some((frame, Instant::now()));
     frame
 }
 
@@ -1006,8 +1510,21 @@ pub(crate) fn present_end(frame: u64) {
     PRESENTING.store(0, Relaxed);
     if frame != 0 {
         PRESENTED.fetch_add(1, Relaxed);
+        let elapsed_us = {
+            let mut started = PRESENT_STARTED.lock().unwrap_or_else(PoisonError::into_inner);
+            match *started {
+                Some((f, at)) if f == frame => {
+                    *started = None;
+                    at.elapsed().as_micros() as u64
+                }
+                _ => 0,
+            }
+        };
         if let Some(api) = api() {
             mark(api, frame, Kind::PresentEnd);
+            if matches!(api, Backend::Nvapi(_)) {
+                load_after_present(elapsed_us);
+            }
         }
     }
 }
@@ -1025,11 +1542,12 @@ pub(crate) struct Presentation {
     token: Option<Token>,
     submitted: bool,
     counted: bool,
+    load_us: Option<u64>,
 }
 
 impl Presentation {
     fn empty() -> Self {
-        Self { frame: 0, token: None, submitted: false, counted: false }
+        Self { frame: 0, token: None, submitted: false, counted: false, load_us: None }
     }
 
     /// The frame, while it is still the presenting one (0: none, or a
@@ -1075,9 +1593,15 @@ impl Presentation {
         if let Some(api) = api() {
             mark(api, self.frame, Kind::PresentStart);
         }
+        let started = Instant::now();
         let result = call();
-        if let Some(api) = api() {
+        let elapsed_us = started.elapsed().as_micros() as u64;
+        let backend = api();
+        if let Some(api) = backend {
             mark(api, self.frame, Kind::PresentEnd);
+        }
+        if matches!(backend, Some(Backend::Nvapi(_))) {
+            self.load_us = Some(elapsed_us);
         }
         self.clear();
         result
@@ -1104,6 +1628,12 @@ impl Presentation {
 impl Drop for Presentation {
     fn drop(&mut self) {
         self.clear();
+        // Deferred to the drop, at the end of the host's present: the host
+        // records the DXGI Present wait after `present()` returns, so the
+        // per-frame wait is read here, after it.
+        if let Some(us) = self.load_us.take() {
+            load_after_present(us);
+        }
     }
 }
 
@@ -1120,7 +1650,8 @@ pub(crate) fn presentation() -> Presentation {
     let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
     PRESENTING.store(frame, Relaxed);
-    Presentation { frame, token: None, submitted: false, counted: false }
+    PRESENTED_FRAME.fetch_max(frame, Relaxed);
+    Presentation { frame, token: None, submitted: false, counted: false, load_us: None }
 }
 
 /// Marks the final list only after its signal succeeds, before the
@@ -1885,5 +2416,219 @@ mod sleep_tests {
         assert!(guard.may_sleep(true, false));
         hang(&mut guard, false);
         assert!(guard.may_sleep(true, true));
+    }
+}
+
+#[cfg(test)]
+mod cpu_sleep_tests {
+    use super::*;
+
+    const FREE: Load = Load { gpu_wait_us: 0, present_us: 400, paced_us: 0 };
+
+    fn reports(newest: u64, active: u32) -> [Report; 64] {
+        std::array::from_fn(|i| {
+            let frame = newest + 1 + i as u64 - 64;
+            let gpu_end = 1_000_000 + frame * 25_000;
+            Report {
+                frame_id: frame,
+                gpu_render_start_time: gpu_end - 24_500,
+                gpu_render_end_time: gpu_end,
+                gpu_active_render_time_us: active,
+                gpu_frame_time_us: 25_000,
+                ..Default::default()
+            }
+        })
+    }
+
+    fn until(state: &mut CpuBound, load: Load, busy: u64, most: u32) -> Option<(u32, Change)> {
+        (1..=most).find_map(|n| state.frame(load, Some(busy), false).map(|to| (n, to)))
+    }
+
+    fn begun() -> CpuBound {
+        let mut s = CpuBound::new();
+        assert_eq!(until(&mut s, FREE, 50, 40), Some((CALM_FRAMES, Change::Begins)));
+        s
+    }
+
+    #[test]
+    fn cpu_sleep_policy_preserves_generation_and_limit() {
+        for (value, policy) in [
+            ("", CpuSleep::Auto),
+            (" AUTO ", CpuSleep::Auto),
+            ("0", CpuSleep::Auto),
+            ("Always", CpuSleep::Always),
+            ("never", CpuSleep::Never),
+        ] {
+            assert_eq!(parse_cpu_sleep(value), policy, "{value}");
+        }
+        for policy in [CpuSleep::Auto, CpuSleep::Always, CpuSleep::Never] {
+            assert!(should_sleep(policy, true, true) && should_sleep(policy, false, true));
+        }
+        assert!(should_sleep(CpuSleep::Auto, false, false) && !should_sleep(CpuSleep::Auto, true, false));
+        assert!(should_sleep(CpuSleep::Always, true, false) && !should_sleep(CpuSleep::Never, false, false));
+    }
+
+    #[test]
+    fn only_nvapi_in_the_automatic_policy_follows_the_cpu_limit() {
+        assert!(follows_cpu_bound(true, false, CpuSleep::Auto));
+        for policy in [CpuSleep::Auto, CpuSleep::Always, CpuSleep::Never] {
+            assert!(!follows_cpu_bound(true, true, policy));
+            assert!(!follows_cpu_bound(false, false, policy));
+        }
+        assert!(!follows_cpu_bound(true, false, CpuSleep::Always));
+        assert!(!follows_cpu_bound(true, false, CpuSleep::Never));
+    }
+
+    #[test]
+    fn busy_share_is_active_time_whatever_the_span_of_a_split_frame() {
+        assert_eq!(gpu_busy(&reports(200, 8_750), 0, 203), Ok(Reading { busy: 35, newest: 200, behind: 3 }));
+        assert_eq!(gpu_busy(&reports(200, 24_250), 0, 200), Ok(Reading { busy: 97, newest: 200, behind: 0 }));
+        assert_eq!(gpu_busy(&reports(200, 40_000), 0, 200).map(|r| r.busy), Ok(100));
+        let mut mixed = reports(200, 25_000);
+        for (r, frame) in mixed[64 - WINDOW..].iter_mut().zip([10_000, 10_000, 10_000, 70_000]) {
+            (r.gpu_active_render_time_us, r.gpu_frame_time_us) = (5_000, frame);
+        }
+        assert_eq!(gpu_busy(&mixed, 0, 200).map(|r| r.busy), Ok(20));
+    }
+
+    #[test]
+    fn reports_that_say_nothing_sure_give_no_busy_share() {
+        let good = reports(200, 5_000);
+        assert_eq!(gpu_busy(&[Report::default(); 64], 0, 200), Err(Unread::Few));
+        assert!(gpu_busy(&good, 0, 200 + STALE).is_ok());
+        assert_eq!(gpu_busy(&good, 0, 201 + STALE), Err(Unread::Stale(STALE + 1)));
+        assert_eq!(gpu_busy(&good, 197, 201), Err(Unread::Few));
+        assert!(gpu_busy(&good, 196, 201).is_ok());
+        let spoils: [fn(&mut Report); 5] = [
+            |r| r.gpu_render_start_time = 0,
+            |r| r.gpu_active_render_time_us = 0,
+            |r| r.gpu_frame_time_us = 0,
+            |r| r.gpu_render_end_time = r.gpu_render_start_time,
+            |r| (r.gpu_active_render_time_us, r.gpu_render_start_time, r.gpu_render_end_time) = (0, 0, 0),
+        ];
+        for spoil in spoils {
+            for at in 64 - WINDOW..64 {
+                let mut bad = good;
+                spoil(&mut bad[at]);
+                assert_eq!(gpu_busy(&bad, 0, 200), Err(Unread::Untimed));
+            }
+        }
+    }
+
+    #[test]
+    fn reports_out_of_order_twice_or_of_the_future_give_no_busy_share() {
+        let good = reports(200, 5_000);
+        let window = |frames: [u64; WINDOW], presented| {
+            let mut reports = good;
+            for (r, frame) in reports[64 - WINDOW..].iter_mut().zip(frames) {
+                r.frame_id = frame;
+            }
+            gpu_busy(&reports, 0, presented)
+        };
+        assert!(window([195, 197, 198, 200], 201).is_ok());
+        for frames in [[200, 199, 198, 197], [197, 199, 198, 200], [197, 198, 198, 200], [200; 4], [201, 198, 199, 200]] {
+            assert_eq!(window(frames, 201), Err(Unread::Disordered), "{frames:?}");
+        }
+        assert_eq!(window([197, 198, 199, 200], 199), Err(Unread::Disordered));
+        assert_eq!(window([197, 198, 199, u64::MAX], 200), Err(Unread::Disordered));
+        assert_eq!(gpu_busy(&good, 0, 100), Err(Unread::Disordered));
+    }
+
+    #[test]
+    fn reports_are_read_at_every_fourth_frame_and_at_once_after_a_reset() {
+        let mut w = Watch::new();
+        let due: Vec<bool> = (0..9).map(|_| w.due()).collect();
+        assert_eq!(due, [true, false, false, false, true, false, false, false, true]);
+        w.reading = Ok(Reading { busy: 10, newest: 70, behind: 1 });
+        w.reset(3, 77);
+        assert!(w.due());
+        assert_eq!((w.generation, w.reading, w.since), (3, Err(Unread::Not), 77));
+    }
+
+    #[test]
+    fn a_verdict_belongs_to_the_generation_it_was_made_in() {
+        assert!(!cpu_bound_in(0, 0));
+        assert!(cpu_bound_in(1, 1) && !cpu_bound_in(0, 1));
+        assert!(!cpu_bound_in(1, 2));
+    }
+
+    #[test]
+    fn an_unknown_card_keeps_or_returns_the_sleep() {
+        let mut s = CpuBound::new();
+        assert!((0..2000).all(|_| s.frame(FREE, None, false).is_none()));
+        assert_eq!(s.kept[Keeps::Unread as usize], 2000);
+        assert_eq!(begun().frame(FREE, None, false), Some(Change::Ends(Keeps::Unread)));
+    }
+
+    #[test]
+    fn cpu_bound_frames_drop_the_sleep_and_a_busy_card_returns_it() {
+        let mut s = begun();
+        assert_eq!(until(&mut s, FREE, 92, 1000), None);
+        assert_eq!(until(&mut s, FREE, 96, 1000), Some((1, Change::Ends(Keeps::GpuBusy))));
+        assert_eq!(until(&mut s, FREE, 92, 1000), None);
+        assert_eq!(until(&mut CpuBound::new(), FREE, 97, 2000), None);
+    }
+
+    #[test]
+    fn one_waiting_frame_returns_the_sleep_at_once_and_restarts_the_count() {
+        for (waited, why) in [
+            (Load { gpu_wait_us: 2_000, ..FREE }, Keeps::GpuWait),
+            (Load { paced_us: 2_000, ..FREE }, Keeps::Cap),
+        ] {
+            let mut s = begun();
+            assert_eq!(s.frame(waited, Some(50), false), Some(Change::Ends(why)));
+            for _ in 0..200 {
+                assert_eq!(until(&mut s, FREE, 50, CALM_FRAMES - 1), None);
+                assert_eq!(s.frame(waited, Some(50), false), None);
+            }
+        }
+    }
+
+    #[test]
+    fn the_frame_cap_ends_a_stretch_without_a_longer_wait_for_the_next() {
+        let capped = Load { paced_us: 2_270, ..FREE };
+        let mut s = CpuBound::new();
+        for _ in 0..20 {
+            assert_eq!(until(&mut s, FREE, 25, 40), Some((CALM_FRAMES, Change::Begins)));
+            assert_eq!(s.frame(capped, Some(25), false), Some(Change::Ends(Keeps::Cap)));
+            assert_eq!(s.need, CALM_FRAMES);
+        }
+        let mut s = begun();
+        assert_eq!(s.frame(capped, Some(97), false), Some(Change::Ends(Keeps::GpuBusy)));
+        assert_eq!(s.need, 2 * CALM_FRAMES);
+        let mut s = begun();
+        assert!(s.frame(Load { gpu_wait_us: 2_000, ..FREE }, Some(25), false).is_some());
+        assert_eq!(s.need, 2 * CALM_FRAMES);
+    }
+
+    #[test]
+    fn presents_held_by_the_screen_keep_the_sleep() {
+        let blocked = Load { present_us: 6_000, ..FREE };
+        assert_eq!(until(&mut CpuBound::new(), blocked, 50, 1000), None);
+        assert_eq!(until(&mut begun(), blocked, 50, 10).map(|r| r.1), Some(Change::Ends(Keeps::Present)));
+    }
+
+    #[test]
+    fn generation_or_a_limit_returns_the_sleep_without_a_penalty() {
+        let mut s = CpuBound::new();
+        assert!((0..1000).all(|_| s.frame(FREE, Some(40), true).is_none()));
+        assert_eq!(until(&mut s, FREE, 40, 40), Some((CALM_FRAMES, Change::Begins)));
+        assert_eq!(s.frame(FREE, Some(40), true), Some(Change::Ends(Keeps::Pacing)));
+        assert_eq!(s.need, CALM_FRAMES);
+    }
+
+    #[test]
+    fn a_scene_at_the_edge_of_both_limits_switches_ever_less() {
+        let mut s = CpuBound::new();
+        let mut switches = 0;
+        for _ in 0..10_000 {
+            let busy = if s.without.is_some() { 97 } else { 70 };
+            switches += u32::from(s.frame(FREE, Some(busy), false).is_some());
+        }
+        assert_eq!(s.need, CALM_MOST);
+        assert!(switches < 60, "{switches}");
+        assert!(until(&mut s, FREE, 50, 2 * CALM_MOST).is_some() || s.without.is_some());
+        until(&mut s, FREE, 50, SHORT_STRETCH + 1);
+        assert_eq!(s.need, CALM_FRAMES);
     }
 }
