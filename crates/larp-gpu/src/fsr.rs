@@ -204,6 +204,26 @@ impl Drop for Runtime {
 /// The FSR side of a context the title made: the runtime's, if it made one.
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
+    /// A reset the title asked that no dispatch has recorded yet (Mothercore
+    /// `a6c4bc1f`, GPL-3.0-or-later).
+    pending_reset: AtomicBool,
+}
+
+impl Context {
+    fn new(runtime: Option<Arc<Runtime>>) -> Self {
+        Self { runtime, pending_reset: AtomicBool::new(false) }
+    }
+
+    fn reset_for(&self, asked: bool) -> bool {
+        if asked {
+            self.pending_reset.store(true, Relaxed);
+        }
+        self.pending_reset.load(Relaxed)
+    }
+
+    fn recorded(&self) {
+        self.pending_reset.store(false, Relaxed);
+    }
 }
 
 /// Since the start: contexts made and destroyed, and refused.
@@ -270,7 +290,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
             "FSR: the title's upscaler context was not made: {why}; its dispatches record nothing and the output keeps \
              what it had"
         );
-        (Context { runtime: None }, if result == ffx::OK { ffx::ERROR } else { result })
+        (Context::new(None), if result == ffx::OK { ffx::ERROR } else { result })
     };
     let Some(api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
     if ffx::device_removed() {
@@ -324,7 +344,12 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         "FSR: the title's upscaler context made"
     );
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(context) })) }, ffx::OK)
+    (
+        Context::new(Some(Arc::new(Runtime {
+            context: Mutex::new(context),
+        }))),
+        ffx::OK,
+    )
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -390,11 +415,20 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     let _zone = larp_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
-    let Some(api) = ffx::api() else { return ffx::ERROR };
+    let Some(api) = ffx::api() else {
+        if title.reset != 0 {
+            let _ = ctx.reset_for(true);
+        }
+        return ffx::ERROR;
+    };
     let Some(runtime) = ctx.runtime.clone() else {
+        if title.reset != 0 {
+            let _ = ctx.reset_for(true);
+        }
         SKIPPED.fetch_add(1, Relaxed);
         return ffx::ERROR;
     };
+    let reset = ctx.reset_for(title.reset != 0);
     let mut code = ffx::ERROR;
     let mut ran = false;
     crate::list::with_state(title_list, |list, state| {
@@ -431,6 +465,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             let mut d = title;
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
+            d.reset = u8::from(reset);
             for (i, resource) in d.resources.iter_mut().enumerate() {
                 let stated = if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state };
                 *resource = match host[i] {
@@ -471,6 +506,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             once_failed("dispatching", result);
             return;
         }
+        ctx.recorded();
         EVALUATED.fetch_add(1, Relaxed);
         code = ffx::OK;
         // The frame's depth, motion vectors and camera, for the frame
@@ -485,7 +521,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 upscale: title.upscale,
                 vectors_scale: title.vectors_scale,
                 jitter: title.jitter,
-                reset: title.reset != 0,
+                reset,
                 planes: title.planes,
                 fov: title.fov,
                 depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
@@ -514,4 +550,23 @@ pub(crate) fn report(frames: f64) -> String {
         DESTROYED.load(Relaxed),
         REFUSED.load(Relaxed),
     )
+}
+
+#[cfg(test)]
+mod pending_reset_tests {
+    use super::Context;
+
+    #[test]
+    fn a_reset_asked_when_nothing_was_recorded_waits_for_the_next_dispatch() {
+        let ctx = Context::new(None);
+        assert!(!ctx.reset_for(false));
+        assert!(ctx.reset_for(true));
+        assert!(ctx.reset_for(false));
+        ctx.recorded();
+        assert!(!ctx.reset_for(false));
+        assert!(ctx.reset_for(true));
+        assert!(ctx.reset_for(true));
+        ctx.recorded();
+        assert!(!ctx.reset_for(false));
+    }
 }

@@ -179,18 +179,37 @@ pub extern "system" fn GetProcAddress(module: *mut c_void, name: *const u8) -> *
     }
 }
 
+/// The registry is immutable after import setup. Dynamic lookups of native
+/// APIs (including events and semaphores) need neither the image-path mutex
+/// nor a loader query when no module overrides that name (Tequila `4ceff60a`,
+/// GPL-3.0-or-later).
+fn has_override_name(name: &str) -> bool {
+    static NAMES: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
+        std::sync::LazyLock::new(|| {
+            registry()
+                .iter()
+                .flat_map(|module| module.exports.iter().map(|export| export.name))
+                .collect()
+        });
+    NAMES.contains(name)
+}
+
 /// What a host module's `name` (or ordinal) is bound to at import binding
 /// when we override it: a title that looks a function up by name must not
 /// get past our overrides (the network guard, path rewriting).
 fn host_override(module: *mut c_void, name: *const u8) -> Option<*mut c_void> {
-    if module.is_null() || runtime::image_path(module as usize).is_some() {
+    if module.is_null() {
         return None;
     }
     let symbol = if (name as usize) < 0x1_0000 {
-        format!("#{}", name as usize)
+        std::borrow::Cow::Owned(format!("#{}", name as usize))
     } else {
-        narrow(name)
+        // SAFETY: non-ordinal GetProcAddress names are NUL-terminated.
+        unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy()
     };
+    if !has_override_name(&symbol) || runtime::image_path(module as usize).is_some() {
+        return None;
+    }
     let mut path = [0u16; 260];
     let len = host::get_module_file_name_w(module, path.as_mut_ptr(), path.len() as u32) as usize;
     let path = String::from_utf16_lossy(&path[..len.min(path.len())]);
@@ -503,6 +522,33 @@ pub(crate) fn module() -> HleModule {
             hle_export!(__p___argv),
             hle_export!(_register_thread_local_exe_atexit_callback),
         ],
+    }
+}
+
+#[cfg(test)]
+mod override_name_tests {
+    use super::{has_override_name, host_override};
+    use std::ffi::{CString, c_void};
+
+    #[test]
+    fn override_names_are_exactly_the_registry_exports() {
+        assert!(has_override_name("GetProcAddress"));
+        assert!(has_override_name("CreateFileW"));
+        assert!(!has_override_name("larp_not_a_host_export"));
+        for module in crate::registry::registry() {
+            for export in &module.exports {
+                assert!(has_override_name(export.name), "{} missing", export.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_override_or_null_module_returns_early() {
+        let bogus = std::ptr::dangling_mut::<c_void>();
+        assert!(host_override(std::ptr::null_mut(), std::ptr::null()).is_none());
+        assert!(host_override(bogus, 5 as *const u8).is_none());
+        let name = CString::new("larp_not_a_host_export").expect("C string");
+        assert!(host_override(bogus, name.as_ptr().cast()).is_none());
     }
 }
 
