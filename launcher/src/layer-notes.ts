@@ -637,4 +637,19 @@ export const layerNotes: Record<string, Impact> = {
     "Shader math safety.",
   ),
 
+  LARP_HEAP_PASS_PARALLEL: note(
+    "Build the per-frame heap pass in parallel.",
+    "On by default. The per-frame GPU heap view pass is built by a persistent work-stealing pool in 32-slot chunks, with workers boosted off EcoQoS. Turn off to restore the serial pass.",
+    "Cuts frame recording time on busy frames; serial fallback keeps the old behaviour.",
+  ),
+  LARP_COPY_MEMO: note(
+    "Remember shadow-copy lookups within a list.",
+    "On by default. A thread-local weak memo of 8,192 slots remembers shadow-copy lookups for draw binds and the heap pass, invalidated when the list, stage or frame changes. Turn off for uncached lookups.",
+    "Reduces repeated descriptor and copy lookups while recording.",
+  ),
+  LARP_HEAP_PASS_TRACE_MS: note(
+    "Log slow heap passes with their counts.",
+    "When a heap pass takes at least this many milliseconds, a line records elapsed time, slots, written, released, changed and all and parallel flags. Zero turns the log off.",
+    "Diagnostic only; helps find slow recording frames.",
+  ),
 }

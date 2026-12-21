@@ -670,6 +670,9 @@ export const META: Record<string, Meta> = {
   LARP_DRIVER_CACHE_PRESSURE_TRIM: ['Trim driver cache on RAM pressure', 'performance', 'On by default. Take mapped driver-cache views out when RAM runs low.', INV],
   LARP_FINITE_BLOOM: ['Finite bloom image reads', 'frames', 'Off by default. Clamp image reads in the bloom and composite programs.', B],
   LARP_DECAL_FINITE_MATH: ['Finite decal roots and reciprocals', 'frames', 'On by default. Guard decal roots and reciprocals against zero or bad input.', INV],
+  LARP_HEAP_PASS_PARALLEL: ['Parallel heap pass', 'performance', 'On by default. Build the per-frame GPU heap view pass with a worker pool.', INV],
+  LARP_COPY_MEMO: ['Per-list copy memo', 'performance', 'On by default. Remember shadow-copy lookups within a command list.', INV],
+  LARP_HEAP_PASS_TRACE_MS: ['Log slow heap passes', 'diagnostics', 'Log heap passes slower than this many ms. 0 = off', num('ms', { min: 0, step: 1, unset: '' })],
 }
 
 /* ---------------------------------------------------------------------------

@@ -47,6 +47,9 @@ pub(super) const CONTROLS: &[Control] = &[
     row(64, "LARP_FINITE_BLOOM", r#""1""#),
     row(64, "LARP_DECAL_FINITE_MATH", r#""0""#),
     row(64, "LARP_ROAD_NORMAL_GRADIENTS", r#""0""#),
+    row(64, "LARP_HEAP_PASS_PARALLEL", r#""0""#),
+    row(64, "LARP_COPY_MEMO", r#""0""#),
+    row(64, "LARP_HEAP_PASS_TRACE_MS", r#""0""#),
     row(62, "LARP_BARRIER_COMPUTE_WRITES", r#""0""#),
     row(62, "LARP_REFLEX_SLEEP_GUARD", r#""0""#),
     row(62, "LARP_RT_SHORT_SCRATCH", r#""0""#),
@@ -193,6 +196,7 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         ),
         "LARP_SWAPCHAIN_BUFFERS" => number(2, 4),
         "LARP_PRESENT_MAX_INFLIGHT" => number(0, 8),
+        "LARP_HEAP_PASS_TRACE_MS" => number(0, u32::MAX),
         "LARP_WARM" => matches!(value, "auto" | "all" | "used" | "0"),
         "LARP_CONTROLS" => matches!(value, "auto" | "mnk" | "pad"),
         "LARP_REFLEX_SLEEP" => matches!(value, "depth" | "0" | "1"),
@@ -359,7 +363,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 142);
+        assert_eq!(names.len(), 145);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
