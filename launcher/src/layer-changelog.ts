@@ -25,6 +25,15 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 60,
+    addedSwitches: ['LARP_DESC_READ_YIELD', 'LARP_REFLEX_FIRST_FLIP', 'LARP_XMEM_STALE_RESERVATIONS'],
+    name: 'Steadier Reflex timing and memory bookkeeping',
+    summary: 'End the Reflex simulation at the first frame heap flip, prune stale XMem reservations on reuse or release, and give contested descriptor readers brief yields before sleeping.',
+    groups: [
+      { title: 'Timing and memory', items: ['Reflex simulation now ends at the first heap flip, with tick return for a tick that builds no frame.', 'Stale XMem reservation entries are pruned when the game reuses or successfully releases them.', 'Contested descriptor record reads yield every 16 retries from 64 to 128 spins before the 1 ms sleep.'] },
+    ],
+  },
+  {
     version: 59,
     addedSwitches: ['LARP_ALIAS_LET_GO'],
     name: 'Old alias pool memory back after a reset',

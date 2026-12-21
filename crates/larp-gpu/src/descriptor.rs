@@ -2041,6 +2041,37 @@ fn read_record_budget(yield_on: bool) -> (u32, u32) {
     if yield_on { (READ_RECORD_SPINS, READ_RECORD_YIELD) } else { (READ_RECORD_SPINS_LEGACY, 0) }
 }
 
+/// `LARP_DESC_READ_YIELD` (default on; `0` or `off` restores one yield at
+/// 64 spins as before). Adapted from VODKA 7a812223 (larp-more-better v0.8.0).
+fn read_yield_on(value: Option<&str>) -> bool {
+    value.map_or(true, |v| {
+        let v = v.trim();
+        v != "0" && !v.eq_ignore_ascii_case("off")
+    })
+}
+
+fn extra_read_yields_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = read_yield_on(std::env::var("LARP_DESC_READ_YIELD").ok().as_deref());
+        tracing::info!(
+            on,
+            "descriptor record reads give preempted writers four brief yields from 64 to 128 spins (LARP_DESC_READ_YIELD; 0 restores the single yield at 64)"
+        );
+        on
+    })
+}
+
+/// Whether a failed record read at `spins` yields now. `yield_at == 0` is
+/// the legacy no-yield budget. With extra yields on, retries 65..128 also
+/// yield every 16 spins, so a preempted writer can run before the 1 ms sleep.
+fn read_yield_at(spins: u32, yield_at: u32, extra: bool) -> bool {
+    if yield_at == 0 || spins < yield_at || spins >= READ_RECORD_SPINS {
+        return false;
+    }
+    spins == yield_at || (extra && spins.is_multiple_of(16))
+}
+
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
@@ -2073,7 +2104,9 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
         // Yielding only to other runnable peers can keep all cores busy.
         if spins < budget {
             spins += 1;
-            if spins == yield_at {
+            // Only consult the cached switch once a read is actually contested.
+            let extra = yield_at != 0 && extra_read_yields_enabled();
+            if read_yield_at(spins, yield_at, extra) {
                 std::thread::yield_now();
             } else {
                 std::hint::spin_loop();
@@ -3109,6 +3142,25 @@ mod read_record_tests {
         assert_eq!(READ_RECORD_SPINS_LEGACY, 2048);
         assert_eq!(read_record_budget(true), (128, 64));
         assert_eq!(read_record_budget(false), (2048, 0));
+    }
+
+    #[test]
+    fn descriptor_read_yield_defaults_on_and_zero_or_off_disables_extra_yields() {
+        for value in [None, Some(""), Some("1"), Some("true"), Some("other")] {
+            assert!(read_yield_on(value), "{value:?}");
+        }
+        for value in [Some("0"), Some(" 0 "), Some("off"), Some(" OFF ")] {
+            assert!(!read_yield_on(value), "{value:?}");
+        }
+        assert!(read_yield_at(64, 64, false));
+        assert!(!read_yield_at(80, 64, false));
+        assert!(read_yield_at(80, 64, true));
+        assert!(read_yield_at(96, 64, true));
+        assert!(read_yield_at(112, 64, true));
+        assert!(!read_yield_at(65, 64, true));
+        assert!(!read_yield_at(128, 64, true));
+        assert!(!read_yield_at(64, 0, true), "legacy spin budget has no yield");
+        assert!(!read_yield_at(2048, 0, true));
     }
 
     #[repr(align(32))]

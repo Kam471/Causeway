@@ -10,10 +10,11 @@
 //! no such driver), so the layer gives both from what it knows of the
 //! title's frame:
 //!
-//! - The sleep and the simulation's markers stand around the title's
-//!   in-game tick (`larp_game::hooks::Hooks::ingame_tick`), on its update
-//!   thread: the tick runs the job graph that reads the pads, updates the
-//!   game, then waits for the render thread and builds the frame's draws.
+//! - The sleep and the simulation's start stand at the title's in-game tick
+//!   (`larp_game::hooks::Hooks::ingame_tick`), on its update thread. The
+//!   simulation ends at the frame heap flip when the tick builds a frame, or
+//!   at tick return when it builds none (`LARP_REFLEX_FIRST_FLIP`, default
+//!   on; `0` restores the old end at tick return).
 //! - The submission begins where the title's submit thread begins a frame
 //!   (the origin event, [`crate::frame`]) and ends at its present; the
 //!   present's markers stand around the layer's present of it. With frame
@@ -824,20 +825,54 @@ pub fn tick_begin() {
     mark(api, frame, Kind::SimulationStart);
 }
 
+/// Whether the first heap flip ends the simulation (`LARP_REFLEX_FIRST_FLIP`,
+/// default on; `0` or `off` restores simulation end at tick return). Adapted
+/// from VODKA 3b363637 (which adapted larp-more-better v0.8.0).
+fn first_flip_ends_simulation() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_REFLEX_FIRST_FLIP");
+        tracing::info!(
+            on,
+            "Reflex: simulation ends at the first frame heap flip, or at tick return when a tick builds no frame (LARP_REFLEX_FIRST_FLIP)"
+        );
+        on
+    })
+}
+
+/// Takes the open tick a simulation end closes: the first heap flip or tick
+/// return consumes it once, and a second flip or tick return finds none.
+fn take_simulation_end(tick: &AtomicU64) -> Option<u64> {
+    match tick.swap(0, Relaxed) {
+        0 => None,
+        frame => Some(frame),
+    }
+}
+
 /// The game tick [`tick_begin`] opened has returned.
 pub fn tick_end() {
-    let frame = TICK.swap(0, Relaxed);
-    if frame != 0
-        && let Some(api) = api()
-    {
+    let frame = take_simulation_end(&TICK);
+    if let (Some(frame), Some(api)) = (frame, api()) {
         mark(api, frame, Kind::SimulationEnd);
     }
 }
 
 /// The update thread flips the frame heaps: the tick it is in has a frame
 /// for the render thread. Outside a tick (the title's start and end) and at
-/// a tick's second flip, nothing.
+/// a tick's second flip, nothing. With `LARP_REFLEX_FIRST_FLIP` on, the first
+/// flip also ends the open simulation before the render wait.
 pub fn frame_built() {
+    if first_flip_ends_simulation() {
+        if let Some(frame) = take_simulation_end(&TICK) {
+            if let Some(api) = api() {
+                mark(api, frame, Kind::SimulationEnd);
+            }
+            if FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
+                NOT_BEGUN.fetch_add(1, Relaxed);
+            }
+        }
+        return;
+    }
     let frame = TICK.load(Relaxed);
     if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
         NOT_BEGUN.fetch_add(1, Relaxed);
@@ -1397,6 +1432,23 @@ pub(crate) fn latency_line() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_simulation_end_is_consumed_once_by_the_first_flip_or_tick_return() {
+        // No open tick: a load-screen flip or tick return marks nothing.
+        let none = AtomicU64::new(0);
+        assert_eq!(take_simulation_end(&none), None);
+        // A tick with a first flip: the flip closes it and a second flip or
+        // tick return afterwards finds no open simulation to end again.
+        let flipped = AtomicU64::new(7);
+        assert_eq!(take_simulation_end(&flipped), Some(7));
+        assert_eq!(take_simulation_end(&flipped), None);
+        assert_eq!(flipped.load(Relaxed), 0);
+        // A tick without a flip stays open until tick return closes it once.
+        let returned = AtomicU64::new(9);
+        assert_eq!(take_simulation_end(&returned), Some(9));
+        assert_eq!(take_simulation_end(&returned), None);
+    }
 
     #[test]
     fn pc_window_clears_stale_or_incomplete_driver_readings() {
