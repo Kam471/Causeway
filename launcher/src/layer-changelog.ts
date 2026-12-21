@@ -25,6 +25,15 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 63,
+    name: 'Causeway window title, FSR resets and manifest folders',
+    summary: 'Show Causeway in the game window title, keep a requested FSR reset for the next recorded frame, match DRED breadcrumbs by list name, and create missing folders when saving the pipeline manifest.',
+    groups: [
+      { title: 'Layer', items: ['The game window title now reads Americas | Causeway with the frame figures.', 'An FSR reset asked while the runtime is not ready is kept for the next recorded frame, and frame generation sees the same reset.', 'Device-removed reports match command lists by their logged name when the pointer does not match.', 'Log filters default to info even in diagnostics builds; verbose title logs need LARP_LOG=info,larp=debug.'] },
+      { title: 'Pipeline cache', items: ['Saving the pipeline warm manifest creates missing parent folders instead of failing.'] },
+    ],
+  },
+  {
     version: 62,
     addedSwitches: ['LARP_BARRIER_COMPUTE_WRITES', 'LARP_REFLEX_SLEEP_GUARD', 'LARP_RT_SHORT_SCRATCH'],
     name: 'Barrier ordering, Reflex sleep guard and RT scratch fallback',

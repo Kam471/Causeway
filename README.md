@@ -33,7 +33,7 @@ Use an x86-64-v3 CPU with AVX2 and FMA, a Direct3D 12 GPU and several GB free fo
 
 [Portable ZIP](docs/install.md#the-zip-no-installer) · [Quick start in nine languages](docs/quick-start.md) · [Release notes](docs/release-notes.md) · [Switch reference](docs/switches.md)
 
-Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.10.1](docs/release-notes.md).
+Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.11.0](docs/release-notes.md).
 
 ![Causeway 2.5 in Lagoon with profile and frame cap choices, direct settings shortcuts and a recent session. Example data.](docs/images/launcher-home.png)
 

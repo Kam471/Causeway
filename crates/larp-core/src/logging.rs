@@ -3,8 +3,8 @@
 //! Filter with `LARP_LOG` (falls back to `RUST_LOG`), e.g.
 //! `LARP_LOG=larp_loader=trace,info`. A plain release build logs info
 //! and above whatever the filter asks for; a build with the `diagnostics`
-//! feature can log every level and by default logs the layer's own debug
-//! lines too.
+//! feature can log every level, while its default stays `info` (set
+//! `LARP_LOG=info,larp=debug` when tracing the layer's own debug lines).
 //!
 //! # Levels
 //!
@@ -54,13 +54,11 @@ const CAP: LevelFilter = if cfg!(feature = "diagnostics") {
     LevelFilter::INFO
 };
 
-/// The filter without `LARP_LOG`: info, and in a diagnostics build the
-/// debug lines of the layer's own crates (every target starting `larp`).
-const DEFAULT: &str = if cfg!(feature = "diagnostics") {
-    "info,larp=debug"
-} else {
-    "info"
-};
+/// The filter without `LARP_LOG`: `info` by default even in diagnostics
+/// builds, so verbose title/audio debug lines cannot flood stderr. Set
+/// `LARP_LOG=info,larp=debug` explicitly when tracing the layer's own debug
+/// lines.
+const DEFAULT: &str = "info";
 
 pub fn init() {
     let filter = filter(
@@ -154,6 +152,12 @@ mod tests {
         assert_eq!(read(Some("warn"), Some("trace")), "warn");
         assert_eq!(read(None, Some("trace")), "trace");
         assert_eq!(read(None, None), default_filter());
+    }
+
+    #[test]
+    fn the_default_filter_is_info_even_with_diagnostics() {
+        assert_eq!(DEFAULT, "info");
+        assert_eq!(read(None, None), "info");
     }
 
     #[test]
