@@ -28,7 +28,10 @@ use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
 
+mod cardpad;
 mod copy_plan;
+pub(crate) mod hitch_detail;
+mod present;
 mod small_fast;
 mod removal;
 mod removal_diag;
@@ -44,6 +47,8 @@ pub(crate) use bgmode::apply_background_mode;
 pub(crate) use fed::fill_at_recording;
 pub(crate) use present_policy::{buffers, no_tearing, present_flags, present_params, present_vblanks};
 use present_policy::{OVERSIZED_SWAPCHAIN, TEARING, oversized_composed, swap_chain_flags};
+
+pub(crate) use present::{last_present_accepted, presented};
 
 pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
 pub(crate) use removal_diag::dred_name;
@@ -6443,6 +6448,9 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     crate::hitch::note_us(crate::hitch::GPU_WAIT, us);
+    if let Some(t) = hitch_detail::enabled() {
+        t.relay(why, us);
+    }
 }
 
 /// What the thread that lands flights fetches card copies' pieces with
@@ -10586,7 +10594,13 @@ impl Host {
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Begin);
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
+        let detail = hitch_detail::enabled();
+        let waiting = detail.is_some().then(std::time::Instant::now);
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        let lock_done = std::time::Instant::now();
+        if let (Some(t), Some(begin)) = (detail, waiting) {
+            t.locked(lock_done - begin);
+        }
         #[cfg(feature = "diagnostics")]
         let locked = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::Plan);
@@ -10804,6 +10818,7 @@ impl Host {
                 }
             });
         }
+        let setup_done = detail.map(|_| (std::time::Instant::now(), settled));
         crate::vmcalls::set(crate::vmcalls::Phase::Refresh);
         let mut noted = PreludeNotes::default();
         // Where groups of `lists` end ([`Host::send_groups`]), and per run
@@ -10920,6 +10935,7 @@ impl Host {
             self.settle(&mut submitted, WHY_MOST);
             settled += settling.elapsed();
         }
+        let refreshed = detail.map(|_| (std::time::Instant::now(), settled));
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
         if !crate::perf_flags::opt_copy_batch() {
@@ -11026,6 +11042,9 @@ impl Host {
             false
         };
         let prepared = std::time::Instant::now();
+        if let (Some(t), Some(initial), Some(refreshed)) = (detail, setup_done, refreshed) {
+            t.preparation(started, initial, refreshed, prepared, late);
+        }
         // What the lists touch, kept with the flight for the other queue's
         // work while they may run; the lists behind the other queue's
         // flights they need. (Every signal of a host queue is made under the
@@ -11061,6 +11080,9 @@ impl Host {
                 self.behind_copies(queue);
                 self.send_groups(&mut submitted, queue, &lists, &ends, own)
             });
+            if let Some(t) = detail {
+                t.sent(prepared.elapsed());
+            }
             self.card_sent(queue);
             crate::submitzones::to(crate::submitzones::Place::After);
             let (marks, fence) = match signalled {
@@ -11244,10 +11266,14 @@ impl Host {
         crate::cardzones::layers_unread();
         FINISHED.store(this_submission, Ordering::Release);
         let gpu = prepared.elapsed();
+        let gpu_us = gpu.as_micros() as u64;
         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
-        SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
+        SUBMISSION_US[1].fetch_add(gpu_us, Ordering::Relaxed);
         crate::hitch::note_us(crate::hitch::PREP, (prepared - started).as_micros() as u64);
-        crate::hitch::note_us(crate::hitch::GPU_WAIT, gpu.as_micros() as u64);
+        crate::hitch::note_us(crate::hitch::GPU_WAIT, gpu_us);
+        if let Some(t) = detail {
+            t.synchronous(gpu_us);
+        }
         #[cfg(feature = "diagnostics")]
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
             let pipelines: std::collections::BTreeSet<String> = runs
@@ -12358,6 +12384,8 @@ impl HostList {
                 | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
         };
+        let pad = if cardpad::enabled() { cardpad::pad_len(len) } else { 0 };
+        let zeros = if pad != 0 { cardpad::zeros(host) } else { None };
         // SAFETY: an open list; both buffers are live and the ranges inside
         // them (checked above).
         unsafe {
@@ -12370,8 +12398,8 @@ impl HostList {
                 // names it while these are on.
                 crate::barriers::card_copy_before(self, Some(&shadow.buffer), buffer, *readable);
                 self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
-                if let Some(z) = zeros {
-                    self.list.CopyBufferRegion(buffer, at + len, z, 0, pad);
+                if let Some(zeros) = zeros {
+                    self.list.CopyBufferRegion(buffer, at + len, zeros, 0, pad);
                 }
                 crate::barriers::card_copy_after(self, Some(&shadow.buffer), buffer);
             } else {
@@ -12392,8 +12420,8 @@ impl HostList {
                     self.list.ResourceBarrier(&[uav]);
                 }
                 self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
-                if let Some(z) = zeros {
-                    self.list.CopyBufferRegion(buffer, at + len, z, 0, pad);
+                if let Some(zeros) = zeros {
+                    self.list.CopyBufferRegion(buffer, at + len, zeros, 0, pad);
                 }
                 self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             }
@@ -15400,26 +15428,6 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
             SetThreadDpiAwarenessContext(was);
         }
         (asked >= 0 && y > 0 && sized.is_ok() && client.bottom > client.top).then(|| (y, (client.bottom - client.top) as u32))
-    }
-}
-
-/// The result of a swap chain's Present: one other than plain success is
-/// said once for each result, since a swap chain that shows nothing says
-/// why only there.
-pub(crate) fn presented(result: windows::core::HRESULT) {
-    if result.0 == 0 {
-        crate::overlay::perf::presented();
-        return;
-    }
-    static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
-    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-    if !said.contains(&result.0) {
-        said.push(result.0);
-        tracing::warn!(
-            result = format_args!("{:#010x}", result.0 as u32),
-            message = %result.message(),
-            "swap chain: Present did not plainly succeed (said once per result)"
-        );
     }
 }
 

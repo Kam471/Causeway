@@ -23,7 +23,7 @@ static US: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 static DRAWN_BEFORE: AtomicU64 = AtomicU64::new(0);
 
 /// The threshold in microseconds; 0 is off.
-fn threshold_us() -> u64 {
+pub(crate) fn threshold_us() -> u64 {
     static THRESHOLD: OnceLock<u64> = OnceLock::new();
     *THRESHOLD.get_or_init(|| threshold_from(std::env::var("LARP_HITCH_MS").ok().as_deref()))
 }
@@ -86,6 +86,7 @@ pub(crate) fn frame(dt_us: u32) {
     let slots = US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     let drawn = crate::draw::drawn();
     let draws = drawn.saturating_sub(DRAWN_BEFORE.swap(drawn, Ordering::Relaxed));
+    let detail = crate::host::hitch_detail::enabled().map(|t| t.take());
     if is_hitch(dt_us, threshold) && !crate::pipeline::holding_input() {
         let ms = |slot: usize| format!("{:.1}", slots[slot] as f64 / 1e3);
         if unattributed_on() {
@@ -115,6 +116,22 @@ pub(crate) fn frame(dt_us: u32) {
                 draws,
                 making = crate::pipeline::making(),
                 "hitch: frame interval over the threshold (LARP_HITCH_MS; the times overlap across threads)"
+            );
+        }
+        if let Some(sample) = detail {
+            let [lock, setup, refresh, send, queue] = sample.phases;
+            tracing::warn!(
+                dt_ms = format_args!("{:.1}", f64::from(dt_us) / 1e3),
+                submit_lock_ms = format_args!("{lock:.2}"),
+                prep_setup_ms = format_args!("{setup:.2}"),
+                prep_refresh_ms = format_args!("{refresh:.2}"),
+                prep_send_ms = format_args!("{send:.2}"),
+                async_submit_ms = format_args!("{queue:.2}"),
+                sync_submit_ms = format_args!("{:.2}", sample.synchronous_ms),
+                relay_wait_ms = format_args!("{:.2}", sample.relay_ms),
+                top_relay_reason = sample.largest_reason,
+                top_relay_ms = format_args!("{:.2}", sample.largest_ms),
+                "submission detail for long frame"
             );
         }
     }
