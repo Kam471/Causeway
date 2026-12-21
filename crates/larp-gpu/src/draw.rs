@@ -437,10 +437,15 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
     }
 }
 
+type RawBinding = (crate::rrraw::state::Token, Option<crate::rrraw::state::BootFrame>);
+
 /// What one title list has set, and what its host list was last given.
 #[derive(Default)]
 pub(crate) struct State {
     pipeline: usize,
+    /// Only armed RR dispatches need the binding. Reuse its allocation until reset
+    /// (ported from LMB v0.8.1).
+    raw_binding: Option<Box<RawBinding>>,
     /// View heap, sampler heap.
     heaps: [usize; 2],
     graphics: Vec<Root>,
@@ -4028,6 +4033,7 @@ impl State {
         use crate::host::Reuse;
         let State {
             pipeline,
+            raw_binding,
             heaps,
             graphics,
             compute,
@@ -4093,6 +4099,7 @@ impl State {
             crate::descriptor::release_dynamic(heap, first, n);
         }
         *pipeline = 0;
+        *raw_binding = None;
         *heaps = [0; 2];
         graphics.reuse();
         compute.reuse();
@@ -5137,6 +5144,7 @@ impl State {
         } else {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
         }
+        let raw_token = self.raw_bind_token(p, compute);
         let l = &list.list;
         CAST_USE.with_borrow_mut(CastUse::clear);
         #[cfg(feature = "diagnostics")]
@@ -5188,17 +5196,18 @@ impl State {
         });
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
-        if self.host_pipeline != p.pso.as_raw() as usize {
+        let pso = p.bound_pso(raw_token);
+        if self.host_pipeline != pso.as_raw() as usize {
             // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(&p.pso) };
-            self.host_pipeline = p.pso.as_raw() as usize;
+            unsafe { l.SetPipelineState(pso) };
+            self.host_pipeline = pso.as_raw() as usize;
             list.used_pipeline(&p.name);
             // The title may release the pipeline before it submits the list.
             if crate::perf_flags::draw_fast() {
-                list.keep_pair(&p.pso, &p.root);
+                list.keep_pair(pso, &p.root);
                 crate::perf_flags::note_fast();
             } else {
-                list.keep(&p.pso);
+                list.keep(pso);
                 list.keep(&p.root);
             }
         }
@@ -6353,6 +6362,29 @@ impl State {
             note_dropped();
             return;
         }
+        if p.stages.first().is_some_and(|s| s.shader.hash == crate::rrhit::RESOLVE) {
+            self.capture_resolve_camera(list, None, x != 0 && y != 0 && z != 0);
+        }
+        if crate::dlss::rr_active() && crate::rrhit::wanted() {
+            let rr_hit_source = crate::rrhit::hit_source();
+            let rr_hit_shader = match rr_hit_source {
+                crate::rrhit::HitSource::PostSpatial => crate::rrhit::RESOLVE,
+                crate::rrhit::HitSource::PreSpatial => crate::rrhit::SPATIAL,
+            };
+            if p.stages.first().is_some_and(|s| s.shader.hash == rr_hit_shader) {
+                let frame = crate::frame::current();
+                let lookup = match rr_hit_source {
+                    crate::rrhit::HitSource::PostSpatial => self.rr_resolve_lookup(),
+                    crate::rrhit::HitSource::PreSpatial => self.rr_prespatial_lookup().map(|s| (s, None)),
+                };
+                if let Some((source, cbv_refl_size)) = lookup {
+                    crate::rrhit::snapshot(list, source, cbv_refl_size, frame);
+                } else {
+                    crate::rrhit::note_lookup_none(frame);
+                    crate::rrhit::invalidate_for_frame(frame);
+                }
+            }
+        }
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
         #[cfg(feature = "diagnostics")]
@@ -6390,6 +6422,72 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
         count_dispatched();
+        if crate::rrraw::armed() && x != 0 && y != 0 && z != 0 {
+            self.raw_dispatched(list, p);
+        }
+    }
+
+    fn raw_view(&self, compute: bool, slot: usize, dwords: u64) -> Option<crate::descriptor::View> {
+        let heap = match self.heaps[0] {
+            0 => return None,
+            h => crate::descriptor::heap(h as This),
+        };
+        let (heap_start, heap_end) = heap.checked_view_bounds()?;
+        let Root::Table(base) = self.roots_ref(compute).get(slot)? else {
+            return None;
+        };
+        let handle = crate::rrhit::checked_descriptor_handle(*base, dwords, heap_start, heap_end)?;
+        let view = crate::descriptor::view_safe(handle, heap.owns_memory())?;
+        Some(crate::descriptor::host::placed_texture(&view).unwrap_or(view))
+    }
+
+    fn raw_bind_token(&mut self, p: &HostPipeline, compute: bool) -> crate::rrraw::state::Token {
+        use crate::rrraw::state::{self, Token};
+        if !compute || !crate::rrraw::armed() {
+            return Token::STOCK;
+        }
+        let program = p.raw_program();
+        let boot = program.filter(|program| state::role_of(*program).is_some()).and_then(|_| state::boot_frame());
+        let token = match program.filter(|program| state::program_bit(*program) != 0) {
+            Some(program) => boot.map_or_else(
+                || crate::rrraw::bind_token(program, &|slot, dwords| self.raw_view(true, slot, dwords)),
+                |frame| frame.token,
+            ),
+            None => Token::STOCK,
+        };
+        if let Some(binding) = self.raw_binding.as_deref_mut() {
+            *binding = (token, boot);
+        } else if token != Token::STOCK || boot.is_some() {
+            self.raw_binding = Some(Box::new((token, boot)));
+        }
+        p.prepare_raw_frame();
+        token
+    }
+
+    fn take_raw_binding(&mut self) -> RawBinding {
+        let stock = (crate::rrraw::state::Token::STOCK, None);
+        self.raw_binding.as_deref_mut().map_or(stock, |binding| std::mem::replace(binding, stock))
+    }
+
+    fn raw_dispatched(&mut self, list: &HostList, p: &HostPipeline) {
+        let Some(program) = p.raw_program() else {
+            return;
+        };
+        let (token, boot) = self.take_raw_binding();
+        if crate::rrraw::state::program_bit(program) != 0 {
+            p.raw_executed(list, program, token, boot, self.host_pipeline);
+        }
+        if crate::rrraw::dispatched(list, program, &|slot, dwords| self.raw_view(true, slot, dwords), boot) {
+            self.set_again(list);
+        }
+    }
+
+    fn raw_trace_drawn(&self, list: &HostList, p: &HostPipeline) {
+        if crate::rrraw::trace_stages(p.raw_programs()) {
+            crate::rrraw::trace_drawn(list, self.viewports.first().map(|v| [v.TopLeftX, v.TopLeftY, v.Width, v.Height]), &|slot, dwords| {
+                self.raw_view(false, slot, dwords)
+            });
+        }
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -8773,6 +8871,13 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
+            if crate::rrraw::armed()
+                && vertices == 3
+                && instances == 1
+                && let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This)
+            {
+                self.raw_trace_drawn(list, p);
+            }
             count_drawn();
             self.after_composite(list);
         }
@@ -8984,6 +9089,107 @@ impl State {
 }
 
 impl State {
+    /// Resolves `(source_resource_id, Option<[refl_w, refl_h]>)` from the bound
+    /// shader-visible view heap and compute root tables for `rrhit::RESOLVE`,
+    /// verifying 32-byte slot alignment and checked heap bounds before
+    /// fault-safe, stripe-coherent reads (ported from LMB v0.8.1).
+    fn rr_resolve_lookup(&self) -> Option<(usize, Option<[f32; 2]>)> {
+        let heap = match self.heaps[0] {
+            0 => return None,
+            h => crate::descriptor::heap(h as This),
+        };
+        let (heap_start, heap_end) = heap.checked_view_bounds()?;
+        let own_memory = heap.owns_memory();
+        let (slot, dwords) = crate::rrhit::VIEW;
+        let Root::Table(base) = self.roots_ref(true).get(slot)? else {
+            return None;
+        };
+        let view_handle = crate::rrhit::checked_descriptor_handle(*base, dwords, heap_start, heap_end)?;
+        let view = crate::descriptor::view_safe(view_handle, own_memory)?;
+        let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+        let crate::descriptor::View::Shader(source, _) = view else {
+            return None;
+        };
+        let cbv_refl_size = (|| {
+            let (cb_slot, cb_dwords) = crate::rrhit::REFL_CBV;
+            let Root::Table(cb_base) = self.roots_ref(true).get(cb_slot)? else {
+                return None;
+            };
+            let cb_handle = crate::rrhit::checked_descriptor_handle(*cb_base, cb_dwords, heap_start, heap_end)?;
+            let crate::descriptor::View::Constant(addr, size) =
+                crate::descriptor::view_safe(cb_handle, own_memory)?
+            else {
+                return None;
+            };
+            crate::rrhit::read_cbv_refl_size(addr, size)
+        })();
+        Some((source, cbv_refl_size))
+    }
+
+    /// Resolves the pre-spatial hit-distance resource for
+    /// `LARP_RR_HIT_SOURCE=prespatial` (`rrhit::SPATIAL`, slot `(1, 56)`),
+    /// ported from LMB v0.8.1.
+    fn rr_prespatial_lookup(&self) -> Option<usize> {
+        let heap = match self.heaps[0] {
+            0 => return None,
+            h => crate::descriptor::heap(h as This),
+        };
+        let (heap_start, heap_end) = heap.checked_view_bounds()?;
+        let own_memory = heap.owns_memory();
+        let (slot, dwords) = crate::rrhit::PRESPATIAL_VIEW;
+        let Root::Table(base) = self.roots_ref(true).get(slot)? else {
+            return None;
+        };
+        let view_handle = crate::rrhit::checked_descriptor_handle(*base, dwords, heap_start, heap_end)?;
+        let view = crate::descriptor::view_safe(view_handle, own_memory)?;
+        let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+        match view {
+            crate::descriptor::View::Shader(source, _) | crate::descriptor::View::Unordered(source, _, _) => {
+                Some(source)
+            }
+            _ => None,
+        }
+    }
+
+    /// Captures the GPU-synchronous resolve camera for ray reconstruction
+    /// (ported from LMB v0.8.1; this fork has no frame-generation synced
+    /// camera, so `list` and `unconditional` are unused).
+    fn capture_resolve_camera(&self, list: &HostList, rr_frame: Option<u64>, unconditional: bool) {
+        let _ = (list, unconditional);
+        if !crate::dlss::rr_active() {
+            return;
+        }
+        let Some(camera) = self.rr_camera_lookup() else { return };
+        crate::rrhit::note_camera(camera.rr, rr_frame.unwrap_or_else(crate::frame::current));
+    }
+
+    /// Reads the GPU camera CBV from resolve slot (1, 152) (ported from LMB
+    /// v0.8.1).
+    fn rr_camera_lookup(&self) -> Option<crate::rrhit::ResolveCamera> {
+        let heap = match self.heaps[0] {
+            0 => return None,
+            h => crate::descriptor::heap(h as This),
+        };
+        let (heap_start, heap_end) = heap.checked_view_bounds()?;
+        let own_memory = heap.owns_memory();
+        let (slot, dwords) = crate::rrhit::CAMERA_CBV;
+        let Root::Table(base) = self.roots_ref(true).get(slot)? else {
+            return None;
+        };
+        let cb_handle = crate::rrhit::checked_descriptor_handle(*base, dwords, heap_start, heap_end)?;
+        let view = crate::descriptor::view_safe(cb_handle, own_memory)?;
+        let (addr, size) = match view {
+            crate::descriptor::View::Constant(addr, size) => (addr, size),
+            crate::descriptor::View::Placed(_, resource, desc) if resource[0] == 1 => {
+                let sz = u64::from(resource[4]) | (u64::from(resource[5]) << 32);
+                let a = u64::from(desc[10]) | (u64::from(desc[11]) << 32);
+                (a, sz.min(u64::from(u32::MAX)) as u32)
+            }
+            _ => return None,
+        };
+        crate::rrhit::read_cbv_camera(addr, size)
+    }
+
     /// Indirect execution of a one-argument signature of `kind` (PC
     /// numbering: 0 draw, 1 indexed draw, 2 dispatch, 10 mesh dispatch) with
     /// records `stride` bytes apart at title address `arguments`, and the
@@ -8997,6 +9203,30 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> bool {
+        // If this is a wanted Ray Reconstruction temporal resolve dispatch, capture the
+        // frame once at entry and invalidate on ANY early return (skip, missing args,
+        // clamp/bind failure, or invalid heap/descriptor) so a same-frame guide cannot
+        // linger (ported from LMB v0.8.1).
+        struct RrResolveGuard(Option<u64>);
+        impl Drop for RrResolveGuard {
+            fn drop(&mut self) {
+                if let Some(frame) = self.0 {
+                    crate::rrhit::invalidate_for_frame(frame);
+                }
+            }
+        }
+        let rr_hit_source = crate::rrhit::hit_source();
+        let rr_hit_shader = match rr_hit_source {
+            crate::rrhit::HitSource::PostSpatial => crate::rrhit::RESOLVE,
+            crate::rrhit::HitSource::PreSpatial => crate::rrhit::SPATIAL,
+        };
+        let mut rr_guard = RrResolveGuard(
+            (kind == 2
+                && crate::dlss::rr_active()
+                && crate::rrhit::wanted()
+                && crate::pipeline::first_program_is(self.pipeline as This, rr_hit_shader))
+            .then(crate::frame::current),
+        );
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {
             #[cfg(feature = "diagnostics")]
@@ -9162,6 +9392,26 @@ impl State {
             why("prepare failed");
             return false;
         }
+        if kind == DISPATCH && crate::pipeline::first_program_is(self.pipeline as This, crate::rrhit::RESOLVE) {
+            // A GPU-predicated resolve may produce nothing. Keep RR's existing
+            // capture behavior.
+            self.capture_resolve_camera(list, rr_guard.0, counter.is_none() && max == 1);
+        }
+        // Snapshot SpecularHitDistance for DLSS Ray Reconstruction.
+        if let Some(frame) = rr_guard.0 {
+            let lookup = match rr_hit_source {
+                crate::rrhit::HitSource::PostSpatial => self.rr_resolve_lookup(),
+                crate::rrhit::HitSource::PreSpatial => self.rr_prespatial_lookup().map(|s| (s, None)),
+            };
+            if let Some((source, cbv_refl_size)) = lookup {
+                // Disarm guard: `rrhit::snapshot` owns invalidation on any failure path from here.
+                rr_guard.0 = None;
+                crate::rrhit::snapshot(list, source, cbv_refl_size, frame);
+            } else {
+                crate::rrhit::note_lookup_none(frame);
+            }
+        }
+        drop(rr_guard);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             self.op_text(format!("indirect kind {kind} max {max} at {arguments:#x}"), kind == DISPATCH)
@@ -9189,6 +9439,22 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        let raw_gate = if kind == DISPATCH && crate::rrraw::armed() {
+            counter.as_ref().zip(p.raw_program()).and_then(|((counter, address), program)| {
+                crate::rrraw::state::role_of(program)?;
+                Some(if crate::rrraw::indirect::supported(program) {
+                    crate::rrraw::indirect::prepare(list, &counter.buffer, counter.offset(*address))
+                } else {
+                    Err("the raw indirect program requires a known dispatch count")
+                })
+            })
+        } else {
+            None
+        };
+        let (count_resource, count_offset) = match raw_gate.as_ref() {
+            Some(Ok(gate)) => (Some(gate.buffer()), 0),
+            _ => (counter.as_ref().map(|(s, _)| &s.buffer), counter.as_ref().map_or(0, |(s, at)| s.offset(*at))),
+        };
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -9206,8 +9472,8 @@ impl State {
                     max,
                     &bounded,
                     at,
-                    counter.as_ref().map(|(s, _)| &s.buffer),
-                    counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
+                    count_resource,
+                    count_offset,
                 )
             }
         };
@@ -9219,6 +9485,18 @@ impl State {
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
         if kind == DISPATCH {
             count_dispatched();
+            if crate::rrraw::armed() {
+                match raw_gate {
+                    Some(Ok(gate)) => gate.run(list, || self.raw_dispatched(list, p)),
+                    Some(Err(why)) => {
+                        if let (_, Some(frame)) = self.take_raw_binding() {
+                            crate::rrraw::state::boot_refused(frame, why);
+                        }
+                    }
+                    None if counter.is_none() => self.raw_dispatched(list, p),
+                    None => {}
+                }
+            }
         } else {
             count_drawn();
         }
