@@ -380,6 +380,86 @@ same deterministic title-module worker-thread `0xc0000005` reproduces. This is n
 RAM/swap/GPU/shader-cache issue; private PC-side inspection of the faulting function remains
 the next step. Keep PR #19 draft.
 
+**Warm LAN Play #5 on the M2 Air (PR #19 head `72b90bc1`, existing `927e16f2` kit, 21:03-21:15Z):**
+
+**Setup and gate:** the existing fixed kit and private guest ran under the existing
+`CrossOver-GPTK4.app` copy and `CausewayGPTK4` bottle (D3DMetal 4.0b4 + Rosetta) on macOS 27.4
+(26D5036g), 8 GB M2 Air, AC power and `caffeinate -dimsu`; PR #19 head at test time was
+`72b90bc1`, and the kit rebuild was skipped because it has identical macOS code to
+`927e16f2`. `/Volumes/GTA6` was mounted read-only (`smbfs, nodev, nosuid`) over a direct LAN
+Tailscale route (6-17 ms) and unmounted cleanly; sequential 16 MiB reads measured 1.66 and
+1.69 MiB/s (~3.9x faster than the old relay/hotspot 0.42-0.45 MiB/s). Free disk went 15.35 ->
+12.40 GiB minimum -> 14.45 GiB exact / 14 GiB `df` post-exit; swap 1.59/3.07 -> 2.21/3.07 GiB;
+VRAM 569 -> 1,719 max / 5,461 MiB. `Causeway.app --dry-run` passed. Direct
+`guest-check --graphics --present` returned 0 and passed FL 12.0, SM 6.8, enhanced barriers
+true, D32 6/6, D24 6/6, Present 4 frames across 2 resizes, pipeline libraries reloaded
+(64 words + 33,153 px), and 0 page faults/fence timeouts. Quirk for a separate fix:
+`Causeway.app --test-layer graphics` logged `Guest checks passed.` with all facts true yet
+returned exit 1 (`session.rs:120` requires wrapper exit 0 + log verification); direct
+`guest-check` returned 0. Breakpad used the loopback-only `net.rs` policy plus upper/lowercase
+loopback proxy environment for Wine/game; 38 local payload lines were logged and no outbound
+request was observed.
+
+**Warm Play #5:** 21:05:44-21:15:37Z (593.3 s = 9m54s), identical settings to Play #4 and all
+caches reused. The warm manifest loaded 60,656 entries in 3,958 ms at t=54 s; all 60,673
+pipelines were ready at t=102 s (1m42s; `skipped_with_blob=57,896`,
+`manifest_skipped=57,896`) vs t=145 s in Play #4; the first 1280x720 swap chain appeared at
+t=120 s (2m00s) vs t=278 s in Play #4 (~2.3x faster). `loaded_with_blob=2,773` (compute 2,729
+in 15.5 s; graphics 16 in 481.7 ms; mesh 28 in 47.2 ms), `made_without=0`,
+`no_blob_from_host=0`, `written=0`, `write_failed`/`damaged`/`refused` 0; cache byte delta was
+0 (1,296,344,794 B); Apple d3dm cache stayed at 1.2 GiB; 0 `MTLCompilerService` crashes in
+21:*.
+
+**Progression and trigger isolation:** setup screens were skipped from saved data; 21:11:42Z
+`ACCOUNT PICKER (Y)` / `PLAYER (A)` rendered at 11 draws/frame, 30.0 fps, VRAM 1,638 MiB with
+no compile overlay. A 280 ms Return at 21:13:38Z did not advance; a 350 ms Return at 21:13:58Z
+advanced (9 -> 23 -> 48 draws/frame) to `ROCKSTAR GAMES LEGAL TERMS & POLICIES` at 21:14:02Z
+(30.0 fps, VRAM 1,718 MiB). Idling untouched from 21:14:02-21:14:46Z (~45 s) produced **0
+exceptions**, steady 30.0 fps / 48 draws/frame, with RxDelta reaching 1.205 GB. At
+21:14:58-21:15:03Z the Privacy Policy and Terms of Service checkboxes were toggled and Down
+highlighted `Confirm >` (51 draws/frame, 28-30 fps, VRAM 1,719 MiB, **0 exceptions**). A
+250 ms Return on `Confirm >` (`Confirm setup and start the game.`) at 21:15:20Z produced the
+crash 1-2 s later (21:15:21-22Z), `rc=5`, as RxDelta reached 1.301 GB. Main menu/world was not
+reached.
+
+**Crash and metrics:** this is 3-for-3 deterministic across Play #3/#4/#5: two first-chance ->
+unhandled `0xc0000005` faults, both read at offset `0x38` with `rax=0`, on the same
+worker-thread instruction offset and 7-frame call chain in the game module. Title state at
+crash: `Game Running`, `Frame 6662`, `Game Running Time 0h:8m:55s`, `Streaming Requests 1`,
+`TileHeap 184 / 2400 MiB`, 0 running script threads, player at origin. UI FPS at >=11
+draws/frame (42 samples) was 28-30 fps, median 30.0 (UI only); draws/frame histogram was 1:44,
+2:1, 9:1, 11:27, 34:4, 47:1, 48:10. There were 0 page faults, fence timeouts, device
+removed/DXGI errors, D24/D32 errors, FSR4/`maxUpscaleSize` errors, AGX warnings,
+metal-shaderconverter warnings or manifest-not-saved warnings. Warnings were 5 GFX10 compute
+translate failures, 2 host DLL refusals (`rpcrt4.dll`, `amd_fidelityfx_upscaler_xbox.dll`),
+commit headroom 3 and bulk-compile throttle 1; teardown had `leftover_wine_procs []`,
+`ALL_WINE_STOPPED` and a successful unmount.
+
+**LAN accounting and conclusion:** Play #5 started at Rx 75,204,764 / Tx 3,406,420 B; the
+summary ended at Rx 1,376,661,380 / Tx 66,430,932; deltas were RX 1,301,456,616 B (1.301 GB /
+1.212 GiB) and TX 63,024,512 B (63.02 MB / 60.10 MiB). DERP/metered RX during Play #5 was
+**0.00 MB** (direct LAN; it briefly showed idle relay at t=450 s while RX stayed flat and was
+restored direct via ping); after unmount the final counters were Rx 1,376,680,760 / Tx
+66,457,592. Prior metered runs remain ~2.684 GB of 5 GB. Fast LAN (~4x), zero DERP, a clean log
+scan, and flawless warm-cache and Legal Terms screen idle/toggle prove the crash is not
+SMB/relay streaming timing, GPU, cache or the Legal Terms screen itself: it fires 1-2 s after
+`Confirm` during the post-confirm start/transition. Root cause remains the PC-side title
+worker path.
+
+**Fork research (candidate at the time of Play #5, not yet in Causeway):**
+[vodka-macos `d36398fe`](https://github.com/mathiash98/vodka-macos/commit/d36398fecd218a35019087a3c0940977e6740768)
+and
+[baghdady92usa/larp-macos `422c8f03`](https://git.gtahub.st/baghdady92usa/larp-macos/commit/422c8f0356024d430a713785ac8b0f7c8b845ef1)
+leave live physical-page views unjoined on macOS/Apple Wine by default, with `LARP_VIEW_JOIN=1`
+restoring joins for A/B; both follow `zzoko/larp-macos` patch
+`0010-view-join-off-loading-crash.patch` at ref `b7a7bef`. Joining lifts a live neighbour view
+briefly while mapping a longer view, so another title worker can read an unmapped page.
+`vodka-macos` reports one load that hit a read at address `0x38` with joins and passed without
+them; the larp-macos patch notes record 4/4 loads reaching the world with joins off (M4 Max
+measurements: 19.0 vs 19.4 fps and world entry 28 vs 32 s with joins on/off). Causeway's
+`crates/larp-hle/src/modules/xmem.rs::map_joined` still joins live views unconditionally; this
+is the proposed bounded fix pending A/B validation.
+
 ```sh
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
 ```
