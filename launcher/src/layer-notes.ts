@@ -403,7 +403,7 @@ export const layerNotes: Record<string, Impact> = {
   ),
   LARP_MIPS_COMPLETE_REPAIR: note(
     "Restore missing detail after a texture finishes loading.",
-    "A complete texture read can replace levels left incomplete during streaming. This helps textures recover after a partial load. Compare with Off if a surface changes unexpectedly.",
+    "A complete texture read can replace levels left incomplete during streaming. A texture already shown complete now stays on screen when a later growth misses a level or slice, and a volume change asks for its whole missing suffix when a gap is possible. Compare with Off if a surface changes unexpectedly.",
     "Keeps available detail when a full read arrives.", 'safe', 'restores texture detail',
   ),
   LARP_WATCH_AFTER_WRITE: note(
@@ -485,5 +485,25 @@ export const layerNotes: Record<string, Impact> = {
     "Let go of old alias pool memory after a reset.",
     "When the title rebuilds its alias pool on a live render-scale or upscaler change, the mirrored descriptor slots the layer kept alive for old pool textures are made null again once earlier submissions have finished. The old pool layout is freed about a second later instead of lingering beside the new one. Turn off for the old keeping.",
     "Less video memory and shorter stalls at live render-scale or upscaler resets.", 'safe', 'less VRAM at resets',
+  ),
+  LARP_REFLEX_FIRST_FLIP: note(
+    "End the Reflex simulation at the first heap flip.",
+    "The layer tells Reflex when the game's simulation ends. It now does so at the frame heap flip, before the render wait, and still at tick return for a tick that builds no frame. Turn off to end every tick at tick return as before.",
+    "May reduce measured latency; all markers stay active.", 'safe', 'steadier latency',
+  ),
+  LARP_XMEM_STALE_RESERVATIONS: note(
+    "Prune stale XMem reservation entries.",
+    "When the game reuses an address or releases a 32-bit reservation, stale bookkeeping entries for it are forgotten so physical page placement does not follow an old range. Turn off for the old bookkeeping.",
+    "Affects the layer's own memory bookkeeping only.", 'safe', 'safer memory reuse',
+  ),
+  LARP_DESC_READ_YIELD: note(
+    "Give descriptor readers four brief yields.",
+    "When a descriptor record read is contested, the layer now yields to preempted writers every 16 retries from 64 to 128 spins before sleeping for a millisecond. Turn off to restore the single yield at 64 spins.",
+    "May reduce short recording stalls under contention.", 'safe', 'steadier recording',
+  ),
+  LARP_D16_BIAS: note(
+    "Scale the console's 16-bit depth bias to the host's 24-bit depth.",
+    "The game sets depth bias for shadow passes in 16-bit depth units. On PC the layer holds that depth as 24-bit, so the bias is multiplied by 256 to keep the same offset and avoid ripple patterns around headlights. Turn off to pass the title's value unchanged.",
+    "Fixes shadow bias units; no effect on passes without a 16-bit depth target.", 'safe', 'cleaner shadow bias',
   ),
 }

@@ -25,6 +25,24 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 61,
+    addedSwitches: ['LARP_D16_BIAS'],
+    name: 'Shadow bias units and complete streamed textures',
+    summary: 'Scale the console\'s 16-bit depth bias for the host\'s 24-bit depth, and keep a complete streamed texture when a growth arrives with a level or slice missing.',
+    groups: [
+      { title: 'Shadows and textures', items: ['Depth bias on 16-bit shadow passes is multiplied by 256 for the host\'s 24-bit depth, removing concentric headlight shadow ripples.', 'A texture already shown complete stays on screen when a later mip growth arrives incomplete.', 'A volume texture change asks for its whole missing suffix when a gap is possible.'] },
+    ],
+  },
+  {
+    version: 60,
+    addedSwitches: ['LARP_DESC_READ_YIELD', 'LARP_REFLEX_FIRST_FLIP', 'LARP_XMEM_STALE_RESERVATIONS'],
+    name: 'Steadier Reflex timing and memory bookkeeping',
+    summary: 'End the Reflex simulation at the first frame heap flip, prune stale XMem reservations on reuse or release, and give contested descriptor readers brief yields before sleeping.',
+    groups: [
+      { title: 'Timing and memory', items: ['Reflex simulation now ends at the first heap flip, with tick return for a tick that builds no frame.', 'Stale XMem reservation entries are pruned when the game reuses or successfully releases them.', 'Contested descriptor record reads yield every 16 retries from 64 to 128 spins before the 1 ms sleep.'] },
+    ],
+  },
+  {
     version: 59,
     addedSwitches: ['LARP_ALIAS_LET_GO'],
     name: 'Old alias pool memory back after a reset',

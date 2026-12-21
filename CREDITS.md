@@ -285,3 +285,11 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ### Causeway 2.7.0
 
 - The alias-pool let-go after a render reset (`LARP_ALIAS_LET_GO`) is Causeway's own change. It builds on the v58 review of [Mothercore](https://github.com/motherforge/mothercore/commit/21a335bf9520a5c1c02f1c7730f5c3b020c409df)'s superseded-heap work and [VODKA PR #4582](https://github.com/skuza-oss/vodka/pull/4582), whose opt-in `LARP_DEFER_UPSCALER_RESET` remains the workaround for players who hit the live reset. The swap hook and pool diagnostics used to measure it were test-only and are not shipped.
+
+### Causeway 2.8.0
+
+- [VODKA 0.9.0-rc.3](https://github.com/skuza-oss/vodka/releases/tag/v0.9.0-rc.3) commits `3b363637`, `3d4510e6` and `7a812223` (skuzadev, GPL-3.0-or-later), adapted from [larp-more-better v0.8.0](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.0) (`b72e757d06`), supplied ending the Reflex simulation at the first frame heap flip (`LARP_REFLEX_FIRST_FLIP`), pruning stale XMem reservation entries on reuse and successful release (`LARP_XMEM_STALE_RESERVATIONS`), and extra brief yields for contended descriptor record reads (`LARP_DESC_READ_YIELD`). The VODKA v0.9.0-rc.3, larpcity `d5623f89`/`ba7841bc`, Mothercore `7fb93ab9`/`a6c4bc1f`, Tequila v0.5.1, VIvidia 4.0/4.5 and other upstream updates from the 21 December scan were reviewed; only the bounded changes listed in the port notes were taken.
+
+### Causeway 2.9.0
+
+- [larp-more-better v0.8.1](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.8.1) (`82a3657af3`, GPL-3.0-or-later), which carries Beer's `D16_S8` depth-bias scaling (from clancy-larp `87084edf`) and the later form of [VODKA PR #4020](https://github.com/skuza-oss/vodka/pull/4020)'s complete-mip repair: scaling the console's 16-bit depth bias by 256 on the host's 24-bit depth (`LARP_D16_BIAS`), keeping a complete streamed texture when a growth misses a level or slice, and bringing a volume's whole missing suffix when a gap is possible (under `LARP_MIPS_COMPLETE_REPAIR`). The rest of v0.8.1 was reviewed and deferred; see the port notes.
