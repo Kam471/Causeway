@@ -1382,6 +1382,18 @@ mod tests {
         assert_eq!(base.identity(), parts().identity());
     }
 
+    /// D16 depth-bias scaling changes the host rasterizer a blob's name
+    /// follows from, so the switch stays in the warm manifest identity.
+    #[test]
+    fn d16_bias_changes_the_warm_manifest() {
+        assert!(affects_blobs(OsStr::new("LARP_D16_BIAS")));
+        assert!(!RUNTIME_ONLY.contains(&"LARP_D16_BIAS"));
+        let base = parts();
+        let mut changed = base.clone();
+        changed.env.extend(blob_env([(OsString::from("LARP_D16_BIAS"), OsString::from("0"))].into_iter()));
+        assert_ne!(changed.identity(), base.identity());
+    }
+
     /// The launcher/menu start options and host fast paths (larpcity
     /// 729379e1 tasoby, 79b713e0 ExzoTikStyle; GPL-3.0-or-later) change only
     /// the overlay, the presenter's window, input or host scheduling, so
