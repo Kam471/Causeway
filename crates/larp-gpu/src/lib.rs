@@ -138,6 +138,7 @@ pub mod list;
 mod loopreport;
 mod lookedmemo;
 pub mod object;
+mod outputrate;
 pub mod overlay;
 pub mod pipeline;
 mod primitive;

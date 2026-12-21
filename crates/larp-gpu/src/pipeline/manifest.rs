@@ -114,6 +114,12 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PANEL_SENSORS",
     "LARP_MENU_SHORTCUT",
     "LARP_SHORT_SPIN",
+    // VODKA v0.9.0-rc.4 frame pacing: wait policy, adaptive flip controller
+    // and native VSync divisor hold change timing only; no pipeline
+    // description follows.
+    "LARP_FRAME_PACING",
+    "LARP_FRAME_WAITABLE_TIMER",
+    "LARP_VSYNC",
     "LARP_DS_NOTCH",
     "LARP_SAMPLER_FILL",
     "LARP_WHEEL_RELEASE",
@@ -1308,6 +1314,7 @@ mod tests {
             "LARP_ALIAS_LET_GO",
             "LARP_REFLEX_FIRST_FLIP", "LARP_XMEM_STALE_RESERVATIONS", "LARP_DESC_READ_YIELD",
             "LARP_BARRIER_COMPUTE_WRITES", "LARP_REFLEX_SLEEP_GUARD", "LARP_RT_SHORT_SCRATCH",
+            "LARP_FRAME_PACING", "LARP_FRAME_WAITABLE_TIMER", "LARP_VSYNC",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
