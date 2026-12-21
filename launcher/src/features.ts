@@ -698,6 +698,23 @@ export const META: Record<string, Meta> = {
   LARP_CREATED_HINTS_SPLIT: ['Split draw hints from creation records', 'performance', 'On by default. Keep draw hints apart from creation record locks.', INV],
   LARP_PIPELINE_LOOKUP_FAST: ['Reuse pipeline lookup buffers', 'performance', 'On by default. Reuse root-key lookup storage and format shader names once.', INV],
   LARP_RESIDENCY_FAST_SETTLE: ['Fast residency settle', 'performance', 'On by default. Query only the matching paging fence when settling.', INV],
+  // layer v64 Beer RR raw reflections and RT Ultra (larp-more-better v0.8.1)
+  LARP_RR_RAW: ['Beer RR raw reflections', 'picture', 'Off by default. Raw reflections with DLSS Ray Reconstruction (RTX).', B],
+  LARP_RR_RAW_TITLE: ['Beer RR title mode', 'picture', 'Beer, hooks or full. Needs LARP_RR_RAW=1 and DLSS Ray Reconstruction.', pick(unset('Off'), is('Beer', 'beer'), is('Hooks', 'hooks'), is('Full', 'full'))],
+  LARP_RR_RAW_KEEP: ['Beer RR keep mask', 'picture', 'Cull keep mask in hex. Default 0x444; other masks need diagnostics.', { kind: 'text', unset: '0x444' }],
+  LARP_RR_RAW_GUIDES: ['Beer RR guide layers', 'picture', 'On by default. Restore water and glass reflection guide layers.', pick(unset('Surfaces'), is('Off', 'off'))],
+  LARP_RR_RAW_SPECMV: ['Beer RR specular motion vectors', 'picture', 'Off by default. Experimental specular motion vectors (diagnostics builds).', B],
+  LARP_RR_RAW_PROBE: ['Beer RR probe', 'picture', 'Off by default. Log reflection probe frames: sparse or 1.', pick(unset('Off'), is('Sparse', 'sparse'), is('Full', '1'))],
+  LARP_RR_HIT_DISTANCE: ['RR specular hit distance', 'picture', 'On by default. Supply the reflection hit-distance guide to DLSS RR.', INV],
+  LARP_RR_HIT_SOURCE: ['RR hit-distance source', 'picture', 'Post-spatial resolve (default) or pre-spatial filter buffer.', pick(unset('Post-spatial'), is('Pre-spatial', 'prespatial'))],
+  LARP_RR_HIT_FILTER: ['RR hit-distance filter', 'picture', 'Decode filter for hit distance: bilateral, nearest or legacy.', pick(unset('Bilateral'), is('Nearest', 'nearest'), is('Legacy', 'legacy'))],
+  LARP_RR_DENOISER: ['RT reflection denoiser', 'picture', 'Stock (default), light or raw reflection denoising.', pick(unset('Stock'), is('Light', 'light'), is('Raw', 'raw'))],
+  LARP_RR_RT_BLEND: ['RT opaque denoiser blend', 'picture', 'Off by default. Strip or raw opaque reflection denoising.', pick(unset('Off'), is('Strip', 'on'), is('Raw', 'raw'))],
+  LARP_RT_ULTRA: ['RT Ultra preset', 'picture', 'Off by default. Auto, crisp, max or raw ray-tracing tuning.', pick(unset('Off'), is('Auto', 'auto'), is('Crisp', 'crisp'), is('Max', 'max'), is('Raw', 'raw'))],
+  LARP_RT_EXPERIMENTAL: ['Experimental ray tracing', 'picture', 'Off by default. Enable Q2+ experimental ray tracing.', B],
+  LARP_RT_GI_ULTRA: ['Ultra global illumination', 'picture', 'Off by default. Allow Ultra GI above High when Q3 is ready.', B],
+  LARP_RT_Q3_PROBES: ['Q3 probe count', 'picture', 'Ray-tracing Q3 probe count: 32 (default), 16 or 8.', pick(unset('32'), is('16', '16'), is('8', '8'))],
+  LARP_RT_PROBE_ATLAS_32: ['32-cell probe atlas', 'picture', 'Off by default. Raise the radiance probe atlas from 16 to 32.', B],
 }
 
 /* ---------------------------------------------------------------------------

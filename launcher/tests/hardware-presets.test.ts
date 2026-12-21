@@ -26,6 +26,7 @@ const presets: HardwarePresetView[] = [
   { id: 'ps5_pro', label: 'PS5 Pro', tag: '12-16 GB', summary: 'Ray Reconstruction', active: false },
   { id: 'high_end', label: 'High End PC', tag: 'RTX 4080', summary: 'Ultra', active: false },
   { id: 'low_end', label: 'Low End', tag: '6 GB', summary: 'Series S', active: true },
+  { id: 'beer-rr', label: 'Beer RR', tag: 'RTX · Raw reflections', summary: 'Beer RR raw reflections with DLSS Ray Reconstruction', active: false },
 ]
 
 const snapshot = {
@@ -73,6 +74,8 @@ test('preset buttons are one-click controls that mark the active preset and skip
   const html = presetButtonsHtml(presets, String, false)
   assert.match(html, /data-hw-preset="ps5_pro" aria-pressed="false"/)
   assert.match(html, /data-hw-preset="low_end" aria-pressed="true" disabled/)
+  assert.match(html, /data-hw-preset="beer-rr" aria-pressed="false"/)
+  assert.match(html, /title="Beer RR raw reflections with DLSS Ray Reconstruction\nRTX · Raw reflections"/)
   assert.match(html, /title="Ray Reconstruction\n12-16 GB"/)
   assert.match(presetButtonsHtml(presets, String, false, 'ps5_pro'), /data-hw-preset="ps5_pro"[^>]*disabled[^>]*>PS5 Pro\.\.\./)
   assert.match(presetButtonsHtml(presets, String, true), /data-hw-preset="ps5_pro"[^>]*disabled/)
@@ -95,5 +98,15 @@ test('preset preview shows current and target values, warnings and a disabled ap
   const active = presetPreviewHtml(snapshot, preview({ active: true, switches: [], settings: [] }), String, false)
   assert.match(active, /already active/)
   assert.match(active, /data-hw-apply="ps5_pro" disabled>Already applied/)
-  assert.equal(previewPickerHtml(presets, 'ps5_pro', String, false).match(/data-hw-pick=/g)?.length, 3)
+  const picker = previewPickerHtml(presets, 'ps5_pro', String, false)
+  assert.equal(picker.match(/data-hw-pick=/g)?.length, 4)
+  assert.match(picker, /data-hw-pick="beer-rr"[^>]*>Beer RR/)
+  const beer = presetPreviewHtml(snapshot, preview({
+    id: 'beer-rr',
+    label: 'Beer RR',
+    tag: 'RTX · Raw reflections',
+    summary: 'Beer RR raw reflections with DLSS Ray Reconstruction',
+  }), String, false)
+  assert.match(beer, /Beer RR raw reflections with DLSS Ray Reconstruction/)
+  assert.match(beer, /data-hw-apply="beer-rr">Apply Beer RR/)
 })

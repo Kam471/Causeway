@@ -289,6 +289,22 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_CREATED_HINTS_SPLIT = "0"  # v64 On by default. Draw hints use their own lock instead of sharing the creation record lock; uncomment for the old shared lock.
 # $env:LARP_PIPELINE_LOOKUP_FAST = "0"  # v64 On by default. Reuse root-signature lookup buffers and format shader names once; uncomment for fresh allocations.
 # $env:LARP_RESIDENCY_FAST_SETTLE = "0"  # v64 On by default. Residency settlement queries only the matching paging fence; uncomment to prune every pending fence.
+# $env:LARP_RR_RAW = "1"  # v64 Off by default. Beer RR raw reflections with DLSS Ray Reconstruction; needs NVIDIA RTX and DLSS RR.
+# $env:LARP_RR_RAW_TITLE = "beer"  # v64 Beer RR title mode: beer, hooks or full. Beer needs LARP_RR_RAW=1 and DLSS Ray Reconstruction.
+# $env:LARP_RR_RAW_KEEP = "0x444"  # v64 Beer RR cull keep mask in hex; default 0x444, other masks need diagnostics.
+# $env:LARP_RR_RAW_GUIDES = "off"  # v64 On by default. Restore water and glass reflection guide layers; uncomment for off.
+# $env:LARP_RR_RAW_SPECMV = "1"  # v64 Off by default. Experimental specular motion vectors for diagnostics builds.
+# $env:LARP_RR_RAW_PROBE = "1"  # v64 Off by default. Log reflection probe frames: sparse or 1 (dense).
+# $env:LARP_RR_HIT_DISTANCE = "0"  # v64 On by default. Supply the reflection hit-distance guide to DLSS Ray Reconstruction; uncomment to omit.
+# $env:LARP_RR_HIT_SOURCE = "prespatial"  # v64 Hit-distance guide source: postspatial (default) or prespatial.
+# $env:LARP_RR_HIT_FILTER = "nearest"  # v64 Hit-distance decode filter: bilateral3 (default), nearest or legacy.
+# $env:LARP_RR_DENOISER = "light"  # v64 RT reflection denoiser: stock (default), light or raw.
+# $env:LARP_RR_RT_BLEND = "on"  # v64 Off by default. Opaque RT denoiser blend: off/stock, strip/on, raw/bypass or 0 to 1.
+# $env:LARP_RT_ULTRA = "crisp"  # v64 Off by default. RT Ultra live denoiser preset: auto, crisp, max or raw.
+# $env:LARP_RT_EXPERIMENTAL = "1"  # v64 Off by default. Enable Q2+ experimental ray tracing.
+# $env:LARP_RT_GI_ULTRA = "1"  # v64 Off by default. Allow Ultra global illumination above High when Q3 is ready.
+# $env:LARP_RT_Q3_PROBES = "16"  # v64 Ray-tracing Q3 probe count: 32 (default), 16 or 8.
+# $env:LARP_RT_PROBE_ATLAS_32 = "1"  # v64 Off by default. Raise the radiance probe atlas from 16 to 32; breaks interior mirrors.
 # $env:LARP_MENU_SHORTCUT = "f6"  # v56 Use F6 to keep F10 free, or legacy for the earlier shortcut behavior.
 # $env:LARP_MENU_KEYS = "0"  # v52 Disable reset, undo and device-aware prompts in F10.
 # $env:LARP_MENU_PAD = "1"  # v52 Optional, View + Menu on one controller opens F10. The game may see the first press.
@@ -516,7 +532,7 @@ if ($env:LARP_LAUNCHER_WINS -ne '1') {
     mfg_unlocker='LARP_MFG_UNLOCKER_SETTING'; keyboard_prompts='LARP_KEY_PROMPTS'; ds_haptics='LARP_DS_HAPTICS'; haptics_gain='LARP_HAPTICS_GAIN_DB';
     ds_trigger_rumble='LARP_DS_TRIGGER_RUMBLE'; pad_rumble='LARP_RUMBLE'; vehicle_camera='LARP_VEHICLE_AUTO_CENTER'; ray_tracing='LARP_RAY_TRACING';
     graphics='LARP_GRAPHICS'; reflex='LARP_REFLEX'; texture_detail='LARP_TEXTURE_DETAIL'; first_person='LARP_FIRST_PERSON';
-    first_person_fov='LARP_FIRST_PERSON_FOV'; ultrawide_hud='LARP_ULTRAWIDE_HUD'; exit_game='LARP_EXIT_GAME'; pad_hides_cursor='LARP_PAD_HIDES_CURSOR' }
+    first_person_fov='LARP_FIRST_PERSON_FOV'; ultrawide_hud='LARP_ULTRAWIDE_HUD'; exit_game='LARP_EXIT_GAME'; pad_hides_cursor='LARP_PAD_HIDES_CURSOR'; display_mode='LARP_WINDOW_MODE'; panel_key='LARP_PANEL_KEY' }
   $dataDir = if ($env:LARP_DATA_DIR) { $env:LARP_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'larp\data' }
   if ($env:LARP_F10_ORDER -notin '0', 'off') {
     # Same one-folder layout and link rules as the editor. A top-level
