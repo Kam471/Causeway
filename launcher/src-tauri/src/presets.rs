@@ -470,12 +470,12 @@ fn next_state(daily: &Daily, state: &State, preset: &Preset, skipped: &mut usize
 fn read_settings(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for line in model::split_lines(text) {
-        let Some(a) = rig::parse_row_assignment(&line) else { continue };
+        let Some(a) = crate::ini_line::parse_row_assignment(&line) else { continue };
         let key = a.key.to_ascii_lowercase();
         if catalog(&key).is_none() {
             continue;
         }
-        let val = rig::unquote_trim(a.raw_value);
+        let val = crate::ini_line::unquote_trim(a.raw_value);
         if val.is_empty() || val.eq_ignore_ascii_case("default") {
             out.remove(&key);
         } else {
@@ -533,7 +533,7 @@ fn insert_section(text: &str, section: &str, additions: &[String]) -> String {
             .rev()
             .find(|&i| {
                 let (s, e, _) = spans[i];
-                rig::parse_row_assignment(&text[s..e]).is_some()
+                crate::ini_line::parse_row_assignment(&text[s..e]).is_some()
             })
             .unwrap_or(h);
         let (at, insertion) = if spans[last_entry].2 > spans[last_entry].1 {
@@ -582,7 +582,7 @@ pub fn apply_settings_text(text: &str, changes: &[(&'static str, &'static str)])
     let mut cursor = 0usize;
     for &(start, end, eol_end) in &spans {
         let line = &text[start..end];
-        match rig::parse_row_assignment(line) {
+        match crate::ini_line::parse_row_assignment(line) {
             Some(a) => {
                 let lower = a.key.to_ascii_lowercase();
                 if let Some((key, want)) = targets.iter().find(|(k, _)| **k == lower) {
