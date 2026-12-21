@@ -20,6 +20,7 @@ mod online;
 mod payload;
 mod pcsetup;
 mod precompile;
+mod presets;
 mod profiles;
 mod local_edit;
 mod recap;
@@ -61,6 +62,8 @@ struct App {
     runs: Mutex<rig::RunCache>,
     history: Mutex<recap::HistoryCache>,
     in_game: Mutex<ini_edit::History>,
+    /// previous launcher choices and settings.ini bytes for one-step preset restore
+    preset_undo: Mutex<Option<presets::Undo>>,
     /// the last quick check of the game files, for build_id
     game_check: Mutex<Option<gamefiles::Report>>,
     /// one line when the bundled game files were installed or updated this session
@@ -230,6 +233,8 @@ struct Snapshot {
     series_s: bool,
     intro: bool,
     profiles: Vec<ProfileView>,
+    hardware_presets: Vec<presets::PresetView>,
+    preset_restore: Option<String>,
     frame_rate: String,
     rollbacks: Vec<rig::Rollback>,
     shader_packs: Vec<rig::ShaderPack>,
@@ -257,7 +262,7 @@ fn snapshot(app: &App) -> Snapshot {
     let frame_rate = p.frame_rate();
     let stamp = p.src_stamp();
     let build = app.build();
-    let (switches, state, profiles, ini_shadows, error, state_note, review_key) = match p.read_daily() {
+    let (switches, state, profiles, ini_shadows, error, state_note, review_key, hardware_presets, preset_restore) = match p.read_daily() {
         Ok(daily) => {
             let (state, state_note) = p.load_state_noted(&daily);
             let mut views: Vec<SwitchView> = daily
@@ -305,9 +310,18 @@ fn snapshot(app: &App) -> Snapshot {
             let mut ini_shadows = rig::ini_shadows(p, &daily, &state);
             ini_shadows.can_undo = app.in_game.lock().unwrap_or_else(|e| e.into_inner()).can_undo(&ini_shadows.stamp);
             let review_key = state.review_key(&daily);
-            (views, state, profiles, ini_shadows, None, state_note, review_key)
+            let hardware_presets = presets::views(p, &daily, &state);
+            let preset_restore = {
+                let undo = app.preset_undo.lock().unwrap_or_else(|e| e.into_inner());
+                if presets::can_restore(undo.as_ref(), &state, &daily, &frame_rate, &ini_shadows.stamp) {
+                    undo.as_ref().map(|u| u.label.to_owned())
+                } else {
+                    None
+                }
+            };
+            (views, state, profiles, ini_shadows, None, state_note, review_key, hardware_presets, preset_restore)
         }
-        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None, String::new()),
+        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None, String::new(), Vec::new(), None),
     };
     Snapshot {
         paths: p.clone(),
@@ -319,6 +333,8 @@ fn snapshot(app: &App) -> Snapshot {
         series_s: state.series_s,
         intro: state.intro,
         profiles,
+        hardware_presets,
+        preset_restore,
         frame_rate,
         rollbacks: rig::rollbacks(p),
         shader_packs: rig::shader_packs(p),
@@ -620,6 +636,81 @@ fn manage_profile(app: State<'_, App>, name: String, expected: String, revision:
     {
         let _lock = app.io.lock().unwrap();
         reply(profiles::manage(&app.paths, &name, &expected, &revision, action))?;
+    }
+    Ok(snapshot(&app))
+}
+
+/// Preview what a hardware preset changes in launcher.json and settings.ini.
+#[tauri::command(async)]
+fn hardware_preset_preview(
+    app: State<'_, App>,
+    id: String,
+    expected: String,
+    expected_frame_rate: String,
+    expected_ini_stamp: String,
+) -> Reply<presets::Preview> {
+    let _lock = app.io.lock().unwrap();
+    reply(presets::preview(
+        &app.paths,
+        &id,
+        &expected,
+        &expected_frame_rate,
+        &expected_ini_stamp,
+    ))
+}
+
+/// Apply one hardware preset and remember how to put the previous files back.
+#[tauri::command(async)]
+fn apply_hardware_preset(
+    app: State<'_, App>,
+    id: String,
+    expected: String,
+    expected_frame_rate: String,
+    expected_ini_stamp: String,
+) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        if let Some(undo) = reply(presets::apply(
+            &app.paths,
+            &id,
+            &expected,
+            &expected_frame_rate,
+            &expected_ini_stamp,
+        ))? {
+            *app.preset_undo.lock().unwrap_or_else(|e| e.into_inner()) = Some(undo);
+        }
+    }
+    Ok(snapshot(&app))
+}
+
+/// Put back the launcher choices and settings.ini from before the last preset.
+#[tauri::command(async)]
+fn restore_hardware_preset(
+    app: State<'_, App>,
+    expected: String,
+    expected_frame_rate: String,
+    expected_ini_stamp: String,
+) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        let Some(undo) = app
+            .preset_undo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
+            return Err("There is no applied preset to restore.".into());
+        };
+        if let Err(e) = presets::restore(
+            &app.paths,
+            &undo,
+            &expected,
+            &expected_frame_rate,
+            &expected_ini_stamp,
+        ) {
+            *app.preset_undo.lock().unwrap_or_else(|e| e.into_inner()) = Some(undo);
+            return Err(format!("{e:#}"));
+        }
     }
     Ok(snapshot(&app))
 }
@@ -1706,7 +1797,7 @@ fn main() {
             // the bounded hardware probe runs in the background from the start, so the
             // launch-time system log and the PC setup rows read a cache, never a wait
             pcsetup::warm_system_probe();
-            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), history: Mutex::new(Default::default()), in_game: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
+            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), history: Mutex::new(Default::default()), in_game: Mutex::new(Default::default()), preset_undo: Mutex::new(None), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
             let window = &app.config().app.windows[0];
             let built = tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
             #[cfg(windows)]
@@ -1748,6 +1839,9 @@ fn main() {
             apply_settings_code,
             profile_preview,
             manage_profile,
+            hardware_preset_preview,
+            apply_hardware_preset,
+            restore_hardware_preset,
             diff,
             runs,
             read_run,

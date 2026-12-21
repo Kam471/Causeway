@@ -65,6 +65,13 @@
     seriesS: false,
     intro: true,
     profiles: [{ name: 'daily', count: 38, missing: 0, seriesS: false, intro: true, active: true, names: [], frameRate: null, revision: 'daily-id' }],
+    hardwarePresets: [
+      { id: 'ps5_pro', label: 'PS5 Pro', tag: '12-16 GB · Ray Reconstruction', summary: 'DLSS Ray Reconstruction, 2x frame generation, Reflex boost and fast RT.', active: false },
+      { id: 'high_end', label: 'High End PC', tag: '16-32 GB RTX 4080 class and up', summary: 'Ultra quality tiers with DLSS Ray Reconstruction and Reflex boost.', active: false },
+      { id: 'low_end', label: 'Low End', tag: '6 GB · 1080p Series S · 30 FPS', summary: 'Series S at 30 FPS with DLSS Performance and frame generation off.', active: false },
+    ],
+    presetRestore: null,
+    iniShadows: { path: 'settings.ini', stamp: 'ini-1', rows: [] },
     frameRate: '30',
     rollbacks: [{ name: 'ab-1226', path: 'C:\\GTA6\\play\\rollback\\ab-1226', tip: 'the build before', when: '2026-12-12' }],
     shaderPacks: [],
@@ -164,6 +171,17 @@
     autoset_detect: () => ({ gpu: { name: 'NVIDIA GeForce RTX 5070 Ti', vendor: 'nvidia', vramMb: 16303, series: 'rtx50' }, cores: 8, threads: 16, ramMb: 32768, width: 5120, height: 1440, refresh: 144 }),
     set_switches: snapshot,
     set_frame_rate: snapshot,
+    hardware_preset_preview: ({ id }) => {
+      const preset = snapshot().hardwarePresets.find(p => p.id === id) ?? snapshot().hardwarePresets[0]
+      return {
+        id: preset.id, label: preset.label, tag: preset.tag, summary: preset.summary,
+        switches: [{ name: 'LARP_UPSCALER', before: { on: false, val: '"dlss-rr"' }, after: { on: true, val: '"dlss-rr"' }, pinned: true }],
+        settings: [{ key: 'reflex', label: 'NVIDIA Reflex', before: null, after: id === 'low_end' ? 'on' : 'boost' }],
+        skipped: 0, seriesSBefore: false, seriesSAfter: id === 'low_end', capBefore: '30',
+        capAfter: id === 'low_end' ? '30' : '', settingsAvailable: true, settingsNote: null,
+        iniStamp: 'ini-1', blocked: null, active: preset.active,
+      }
+    },
   }
   const mon = { name: 'DISPLAY1', position: { x: 0, y: 0 }, size: { width: 5120, height: 1440 }, scaleFactor: 1, workArea: { position: { x: 0, y: 0 }, size: { width: 5120, height: 1400 } } }
   const plugin = {

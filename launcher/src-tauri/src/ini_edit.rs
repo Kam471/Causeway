@@ -49,7 +49,7 @@ fn revision(path: &Path, text: &str) -> String {
 }
 
 pub struct Document {
-    path: PathBuf,
+    pub path: PathBuf,
     pub stamp: String,
     pub text: String,
 }
@@ -75,7 +75,7 @@ pub fn current(paths: &Paths) -> Result<Document> {
 }
 
 // Never truncate an older backup, even with two resets in the same second.
-fn save_backup(doc: &Document) -> Result<PathBuf> {
+pub(crate) fn save_backup(doc: &Document) -> Result<PathBuf> {
     let base = format!(
         "settings.ini.causeway-bak-{}",
         chrono::Local::now().format("%Y%m%d-%H%M%S")

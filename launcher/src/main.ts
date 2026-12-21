@@ -112,6 +112,8 @@ import './run-health.css'
 import { gpuAppsHtml, gpuCheck } from './gpu-apps'
 import { canTry, copyName, isTrial, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
 import './profile-review.css'
+import { presetButtonsHtml, presetHint, presetPreviewHtml, presetRestoreButtonHtml, presetReviewButtonHtml, previewPickerHtml } from './hardware-presets.ts'
+import type { HardwarePresetPreview } from './types.ts'
 import { fileCurrent, freshName, graphicsHtml, MAX_FILE_BYTES, type FilePanel, type GraphicsFile, type GraphicsReview } from './graphics-file.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
@@ -416,6 +418,12 @@ let historyLoading = false
 let logSearch = ''
 let profileDraft = ''
 let rememberCap = true
+/** hardware preset review and one-click apply state */
+let hwPreviewOpen = false
+let hwPreviewId = ''
+let hwPreview: HardwarePresetPreview | undefined
+let hwPreviewError = ''
+let hwBusyId = ''
 /** share setup: the pasted code and what it would change, until confirmed or cancelled */
 let setupDraft = ''
 let setupPreview: SetupRead | null = null
@@ -2136,6 +2144,108 @@ function profileRow(plain: boolean): string {
   )
 }
 
+function hardwareLock(): boolean {
+  return running() || starting || busy || !!hwBusyId || !!prep || preparing || layerBusyNow()
+}
+
+function hardwarePayload() {
+  return {
+    expected: snap?.reviewKey ?? '',
+    expectedFrameRate: snap?.frameRate ?? '',
+    expectedIniStamp: snap?.iniShadows?.stamp ?? '',
+  }
+}
+
+function hardwarePresetRow(): string {
+  const presets = snap?.hardwarePresets ?? []
+  if (!presets.length) return ''
+  const lock = hardwareLock()
+  const controls = `<div class="hw-preset-controls">${presetButtonsHtml(presets, esc, lock, hwBusyId)}${presetReviewButtonHtml(hwPreviewOpen, lock)}${snap?.presetRestore ? presetRestoreButtonHtml(snap.presetRestore, esc, lock) : ''}</div>`
+  return quickRow('Hardware presets', presetHint(snap!), controls)
+}
+
+function hardwarePreviewPanel(): string {
+  if (!hwPreviewOpen || !snap) return ''
+  const presets = snap.hardwarePresets ?? []
+  if (!presets.length) return ''
+  const lock = hardwareLock()
+  const body = hwPreviewError
+    ? `<p class="profile-warn" role="alert">${esc(hwPreviewError)}</p>`
+    : hwPreview
+      ? presetPreviewHtml(snap, hwPreview, esc, lock, !!hwBusyId)
+      : '<p role="status">Comparing with your current choices…</p>'
+  return `<div class="hw-preview-wrap">${previewPickerHtml(presets, hwPreviewId, esc, lock)}${hwPreviewError ? `<section class="profile-review hw-review" id="hw-preview" aria-label="Hardware preset review">${body}<div class="profile-actions"><button type="button" class="btn sm ghost" data-action="hw-review">Close</button></div></section>` : body}</div>`
+}
+
+async function reviewHardwarePreset(id: string): Promise<void> {
+  if (!snap || hardwareLock() || !snap.hardwarePresets?.some(p => p.id === id)) return
+  hwPreviewOpen = true
+  hwPreviewId = id
+  hwPreview = undefined
+  hwPreviewError = ''
+  redrawPreservingFocus()
+  try {
+    hwPreview = await invoke<HardwarePresetPreview>('hardware_preset_preview', { id, ...hardwarePayload() })
+  } catch (error) {
+    hwPreviewError = String(error)
+  }
+  if (!snap || hwPreviewId !== id) return
+  redrawPreservingFocus()
+  if (hwPreview && !hwPreviewError) document.querySelector<HTMLElement>('#hw-preview [data-hw-apply]:not(:disabled), #hw-preview')?.focus({ preventScroll: true })
+}
+
+function toggleHardwareReview(): void {
+  if (!snap) return
+  if (hwPreviewOpen) {
+    hwPreviewOpen = false
+    hwPreview = undefined
+    hwPreviewError = ''
+    redrawPreservingFocus()
+    return
+  }
+  const presets = snap.hardwarePresets ?? []
+  const pick = presets.find(p => p.active) ?? presets[0]
+  if (pick) void reviewHardwarePreset(pick.id)
+}
+
+async function applyHardwarePreset(id: string): Promise<void> {
+  if (!snap || hardwareLock()) return
+  const preset = snap.hardwarePresets?.find(p => p.id === id)
+  if (!preset) return
+  hwBusyId = id
+  redrawPreservingFocus()
+  try {
+    await apply('apply_hardware_preset', { id, ...hardwarePayload() }, () => {
+      hwPreviewOpen = false
+      hwPreview = undefined
+      hwPreviewError = ''
+      hwPreviewId = ''
+      setNotice(`${preset.label} preset applied. Restore previous puts your launcher choices and settings.ini back.`)
+    })
+  } finally {
+    hwBusyId = ''
+  }
+  redrawPreservingFocus()
+}
+
+async function restoreHardwarePreset(): Promise<void> {
+  if (!snap || hardwareLock() || !snap.presetRestore) return
+  const label = snap.presetRestore
+  hwBusyId = 'restore'
+  redrawPreservingFocus()
+  try {
+    await apply('restore_hardware_preset', { ...hardwarePayload() }, () => {
+      hwPreviewOpen = false
+      hwPreview = undefined
+      hwPreviewError = ''
+      setNotice(`Previous settings restored (before ${label}).`)
+    })
+  } finally {
+    hwBusyId = ''
+  }
+  redrawPreservingFocus()
+}
+
 function extrasRow(): string {
   const have = EXTRAS.filter(n => sw(n))
   const on = have.length > 0 && have.every(isOn)
@@ -3526,7 +3636,7 @@ function renderPlay(): string {
       </div>`
   }
   const plain = mode === 'easy'
-  const everyday = [profileRow(plain), capRow()].join('')
+  const everyday = [profileRow(plain), hardwarePresetRow(), capRow()].join('')
   const adjustments = homeMore ? renderAdjustments(plain) : ''
   const shortcuts = !homeMore && look !== 'classic'
     ? `<nav class="play-shortcuts" aria-label="Open game settings">
@@ -3554,6 +3664,7 @@ function renderPlay(): string {
       ${coopWarnHtml()}
       ${iniShadowHtml()}
       <div class="quick-grid play-basics">${everyday}</div>
+      ${hardwarePreviewPanel()}
       <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Game settings">
         ${shortcuts ? `<div class="play-jump">${adjust}${shortcuts}</div>` : adjust}
         ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body">${adjustments}</div>` : '<div id="cw-adjust-body" hidden></div>'}
@@ -7150,6 +7261,12 @@ function renderPane(): void {
     profileReview = null
     filesPanel = null
   }
+  if (tab !== 'play') {
+    hwPreviewOpen = false
+    hwPreview = undefined
+    hwPreviewError = ''
+    hwPreviewId = ''
+  }
   if (needsInstall()) {
     pane.innerHTML = renderInstallPicker()
     updateChrome()
@@ -7530,6 +7647,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'reset-all':
       await apply('reset_all', {})
+      break
+    case 'hw-review':
+      toggleHardwareReview()
+      break
+    case 'hw-restore':
+      await restoreHardwarePreset()
       break
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')
@@ -8437,6 +8560,12 @@ function wireEvents(): void {
         const want = button.getAttribute('aria-pressed') !== 'true'
         if (ctl?.kind === 'bool') await setSwitches([boolOp(d.pill, ctl, want)])
         else await setSwitches([{ name: d.pill, on: want }])
+      } else if (d.hwPreset) {
+        await applyHardwarePreset(d.hwPreset)
+      } else if (d.hwPick) {
+        await reviewHardwarePreset(d.hwPick)
+      } else if (d.hwApply) {
+        await applyHardwarePreset(d.hwApply)
       } else if (d.profileApply) {
         await useProfile(d.profileApply)
       } else if (d.profileOnce) {

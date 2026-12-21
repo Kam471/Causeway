@@ -31,8 +31,36 @@ fn menu_choices() {
     std::fs::write(dir.join("f10_choices.rs"), out).unwrap();
 }
 
+fn settings_catalog() {
+    use catalog::{Page, SETTINGS};
+    use std::fmt::Write;
+    println!("cargo:rerun-if-changed=../../crates/larp-game/src/settings.rs");
+    let mut out = String::from("const SETTINGS_CATALOG: &[CatalogSetting] = &[\n");
+    for s in SETTINGS {
+        let page = if s.page == Page::Picture { "picture" } else { "untested" };
+        write!(
+            &mut out,
+            "CatalogSetting {{ key: {:?}, label: {:?}, page: {:?}, at_launch: {}, works: {}, choices: &[",
+            s.key,
+            s.label,
+            page,
+            s.at_launch(),
+            s.works()
+        )
+        .unwrap();
+        for choice in s.choices {
+            write!(&mut out, "{:?},", choice.text).unwrap();
+        }
+        out.push_str("] },\n");
+    }
+    out.push_str("];\n");
+    let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(dir.join("settings_catalog.rs"), out).unwrap();
+}
+
 fn main() {
     menu_choices();
+    settings_catalog();
     // VODKA 0.8.1. Imports resolve before Rust enters main. Scope this
     // to the launcher binary, never the game, tests or build tools.
     if cfg!(feature = "system-dlls")
