@@ -504,6 +504,15 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_SAVE_RETRY",
     "LARP_STORE_MIN_FREE_GB",
     "LARP_LOW_RAM_GUARD",
+    // Texture read-backs honor destination coordinates and source box/mip
+    // extents, landing only copied rows (LARP_READBACK_BOX, Tequila 0.5.2
+    // 702ab48 / 4c2fc50): copyback bookkeeping only; no pipeline description
+    // follows.
+    "LARP_READBACK_BOX",
+    // Cached texture shapes are bounded and evicted footprints release
+    // outside the lock (LARP_TEX_SHAPE_CACHE, Tequila 0.5.2 0f20cf2): layout
+    // cache bookkeeping only; no pipeline description follows.
+    "LARP_TEX_SHAPE_CACHE",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
