@@ -290,3 +290,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ### Causeway 2.10.0
 
 - [Legend](https://github.com/fixafail/Legend) (GPL-3.0-or-later) commits `e3ea0d4c` (compute-queue write layouts count as written, `LARP_BARRIER_COMPUTE_WRITES`), `670542c9` (NVAPI loaded from System32), `9d4645d6` (a mod's DLL finds the libraries beside it), `94d6d58b`/`f43baaa6`/`0ce9ab04`/`37df2b61` (Reflex pre-tick SleepGuard, `LARP_REFLEX_SLEEP_GUARD`), and `0fe08e19` (short-title-scratch fallback, `LARP_RT_SHORT_SCRATCH`); [Ryuki V1.4](https://github.com/YukiRyuu/ryuki-v1) (`lod_scale`/object detail distance capped at 2.0, crash guardrail); CNF 1.0.17's F10 reset debounce was audited against the existing `LARP_F10_SETTLE` settle and required no change. See the port notes for what was deferred.
+
+### Unreleased launcher pass (post-2.10.0)
+
+- [Ryuki V1.3.2](https://github.com/YukiRyuu/ryuki-v1) (`307111d`/`ac4f089`, GPL-3.0-or-later) inspired the launcher's foreign-file check: OptiScaler, ReShade, MFG Unlocker, Special K and other files beside the game are named using file names, sibling `OptiScaler.ini`/`ReShade.ini` and PE version info, and the launch prompt can move them aside to `play\mods-off` or remember keeping them. Causeway's implementation adapts the detection, reversible move and prompt to its own Rust/Tauri launcher and aliases; it is not a copy of Ryuki's PowerShell script.

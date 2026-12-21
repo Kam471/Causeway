@@ -12,6 +12,7 @@ mod deps;
 mod discord;
 mod gamefiles;
 mod ini_edit;
+mod foreign;
 mod f10;
 mod model;
 mod net;
@@ -795,6 +796,25 @@ fn pc_checks(app: State<'_, App>) -> Vec<pcsetup::Check> {
 #[tauri::command(async)]
 fn pc_fix(app: State<'_, App>, id: String) -> Reply<String> {
     reply(pcsetup::apply(&app.paths, &id))
+}
+
+/// Foreign loaders beside the game: ask before launching unless none are
+/// present or the owner chose to keep this exact set.
+#[tauri::command(async)]
+fn foreign_check(app: State<'_, App>) -> Option<foreign::Prompt> {
+    foreign::prompt(&app.paths)
+}
+
+/// Move the flagged foreign files aside (reversible, under play\mods-off).
+#[tauri::command(async)]
+fn foreign_move(app: State<'_, App>) -> Reply<String> {
+    reply(foreign::move_aside(&app.paths))
+}
+
+/// Keep them and play: remember this exact set so the launch prompt stays off.
+#[tauri::command(async)]
+fn foreign_keep(app: State<'_, App>) -> Reply<String> {
+    reply(foreign::keep(&app.paths))
 }
 
 #[tauri::command(async)]
@@ -1753,6 +1773,9 @@ fn main() {
             gpu_apps::gpu_apps,
             pc_fix,
             pc_fix_all,
+            foreign_check,
+            foreign_move,
+            foreign_keep,
             clear_cache,
             launch_safe,
             launch_solo,
