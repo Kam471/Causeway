@@ -465,6 +465,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // (LARP_DEFER_UPSCALER_RESET, VODKA PR #4582): when a setting takes
     // effect only; no pipeline description follows.
     "LARP_DEFER_UPSCALER_RESET",
+    // Superseded alias-pool host copies kept only by stale mirrored slots
+    // are let go after a reset (LARP_ALIAS_LET_GO): descriptor and heap
+    // lifetime only; no pipeline description follows.
+    "LARP_ALIAS_LET_GO",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1264,6 +1268,7 @@ mod tests {
             "LARP_ULTRAWIDE_HUD", "LARP_MENU_SIDES", "LARP_SL_PICTURE_EXTENT", "LARP_FW_UI_PLANE", "LARP_LEGACY_UI",
             "LARP_RAIN_FIX", "LARP_WEATHER_FIX", "LARP_RAIN_ATMOSPHERE_SYNC",
             "LARP_ALIAS_SYNC", "LARP_FG_RESET_KEPT", "LARP_PAGER_SMALL_BUDGETS", "LARP_MVFG_GRID_SCALE", "LARP_DEFER_UPSCALER_RESET",
+            "LARP_ALIAS_LET_GO",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();

@@ -62,6 +62,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use windows::core::Interface;
+
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_NONE,
@@ -213,12 +215,205 @@ pub(crate) fn hold(resource: &ID3D12Resource, heap: &ID3D12Heap) -> bool {
     // SAFETY: a plain call on a live object; the host takes a reference of
     // its own to the heap and releases it when it destroys the resource.
     match unsafe { resource.SetPrivateDataInterface(&KEY, heap) } {
-        Ok(()) => true,
+        Ok(()) => {
+            placed_track(resource, heap);
+            true
+        }
         Err(e) => {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| tracing::warn!(error = %e, "alias pool: a resource placed in its heap could not be made to hold the heap: made on its own (said once)"));
             false
         }
+    }
+}
+
+// ---- Letting go of a superseded layout's host copies that only stale slots keep (LARP_ALIAS_LET_GO) ----
+
+/// `LARP_ALIAS_LET_GO` (default on; `0`/`off`/`false`/`no` restores the old behaviour): when the title reserves
+/// its alias pool again (a frame reset), the heaps of the layout it let go are noted. Host copies placed in
+/// them that only mirrored shader-visible slots still keep are let go once every submission started before the
+/// supersede has finished: the slot is made null again from its record (`descriptor::let_go_superseded`), which
+/// drops the kept reference, and the old heap can go with its last copy.
+pub(crate) fn let_go_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_ALIAS_LET_GO",
+            crate::switch_on("LARP_ALIAS_LET_GO"),
+            "alias pool: host copies of a superseded layout kept only by stale mirrored slots are let go after a reset",
+        )
+    })
+}
+
+/// A superseded layout: its heaps' raw interface pointers, and the `STARTED` submission count when it was
+/// superseded (`host::submissions()`): its copies may be let go once `FINISHED` reaches `from`.
+struct LetGo {
+    heaps: Vec<usize>,
+    from: u64,
+}
+
+/// Placed host copies alive now: raw `ID3D12Resource` interface pointer -> raw `ID3D12Heap` interface
+/// pointer of the layout's heap they were placed in.
+static PLACED: std::sync::OnceLock<Mutex<HashMap<usize, usize>>> = std::sync::OnceLock::new();
+static LET_GO: Mutex<Vec<LetGo>> = Mutex::new(Vec::new());
+
+fn placed() -> &'static Mutex<HashMap<usize, usize>> {
+    PLACED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The private data a placed host copy holds for the let-go bookkeeping, so its entry is removed when the host
+/// destroys the copy.
+#[repr(C)]
+struct TagObj {
+    methods: &'static TagMethods,
+    refs: std::sync::atomic::AtomicU32,
+    key: usize,
+}
+
+#[repr(C)]
+struct TagMethods {
+    query: unsafe extern "system" fn(*mut std::ffi::c_void, *const windows::core::GUID, *mut *mut std::ffi::c_void) -> windows::core::HRESULT,
+    add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+}
+
+static TAG_METHODS: TagMethods = TagMethods { query: TagObj::query, add_ref: TagObj::add_ref, release: TagObj::release };
+const TAG_KEY: windows::core::GUID = windows::core::GUID::from_u128(0x2c6e_8b41_7d5a_4e0b_9f3a_1d42_c0e7_6b58);
+
+impl TagObj {
+    unsafe extern "system" fn query(this: *mut std::ffi::c_void, iid: *const windows::core::GUID, out: *mut *mut std::ffi::c_void) -> windows::core::HRESULT {
+        if out.is_null() {
+            return windows::Win32::Foundation::E_POINTER;
+        }
+        unsafe {
+            if !iid.is_null() && *iid == windows::core::IUnknown::IID {
+                TagObj::add_ref(this);
+                *out = this;
+                return windows::Win32::Foundation::S_OK;
+            }
+            *out = std::ptr::null_mut();
+        }
+        windows::Win32::Foundation::E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn add_ref(this: *mut std::ffi::c_void) -> u32 {
+        unsafe { &*this.cast::<TagObj>() }.refs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    unsafe extern "system" fn release(this: *mut std::ffi::c_void) -> u32 {
+        let tag = unsafe { &*this.cast::<TagObj>() };
+        let left = tag.refs.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) - 1;
+        if left == 0 {
+            let tag = unsafe { Box::from_raw(this.cast::<TagObj>()) };
+            placed().lock().unwrap_or_else(|e| e.into_inner()).remove(&tag.key);
+        }
+        left
+    }
+}
+
+/// Notes `resource` as placed in `heap` until the host destroys it (called from [`hold`] once the heap
+/// reference was taken).
+fn placed_track(resource: &ID3D12Resource, heap: &ID3D12Heap) {
+    if !let_go_on() {
+        return;
+    }
+    let key = resource.as_raw() as usize;
+    placed().lock().unwrap_or_else(|e| e.into_inner()).insert(key, heap.as_raw() as usize);
+    let tag = Box::into_raw(Box::new(TagObj { methods: &TAG_METHODS, refs: std::sync::atomic::AtomicU32::new(1), key }));
+    // SAFETY: `tag` is a COM object of ours, its first field its method table; `IUnknown::from_raw` owns the
+    // reference made here.
+    let unknown = unsafe { windows::core::IUnknown::from_raw(tag.cast()) };
+    if let Err(e) = unsafe { resource.SetPrivateDataInterface(&TAG_KEY, &unknown) } {
+        placed().lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!(error = %e, "alias pool: a placed host copy took no let-go bookkeeping (said once)"));
+    }
+}
+
+/// The pure choice of [`let_go_ready`]: of `placed` (host copy -> heap), the copies placed in a heap of a
+/// superseded layout whose `from` is at or below `finished`. Superseded layouts with no placed copy left are
+/// removed from `let_go`.
+fn let_go_select(let_go: &mut Vec<LetGo>, placed: &HashMap<usize, usize>, finished: u64) -> Vec<usize> {
+    let used: std::collections::HashSet<usize> = placed.values().copied().collect();
+    let_go.retain(|e| e.heaps.iter().any(|h| used.contains(h)));
+    let ready: std::collections::HashSet<usize> =
+        let_go.iter().filter(|e| e.from <= finished).flat_map(|e| e.heaps.iter().copied()).collect();
+    if ready.is_empty() {
+        return Vec::new();
+    }
+    placed.iter().filter(|(_, h)| ready.contains(h)).map(|(&r, _)| r).collect()
+}
+
+/// The placed host copies that may be let go now: placed in a heap of a superseded layout, every submission
+/// started before the supersede having finished (`finished` is `host::submissions().1`).
+pub(crate) fn let_go_ready(finished: u64) -> Vec<usize> {
+    if !let_go_on() {
+        return Vec::new();
+    }
+    let p = placed().lock().unwrap_or_else(|e| e.into_inner());
+    if p.is_empty() {
+        if let Ok(mut lg) = LET_GO.try_lock() {
+            lg.clear();
+        }
+        return Vec::new();
+    }
+    let mut lg = LET_GO.lock().unwrap_or_else(|e| e.into_inner());
+    let_go_select(&mut lg, &p, finished)
+}
+
+#[cfg(test)]
+mod let_go_tests {
+    use super::{LetGo, let_go_select};
+    use std::collections::HashMap;
+
+    fn entry(heaps: &[usize], from: u64) -> LetGo {
+        LetGo { heaps: heaps.to_vec(), from }
+    }
+
+    #[test]
+    fn copies_of_a_superseded_layout_wait_for_the_submissions_started_before_it() {
+        // Heap 10 was the old layout (superseded at submission 5); heap 20 is the live one.
+        let mut let_go = vec![entry(&[10], 5)];
+        let placed = HashMap::from([(1usize, 10usize), (2, 20), (3, 10), (4, 20)]);
+        // Submissions 1..=4 finished: the one in flight (5) may still read a slot of the old layout.
+        assert!(let_go_select(&mut let_go, &placed, 4).is_empty());
+        assert_eq!(let_go.len(), 1);
+        let mut ready = let_go_select(&mut let_go, &placed, 5);
+        ready.sort_unstable();
+        assert_eq!(ready, vec![1, 3], "only the old layout's copies");
+        let mut later = let_go_select(&mut let_go, &placed, 9);
+        later.sort_unstable();
+        assert_eq!(later, vec![1, 3]);
+    }
+
+    #[test]
+    fn a_layout_waits_for_its_own_supersede_and_is_forgotten_once_empty() {
+        // Heap 10 superseded at 5, heap 11 at 12 (two supersedes before anything was let go).
+        let mut let_go = vec![entry(&[10], 5), entry(&[11], 12)];
+        let placed = HashMap::from([(1usize, 10usize), (2, 11usize), (3, 20)]);
+        assert_eq!(let_go_select(&mut let_go, &placed, 5), vec![1]);
+        // At 11 heap 10's copy is still offered; heap 11 waits for its own supersede at 12.
+        assert_eq!(let_go_select(&mut let_go, &placed, 11), vec![1], "heap 11 not ready yet");
+        let mut at12 = let_go_select(&mut let_go, &placed, 12);
+        at12.sort_unstable();
+        assert_eq!(at12, vec![1, 2]);
+        // Copy 1 is destroyed: heap 10 has nothing placed any more and is forgotten; heap 11 stays until
+        // its copy 2 is gone too.
+        let placed = HashMap::from([(2usize, 11usize), (3, 20)]);
+        assert_eq!(let_go_select(&mut let_go, &placed, 13), vec![2]);
+        assert_eq!(let_go.len(), 1);
+        assert_eq!(let_go[0].heaps, vec![11]);
+        let placed = HashMap::from([(3usize, 20usize)]);
+        assert!(let_go_select(&mut let_go, &placed, 14).is_empty());
+        assert!(let_go.is_empty(), "both superseded layouts forgotten");
+    }
+
+    #[test]
+    fn a_reservation_given_back_without_a_next_layout_keeps_nothing_here() {
+        // Nothing superseded: no copy is ever offered.
+        let mut let_go = Vec::new();
+        let placed = HashMap::from([(1usize, 10usize)]);
+        assert!(let_go_select(&mut let_go, &placed, u64::MAX).is_empty());
     }
 }
 
@@ -256,9 +451,28 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
     if !s.layouts.iter().any(|l| l.range == range && l.placement == placement) {
         // The layouts of placements before this one go, and of reservations
         // the title freed: their heaps stay with what is still placed in
-        // them.
+        // them. With LARP_ALIAS_LET_GO their heaps are noted so that the
+        // slots still keeping only their copies can be made null again once
+        // the submissions started before now have finished (see
+        // `let_go_ready`).
         let live = crate::regions::pool_ranges();
-        s.layouts.retain(|l| l.placement == placement && live.contains(&l.range));
+        let keep = |l: &Layout| l.placement == placement && live.contains(&l.range);
+        if let_go_on() {
+            let gone: Vec<Vec<usize>> = s
+                .layouts
+                .iter()
+                .filter(|l| !keep(l))
+                .map(|l| l.heaps.iter().map(|h| h.as_raw() as usize).collect())
+                .collect();
+            if !gone.is_empty() {
+                let from = crate::host::submissions().0;
+                let mut lg = LET_GO.lock().unwrap_or_else(|e| e.into_inner());
+                for heaps in gone {
+                    lg.push(LetGo { heaps, from });
+                }
+            }
+        }
+        s.layouts.retain(keep);
         s.refused.retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
@@ -871,6 +1085,11 @@ pub(crate) fn report() {
         c[REFUSED],
         c[BUSY],
         c[NO_HEAP],
+    );
+    tracing::debug!(
+        "alias pool let go: {} mirrored slots made null again since the start ({})",
+        crate::descriptor::let_go_slots_total(),
+        if let_go_on() { "on" } else { "off" }
     );
 }
 

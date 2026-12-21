@@ -137,6 +137,8 @@ const INVERTED = [
   'LARP_KEEP_DRAWN_PIPELINES',
   // layer v58: on by default, a "0" line turns them off
   'LARP_ALIAS_SYNC', 'LARP_FG_RESET_KEPT', 'LARP_PAGER_SMALL_BUDGETS', 'LARP_MVFG_GRID_SCALE',
+  // layer v59: on by default, a "0" line turns it off
+  'LARP_ALIAS_LET_GO',
   // ab-1226: on in the build, a "0" line turns them off
   'LARP_AUDIO_MMCSS',
   'LARP_BARRIER_MERGE',

@@ -1985,6 +1985,44 @@ impl HostHeap {
         self.set_shift(index, 0);
     }
 
+    /// Lets go of slots still keeping a host copy in `ready`: placed in a superseded alias-pool layout whose
+    /// submissions have finished (`LARP_ALIAS_LET_GO`, see `crate::poolheap::let_go_ready`). Each such slot is
+    /// made again from its record; for the resource the title released that makes the slot null again and
+    /// drops the kept reference (`make_from`'s dead-view path). Counts the slots that stopped keeping a ready
+    /// copy.
+    pub(crate) fn let_go_slots(&self, ready: &std::collections::HashSet<usize>, heap: &super::Heap) -> usize {
+        use windows::core::Interface;
+        let mut n = 0;
+        for index in 0..self.kept.len() as u32 {
+            let holds = self.kept.get(index as usize).is_some_and(|k| {
+                k.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|r| ready.contains(&(r.as_raw() as usize)))
+            });
+            if !holds {
+                continue;
+            }
+            let Some(handle) = heap.handle(index) else { continue };
+            // A slot whose record still names a live view is left as it is: it keeps a resource the title still
+            // has, and a later sweep finds it once that is released.
+            if super::alive_view(handle) {
+                continue;
+            }
+            self.remake(index, handle, By::Write);
+            let gone = self.kept.get(index as usize).is_some_and(|k| {
+                k.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_none_or(|r| !ready.contains(&(r.as_raw() as usize)))
+            });
+            if gone {
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Slot `index` now views `resource` (or nothing of the host's).
     fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
         #[cfg(feature = "diagnostics")]

@@ -438,6 +438,51 @@ impl ShaderHeaps {
     }
 }
 
+/// Whether the record at `handle` names a view of a resource that is still alive (not one the title released).
+pub(crate) fn alive_view(handle: u64) -> bool {
+    let [tag, i, generation] = read_record::<3>(handle);
+    tag == VIEW_TAG && view_at(i, generation).is_some()
+}
+
+/// Slots let go of since the start (`LARP_ALIAS_LET_GO`), for a log line.
+static LET_GO_SLOTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many mirrored slots have been let go of since the start (`LARP_ALIAS_LET_GO`).
+#[cfg(any(test, feature = "diagnostics"))]
+pub(crate) fn let_go_slots_total() -> u64 {
+    LET_GO_SLOTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Lets go of mirrored slots still keeping host copies of superseded alias-pool layouts once every submission
+/// started before the supersede has finished (`LARP_ALIAS_LET_GO`; `crate::poolheap::let_go_ready`). Called by
+/// the thread that submits, before a submission starts: no earlier submission is then in the air, so making a
+/// slot null again cannot change a descriptor an in-flight list reads. A slot is made again from its record;
+/// where the record names the resource the title released, that makes the slot null and drops the kept
+/// reference, and the old layout's heap can go with its last copy.
+pub(crate) fn let_go_superseded() {
+    if !crate::poolheap::let_go_on() {
+        return;
+    }
+    let finished = crate::host::submissions().1;
+    let ready: std::collections::HashSet<usize> = crate::poolheap::let_go_ready(finished).into_iter().collect();
+    if ready.is_empty() {
+        return;
+    }
+    let ranges = SHADER_HEAPS.read();
+    let mut n = 0usize;
+    for &(_start, _end, at) in ranges.iter() {
+        // SAFETY: a heap in the registry is alive while the registry lock is held.
+        let Some(h) = (unsafe { (at as *const Heap).as_ref() }) else { continue };
+        let Some(Some(host)) = h.host.get() else { continue };
+        n += host.let_go_slots(&ready, h);
+    }
+    drop(ranges);
+    if n > 0 {
+        let total = LET_GO_SLOTS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed) + n as u64;
+        tracing::debug!(slots = n, total, "alias pool let go: stale mirrored slots made null again, dropping their hold on superseded layouts");
+    }
+}
+
 fn containing_heap(ranges: &[(u64, u64, usize)], handle: u64) -> Option<usize> {
     let &(_, _, at) = ranges
         .iter()
