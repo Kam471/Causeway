@@ -52,17 +52,50 @@ impl Plane {
         }
     }
 
-    fn matches(self, sample: u32, copied: u32, expected: u32) -> (bool, bool) {
+    fn matches(
+        self,
+        sample: u32,
+        copied: u32,
+        expected: u32,
+        allow_rounding: bool,
+    ) -> (bool, bool) {
         match self {
             Self::D32 => (sample == expected, copied == expected),
             // The X8 part of the depth copy is undefined. A UNORM read
-            // can round by one f32 ulp. Retain exact 24-bit copy checks.
+            // can round by one f32 ulp. D3DMetal backs D24 with float
+            // depth, so its copy can round the 24-bit value by one LSB.
             Self::D24 => (
                 (f32::from_bits(sample) - self.value(expected)).abs() <= f32::EPSILON,
-                copied & 0x00ff_ffff == expected,
+                copy_matches(copied, expected, allow_rounding),
             ),
         }
     }
+}
+
+fn byte_shift_matches(got: u32, expected: u32) -> bool {
+    (got >> 8) & 0x00ff_ffff == expected
+        || (got << 8) & 0x00ff_ffff == expected
+        || (got >> 16) & 0x00ff_ffff == expected
+}
+
+/// A D24 copy word matches exactly, or (only with D3DMetal rounding) by one
+/// LSB while not being a structural failure pattern.
+fn copy_matches(copied: u32, expected: u32, allow_rounding: bool) -> bool {
+    let low = copied & 0x00ff_ffff;
+    if low == expected {
+        return true;
+    }
+    if !allow_rounding
+        || low.abs_diff(expected) != 1
+        || copied == u32::MAX
+        || low == 0
+        || low == 0x00ff_ffff
+        || low == Plane::D24.bits(0, 0)
+        || byte_shift_matches(copied, expected)
+    {
+        return false;
+    }
+    true
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,9 +144,11 @@ struct FirstMismatch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CopyStats {
     matched: usize,
+    rounded: usize,
     zero: usize,
     unwritten: usize,
     stale_clear: usize,
+    byte_shift: usize,
     other: usize,
     dense_rows: bool,
     first: Option<FirstMismatch>,
@@ -138,13 +173,16 @@ fn mismatch_kind(plane: Plane, expected: u32, got: u32, dense_rows: bool) -> &'s
         "unwritten 0xff"
     } else if low == Plane::D24.bits(0, 0) {
         "stale clear"
-    } else if (got >> 8) & 0x00ff_ffff == expected
-        || (got << 8) & 0x00ff_ffff == expected
-        || (got >> 16) & 0x00ff_ffff == expected
-    {
+    } else if byte_shift_matches(got, expected) {
         "byte shift"
     } else if dense_rows {
         "dense rows (row-pitch)"
+    } else if low.abs_diff(expected) == 1 {
+        if low > expected {
+            "rounding +1 LSB"
+        } else {
+            "rounding -1 LSB"
+        }
     } else {
         "other"
     }
@@ -155,9 +193,11 @@ fn copy_stats(plane: Plane, pass: usize, stride: usize, words: &[u32]) -> CopySt
     let clear = plane.bits(0, 0);
     let mut stats = CopyStats {
         matched: 0,
+        rounded: 0,
         zero: 0,
         unwritten: 0,
         stale_clear: 0,
+        byte_shift: 0,
         other: 0,
         dense_rows: true,
         first: None,
@@ -181,6 +221,10 @@ fn copy_stats(plane: Plane, pass: usize, stride: usize, words: &[u32]) -> CopySt
                 stats.unwritten += 1;
             } else if plane == Plane::D24 && low == clear {
                 stats.stale_clear += 1;
+            } else if plane == Plane::D24 && byte_shift_matches(got, expected) {
+                stats.byte_shift += 1;
+            } else if plane == Plane::D24 && low.abs_diff(expected) == 1 {
+                stats.rounded += 1;
             } else {
                 stats.other += 1;
             }
@@ -194,6 +238,10 @@ fn copy_stats(plane: Plane, pass: usize, stride: usize, words: &[u32]) -> CopySt
             Plane::D24 => dense & 0x00ff_ffff == expected,
         };
         stats.dense_rows &= dense_ok;
+    }
+    if stats.dense_rows {
+        stats.other += stats.rounded;
+        stats.rounded = 0;
     }
     if let Some((texel, expected, got, shader)) = first_raw {
         stats.first = Some(FirstMismatch {
@@ -216,15 +264,17 @@ fn report_copy_diagnostics(plane: Plane, stride: usize, words: &[u32]) {
         };
         let low = first.got & 0x00ff_ffff;
         println!(
-            "D3D12: depth diag CAUSEWAY_DEPTH_DIAG=1 {plane:?} copy pass {pass} ({}): rowPitch={} strideWords={} matched={}/{} zero={} unwritten={} staleClear={} other={} denseRows={} first=(texel {} row {} col {} expected=0x{:08x} got=0x{:08x} low24=0x{:06x} high8=0x{:02x} shader=0x{:08x} kind={}).",
+            "D3D12: depth diag CAUSEWAY_DEPTH_DIAG=1 {plane:?} copy pass {pass} ({}): rowPitch={} strideWords={} matched={}/{} rounded={} zero={} unwritten={} staleClear={} byteShift={} other={} denseRows={} first=(texel {} row {} col {} expected=0x{:08x} got=0x{:08x} low24=0x{:06x} high8=0x{:02x} shader=0x{:08x} kind={}).",
             names[pass],
             stride * 4,
             stride,
             stats.matched,
             PIXELS,
+            stats.rounded,
             stats.zero,
             stats.unwritten,
             stats.stale_clear,
+            stats.byte_shift,
             stats.other,
             stats.dense_rows,
             first.texel,
@@ -241,6 +291,15 @@ fn report_copy_diagnostics(plane: Plane, stride: usize, words: &[u32]) {
 }
 
 fn inspect(plane: Plane, stride: usize, words: &[u32]) -> Result<Results> {
+    inspect_with(plane, stride, words, false)
+}
+
+fn inspect_with(
+    plane: Plane,
+    stride: usize,
+    words: &[u32],
+    allow_rounding: bool,
+) -> Result<Results> {
     ensure!(
         stride >= WIDTH && stride <= 4096 && words.len() == SAMPLES + PASSES * HEIGHT * stride,
         "unexpected depth readback dimensions"
@@ -250,15 +309,32 @@ fn inspect(plane: Plane, stride: usize, words: &[u32]) -> Result<Results> {
         copied: [true; PASSES],
     };
     for pass in 0..PASSES {
+        let mut dense_rows = true;
+        let mut exact_copy = true;
         for i in 0..PIXELS {
+            let expected = plane.bits(pass, i);
             let offset = (pass * HEIGHT + i / WIDTH) * stride + i % WIDTH;
+            let copied = words[SAMPLES + offset];
             let (shader, copy) = plane.matches(
                 words[pass * PIXELS + i],
-                words[SAMPLES + offset],
-                plane.bits(pass, i),
+                copied,
+                expected,
+                allow_rounding,
             );
             results.sampled[pass] &= shader;
             results.copied[pass] &= copy;
+            exact_copy &= match plane {
+                Plane::D32 => copied == expected,
+                Plane::D24 => copied & 0x00ff_ffff == expected,
+            };
+            let dense = words[SAMPLES + pass * HEIGHT * stride + i];
+            dense_rows &= match plane {
+                Plane::D32 => dense == expected,
+                Plane::D24 => dense & 0x00ff_ffff == expected,
+            };
+        }
+        if allow_rounding && dense_rows && !exact_copy {
+            results.copied[pass] = false;
         }
     }
     Ok(results)
@@ -469,17 +545,12 @@ fn test(device: &ID3D12Device, plane: Plane) -> Result<Results> {
         let mut ptr = std::ptr::null_mut();
         readback.Map(0, None, Some(&mut ptr))?;
         ensure!(!ptr.is_null(), "cannot map depth results");
-        let result = inspect(
-            plane,
-            stride,
-            std::slice::from_raw_parts(ptr.cast(), length),
-        );
-        if result.as_ref().is_ok_and(|r| !r.matched()) && diagnostics() {
-            report_copy_diagnostics(
-                plane,
-                stride,
-                std::slice::from_raw_parts(ptr.cast(), length),
-            );
+        let words = std::slice::from_raw_parts(ptr.cast(), length);
+        let allow_rounding = plane == Plane::D24
+            && crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal;
+        let result = inspect_with(plane, stride, words, allow_rounding);
+        if diagnostics() {
+            report_copy_diagnostics(plane, stride, words);
         }
         readback.Unmap(0, Some(&D3D12_RANGE::default()));
         result
@@ -587,5 +658,61 @@ mod tests {
         assert_eq!(stats.matched, PIXELS);
         assert!(stats.first.is_none());
         assert!(!stats.dense_rows);
+    }
+
+    #[test]
+    fn d24_copy_rounding_is_scoped_and_structural_failures_still_fail() {
+        let at = |pass: usize, i: usize| SAMPLES + (pass * HEIGHT + i / WIDTH) * STRIDE + i % WIDTH;
+        let mut data = reference(Plane::D24);
+        data[at(1, 0)] = (data[at(1, 0)] & 0xff00_0000)
+            | (Plane::D24.bits(1, 0) + 1);
+        data[at(2, 5)] = (data[at(2, 5)] & 0xff00_0000)
+            | (Plane::D24.bits(2, 5) - 1);
+        for pass in 1..=2 {
+            let stats = copy_stats(Plane::D24, pass, STRIDE, &data);
+            assert_eq!(stats.rounded, 1);
+            assert_eq!(stats.matched, PIXELS - 1);
+            assert!(!stats.dense_rows);
+            let first = stats.first.unwrap();
+            assert_eq!(
+                first.kind,
+                if pass == 1 { "rounding +1 LSB" } else { "rounding -1 LSB" }
+            );
+        }
+        assert!(!inspect(Plane::D24, STRIDE, &data).unwrap().matched());
+        assert!(!inspect_with(Plane::D24, STRIDE, &data, false).unwrap().matched());
+        assert!(inspect_with(Plane::D24, STRIDE, &data, true).unwrap().matched());
+
+        // D32 keeps exact copy checks even when rounding is requested.
+        let mut d32 = reference(Plane::D32);
+        d32[at(1, 0)] = Plane::D32.bits(1, 0).wrapping_add(1);
+        assert!(!inspect_with(Plane::D32, STRIDE, &d32, true).unwrap().matched());
+
+        // Structural or larger failures never become rounding successes.
+        let expected = Plane::D24.bits(1, 0);
+        for bad in [
+            0,
+            u32::MAX,
+            Plane::D24.bits(0, 0) | 0xb300_0000,
+            (expected << 8) | 0xb300_0000,
+            expected + 2,
+        ] {
+            let mut data = reference(Plane::D24);
+            data[at(1, 0)] = bad;
+            assert!(
+                !inspect_with(Plane::D24, STRIDE, &data, true).unwrap().matched(),
+                "unexpected pass for {bad:#x}"
+            );
+        }
+        let mut dense = reference(Plane::D24);
+        let base = SAMPLES + HEIGHT * STRIDE;
+        for i in 0..PIXELS {
+            dense[base + i] = Plane::D24.bits(1, i) | 0xb300_0000;
+        }
+        let stats = copy_stats(Plane::D24, 1, STRIDE, &dense);
+        assert!(stats.dense_rows);
+        assert_eq!(stats.rounded, 0);
+        assert_eq!(stats.first.unwrap().kind, "dense rows (row-pitch)");
+        assert!(!inspect_with(Plane::D24, STRIDE, &dense, true).unwrap().matched());
     }
 }

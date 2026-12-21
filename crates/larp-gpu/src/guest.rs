@@ -600,12 +600,12 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
             size = frame.size();
         }
         if size != frame.size() {
-            // D3DMetal 4.0 beta 4 has been seen to time out on this frame's
-            // fence or fault inside Present after this first ResizeBuffers.
-            // This check reports it; do not retry or skip the resize, because
-            // that would hide a real runtime failure.
+            // draw_frame waits on a queue fence after Present, so this
+            // resize and any swap-chain drop run only once the previous
+            // Present has retired. Keep the check strict; no retry/skip.
             // SAFETY: The previous call returned after waiting on its direct
-            // queue, dropping the list, RTV, readback and all buffer references.
+            // queue and the Present fence, dropping the list, RTV, readback
+            // and all buffer references.
             unsafe {
                 swap.ResizeBuffers(
                     2,
@@ -841,6 +841,25 @@ fn draw_frame(
             let status = swap.Present(1, DXGI_PRESENT(0));
             status.ok().context("present")?;
             ensure!(status.0 == 0, "Present returned {status:?} instead of S_OK");
+            // D3DMetal's Present is still running after Present returns.
+            // Wait on a fresh queue fence before returning so the next
+            // ResizeBuffers or swap-chain drop cannot race PresentMTL4.
+            let present_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+            let signal = queue.Signal(&present_fence, 1);
+            let start = Instant::now();
+            loop {
+                let value = present_fence.GetCompletedValue();
+                ensure!(value != u64::MAX, "device removed during Present fence wait");
+                if value >= 1 {
+                    break;
+                }
+                if signal.is_err() || start.elapsed() >= Duration::from_secs(15) {
+                    std::mem::forget(present_fence);
+                    signal.context("signal D3D12 fence after Present")?;
+                    anyhow::bail!("D3D12 fence timed out after Present");
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
     }
     Ok(())
