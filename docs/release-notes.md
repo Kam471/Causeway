@@ -1,17 +1,25 @@
-## Causeway 2.9.0 - Layer v61
+## Causeway 2.10.0 - Layer v62
 
-**Cleaner shadow bias on 16-bit shadow passes, and streamed textures keep their complete picture.** This release ports two bounded fixes from larp-more-better v0.8.1. Your play folder, profiles, settings and saves stay as they are.
+**Steadier barrier ordering, fewer hung Reflex sleeps, a ray-tracing scratch fallback and a crash guardrail for Object detail distance.** This release bundles bounded fixes from Legend, Ryuki and CNF's published backlog. Your play folder, profiles, settings and saves stay as they are.
 
-### Shadows and textures
+### GPU ordering, Reflex and ray tracing
 
-- **16-bit depth bias is scaled for the host's 24-bit depth.** The game sets depth bias for shadow passes in 16-bit depth units, while the layer hosts that depth as 24-bit; a bias is now multiplied by 256 so the offset matches and concentric ripples around car headlights do not appear. Switch `LARP_D16_BIAS` (on by default; `0` or `off` passes the title's value unchanged). Shadow passes that use it get new pipeline states once, so the first launch after updating may pause briefly while the driver caches them.
-- **Streamed textures stay complete.** A texture already shown complete now stays on screen when a later mip growth arrives with a missing level or slice, and a volume texture change asks for its whole missing suffix when a gap is possible. This extends the existing `LARP_MIPS_COMPLETE_REPAIR` switch (on by default; `0` or `off` restores the earlier repair only).
+- **Compute-queue write layouts count as written.** Barriers that leave a texture in a compute unordered-access or copy-destination layout now count when the layer orders work between its queues, instead of falling outside the written-layout table. Switch `LARP_BARRIER_COMPUTE_WRITES` (on by default; `0` or `off` restores the old list).
+- **Reflex sleeps that keep hanging are given up.** If five pre-tick Reflex sleeps in a row each take longer than 250 ms, the layer stops asking the driver to sleep until the mode or frame generation changes and says so once. Normal pacing and single long sleeps are untouched. Switch `LARP_REFLEX_SLEEP_GUARD` (on by default; `0` or `off` keeps asking on every tick).
+- **Too little title scratch no longer drops a ray-tracing build.** A structure build whose title scratch range is smaller than the host needs now runs in the layer's shared scratch buffer; if that buffer cannot be made, only the builds that need the layer's scratch wait. Switch `LARP_RT_SHORT_SCRATCH` (on by default; `0` or `off` restores the old refusal). The opt-in `LARP_RT_REFIT_LEASE` stays off.
+
+### Loading and settings
+
+- **Object detail distance tops out at 2.** The 4 choice exhausted the title's fixed culling-record pool and crashed; the F10 option now offers up to 2 only.
+- **NVAPI comes from System32 only**, so a proxy DLL beside the game cannot stand in for the driver's NVAPI.
+- **A mod finds its own libraries first:** a mod DLL now looks beside itself for bundled dependencies before falling back to the plain Windows search.
+- The existing F10 settle (`LARP_F10_SETTLE`, 240 ms after input stops and held keys are waited out) already covers the same ground as CNF's reset debounce; no new debounce was added.
 
 ### Known issues
 
-- The single-second reset transient and the layer's `regions` stale-read warnings from 2.7.0 remain unchanged.
+- The single-second reset transient and the layer's `regions` stale-read diagnostics remain unchanged and open (log triage in the port notes).
 - Title-data and shader-cache-dependent upstream items remain deferred; see the handoff notes and port notes.
 
-Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.9.0/docs/switches.md#layer-v61).
+Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.10.0/docs/switches.md#layer-v62).
 
-[Port notes](https://github.com/Kam471/Causeway/blob/v2.9.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.9.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.9.0/CREDITS.md)
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.10.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.10.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.10.0/CREDITS.md)

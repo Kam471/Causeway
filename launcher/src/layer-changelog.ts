@@ -25,6 +25,16 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 62,
+    addedSwitches: ['LARP_BARRIER_COMPUTE_WRITES', 'LARP_REFLEX_SLEEP_GUARD', 'LARP_RT_SHORT_SCRATCH'],
+    name: 'Barrier ordering, Reflex sleep guard and RT scratch fallback',
+    summary: 'Count the compute queue\'s write layouts when ordering barriers, stop Reflex pre-tick sleeps that keep hanging, use the layer\'s scratch when the title gives a ray-tracing build too little, and cap Object detail distance at 2.',
+    groups: [
+      { title: 'GPU ordering and memory', items: ['Compute queue unordered-access and copy-destination layouts now count as written for the order between host queues.', 'Five driver sleeps longer than 250 ms in a row stop pre-tick Reflex sleeps until the mode or frame generation changes.', 'A ray-tracing build whose title scratch range is too small runs in the layer\'s shared scratch buffer instead of being dropped; if that buffer fails, only those builds wait.', 'Object detail distance no longer offers 4, which exhausted the title\'s culling-record pool; the maximum is 2.'] },
+      { title: 'Loading', items: ['NVAPI is loaded from System32 only, and a mod finds libraries beside its own DLL.'] },
+    ],
+  },
+  {
     version: 61,
     addedSwitches: ['LARP_D16_BIAS'],
     name: 'Shadow bias units and complete streamed textures',

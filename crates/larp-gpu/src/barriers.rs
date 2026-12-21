@@ -149,6 +149,10 @@ const LAYOUT_RESOLVE_SOURCE: u32 = 9;
 const LAYOUT_RESOLVE_DEST: u32 = 10;
 const LAYOUT_SHADING_RATE_SOURCE: u32 = 11;
 const LAYOUT_DIRECT_GENERIC_READ: u32 = 19;
+const LAYOUT_DIRECT_UNORDERED_ACCESS: u32 = 20;
+const LAYOUT_DIRECT_COPY_DEST: u32 = 23;
+const LAYOUT_COMPUTE_UNORDERED_ACCESS: u32 = 26;
+const LAYOUT_COMPUTE_COPY_DEST: u32 = 29;
 const LAYOUT_DISPLAYED: u32 = 31;
 
 /// The sync bits the title's sync mapping gives (`gctx_state_code_to_barrier_sync`;
@@ -256,11 +260,38 @@ pub(crate) const WHOLE: [u32; 6] = [ALL_SUBRESOURCES, 0, 0, 0, 0, 0];
 
 /// The title layouts in which the title writes a texture (target,
 /// unordered access, depth write, copy and resolve destination, the direct
-/// queue's of these): a list whose entry takes a texture to one names it
-/// as written for the order between the host queues
-/// (`crate::host::HostList::stated`).
+/// and the compute queue's of these): a list whose entry takes a texture to
+/// one names it as written for the order between the host queues
+/// (`crate::host::HostList::stated`). The common layouts allow writes too,
+/// but do not say that one follows.
+///
+/// `LARP_BARRIER_COMPUTE_WRITES` (default on; `0`/`off` restores the old
+/// list without the compute queue's two layouts): adapted from Legend
+/// `e3ea0d4c` (GPL-3.0-or-later).
+fn compute_written_layouts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch(
+        "LARP_BARRIER_COMPUTE_WRITES",
+        crate::switch_on("LARP_BARRIER_COMPUTE_WRITES"),
+        "barriers: the compute queue's write layouts count as written",
+    ))
+}
+
+fn written_layout_with(layout: u32, compute: bool) -> bool {
+    matches!(
+        layout,
+        LAYOUT_RENDER_TARGET
+            | LAYOUT_UNORDERED_ACCESS
+            | LAYOUT_DEPTH_STENCIL_WRITE
+            | LAYOUT_COPY_DEST
+            | LAYOUT_RESOLVE_DEST
+            | LAYOUT_DIRECT_UNORDERED_ACCESS
+            | LAYOUT_DIRECT_COPY_DEST
+    ) || (compute && matches!(layout, LAYOUT_COMPUTE_UNORDERED_ACCESS | LAYOUT_COMPUTE_COPY_DEST))
+}
+
 fn written_layout(layout: u32) -> bool {
-    matches!(layout, 2 | 3 | 4 | 8 | 10 | 20 | 23)
+    written_layout_with(layout, compute_written_layouts())
 }
 
 /// `LARP_ALIAS_SYNC` (on unless `0`/`off`/`false`/`no`; only while the alias
@@ -2412,6 +2443,22 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every layout whose own access writes counts as written, including
+    /// the compute queue's two (26/29), and no other layout does. The old
+    /// list stays available for `LARP_BARRIER_COMPUTE_WRITES=0`.
+    #[test]
+    fn a_layout_is_written_exactly_for_draw_direct_and_compute_writes() {
+        let written = |compute: bool| -> Vec<u32> { (0..=45).filter(|&l| written_layout_with(l, compute)).collect() };
+        assert_eq!(written(false), [2, 3, 4, 8, 10, 20, 23]);
+        assert_eq!(written(true), [2, 3, 4, 8, 10, 20, 23, 26, 29]);
+        // D3D12_BARRIER_LAYOUT values: compute queue's UNORDERED_ACCESS and COPY_DEST.
+        assert_eq!(LAYOUT_COMPUTE_UNORDERED_ACCESS, 26);
+        assert_eq!(LAYOUT_COMPUTE_COPY_DEST, 29);
+        assert!(crate::portswitch::on(None));
+        assert!(!crate::portswitch::on(Some("0")));
+        assert!(!crate::portswitch::on(Some("off")));
+    }
 
     #[test]
     fn alias_activation_waits_for_the_work_before_it() {
