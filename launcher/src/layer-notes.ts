@@ -682,4 +682,99 @@ export const layerNotes: Record<string, Impact> = {
     "A local by-hash list under LARP_BY_HASH_DIR rewrites legacy sound multiply sequences for the listed programs. Turn off to disable. Rebuilds the shader cache.",
     "Only affects listed sound programs.",
   ),
+  LARP_COLD_PSO_EVICT: note(
+    "Let cold host pipelines go and rebuild them later.",
+    "Off by default. A host pipeline unused for a while is let go and made again from its saved blob on the next draw. Turn on to save memory on long sessions; keep off for the old retention.",
+    "Memory saving only; default off as upstream.",
+  ),
+  LARP_COLD_PSO_AFTER_S: note(
+    "Choose how long a cold pipeline is kept.",
+    "With cold pipeline eviction on, a host pipeline not used for this many seconds is let go. Unset uses 120 seconds, or 90 seconds on cards of 12 GB or less; values below 30 are raised to 30.",
+    "Only matters when cold pipeline eviction is enabled.",
+  ),
+  LARP_DSTORAGE_LOW_IO_PRIO: note(
+    "Give bulk streaming reads low I/O priority.",
+    "Off by default. Reopened DirectStorage reader handles used for bulk reads are hinted as low I/O priority so foreground mip reads go first. Turn on to try it; Wine ignores the hint.",
+    "May steady foreground streaming under heavy I/O; default off.",
+  ),
+  LARP_DSTORAGE_MIP_NORMAL_PRIO: note(
+    "Keep foreground mip reads at normal priority.",
+    "On by default. Mip reads and high-priority streaming requests use a normal-priority reader handle instead of sharing the bulk handle. Turn off to keep them on the bulk handle.",
+    "Priority separation for streaming reads.",
+  ),
+  LARP_LOG_HITCH_DETAIL: note(
+    "Log where a long frame spent its submission time.",
+    "When a hitch report is made, a line shows the lock, prep, refresh, send, async submit, sync submit and relay wait breakdown. Needs a non-zero hitch threshold. Off by default.",
+    "Diagnostic only.",
+  ),
+  LARP_FG_F9_ACCEPTED_PRESENT: note(
+    "Count generated frames only after an accepted Present.",
+    "On by default. The F9 monitor adds generated frames only when the preceding Present returned success, so a refused present does not inflate the count. Turn off for the old unconditional count.",
+    "Monitor accounting only.",
+  ),
+  LARP_CARD_CBV_ZERO_PAD: note(
+    "Zero-pad short card constant-buffer copies.",
+    "On by default. Card constant buffers copied from a host copy that is not a multiple of 256 bytes get a zero pad to the end of their aligned slot, so stale bytes cannot be read. Turn off for the old copy.",
+    "Rendering safety for short constant buffers.",
+  ),
+  LARP_DISPLAY_MODE_ROW: note(
+    "Use one display mode row in F10.",
+    "On by default. F10 shows Windowed, Borderless and Fullscreen in one row, migrates the old fullscreen option once and keeps Alt+Enter in sync. Turn off for the old Fullscreen row and switching.",
+    "Display settings only.",
+  ),
+  LARP_WINDOW_MODE: note(
+    "Choose windowed, borderless or fullscreen at launch.",
+    "Windowed, borderless or fullscreen (fullscreen and borderless both cover the monitor through the layer window). Unset lets the F10 display mode row or the old fullscreen setting decide. An explicit row in settings.ini wins over this variable.",
+    "Display mode only; takes effect at startup.",
+  ),
+  LARP_GEOMETRY_CHUNK_MB: note(
+    "Choose 1 or 2 MiB chunks for streamed geometry.",
+    "Streamed geometry large reserved buffers get their card memory in 1 or 2 MiB chunks instead of 4 MiB. Unset keeps 4 MiB; other values warn and keep 4 MiB.",
+    "Memory layout only; may change how much geometry memory is held.",
+  ),
+  LARP_SHADER_CACHE_FAST_WRITE: note(
+    "Write shader cache entries without a flush per entry.",
+    "Off by default. Cache entries are written with a checksum trailer and no per-entry flush; torn entries are detected, removed and rebuilt. Upstream measured no speed gain, so it stays off.",
+    "Cache durability option; default off.",
+  ),
+  LARP_REFLEX_CPU_SLEEP: note(
+    "Adapt Reflex pre-tick sleep to CPU load.",
+    "Auto (unset) watches NVAPI latency reports and skips or resumes the pre-tick sleep as the CPU load changes, keeping markers active. Always restores the old sleep every tick; never skips sleep unless frame generation or a frame limit holds.",
+    "May reduce input latency when the CPU is the limit.",
+  ),
+  LARP_CS_SPIN_FLOOR: note(
+    "Set a minimum spin time for critical sections.",
+    "When enabled with a value from 1 to 16384 cycles, the layer raises the critical-section spin count floor (halved on Intel long-PAUSE hosts). Zero or unset leaves it off.",
+    "Opt-in timing experiment; default off.",
+  ),
+  LARP_SHARPEN_IDLE_TRIM: note(
+    "Free sharpening scratch when idle.",
+    "On by default. Sharpen scratch and copy targets are released after 240 idle frames and when sharpening is disabled. Turn off to keep them allocated.",
+    "Saves memory while sharpening is idle.",
+  ),
+  LARP_WARP_IDLE_TRIM: note(
+    "Free Frame Warp targets when idle.",
+    "On by default. Frame Warp margin targets and the output copy are released when Frame Warp is disabled or idle. Turn off to keep them allocated.",
+    "Saves memory when Frame Warp is not in use.",
+  ),
+  LARP_RR_IDLE_GUIDES: note(
+    "Free decoded RR guides when Ray Reconstruction is not used.",
+    "On by default. Decoded guide target textures are released when Ray Reconstruction is refused, falls back or is inactive, and made again on the next RR frame. Turn off to keep them cached.",
+    "Saves memory when RR is off or refused.",
+  ),
+  LARP_CREATED_HINTS_SPLIT: note(
+    "Keep draw hints apart from creation records.",
+    "On by default. Draw hint lists are split from creation records and use their own fast set and lock, reducing contention on first draws. Turn off for the old shared lock.",
+    "Recording contention only.",
+  ),
+  LARP_PIPELINE_LOOKUP_FAST: note(
+    "Reuse root-signature lookup buffers.",
+    "On by default. Root-signature lookups reuse thread-local key storage and format the shader name once per pipeline instead of allocating and formatting on every use. Turn off for fresh allocations.",
+    "Reduces allocation during pipeline creation.",
+  ),
+  LARP_RESIDENCY_FAST_SETTLE: note(
+    "Query only the matching paging fence when settling.",
+    "On by default. During normal publication, residency settlement checks only the fence that matches the request instead of pruning every pending fence first. Turn off for the old prune-all path.",
+    "Reduces bookkeeping on texture residency.",
+  ),
 }
