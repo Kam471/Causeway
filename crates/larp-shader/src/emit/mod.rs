@@ -103,6 +103,7 @@ mod bitcode;
 mod buffer_tests;
 pub(crate) mod by_hash;
 pub use by_hash::{code_key, rules_for};
+pub use shader::dropped_wave_pins;
 pub mod sites;
 mod container;
 mod f16native;
@@ -117,6 +118,7 @@ mod rect;
 mod sampler;
 mod shader;
 mod threading;
+mod tile_balance;
 pub mod validator;
 mod wave;
 
@@ -283,6 +285,11 @@ pub fn set_host_vendor(id: u32) {
 /// Whether the host GPU is NVIDIA (PCI vendor 0x10DE).
 pub(crate) fn host_nvidia() -> bool {
     HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed) == 0x10DE
+}
+
+/// Whether the host GPU is AMD (PCI vendor 0x1002).
+pub(crate) fn host_is_amd() -> bool {
+    HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed) == AMD
 }
 
 /// Whether this host's graphics stages add the host's zero to their user-data rows
@@ -528,12 +535,14 @@ fn host_float_bits_are_nvidias_and_three_at_most() {
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
 ///   over the blocks above it, 128 loop-invariant code out of loops,
-///   2048 a select whose uses need one side gives that side (vodka's
-///   `GUARDS`), 8192 one read of a read-only raw view for one place over
-///   the blocks above it while nothing is stored (vodka's `DOM_LOADS`),
-///   4096 reads of consecutive dwords of a read-only raw view in a block
-///   as one read of up to 4 (vodka's `WIDE`), 16384 integer clamps,
-///   masks and overflow tests that cannot change a value dropped by
+///   256 redundant TGSM-only barriers, 512 provably finite legacy-multiply
+///   zero-guards, 1024 register-pressure relief (input sinking, cb0 remat,
+///   uniform promotion), 2048 a select whose uses need one side gives that
+///   side (vodka's `GUARDS`), 8192 one read of a read-only raw view for one
+///   place over the blocks above it while nothing is stored (vodka's
+///   `DOM_LOADS`), 4096 reads of consecutive dwords of a read-only raw view
+///   in a block as one read of up to 4 (vodka's `WIDE`), 16384 integer
+///   clamps, masks and overflow tests that cannot change a value dropped by
 ///   unsigned bounds (vodka's `INT_RANGE`, its bit 128 being LICM here).
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
@@ -973,7 +982,7 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
     let dxil = c
         .part(FourCC::DXIL)
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    crate::native_programs(dxil.data)?
+    let mut native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {
             matches!(
@@ -984,7 +993,9 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
         .ok_or(ShaderError::Unsupported {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
-        })
+        })?;
+    tile_balance::apply(c.raw, &mut native);
+    Ok(native)
 }
 
 /// Whether [`translate`] of `container` can differ between builds with and without the

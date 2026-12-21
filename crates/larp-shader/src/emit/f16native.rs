@@ -16,10 +16,11 @@
 //! float under 2^11. It needs no device feature beyond what every
 //! translation already needs (SM 6.6).
 //!
-//! Modes (unset, 0, off: today's translation byte for byte):
-//! - 1 (or on): the short form at every narrowing. Part of the shader
-//!   cache's key (through larp_shader::SWITCHES), so the first run with it
-//!   set translates everything it loads.
+//! Modes: unset, 1, on, true, yes or an unrecognised value use the short
+//! form (the default); 0, off, false or no keep today's emulation byte for
+//! byte; report names the report mode (not live here, so the emulation is
+//! emitted). The short form is used at every narrowing and is part of the
+//! shader cache's key (through larp_shader::SWITCHES).
 
 /// The mode of f16_native.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,23 +41,25 @@ impl F16Native {
     }
 }
 
-/// The mode of a switch value (None: unset); the second is the value when
-/// it is none of the known ones (then off).
+/// The mode of a switch value (None: unset, which is the default short
+/// form); the second is the value when it is none of the known ones (still
+/// the default, with the value kept for the report).
 fn parse(v: Option<&str>) -> (F16Native, Option<String>) {
     let Some(v) = v else {
-        return (F16Native::Off, None);
+        return (F16Native::Live, None);
     };
     let v = v.trim().to_ascii_lowercase();
     match v.as_str() {
-        "" | "0" | "off" => (F16Native::Off, None),
+        "" | "1" | "on" | "true" | "yes" => (F16Native::Live, None),
+        "0" | "off" | "false" | "no" => (F16Native::Off, None),
         "report" => (F16Native::Report, None),
-        "1" | "on" => (F16Native::Live, None),
-        _ => (F16Native::Off, Some(v)),
+        _ => (F16Native::Live, Some(v)),
     }
 }
 
 /// The switch as set (read once), and the value it was set to when that is
-/// none of the known ones (then off).
+/// none of the known ones (the default short form, with the value kept for
+/// the report).
 pub fn f16_native_setting() -> (F16Native, Option<&'static str>) {
     static SET: std::sync::OnceLock<(F16Native, Option<&'static str>)> = std::sync::OnceLock::new();
     *SET.get_or_init(|| {
@@ -169,14 +172,21 @@ mod tests {
     use super::{F16Native, parse};
 
     #[test]
-    fn the_switch_parses_or_stays_off() {
-        assert_eq!(parse(None).0, F16Native::Off);
+    fn the_switch_parses_and_defaults_on() {
+        assert_eq!(parse(None).0, F16Native::Live);
+        assert_eq!(parse(Some("")).0, F16Native::Live);
         assert_eq!(parse(Some("0")).0, F16Native::Off);
+        assert_eq!(parse(Some("off")).0, F16Native::Off);
+        assert_eq!(parse(Some("false")).0, F16Native::Off);
+        assert_eq!(parse(Some("no")).0, F16Native::Off);
         assert_eq!(parse(Some(" Report ")).0, F16Native::Report);
         assert_eq!(parse(Some("1")).0, F16Native::Live);
         let (mode, unknown) = parse(Some("yes"));
-        assert_eq!(mode, F16Native::Off);
-        assert_eq!(unknown.as_deref(), Some("yes"));
+        assert_eq!(mode, F16Native::Live);
+        assert_eq!(unknown, None);
+        let (mode, unknown) = parse(Some("bogus"));
+        assert_eq!(mode, F16Native::Live, "unknown values keep the default");
+        assert_eq!(unknown.as_deref(), Some("bogus"));
     }
 
     /// The f32 of half h, exactly, built in f64 (independent of both forms).
