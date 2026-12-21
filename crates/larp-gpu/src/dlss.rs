@@ -651,16 +651,38 @@ pub fn allow_mfg_unlocker(on: bool) {
     MFG_ALLOWED.store(on, std::sync::atomic::Ordering::Release);
 }
 
+/// Whether the `mfg_unlocker` setting allows the built-in and external unlockers.
+pub(crate) fn mfg_allowed() -> bool {
+    MFG_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn mfg_path_set() -> bool {
+    std::env::var_os("LARP_MFG_UNLOCKER").is_some_and(|p| !p.is_empty())
+}
+
 pub fn mfg_unlocker_status() -> String {
     use std::sync::atomic::Ordering::Acquire;
     if MFG_LOADED.load(Acquire) {
-        if MFG_ALLOWED.load(Acquire) { "loaded".to_owned() } else { "loaded; off after a restart".to_owned() }
-    } else if std::env::var_os("LARP_MFG_UNLOCKER").is_none_or(|p| p.is_empty()) {
+        return if MFG_ALLOWED.load(Acquire) { "loaded".to_owned() } else { "loaded; off after a restart".to_owned() };
+    }
+    let allowed = MFG_ALLOWED.load(Acquire);
+    if !allowed {
+        return if crate::mfg::gate_patched() {
+            "Built-in MFG Unlocker patched; off after a restart".to_owned()
+        } else {
+            "off".to_owned()
+        };
+    }
+    let external = mfg_path_set();
+    if let Some(note) = crate::mfg::status_note() {
+        // The built-in unlocker answers; an external DLL that is configured but
+        // not loaded still needs a restart to load.
+        return if external { format!("{note} External DLL not loaded: restart.") } else { note };
+    }
+    if !external {
         "not installed: put MFGUnlocker.dll in bin\\mfg".to_owned()
-    } else if MFG_ALLOWED.load(Acquire) {
-        "not loaded: restart".to_owned()
     } else {
-        "off".to_owned()
+        "not loaded: restart".to_owned()
     }
 }
 
@@ -683,6 +705,7 @@ pub(crate) fn load_mfg_unlocker() {
             tracing::warn!(path = %std::path::Path::new(&path).display(), error = %std::io::Error::last_os_error(), "MFG unlocker: not loaded");
         } else {
             MFG_LOADED.store(true, std::sync::atomic::Ordering::Release);
+            crate::mfg::set_external_loaded(true);
             tracing::info!(path = %std::path::Path::new(&path).display(), "MFG unlocker: loaded (a mod; NVIDIA does not support it)");
         }
     });

@@ -2,10 +2,11 @@
 //! generators: NVIDIA's DLSS frame generation, through NVIDIA Streamline
 //! ([`crate::streamline`]), or AMD's FSR frame generation
 //! ([`crate::fsrfg`]). How many frames are generated to each of
-//! the title's (none, or one, two or three: 2x to 4x) and by which
+//! the title's (none, or one to five: 2x to 6x, the built-in MFG unlocker
+//! raising DLSS's maximum where the card and gate allow) and by which
 //! generator are asked for at any time ([`ask`], [`ask_generator`], from the
 //! layer's settings: at the start and from its menu), within what the
-//! generator offers ([`offered`]: DLSS up to three, FSR one); off until
+//! generator offers ([`offered`]: DLSS up to five with the unlocker, FSR one); off until
 //! asked. Unless one is named, DLSS generates where Streamline is loaded
 //! and offers it, else FSR where AMD's runtime does. Either generator works
 //! with either of the layer's upscalers: both answer the title's upscaler
@@ -135,8 +136,15 @@ fn color_buffers_hdr_tracks_scrgb_and_asked_hdr10() {
     assert!(!color_buffers_hdr(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM.0, true, true));
 }
 
-/// The most frames generated to one of the title's (a 4x rate).
-const MOST_GENERATED: u32 = 3;
+/// The most frames generated to one of the title's (a 6x rate).
+const MOST_GENERATED: u32 = 5;
+
+/// Raw offered maximum clamped to the current per-title-frame cap; `LARP_MFG_BUILTIN=0`/`off`
+/// restores the old 4x cap (3 generated frames). Pure, so the rollback is tested.
+fn cap_most(most: u32, builtin: bool) -> u32 {
+    let cap = if builtin { MOST_GENERATED } else { crate::mfg::LEGACY_MOST_GENERATED };
+    most.clamp(1, cap)
+}
 
 /// The state our input copies are in between the lists that use them.
 const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -239,14 +247,22 @@ fn can(generator: Generator) -> bool {
 }
 
 /// The most frames `generator` can generate to one of the title's, or why
-/// it cannot in this run.
+/// it cannot in this run. DLSS applies the built-in MFG unlocker's effective
+/// maximum dynamically (`LARP_MFG_BUILTIN`), and Streamline respects the same
+/// rollback cap.
 fn offered_by(generator: Generator) -> Result<u32, String> {
     if let Some(why) = GAVE_UP[generator.index()].get() {
         return Err(format!("given up for the rest of the run: {why}"));
     }
     match OFFERED[generator.index()].get() {
-        Some(Ok(_)) if generator == Generator::Streamline => available_streamline(),
-        Some(found) => found.clone(),
+        Some(Ok(_)) if generator == Generator::Streamline => {
+            available_streamline().map(|most| cap_most(most, crate::mfg::builtin_on()))
+        }
+        Some(Ok(raw)) if generator == Generator::Dlss => {
+            Ok(crate::mfg::effective_max_generated(*raw).clamp(1, MOST_GENERATED))
+        }
+        Some(Ok(raw)) => Ok(*raw),
+        Some(Err(why)) => Err(why.clone()),
         None => Err(NO_UPSCALER.to_owned()),
     }
 }
@@ -351,6 +367,12 @@ pub fn status() -> String {
     if asked > most {
         said.push_str(&format!(" Its most is {}x.", most + 1));
     }
+    if generator == Generator::Dlss
+        && let Some(note) = crate::mfg::status_note()
+    {
+        said.push(' ');
+        said.push_str(&note);
+    }
     said
 }
 
@@ -363,21 +385,73 @@ fn fsr_version() -> String {
     })
 }
 
+/// The four-part version of a `VS_FIXEDFILEINFO`, found by its signature with
+/// the structure version 1.0 behind it (`verrsrc.h`); the signature alone is
+/// also in the code of a file that reads version resources itself.
+pub(crate) fn file_version(file: &[u8]) -> Option<[u16; 4]> {
+    // The signature, then the structure's version where the whole is sought.
+    let start = [0xFEEF_04BD_u32.to_le_bytes(), 0x0001_0000_u32.to_le_bytes()].concat();
+    let at = file.windows(start.len()).position(|w| w == start)?;
+    let u32_at = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?));
+    let (most, least) = (u32_at(at + 8)?, u32_at(at + 12)?);
+    Some([
+        (most >> 16) as u16,
+        most as u16,
+        (least >> 16) as u16,
+        least as u16,
+    ])
+}
+
+#[cfg(test)]
+#[test]
+fn file_version_reads_fixed_file_info() {
+    let fixed: Vec<u8> = [0xFEEF_04BD_u32, 0x0001_0000, (310 << 16) | 9, 16 << 16]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let mut file = vec![0u8; 16];
+    file.extend_from_slice(&fixed);
+    file.extend_from_slice(&[0u8; 8]);
+    assert_eq!(file_version(&file), Some([310, 9, 16, 0]));
+    assert_eq!(file_version(&[0u8; 32]), None);
+    // The 1.0 structure version is required, not just the signature.
+    let mut wrong = fixed.clone();
+    wrong[4..8].copy_from_slice(&2u32.to_le_bytes());
+    assert_eq!(file_version(&wrong), None);
+}
+
+#[cfg(test)]
+#[test]
+fn rollback_switch_and_effective_max_map_generators_to_their_cap() {
+    assert_eq!(cap_most(0, true), 1);
+    assert_eq!(cap_most(3, true), 3);
+    assert_eq!(cap_most(5, true), 5);
+    assert_eq!(cap_most(9, true), 5);
+    // `LARP_MFG_BUILTIN=0`/`off`: old 4x cap (3 generated) for every generator.
+    assert_eq!(cap_most(0, false), 1);
+    assert_eq!(cap_most(3, false), 3);
+    assert_eq!(cap_most(5, false), 3);
+    // DLSS effective max mapping with the built-in unlocker on/off.
+    use crate::mfg::{Arch, effective_max_generated_with};
+    assert_eq!(effective_max_generated_with(5, Arch::Blackwell, true, false, false, false, false, 5, true), 5);
+    assert_eq!(effective_max_generated_with(5, Arch::Ada, true, false, true, false, false, 5, true), 5);
+    assert_eq!(effective_max_generated_with(3, Arch::Ada, true, false, false, true, false, 5, true), 1);
+    assert_eq!(effective_max_generated_with(5, Arch::Blackwell, true, false, false, false, false, 5, false), 3);
+}
+
 /// What was asked for.
 fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
 
 /// The generator asked for, and the count asked for within what it offers.
+/// Uses [`offered_by`] so the built-in MFG unlocker's effective maximum (and
+/// the `LARP_MFG_BUILTIN` rollback) apply here too, and Streamline's most is
+/// read again from its present-path value (`DLSS_MOST`) once it is known.
 fn wanted() -> (Generator, u32) {
     let generator = chosen();
-    match OFFERED[generator.index()].get() {
-        // Streamline's most is known only once its present path has asked
-        // DLSS-G (`DLSS_MOST`); [`prepare`] kept 1, so read it again here.
-        Some(Ok(_)) if generator == Generator::Streamline && can(generator) => {
-            (generator, asked().min(available_streamline().unwrap_or(1)))
-        }
-        Some(Ok(most)) if can(generator) => (generator, asked().min(*most)),
+    match offered_by(generator) {
+        Ok(most) if can(generator) => (generator, asked().min(most)),
         _ => (generator, 0),
     }
 }
@@ -431,14 +505,13 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
 pub fn prepare() -> Vec<String> {
     let mut lines = Vec::new();
     for generator in Generator::BOTH {
-        let found = OFFERED[generator.index()]
-            .get_or_init(|| match generator {
-                Generator::Dlss => available_dlss(),
-                Generator::Fsr => available_fsr(),
-                Generator::Mvfg => available_mvfg(),
-                Generator::Streamline => available_streamline(),
-            })
-            .clone();
+        let _ = OFFERED[generator.index()].get_or_init(|| match generator {
+            Generator::Dlss => available_dlss(),
+            Generator::Fsr => available_fsr(),
+            Generator::Mvfg => available_mvfg(),
+            Generator::Streamline => available_streamline(),
+        });
+        let found = offered_by(generator);
         let name = generator.name();
         lines.push(match found {
             Ok(most) => format!(
@@ -494,11 +567,19 @@ fn available_dlss() -> Result<u32, String> {
         return Err(format!("frame generation needs a newer driver (at least {:?}.{:?})", driver.0, driver.1));
     }
     if available != Some(1) {
+        let legacy_hint = if matches!(crate::mfg::arch(), crate::mfg::Arch::AmpereTuring)
+            && !crate::mfg::external_loaded()
+        {
+            "; RTX 20/30 lacks hardware DLSS Frame Generation - switch to FSR FG or MVFG, or enable an external MFG Unlocker DLL with Streamline"
+        } else {
+            ""
+        };
         return Err(format!(
             "frame generation is not available (FrameGeneration.Available {available:?}, FeatureInitResult \
-             {init_result:?}; the model nvngx_dlssg.dll is looked for in the model folder LARP_DLSS_PATH)"
+             {init_result:?}; the model nvngx_dlssg.dll is looked for in the model folder LARP_DLSS_PATH){legacy_hint}"
         ));
     }
+    crate::mfg::try_unlock_loaded_providers();
     Ok(most.unwrap_or(1).clamp(1, MOST_GENERATED))
 }
 
@@ -1836,9 +1917,11 @@ fn make_ngx(list: &ID3D12GraphicsCommandList, picture: (u32, u32, i32), render: 
     map.set_u32(c"DLSSG.InternalWidth", render[0]);
     map.set_u32(c"DLSSG.InternalHeight", render[1]);
     map.set_u32(c"DLSSG.DynamicResolution", 0);
+    crate::mfg::try_unlock_loaded_providers();
     let mut handle = std::ptr::null_mut();
     // SAFETY: an open list of ours, a map of the core's and its out pointer.
     let result = unsafe { (ngx.create)(list.as_raw(), NGX_FEATURE_FRAME_GENERATION, params, &mut handle) };
+    crate::mfg::try_unlock_loaded_providers();
     if !succeeded(result) || handle.is_null() {
         // SAFETY: a map from `allocate`.
         unsafe { (ngx.destroy)(params) };
