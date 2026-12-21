@@ -101,10 +101,6 @@ pub(crate) struct Shadow {
     seen: AtomicU64,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
-    /// Skip the taken buffers' sub-ranges in [`Shadow::copy`] (a window made
-    /// clean of them, `LARP_WINDOW_CLEAR_OF_TAKEN`; false for a window whose
-    /// own ask met a taken buffer).
-    skip_taken: bool,
     /// `buffer` is in the card's memory and `data` maps it there
     /// (write-combined, over the bus): the CPU writes it and must not read
     /// it ([`WINDOW_MAPPED_MOST`]).
@@ -1060,6 +1056,24 @@ pub(crate) fn outside(from: usize, to: usize, mut skip: Vec<(usize, usize)>) -> 
         out.push((at, to));
     }
     out
+}
+
+/// The pieces a shadow copy may read, if taken ranges must be excluded: only
+/// a window outside buffers that is not owned by the GPU, when `taken` returns
+/// non-empty ranges (CNF Inevitable Build 1.0.17).
+#[inline]
+fn copy_parts(
+    from: usize,
+    to: usize,
+    window: bool,
+    owned: bool,
+    taken: impl FnOnce() -> Vec<(usize, usize)>,
+) -> Option<Vec<(usize, usize)>> {
+    if from >= to || !window || owned {
+        return None;
+    }
+    let taken = taken();
+    (!taken.is_empty()).then(|| outside(from, to, taken))
 }
 
 /// Snapshot memory kept for reuse (already touched, so no page faults).
@@ -2328,7 +2342,6 @@ impl Shadow {
             card: None,
             seen: AtomicU64::new(u64::MAX),
             window: false,
-            skip_taken: true,
             mapped: false,
             owned: false,
             taken: false,
@@ -3575,24 +3588,29 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
-        // A window made clear of the taken buffers keeps clear of ones taken
-        // since: those sub-ranges are left out of the copy, from one read of
-        // the region map (empty, without allocating, when nothing is taken).
-        if from < to && self.window && !self.owned && self.skip_taken && window_clear_of_taken() {
-            let taken = crate::regions::taken_in(from, to);
-            if !taken.is_empty() {
-                let mut copied = 0;
-                for (lo, hi) in outside(from, to, taken) {
-                    #[cfg(feature = "diagnostics")]
-                    crate::regions::read(lo, hi);
-                    // SAFETY: inside the mapping (`lo` and `hi` are within `[from, to)`, inside the buffer).
-                    let at = unsafe { self.data.add(lo - start) };
-                    crate::host::copy_mapped(at, lo as *const u8, hi - lo, false);
-                    self.card_changed(lo - start, hi - start);
-                    copied += hi - lo;
-                }
-                return copied;
+        // A window outside buffers leaves taken sub-ranges out of its copy,
+        // from one read of the region map (empty, without allocating, when
+        // nothing is taken): the bytes there belong to the GPU's own copy of
+        // the buffer, not to title memory (`LARP_WINDOW_CLEAR_OF_TAKEN`; CNF
+        // Inevitable Build 1.0.17).
+        if let Some(parts) = copy_parts(from, to, self.window, self.owned, || {
+            if window_clear_of_taken() {
+                crate::regions::taken_in(from, to)
+            } else {
+                Vec::new()
             }
+        }) {
+            let mut copied = 0;
+            for (lo, hi) in parts {
+                #[cfg(feature = "diagnostics")]
+                crate::regions::read(lo, hi);
+                // SAFETY: inside the mapping (`lo` and `hi` are within `[from, to)`, inside the buffer).
+                let at = unsafe { self.data.add(lo - start) };
+                crate::host::copy_mapped(at, lo as *const u8, hi - lo, false);
+                self.card_changed(lo - start, hi - start);
+                copied += hi - lo;
+            }
+            return copied;
         }
         #[cfg(feature = "diagnostics")]
         if from < to {
@@ -4172,12 +4190,21 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
         crate::host::retire(shadow);
     }
     if take.is_some() {
-        let windows = {
-            let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
-            loose.range((start.saturating_sub(WINDOW), 0)..(end, 0)).filter(|(k, _)| k.0 + k.1 > start).count()
-        };
-        for _ in 0..windows {
-            crate::regions::refused(crate::regions::Refused::WindowBefore, start as usize, len as usize);
+        if window_clear_of_taken() {
+            // Loose title mirrors over the new taken buffer would keep serving
+            // (and refreshing) stale title bytes: retire the map's non-owned
+            // windows over it so later asks make clipped windows instead (CNF
+            // Inevitable Build 1.0.17, issue #266). Held copies age out through
+            // `let_go_idle`.
+            let_go_windows_over(start, end);
+        } else {
+            let windows = {
+                let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+                loose.range((start.saturating_sub(WINDOW), 0)..(end, 0)).filter(|(k, _)| k.0 + k.1 > start).count()
+            };
+            for _ in 0..windows {
+                crate::regions::refused(crate::regions::Refused::WindowBefore, start as usize, len as usize);
+            }
         }
     }
 }
@@ -5797,11 +5824,83 @@ fn cover(windows: impl Iterator<Item = (u64, u64)>) -> u64 {
 /// Copies of title memory outside buffers, by (start, length).
 static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::new());
 
+/// The most bytes a window of [`LOOSE`] was made with (a window is
+/// [`WINDOW`] or more): how far below an address a window holding it may
+/// start ([`windows_over`]).
+static WINDOW_MOST: AtomicU64 = AtomicU64::new(WINDOW);
+
+/// The keys (start, bytes) of the windows of `windows` that share a byte
+/// with `[start, end)`, lowest first; `most`: the most bytes any window has
+/// ([`WINDOW_MOST`]), so the search starts no lower than a window that can
+/// reach `start`.
+fn windows_over<V>(windows: &BTreeMap<(u64, u64), V>, start: u64, end: u64, most: u64) -> Vec<(u64, u64)> {
+    if start >= end {
+        return Vec::new();
+    }
+    windows
+        .range((start.saturating_sub(most), 0)..(end, 0))
+        .filter(|(k, _)| k.0 + k.1 > start)
+        .map(|(k, _)| *k)
+        .collect()
+}
+
+/// A buffer of title memory `[start, end)` was taken (`crate::wcheap`): the
+/// windows of title memory outside buffers that share a byte with it leave
+/// the table, with their copies (which the lists that hold them keep alive),
+/// and the views that name them are told, so none answers an ask again (CNF
+/// Inevitable Build 1.0.17). A window of memory the GPU owns (the alias
+/// pool's) holds its bytes alone and is left.
+fn let_go_windows_over(start: u64, end: u64) {
+    let gone: Vec<Arc<Shadow>> = {
+        let mut loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = windows_over(&loose, start, end, WINDOW_MOST.load(Ordering::Relaxed));
+        let mut gone = Vec::new();
+        for k in keys {
+            if loose.get(&k).is_some_and(|s| s.owned) {
+                continue;
+            }
+            if let Some(shadow) = loose.remove(&k) {
+                // Under the lock, as `loose` tells a window made.
+                crate::descriptor::stage::changed(k.0, k.0 + k.1);
+                gone.push(shadow);
+            }
+        }
+        gone
+    };
+    for shadow in gone {
+        crate::host::retire(shadow);
+    }
+}
+
+/// What an ask of `[address, end)` that no buffer held when the table was
+/// read does about the buffers the GPU owns that it reaches
+/// (`crate::wcheap`), asked under [`LOOSE`]'s lock: a buffer taken since,
+/// whose entry is in the table, holds it ([`Reach::Held`]: it is looked up
+/// again); else it reaches into one that holds it not ([`Reach::Partly`]) or
+/// into none (CNF Inevitable Build 1.0.17).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reach {
+    None,
+    Held,
+    Partly,
+}
+
+fn reach(address: u64, end: u64) -> Reach {
+    if !crate::regions::touches_taken(address as usize, (end - address) as usize) {
+        return Reach::None;
+    }
+    // The table after the windows' (the order `let_go_windows_over` keeps:
+    // no one holds the table and asks for the windows).
+    if holding_span(&buffers(), address, end).is_some() { Reach::Held } else { Reach::Partly }
+}
+
 /// `LARP_WINDOW_CLEAR_OF_TAKEN` (on unless `0` or `off`; larp-rtx, from
-/// larpcity #392 by Lakanya): the 4 MiB windows over title memory outside
-/// buffers are clamped clear of the buffers the GPU has taken, and their
-/// copies leave taken sub-ranges out, so a window never copies bytes a taken
-/// buffer holds. Off: windows as before. Read once.
+/// larpcity #392 by Lakanya, plus CNF Inevitable Build 1.0.17): the 4 MiB
+/// windows over title memory outside buffers are clamped clear of the buffers
+/// the GPU has taken, their copies leave taken sub-ranges out (also for a
+/// window whose ask itself met a taken buffer), and a buffer taken over a
+/// window retires it so later asks make clipped windows or find the buffer's
+/// own copy. Off: windows as before. Read once.
 fn window_clear_of_taken() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -5817,6 +5916,14 @@ fn window_clear_of_taken() -> bool {
 fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
     let (start, len) = window_of(address, end, WINDOW);
+    // A buffer taken since the table was read may hold the ask now: look it
+    // up again rather than answer it with a window (CNF Inevitable Build
+    // 1.0.17). The windows' lock is let go first: `lookup` may come back here.
+    if window_clear_of_taken() && reach(address, end) == Reach::Held {
+        drop(map);
+        let asked = end.saturating_sub(address).max(1);
+        return lookup(address, asked, end, Request::Demand);
+    }
     // `LARP_WINDOW_CLEAR_OF_TAKEN`: clamped clear of taken buffers, and
     // whether it is still over one, from one read of the region map.
     // Off: as made, and over a taken buffer where it meets one.
@@ -5869,10 +5976,11 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         crate::descriptor::stage::changed(start, start + len);
         return Some(shadow);
     }
-    // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
-    // its bytes there title memory's (counted, and said). With
-    // `LARP_WINDOW_CLEAR_OF_TAKEN` reached only when the ask itself meets
-    // the buffer, so the window could not be clamped clear of it.
+    // Partly over a taken buffer (`crate::wcheap`): a window as any, whose
+    // copy leaves the buffer's bytes alone (`Shadow::copy`; counted, and
+    // said). With `LARP_WINDOW_CLEAR_OF_TAKEN` reached only when the ask
+    // itself meets the buffer, so the window could not be clamped clear of
+    // it.
     if over_taken {
         crate::regions::window_over_taken(
             address as usize,
@@ -5903,10 +6011,10 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     }
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
-    shadow.skip_taken = !over_taken;
     shadow.mapped = is_mapped;
     let shadow = Arc::new(shadow);
     note(&shadow);
+    WINDOW_MOST.fetch_max(len, Ordering::Relaxed);
     map.insert((start, len), shadow.clone());
     crate::descriptor::stage::changed(start, start + len);
     Some(shadow)
@@ -5942,6 +6050,44 @@ pub(crate) fn near(va: u64) -> String {
         ));
     }
     text
+}
+
+#[cfg(test)]
+mod window_taken_tests {
+    use super::*;
+
+    #[test]
+    fn copy_parts_leaves_taken_ranges_out_only_for_non_owned_windows() {
+        let parts = copy_parts(0x1000, 0x5000, true, false, || vec![(0x2000, 0x3000)]);
+        assert_eq!(parts, Some(vec![(0x1000, 0x2000), (0x3000, 0x5000)]));
+        assert_eq!(copy_parts(0x1000, 0x5000, false, false, || vec![(0x2000, 0x3000)]), None);
+        assert_eq!(copy_parts(0x1000, 0x5000, true, true, || vec![(0x2000, 0x3000)]), None);
+        assert_eq!(copy_parts(0x1000, 0x5000, true, false, Vec::new), None);
+        assert_eq!(copy_parts(0x1000, 0x1000, true, false, || vec![(0x2000, 0x3000)]), None);
+    }
+
+    #[test]
+    fn windows_over_finds_only_overlapping_windows_within_the_longest() {
+        let mut windows: BTreeMap<(u64, u64), u32> = BTreeMap::new();
+        windows.insert((0x1000_0000, WINDOW), 1);
+        windows.insert((0x1000_0000 + WINDOW, WINDOW), 2);
+        windows.insert((0x1000_0000 + 2 * WINDOW, 2 * WINDOW), 3);
+        let keys = windows_over(&windows, 0x1000_0000 + WINDOW + 0x10_0000, 0x1000_0000 + WINDOW + 0x20_0000, 2 * WINDOW);
+        assert_eq!(keys, vec![(0x1000_0000 + WINDOW, WINDOW)]);
+        let keys = windows_over(
+            &windows,
+            0x1000_0000 + WINDOW - 0x1000,
+            0x1000_0000 + WINDOW + 0x1000,
+            2 * WINDOW,
+        );
+        assert_eq!(keys, vec![(0x1000_0000, WINDOW), (0x1000_0000 + WINDOW, WINDOW)]);
+        let keys = windows_over(&windows, 0x1000_0000, 0x1000_0000 + 0x1000, WINDOW);
+        assert_eq!(keys, vec![(0x1000_0000, WINDOW)]);
+        let keys = windows_over(&windows, 0x1000_0000 + 2 * WINDOW + 0x1000, 0x1000_0000 + 3 * WINDOW, 2 * WINDOW);
+        assert_eq!(keys, vec![(0x1000_0000 + 2 * WINDOW, 2 * WINDOW)]);
+        assert!(windows_over(&windows, 0x2000_0000, 0x2000_1000, WINDOW).is_empty());
+        assert!(windows_over(&windows, 0x1000_0000, 0x1000_0000, WINDOW).is_empty());
+    }
 }
 
 #[cfg(test)]

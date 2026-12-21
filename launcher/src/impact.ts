@@ -1729,7 +1729,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'Memory windows stay clear of buffers the graphics card owns.',
-    detail: 'Memory windows clamped clear of GPU-owned buffers (larpcity PR 392). Risk low. From kit 6, on by default in the build; a "0" line turns it off. Not measured on hardware.',
+    detail: 'Memory windows clamped clear of GPU-owned buffers, taken sub-ranges left out of window copies, and windows retired when a buffer is taken over them (larpcity PR 392, CNF Inevitable Build 1.0.17). Risk low. From kit 6, on by default in the build; a "0" line turns it off. Not measured on hardware.',
   },
   LARP_FAST_FP: {
     fps: 'not measured', risk: 'watch', why: 'On: a fix or small saving from upstream.',
