@@ -1726,7 +1726,6 @@ fn root_signature(
         }
         return Ok(root);
     }
-    }
     let input = if compute {
         D3D12_ROOT_SIGNATURE_FLAG_NONE
     } else {
