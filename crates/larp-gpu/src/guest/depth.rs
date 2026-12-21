@@ -85,6 +85,161 @@ impl Results {
     }
 }
 
+fn enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "on" | "true" | "yes"
+        )
+    })
+}
+
+fn diagnostics() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| enabled(std::env::var("CAUSEWAY_DEPTH_DIAG").ok().as_deref()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FirstMismatch {
+    texel: usize,
+    expected: u32,
+    got: u32,
+    shader: u32,
+    kind: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CopyStats {
+    matched: usize,
+    zero: usize,
+    unwritten: usize,
+    stale_clear: usize,
+    other: usize,
+    dense_rows: bool,
+    first: Option<FirstMismatch>,
+}
+
+fn mismatch_kind(plane: Plane, expected: u32, got: u32, dense_rows: bool) -> &'static str {
+    if plane == Plane::D32 {
+        return if got == 0 {
+            "zero"
+        } else if got == u32::MAX {
+            "unwritten 0xff"
+        } else if dense_rows {
+            "dense rows (row-pitch)"
+        } else {
+            "other"
+        };
+    }
+    let low = got & 0x00ff_ffff;
+    if low == 0 {
+        "zero depth"
+    } else if got == u32::MAX || low == 0x00ff_ffff {
+        "unwritten 0xff"
+    } else if low == Plane::D24.bits(0, 0) {
+        "stale clear"
+    } else if (got >> 8) & 0x00ff_ffff == expected
+        || (got << 8) & 0x00ff_ffff == expected
+        || (got >> 16) & 0x00ff_ffff == expected
+    {
+        "byte shift"
+    } else if dense_rows {
+        "dense rows (row-pitch)"
+    } else {
+        "other"
+    }
+}
+
+fn copy_stats(plane: Plane, pass: usize, stride: usize, words: &[u32]) -> CopyStats {
+    let base = SAMPLES + pass * HEIGHT * stride;
+    let clear = plane.bits(0, 0);
+    let mut stats = CopyStats {
+        matched: 0,
+        zero: 0,
+        unwritten: 0,
+        stale_clear: 0,
+        other: 0,
+        dense_rows: true,
+        first: None,
+    };
+    let mut first_raw = None;
+    for i in 0..PIXELS {
+        let expected = plane.bits(pass, i);
+        let got = words[base + (i / WIDTH) * stride + i % WIDTH];
+        let shader = words[pass * PIXELS + i];
+        let low = got & 0x00ff_ffff;
+        let ok = match plane {
+            Plane::D32 => got == expected,
+            Plane::D24 => low == expected,
+        };
+        if ok {
+            stats.matched += 1;
+        } else {
+            if (plane == Plane::D24 && low == 0) || (plane == Plane::D32 && got == 0) {
+                stats.zero += 1;
+            } else if got == u32::MAX || (plane == Plane::D24 && low == 0x00ff_ffff) {
+                stats.unwritten += 1;
+            } else if plane == Plane::D24 && low == clear {
+                stats.stale_clear += 1;
+            } else {
+                stats.other += 1;
+            }
+            if first_raw.is_none() {
+                first_raw = Some((i, expected, got, shader));
+            }
+        }
+        let dense = words[base + i];
+        let dense_ok = match plane {
+            Plane::D32 => dense == expected,
+            Plane::D24 => dense & 0x00ff_ffff == expected,
+        };
+        stats.dense_rows &= dense_ok;
+    }
+    if let Some((texel, expected, got, shader)) = first_raw {
+        stats.first = Some(FirstMismatch {
+            texel,
+            expected,
+            got,
+            shader,
+            kind: mismatch_kind(plane, expected, got, stats.dense_rows),
+        });
+    }
+    stats
+}
+
+fn report_copy_diagnostics(plane: Plane, stride: usize, words: &[u32]) {
+    let names = ["clear", "upload", "clone"];
+    for pass in 0..PASSES {
+        let stats = copy_stats(plane, pass, stride, words);
+        let Some(first) = stats.first else {
+            continue;
+        };
+        let low = first.got & 0x00ff_ffff;
+        println!(
+            "D3D12: depth diag CAUSEWAY_DEPTH_DIAG=1 {plane:?} copy pass {pass} ({}): rowPitch={} strideWords={} matched={}/{} zero={} unwritten={} staleClear={} other={} denseRows={} first=(texel {} row {} col {} expected=0x{:08x} got=0x{:08x} low24=0x{:06x} high8=0x{:02x} shader=0x{:08x} kind={}).",
+            names[pass],
+            stride * 4,
+            stride,
+            stats.matched,
+            PIXELS,
+            stats.zero,
+            stats.unwritten,
+            stats.stale_clear,
+            stats.other,
+            stats.dense_rows,
+            first.texel,
+            first.texel / WIDTH,
+            first.texel % WIDTH,
+            first.expected,
+            first.got,
+            low,
+            first.got >> 24,
+            first.shader,
+            first.kind
+        );
+    }
+}
+
 fn inspect(plane: Plane, stride: usize, words: &[u32]) -> Result<Results> {
     ensure!(
         stride >= WIDTH && stride <= 4096 && words.len() == SAMPLES + PASSES * HEIGHT * stride,
@@ -319,6 +474,13 @@ fn test(device: &ID3D12Device, plane: Plane) -> Result<Results> {
             stride,
             std::slice::from_raw_parts(ptr.cast(), length),
         );
+        if result.as_ref().is_ok_and(|r| !r.matched()) && diagnostics() {
+            report_copy_diagnostics(
+                plane,
+                stride,
+                std::slice::from_raw_parts(ptr.cast(), length),
+            );
+        }
         readback.Unmap(0, Some(&D3D12_RANGE::default()));
         result
     }
@@ -380,5 +542,50 @@ mod tests {
                 assert!(value > 0. && value < 1. && value != CLEAR);
             }
         }
+    }
+
+    #[test]
+    fn diagnostics_identify_d24_copy_failure_patterns() {
+        assert!(enabled(Some("1")) && enabled(Some(" on ")));
+        assert!(!enabled(None) && !enabled(Some("0")) && !enabled(Some("off")));
+        let base = SAMPLES + HEIGHT * STRIDE;
+        let mut data = reference(Plane::D24);
+        data[base] = 0;
+        let zero = copy_stats(Plane::D24, 1, STRIDE, &data);
+        assert_eq!(zero.matched, PIXELS - 1);
+        assert_eq!(zero.zero, 1);
+        assert_eq!(zero.first.unwrap().kind, "zero depth");
+        assert_eq!(zero.first.unwrap().texel, 0);
+
+        let mut data = reference(Plane::D24);
+        data[base] = Plane::D24.bits(0, 0) | 0xb300_0000;
+        let stale = copy_stats(Plane::D24, 1, STRIDE, &data);
+        assert_eq!(stale.stale_clear, 1);
+        assert_eq!(stale.first.unwrap().kind, "stale clear");
+
+        let mut data = reference(Plane::D24);
+        data[base + STRIDE] = u32::MAX;
+        let unwritten = copy_stats(Plane::D24, 1, STRIDE, &data);
+        assert_eq!(unwritten.unwritten, 1);
+        assert_eq!(unwritten.first.unwrap().kind, "unwritten 0xff");
+        assert_eq!(unwritten.first.unwrap().texel, WIDTH);
+
+        let mut dense = reference(Plane::D24);
+        for i in 0..PIXELS {
+            dense[base + i] = Plane::D24.bits(1, i) | 0xb300_0000;
+        }
+        let layout = copy_stats(Plane::D24, 1, STRIDE, &dense);
+        assert!(layout.dense_rows);
+        assert_eq!(layout.first.unwrap().kind, "dense rows (row-pitch)");
+        assert_eq!(layout.first.unwrap().texel, WIDTH);
+    }
+
+    #[test]
+    fn clean_reference_has_no_copy_mismatch() {
+        let data = reference(Plane::D24);
+        let stats = copy_stats(Plane::D24, 1, STRIDE, &data);
+        assert_eq!(stats.matched, PIXELS);
+        assert!(stats.first.is_none());
+        assert!(!stats.dense_rows);
     }
 }

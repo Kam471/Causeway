@@ -600,6 +600,10 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
             size = frame.size();
         }
         if size != frame.size() {
+            // D3DMetal 4.0 beta 4 has been seen to time out on this frame's
+            // fence or fault inside Present after this first ResizeBuffers.
+            // This check reports it; do not retry or skip the resize, because
+            // that would hide a real runtime failure.
             // SAFETY: The previous call returned after waiting on its direct
             // queue, dropping the list, RTV, readback and all buffer references.
             unsafe {

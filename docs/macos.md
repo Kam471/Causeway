@@ -100,6 +100,7 @@ Mac or verify an installed D3DMetal bridge.
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. Both presented four frames across two resizes and matched 233,576 pixels in the runtime shader build. Neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
 | Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch and a separate compute and vertex pass each matched all 33,153 pixels. All 12 shader and copy checks for D24 and D32 passed. WARP also matched 512 exact gather-position values across four translated programs. |
 | Physical MacBook Pro (M2 Pro, 16 GB, macOS 27.2), branch `8c542eb7` | `make-kit.sh --test` passed in 8m44s (policy 1,049 files, 34 verifier tests, Clippy, Rust/launcher tests, Chromium UI, arm64 app, Rosetta helper, x64 guest, ZIP verification); 4/4 opt-in Metal hardware tests and `verify.mjs --kit --rosetta` (21/21) passed. Wine 11.0_1 + Rosetta passed 9/9 non-graphics guest stages; built-in vkd3d/MoltenVK failed graphics as expected. CrossOver 26.3 + D3DMetal 3.0 passed 9/9 non-graphics and almost every D3D12 check (feature level 12.0, SM 6.6, tier 3, linked/replayed/indirect mesh and weights, barycentrics, four frames, UI composition, queue recovery, four-part indirect clamp, 64-bit atomics and lock recovery, packed lighting, offsets, gradients, gather, RGB32, software RT), but D3DMetal 3.0 lacks enhanced barriers and fails most D24 depth copy/upload/clone checks (see [D3DMetal compatibility](#d3dmetal-compatibility)). `Check imports` passed on both packages against a read-only game mount (5 modules, 924 resolved, 0 missing); the guest translated 1,161 Rosetta-incompatible instructions (1,147 vector stores, 6 CLZERO loops, 8 CLWB loops, 0 skipped). Shader preparation and Play were blocked by the missing enhanced barriers on D3DMetal 3.0 and by the stub guest lacking local title data; D3DMetal 4.0 beta 3+ and a title-data guest remain to be tested. No verified Mac gameplay or FPS. |
+| Physical MacBook Air M2 (Mac14,2, 8-core M2, 8 GB unified, macOS 27.4 26D5036g, ~11-13 GiB free disk, remote Tailscale/cellular link), branch `b636a2c7` | Kit build passed in 6m04s (`--test` omitted for disk; JS/UI/Metal run separately): `verify.mjs --kit --rosetta` 21/21, `verify.test.mjs` 34/34, launcher `npm test` 362 passed/4 skipped, `test:ui:macos` passed, 4/4 opt-in Metal hardware tests, kit integrity OK. Wine 11.0_1 + `ROSETTA_ADVERTISE_AVX=1`: 20/20 checks (audio/spatial 0 deferrals); built-in vkd3d/MoltenVK failed graphics as expected. `Check imports` with the private title-data guest against read-only `/Volumes/GTA6`: passed in 28 s (5 modules, 924 resolved, 0 missing; no title-data error; 1,161 Rosetta-incompatible instructions translated, 0 skipped). CrossOver 26.3.0.39832 trial copy + grafted Apple GPTK 4.0 beta 4 evaluation (separate unsupported copy, dedicated bottle): 20/20 non-graphics checks, `EnhancedBarriersSupported=true`, feature level 12.0, SM 6.8, tier 3, native mesh, all shader/texture/volume/ray-traversal probes passed, D32 6/6, opt-in `LARP_METAL_TILES`/`ATOMIC_UMAX`/`LIGHT_COPY`/`PIPELINE_LIBRARY` passed. Remaining D3DMetal 4.0b4 runtime issues: D24 readback copies 4/6 (shader reads all true, copy clear true, upload/clone false) and Present/resize fence timeout or Present MTL4 page fault at frame 2 (389x215) depending on `D3DM_MTL4`/queue recovery; shader preparation started reading ~510 MiB of remote files but was stopped when the link metered, and Play was not run. Gcenx wine-7.7 + GPTK4 graft failed with D3D12CreateDevice null; D3DMetal 3.0 failed enhanced barriers and D24. See [D3DMetal compatibility](#d3dmetal-compatibility). No verified gameplay or FPS. |
 
 On a hosted Apple Silicon runner with working Rosetta, CI also downloads the
 [Wine Stable 11.0_1 x64 archive](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.0_1),
@@ -465,7 +466,12 @@ cd "$HOME/Causeway guest/play"
 "$WINE" bin/larp.exe guest-check --present
 ```
 
-Set `WINE` to the executable and export `WINEPREFIX` before running those commands. Use
+Set `WINE` to the executable and export `WINEPREFIX` before running those commands.
+For manual Wine or CrossOver guest checks, also export `ROSETTA_ADVERTISE_AVX=1`
+(and `LARP_D3DMETAL=1` for the D3DMetal compatibility profile). The launcher sets both
+automatically when **D3DMetal + Rosetta** is selected; without `ROSETTA_ADVERTISE_AVX=1`
+the translated CPU can miss AVX/x86-64-v3 and the non-graphics checks do not reach the
+20/20 result seen on the M2 Air. Use
 `bin\larp.exe guest-check` directly on Windows. Every check exercises the CPU features
 and arithmetic in the translated process, thread-local storage, the Windows performance counter
 across threads and a handled Windows exception. Run the optional checks separately to keep
@@ -683,6 +689,13 @@ This manual step never starts the game. It uses the same guest, shader replaceme
 translation options and cache as Play. D3DMetal has its own cache. With shared memory
 limits enabled, preparation caps workers at the lower of the profile limit and one
 per 1.5 GiB of the card budget, with at least one worker. Otherwise the guest chooses.
+On a small or metered link, note that preparation can read hundreds of MiB before writing
+cache: the M2 Air run began reading about 510 MiB of `PRECOMPILE_FILES` (`shaders.rpf`
+393 MiB, the main executable 115 MiB, plus two DLLs) and was stopped when the connection
+reverted to metered cellular (~17 MiB received, 0 B cache written). On an 8 GB Mac with
+~11-13 GiB free disk, build the kit without `--test` if space is tight and run the JS,
+UI and Metal suites separately; do not treat slow remote SMB relay throughput (for
+example 0.4 MiB/s) as a performance result.
 
 **Console** shows the current phase, counts and a time estimate when available.
 **Stop preparation** stops the current child. Start again to reuse completed cache
@@ -1292,8 +1305,63 @@ download, license acceptance, never redistributed) supplies it. Public reports l
 CrossOver Preview 27 builds carrying D3DMetal 4.0 beta 3; grafting those frameworks into
 a copy of CrossOver 26.3 is a third-party, unsupported workflow. Verify the selected
 runtime with **D3D12 frame** first: it must report enhanced barriers and six D24 results
-before **Prepare shaders** or **Play**. Public reports also say D3DMetal 4.0 beta 3 fixes
-the D24 copy/readback zeros seen on 3.0.
+before **Prepare shaders** or **Play**.
+
+**D3DMetal 4.0 beta 4 status (M2 Air, branch `b636a2c7`):** a separate CrossOver 26.3
+trial copy with the matched Apple GPTK 4.0 beta 4 evaluation environment (D3D12/D3DMetal
+4.0b4) in a dedicated bottle reports `EnhancedBarriersSupported=true`, feature level 12.0,
+SM 6.8, tier 3, native mesh, six D32 checks, and passes the shader, texture, volume,
+ray-traversal and opt-in tile/atomic/light-copy/pipeline-library probes. It still has two
+runtime blockers: **D24 readback copies are 4/6** (all three shader reads pass and copied
+clear passes; `CopyTextureRegion` upload and `CopyResource` clone readback fail, improved
+from 3.0's 1/6), and **Present/resize fails at frame 2 (389x215)** with a D3D12 fence
+timeout under the tested `D3DM_MTL4`/queue-recovery combinations, or matches all four
+frames under `D3DM_MTL4=1`/queue-recovery off while D3DMetal logs a `PresentMTL4_block_invoke`
+`kIOGPUCommandBufferCallbackErrorPageFault`. The D3D12 frame gate therefore still fails
+on 4.0b4 and Play remains unverified. Grafting only the framework over 3.0 DLLs, or using
+wine-7.7 with GPTK 4.0b4, fails with an ABI mismatch; the grafted DLLs carry no VERSIONINFO
+resource, so loaded-library hints report `unknown` (expected; not vendor evidence).
+CrossOver Preview 27 was not tested.
+
+#### D24 readback diagnostic
+
+Set `CAUSEWAY_DEPTH_DIAG=1` in the environment before running the launcher, `verify.mjs`,
+or a direct guest command. On a depth-copy mismatch the guest prints one read-only line
+per failing copy pass without changing any result or gate:
+
+`D3D12: depth diag CAUSEWAY_DEPTH_DIAG=1 D24 copy pass 1 (upload): rowPitch=... strideWords=... matched=... zero=... unwritten=... staleClear=... other=... denseRows=... first=(texel ... row ... col ... expected=0x... got=0x... low24=0x... high8=0x... shader=0x... kind=...).`
+
+`kind` distinguishes `zero depth`, `unwritten 0xff`, `stale clear`, `byte shift`,
+`dense rows (row-pitch)` and `other`; `shader` is the sampled depth word for the same
+texel and `rowPitch`/`strideWords` expose footprint/pitch mismatches. The diagnostic is
+off by default.
+
+#### Synthetic D3DMetal 4.0 beta 4 repro for Apple Feedback
+
+All steps are synthetic; use a dedicated bottle and never include game data. Environment:
+MacBook Air M2 (8 GB), macOS 27.4 (26D5036g); CrossOver 26.3.0.39832 separate copy with
+Apple Game Porting Toolkit 4.0 beta 4 evaluation environment (matched D3D12/D3DMetal
+4.0b4 framework and Wine DLL set), `CX_GRAPHICS_BACKEND=d3dmetal`, `ROSETTA_ADVERTISE_AVX=1`,
+`LARP_D3DMETAL=1`; record `D3DM_MTL4` and `LARP_METAL_QUEUE_RECOVERY` per run. Run
+**D3D12 frame** (`guest-check --present`) and add `CAUSEWAY_DEPTH_DIAG=1` for the word/state
+line above.
+
+1. **D24 `CopyTextureRegion` readback:** 72x16 `R24G8_TYPELESS`/`D24_UNORM_S8_UINT`
+   texture; pass 0 clear 0.75, pass 1 patterned 24-bit upload via a 512-byte row pitch,
+   pass 2 clone via `CopyResource`. Each pass is sampled by a compute shader and copied
+   from the texture to a readback buffer with `CopyTextureRegion` (1,152 texels per pass).
+   Observed on 4.0b4: shader clear/upload/clone true; copied clear true, copied upload
+   false, copied clone false. The D24 texture holds the expected data after upload/clone;
+   only the non-clear texture-to-readback copy fails.
+2. **Present / swap-chain resize:** frame 1 at 257x129, `ResizeBuffers` to 389x215 for
+   frame 2 (then same-size scissor-split change at frame 3, with queue replacement and a
+   fresh swap chain when queue recovery is enabled), then `ResizeBuffers` back to 257x129
+   for frame 4. Each frame draws, waits on its own D3D12 fence, verifies 233,576 pixels
+   across the sequence and calls `Present(1, 0)`. Observed on 4.0b4: frame 2 fence timeout
+   with `D3DM_MTL4=1` + queue recovery 1, `D3DM_MTL4=0` + recovery 1, and `D3DM_MTL4=0` +
+   recovery 0; `D3DM_MTL4=1` + recovery 0 matched all four frames but D3DMetal logged the
+   `PresentMTL4_block_invoke` page-fault error above. D3DMetal 3.0 passed the same
+   four-frame sequence on M2 Pro.
 
 **As configured** preserves the existing Wine setup. Select **D3DMetal + Rosetta** only
 if your Wine installation already uses D3DMetal. This requests AVX exposure with
@@ -1991,7 +2059,7 @@ of x86-64 game code on Arm are separate projects.
 | Build and CLI | Native arm64 CLI, launcher and portable kit build and pass policy, Clippy, Rust, Node and Chromium suites on macOS 15 and 26 CI. [Cargo flags](../.cargo/config.toml) and [the build script](../apps/larp/build.rs) still add MSVC/Windows symbols only for Windows hosts. Native `inspect`, `lib-exports`, `shader-info`, `translate` and 67 `shader-check` programs work offline; a synthetic PE parser fixture covers headers, sections, flags, TLS and truncation. | Compare the synthetic PE and shader corpus output on both hosts and with [native validation](#check-shader-translation-offline) where a trusted validator is supplied. Pipeline creation, replacements and view-heap overrides still need Windows or D3D12. |
 | Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable and the x64 guest builds with Zig or LLVM. The [Windows loader](../crates/larp-loader/src/windows.rs) still relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. `guest-check --loader` maps a synthetic x64 program, binds its import, restores and releases static TLS on four workers, starts a host thread after unload and appends 256 verified reports. Hosted CI has run that guest under Rosetta and Wine 11 on virtual M1s, and Wine 10 on Linux has run the same loader probe. | Repeat `guest-check --loader`, a purpose-built x64 program and `larp.exe config` through a real Wine/CPU translator on a physical Mac. Probe CPU features, TLS and exceptions before any title test; larger modules and the title's own import graph remain unverified. |
 | Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file, memory, controller, HID and WASAPI APIs. Synthetic checks cover paths, runtime detection, Unicode file names and shared writes, memory aliases/partial commits/write-watch, silent playback, spatial audio retries, XInput masks, controller reconnects, Apple gamepad packets, focus release and Rosetta memory writes. The launcher has reviewed settings, launch profiles, save backup/restore, import checks, the F10 editor, console level filters, a shader cache panel, profile export/import, accessibility preferences and redacted support reports. | Test physical keyboards, Fn/Option shortcuts, hotkeys, controllers, vibration and audible output on a physical Mac. Exercise live co-op, save compatibility, recovery with a real installation and longer sessions. Raw mouse accounting and co-op log parsing already have portable tests. |
-| Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. Synthetic checks cover draw/fence/readback/Present and swap-chain resizes, interface scaling, indirect arguments, mesh replay and weights, depth copies and reads, packed lighting, RGB32 buffers, mip/volume reads, image atomics, sample offsets, gradients and exact gather positions. Wine 10 on Linux (vkd3d/vkd3d-proton) and Windows WARP run the software checks, including the translated gather shader (512 values across 4 programs); those adapters lack the required 12.0 device, SM 6.6 or enhanced barriers. Native Metal checks cover separate transfer, draw, indexed, composition and texture paths. | The physical M2 Pro run on branch `8c542eb7` passed most guest D3D12 checks under CrossOver 26.3 + D3DMetal 3.0, but D3DMetal 3.0 lacks enhanced barriers and fails most D24 copies. Retest with D3DMetal 4.0 beta 3+ (verify enhanced barriers and six D24 results), a title-data-enabled guest and your own game files; record real presentation, resizing, HDR and display switching, and keep gameplay and FPS claims separate from synthetic checks. |
+| Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. Synthetic checks cover draw/fence/readback/Present and swap-chain resizes, interface scaling, indirect arguments, mesh replay and weights, depth copies and reads, packed lighting, RGB32 buffers, mip/volume reads, image atomics, sample offsets, gradients and exact gather positions. Wine 10 on Linux (vkd3d/vkd3d-proton) and Windows WARP run the software checks, including the translated gather shader (512 values across 4 programs); those adapters lack the required 12.0 device, SM 6.6 or enhanced barriers. Native Metal checks cover separate transfer, draw, indexed, composition and texture paths. | The M2 Pro (`8c542eb7`, D3DMetal 3.0) and M2 Air (`b636a2c7`, CrossOver 26.3 trial + GPTK 4.0b4 graft) runs passed most guest checks; 4.0b4 enables enhanced barriers and passes D32 6/6, but D24 readback copies are 4/6 and Present/resize still faults at 389x215. Keep D3D12 frame as the gate; retest after an Apple runtime fix, then verify real presentation, resizing, HDR and display switching and keep gameplay/FPS claims separate. |
 | Shaders | [Translator](../crates/larp-shader/src/emit/mod.rs) emits DXIL and keeps Windows/ordinary-Wine translation keys and lowering unchanged. D3DMetal options have separate cache tags; exact gather positions uses a 32-bit exact-product/1/512-rounding footprint, and signed sample offsets and independent A16/G16 gradients are covered. `shader-check` covers 67 programs; WARP executes the translated offset, gradient and gather programs. A native Metal pipeline still needs resource layouts, root arguments, wave operations, format mapping and a cache separate from D3D12. | Test original synthetic DXIL with Apple's [Metal shader converter](https://developer.apple.com/metal/shader-converter/), compare outputs against CPU references, and key any future archives by backend, device, compiler and binding layout while preserving the Windows key. |
 | Distribution | [Windows release](../.github/workflows/release.yml) packages NSIS, PowerShell scripts, PE files and Windows runtimes. The [Mac overlay](../launcher/src-tauri/tauri.macos.conf.json) and kit tooling make and verify a local ad hoc signed app; the held-back portable ZIP guide packaging patch remains on `backup/macos-port-wip-with-workflow` and `.git/release-workflow-holdback.patch`. | Validate fresh-profile launch, save backup and recovery, path migration and signed updates on a physical Mac. Review redistribution terms, sign and notarize before offering a Mac download; public Mac distribution and update channels are not set up. |
 

@@ -3,6 +3,9 @@
 //! Use only VERSIONINFO from the live modules, never paths, binary scans,
 //! registry settings or free-form vendor text. This is a hint, not a
 //! reason to enable a workaround or accept a device.
+//! Apple's Game Porting Toolkit 4 forwarders carry no VERSIONINFO resource,
+//! so their report is "unknown". Do not weaken the rule to name them from
+//! paths or binary contents; the D3D12 capability lines carry that evidence.
 
 #[cfg(windows)]
 pub(super) fn report() {
@@ -47,6 +50,8 @@ fn loaded(name: &std::ffi::CStr) -> &'static str {
             std::ptr::without_provenance(16),
         );
         if info.is_null() {
+            // GPTK 4's forwarders have no VERSIONINFO resource; "unknown"
+            // is the honest answer for them here.
             return "unknown";
         }
         let size = SizeofResource(module.0, info) as usize;

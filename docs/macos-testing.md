@@ -57,6 +57,12 @@ The app records its build revision when available. It cannot identify an arbitra
 guest selected on Play. For verified guest identity and full timing runs, use the
 kit verifier on both machines.
 
+When running a guest under Wine or CrossOver outside the launcher's **D3DMetal + Rosetta**
+profile, set `ROSETTA_ADVERTISE_AVX=1` (and `LARP_D3DMETAL=1` for the D3DMetal compatibility
+profile) yourself. The launcher sets both automatically for that profile; without
+`ROSETTA_ADVERTISE_AVX=1`, manual Wine checks can miss AVX/x86-64-v3 and never reach the
+20/20 non-graphics result seen on the M2 Air.
+
 ## 1. Build and check the native app
 
 Use an arm64 terminal, the Xcode Command Line Tools, rustup and arm64 Node 22.18 or newer.
@@ -114,7 +120,9 @@ translation capable of x86-64-v3. The [guest build](macos.md#build-a-test-guest)
 public stubs. Keep it separate from Windows and existing play folders. Real D3DMetal
 shader preparation and Play additionally require D3DMetal 4.0 beta 3 or newer (enhanced
 barriers and D24 depth copies; see [D3DMetal compatibility](macos.md#d3dmetal-compatibility)).
-A stub guest stops in Play with a missing pieces table. For a combined test with your own
+D3DMetal 4.0 beta 4 supplies enhanced barriers but still fails D24 readback (4/6) and
+Present/resize, so the D3D12 frame gate remains closed on that runtime; see
+[D3DMetal compatibility](macos.md#d3dmetal-compatibility). A stub guest stops in Play with a missing pieces table. For a combined test with your own
 local title data, keep the kit's stock `Guest` folder for verification and select a
 separate title-data guest folder as described in
 [Build a guest with real local title data](macos.md#build-a-guest-with-real-local-title-data).
@@ -173,9 +181,9 @@ live output.
 | [Pipeline libraries](macos.md#pipeline-libraries) | Optional after a successful baseline. Turn on **D3DMetal → Cache → Pipeline libraries**, rerun **D3D12 frame** and look for `libraryWords` 64 and `libraryPixels` 33153. Turn off after any refusal. |
 | [Sparse geometry](macos.md#sparse-geometry) | Optional after a successful baseline. Expect `tileTier` 2 or higher and `tileWords` 262144. Turn it off after any fault or missing geometry. Keep the Wine sparse guard at its default. |
 | [Wide tile passes](macos.md#wide-tile-passes) | With the D3DMetal switch on, expect 259,200 groups across four parts and a reset to group zero. Check `indirectGroups` and `groupParts` in the report. |
-| Depth | Look for six true results each on D32 and D24. Missing or zero copies with a working clear point to [D3DMetal depth copy support](macos.md#d3dmetal-compatibility); D3DMetal 3.0 fails D24 copy/upload/clone, so use D3DMetal 4.0 beta 3 or newer. Record the exact runtime version. |
-| Graphics runtime | Compare `profile` with `d3d12Provider`, `d3d12CoreProvider` and `dxgiProvider`. Check [library hints](macos.md#d3dmetal-compatibility) before comparing graphics results. D3DMetal 3.0 can pass most synthetic checks but reports enhanced barriers false and cannot create a host device for shader preparation or Play. |
-| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), [416 offset sample values in 13 programs](macos.md#texture-sample-offsets) on D3DMetal, four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features still block this stage; D3DMetal 3.0 lacks enhanced barriers and D24 copies, so real preparation and Play need D3DMetal 4.0 beta 3 or newer. |
+| Depth | Look for six true results each on D32 and D24. D3DMetal 3.0 fails D24 copy/upload/clone; D3DMetal 4.0 beta 4 improves to 4/6 (shader reads pass, clear copy passes, upload/clone readback fail). Set `CAUSEWAY_DEPTH_DIAG=1` to print the first mismatched copy-pass words/state (`zero depth`, `unwritten 0xff`, `stale clear`, `byte shift`, `dense rows (row-pitch)`). Real preparation and Play remain blocked until all six D24 results pass. |
+| Graphics runtime | Compare `profile` with `d3d12Provider`, `d3d12CoreProvider` and `dxgiProvider`. Check [library hints](macos.md#d3dmetal-compatibility) before comparing graphics results. D3DMetal 3.0 can pass most synthetic checks but reports enhanced barriers false and cannot create a host device for shader preparation or Play. D3DMetal 4.0 beta 4 sets enhanced barriers true; grafted GPTK DLLs report hints as `unknown` because they carry no VERSIONINFO resource. |
+| Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), [416 offset sample values in 13 programs](macos.md#texture-sample-offsets) on D3DMetal, four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features still block this stage; D3DMetal 3.0 lacks enhanced barriers and D24 copies, while D3DMetal 4.0 beta 4 enables enhanced barriers but still fails D24 readback (4/6) and resizing/Present at frame 2 (389x215) with a fence timeout or Present MTL4 page fault. |
 
 If you also have a trusted game installation, the separate [**Check imports…**](macos.md#check-game-imports)
 button lets you test mapping it without playing. After the D3D12 check, try
