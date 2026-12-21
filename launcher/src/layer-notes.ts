@@ -521,4 +521,120 @@ export const layerNotes: Record<string, Impact> = {
     "A ray-tracing build whose title scratch range is smaller than the host needs now runs in a range of the layer's shared scratch buffer instead of being dropped. If that buffer cannot be made, only the builds that need it are taken out this time. Turn off for the old refusal.",
     "Affects ray-tracing structure builds only.", 'safe', 'fewer dropped RT builds',
   ),
+  LARP_MFG_BUILTIN: note(
+    "Offer up to 5 generated frames on newer NVIDIA cards.",
+    "On by default. The built-in Multi Frame Generation unlocker patches loaded DLSS-G providers in memory on Ada and newer NVIDIA cards so the game offers up to 5 generated frames (6x). Turn off to restore the old 4x cap of 3 generated frames; the external unlocker DLL path is unchanged.",
+    "Affects offered frame generation modes only.",
+  ),
+  LARP_D3D12_BG_MODE: note(
+    "Choose the D3D12 background processing mode.",
+    "Unset or no-work disables driver background work after pipelines drain, default keeps the driver's mode, allowed permits background work and no-profiling disables profiling by the system. Windows requires Developer Mode for no-work and no-profiling.",
+    "Changes background driver work only; nothing changes when Windows refuses the mode.",
+  ),
+  LARP_SAVE_RETRY: note(
+    "Retry a save read that is busy.",
+    "On by default. A save read that fails because a file is busy now retries four times over about 0.4 seconds with a log line before failing. Turn off to restore a single try.",
+    "Only affects saves when another program briefly holds the file.",
+  ),
+  LARP_STORE_MIN_FREE_GB: note(
+    "Keep 50 GB free on the texture cache drive.",
+    "The DirectStorage texture cache store leaves this many GB free on its drive before it stops storing. Default 50; set 0 to turn the floor off.",
+    "Protects disk space; lower it only if the drive is small.",
+  ),
+  LARP_LOW_RAM_GUARD: note(
+    "Free memory when the PC runs low on RAM.",
+    "When free RAM is low, the layer gives back its decoded DirectStorage cache and takes the driver's shader cache out of its working set. Turn off to disable the guard.",
+    "Acts only under memory pressure; may cost a short reload of decoded data.",
+  ),
+  LARP_FRAME_PACING: note(
+    "Block on picture flips for steadier frame timing.",
+    "On by default. An adaptive pacer waits on picture flips and resets its history after a gap over 250 ms, and pauses while frame generation is active. Turn off for the old pacing.",
+    "May steady frame delivery; not measured on every setup.",
+  ),
+  LARP_FRAME_WAITABLE_TIMER: note(
+    "Wait on a reusable high-resolution frame timer.",
+    "On by default. Frame waits use a reusable per-thread high-resolution Windows waitable timer instead of the old sleep and spin path. Turn off to restore the old wait path.",
+    "Timer wait only; no change to game work.",
+  ),
+  LARP_VSYNC: note(
+    "Present with VSync and exact refresh divisors.",
+    "Off by default. When enabled, presents use VSync interval 1 with exact refresh-divisor holding for native caps and bounded flip draining. Leave off to keep interval-0 presents and tearing flags.",
+    "Optional; turn on only if you want VSync.",
+  ),
+  LARP_ROAD_NORMAL_GRADIENTS: note(
+    "Fix road normal gradients in translated shaders.",
+    "A translator rule rewrites road material normal gradients with fine derivatives at the coordinate join and SampleGrad reads. It uses a local by-hash list; turn off to disable. Rebuilds the shader cache.",
+    "Only affects the listed road shader programs.",
+  ),
+  LARP_READBACK_BOX: note(
+    "Copy only the requested box in texture read-backs.",
+    "On by default. Texture read-backs honor the destination corner and the source box or selected mip footprint, landing only the copied rows so untouched destination bytes survive. Turn off for the old whole-footprint path.",
+    "Fixes read-back edge cases; no change to ordinary draws.",
+  ),
+  LARP_TEX_SHAPE_CACHE: note(
+    "Bound the texture shape cache.",
+    "On by default. Cached texture shapes are bounded with FIFO eviction and evicted footprints release outside the lock. Turn off for the old unbounded map.",
+    "Memory bound only; the same shapes are answered.",
+  ),
+  LARP_DS_PS5_FEEL: note(
+    "Apply the PS5 haptic feel when a PlayStation pad is connected.",
+    "Auto installs the PS5 gain mixes, vehicle engine haptics and pad shake levels when a PlayStation pad is open; 1 forces it and 0 disables it. Actuator gain defaults to 0 dB with the PS5 gain patch, otherwise 8 dB.",
+    "Only acts while a PlayStation pad is connected.",
+  ),
+  LARP_DSTORAGE_INFLATE_RECLAIM: note(
+    "Recover from decode memory shortfalls.",
+    "On by default. When a decode-buffer allocation fails, optional queued store copies are shed and the allocation retries once. Turn off to restore the old allocation path.",
+    "Only acts when streaming memory runs short.",
+  ),
+  LARP_PANEL_KEY: note(
+    "Choose the key that cycles the performance overlay.",
+    "Any function key except F10, Insert, Home, End, Page Up, Page Down, Pause, Scroll Lock or Print Screen. F10 stays the settings menu key and off disables the shortcut. Also in the in-game settings.",
+    "Shortcut only.",
+  ),
+  LARP_SWAPCHAIN_BUFFERS: note(
+    "Choose how many native swap chain buffers to use.",
+    "Native (non-Streamline) swap chains default to three buffers. Set 2 to restore the old count, or 3 to 4 to tune latency and smoothness. Streamline DLSS-G keeps four buffers.",
+    "Display pipeline setting; change it if you see pacing trouble.",
+  ),
+  LARP_PRESENT_MAX_INFLIGHT: note(
+    "Limit how many presents wait in flight.",
+    "Auto keeps at most buffers minus two presents in the air when frame generation is off and no Reflex present frame is open. Set 1 to 8 to choose a limit, or 0 to disable it.",
+    "Pacing only.",
+  ),
+  LARP_SL_PRELOAD: note(
+    "Load Streamline at startup even with frame generation off.",
+    "Off by default. Streamline normally loads only when DLSS frame generation or the Streamline generator is chosen. Turn on to preload it anyway.",
+    "Startup time only.",
+  ),
+  LARP_HAIR_TABLES: note(
+    "Snapshot hair colour uploads at recording time.",
+    "On by default. Hair colour-table uploads are captured when recorded, the hair resolve is classified once per pipeline and its table views are tracked on direct and indirect dispatches. Turn off for deferred fills.",
+    "Rendering correctness; no change when hair tables are not used.",
+  ),
+  LARP_FED_CBV_SNAPSHOT: note(
+    "Snapshot fed frame-heap constant buffers.",
+    "On by default. Unaligned fed constant buffers copy from the fed card buffer, CPU-written ranges snapshot in list preludes, GPU-written ranges stay inline and recycled scratch tails are zeroed. Turn off for deferred fills.",
+    "Rendering correctness.",
+  ),
+  LARP_PROMOTED_CBV_BOUNDS: note(
+    "Bind table constants to their real descriptor size.",
+    "On by default. Table constant views use the actual descriptor size instead of a 256-byte-rounded window, and entries read at computed offsets or past their size stay out of the unbounded title heap view. Turn off for the old window.",
+    "Descriptor binding safety.",
+  ),
+  LARP_DRIVER_CACHE_PRESSURE_TRIM: note(
+    "Trim mapped driver cache views under RAM pressure.",
+    "On by default. Once a second the layer samples commit and physical RAM headroom with hysteresis and takes mapped driver-cache views out of the working set once at pressure onset. Turn off to disable; the driver cache trim switch is respected.",
+    "Memory pressure only.",
+  ),
+  LARP_FINITE_BLOOM: note(
+    "Clamp image reads in bloom and composite programs.",
+    "Off by default. When enabled, float image reads of the two bloom and composite programs are clamped finite. Keep off unless testing: clamping every read of the first program brings a dark rectangle artifact.",
+    "Experimental; known artifact on one program.",
+  ),
+  LARP_DECAL_FINITE_MATH: note(
+    "Guard decal roots and reciprocals against bad input.",
+    "On by default. Roots and reciprocals in the projected-decal classification and resolve programs return zero for zero or non-finite input instead of producing NaN. Turn off to restore unguarded math.",
+    "Shader math safety.",
+  ),
+
 }

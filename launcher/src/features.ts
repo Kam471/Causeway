@@ -668,6 +668,8 @@ export const META: Record<string, Meta> = {
   LARP_FED_CBV_SNAPSHOT: ['Snapshot fed CBVs', 'frames', 'On by default. Snapshot fed frame-heap CBV ranges when lists record.', INV],
   LARP_PROMOTED_CBV_BOUNDS: ['Bound table constant views', 'performance', 'On by default. Bind table constants to their real descriptor size.', INV],
   LARP_DRIVER_CACHE_PRESSURE_TRIM: ['Trim driver cache on RAM pressure', 'performance', 'On by default. Take mapped driver-cache views out when RAM runs low.', INV],
+  LARP_FINITE_BLOOM: ['Finite bloom image reads', 'frames', 'Off by default. Clamp image reads in the bloom and composite programs.', B],
+  LARP_DECAL_FINITE_MATH: ['Finite decal roots and reciprocals', 'frames', 'On by default. Guard decal roots and reciprocals against zero or bad input.', INV],
 }
 
 /* ---------------------------------------------------------------------------
