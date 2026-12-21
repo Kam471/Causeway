@@ -38,7 +38,7 @@
 //! 3D scene (vodka 0a38d9b1/e55a8b27, #4984, credit @fromthemoonx;
 //! clancy-larp 36fe69f, GPL-3.0-or-later).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Memory::WIN32_MEMORY_REGION_INFORMATION;
@@ -106,9 +106,8 @@ pub(crate) fn second() {
     pressure_second();
 }
 
-/// Whether the physical RAM pressure onset asks the driver cache to give
-/// its mappings back once (`LARP_DRIVER_CACHE_PRESSURE_TRIM`, default on;
-/// `0` or `off` disables).
+/// Whether physical RAM pressure onset and sustained pressure ask the driver cache to give
+/// its mappings back (`LARP_DRIVER_CACHE_PRESSURE_TRIM`, default on; `0` or `off` disables).
 fn parse_pressure_trim(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some(v) if v == "0" || v.eq_ignore_ascii_case("off"))
 }
@@ -119,7 +118,7 @@ fn pressure_trim_enabled() -> bool {
         let on = parse_pressure_trim(std::env::var("LARP_DRIVER_CACHE_PRESSURE_TRIM").ok().as_deref());
         tracing::info!(
             on,
-            "driver shader cache: trim mappings once at the onset of physical RAM pressure (LARP_DRIVER_CACHE_PRESSURE_TRIM)"
+            "driver shader cache: trim mappings at the onset of physical RAM pressure and every 30 s while it lasts (LARP_DRIVER_CACHE_PRESSURE_TRIM)"
         );
         on
     })
@@ -136,12 +135,23 @@ fn ram_pressure(previous: bool, headroom: Option<(u64, u64)>) -> bool {
     commit.min(physical) < if previous { 3 << 30 } else { 2 << 30 }
 }
 
-/// Whether entering RAM pressure (`was` to `now`) with physical RAM the
-/// short side asks the driver cache to trim its mappings once: commit
-/// pressure alone is not relieved by unmapping pages (Tequila 0.5.0
-/// `049a896`; one pass at the onset, not every 30 s).
-fn retrims_on_pressure(was: bool, now: bool, headroom: Option<(u64, u64)>) -> bool {
-    now && !was && headroom.is_some_and(|(commit, physical)| physical <= commit)
+/// Seconds [`second`] has seen physical RAM pressure without a break.
+static PRESSURE_SECONDS: AtomicU32 = AtomicU32::new(0);
+/// While physical RAM pressure lasts, the driver cache is asked again this
+/// often. The first request can be refused (preloads still being made), and
+/// the driver faults trimmed pages back in at its next compiles: one request
+/// at the onset left a 16 GiB DXCache view resident for a whole drive at
+/// 187 MB free RAM (Tequila 0.5 test5, 2026-12-19; `23e524a`).
+const RETRIM_EVERY_S: u32 = 30;
+
+/// Whether RAM pressure with physical RAM the short side asks the driver
+/// cache to trim its mappings: at its onset (`was` to `now`), then every
+/// [`RETRIM_EVERY_S`] seconds it lasts (`seconds`, counted from the onset).
+/// Commit pressure alone is not relieved by unmapping pages (Tequila 0.5.0
+/// `049a896`, re-trim `23e524a`).
+fn retrims_on_pressure(was: bool, now: bool, headroom: Option<(u64, u64)>, seconds: u32) -> bool {
+    now && (!was || (seconds != 0 && seconds.is_multiple_of(RETRIM_EVERY_S)))
+        && headroom.is_some_and(|(commit, physical)| physical <= commit)
 }
 
 /// Last [`ram_pressure`] answer, for its hysteresis.
@@ -159,7 +169,13 @@ fn pressure_second() {
     let was = LOW_RAM.load(Ordering::Relaxed);
     let now = ram_pressure(was, headroom);
     LOW_RAM.store(now, Ordering::Relaxed);
-    if retrims_on_pressure(was, now, headroom) {
+    let seconds = if now && was {
+        PRESSURE_SECONDS.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+    } else {
+        PRESSURE_SECONDS.store(0, Ordering::Relaxed);
+        0
+    };
+    if retrims_on_pressure(was, now, headroom, seconds) {
         retrim_under_pressure();
     }
 }
@@ -1027,16 +1043,15 @@ mod tests {
     }
 
     #[test]
-    fn pressure_trims_only_once_at_the_onset_with_physical_ram_the_short_side() {
+    fn pressure_trims_at_the_onset_with_physical_ram_the_short_side() {
         let gib = 1u64 << 30;
         // Onset with physical at or below commit: one pass.
-        assert!(retrims_on_pressure(false, true, Some((8 * gib, gib))));
-        assert!(retrims_on_pressure(false, true, Some((gib, gib))));
-        // Commit-only pressure, staying under pressure, no pressure, or no sample: no pass.
-        assert!(!retrims_on_pressure(false, true, Some((gib, 8 * gib))));
-        assert!(!retrims_on_pressure(true, true, Some((8 * gib, gib))), "once at the onset, not every second");
-        assert!(!retrims_on_pressure(false, false, Some((8 * gib, gib))));
-        assert!(!retrims_on_pressure(false, true, None));
+        assert!(retrims_on_pressure(false, true, Some((8 * gib, gib)), 0));
+        assert!(retrims_on_pressure(false, true, Some((gib, gib)), 0));
+        // Commit-only pressure, no pressure, or no sample: no pass.
+        assert!(!retrims_on_pressure(false, true, Some((gib, 8 * gib)), 0));
+        assert!(!retrims_on_pressure(false, false, Some((8 * gib, gib)), 0));
+        assert!(!retrims_on_pressure(false, true, None, 0));
         // Hysteresis: 2 GiB to enter, 3 GiB while it lasts, unknown keeps the last answer.
         assert!(ram_pressure(false, Some((2 * gib - 1, 16 * gib))));
         assert!(!ram_pressure(false, Some((2 * gib, 16 * gib))));
@@ -1044,6 +1059,22 @@ mod tests {
         assert!(!ram_pressure(true, Some((3 * gib, 16 * gib))));
         assert!(ram_pressure(true, None));
         assert!(!ram_pressure(false, None));
+    }
+
+    #[test]
+    fn sustained_physical_pressure_retrims_again_periodically() {
+        let gib = 1u64 << 30;
+        let short = Some((8 * gib, gib));
+        // Staying under pressure: only every RETRIM_EVERY_S seconds.
+        for s in 1..RETRIM_EVERY_S {
+            assert!(!retrims_on_pressure(true, true, short, s), "{s}");
+        }
+        assert!(retrims_on_pressure(true, true, short, RETRIM_EVERY_S));
+        assert!(retrims_on_pressure(true, true, short, 2 * RETRIM_EVERY_S));
+        assert!(!retrims_on_pressure(true, true, short, RETRIM_EVERY_S + 1));
+        // Commit the short side, or pressure gone: still nothing.
+        assert!(!retrims_on_pressure(true, true, Some((gib, 8 * gib)), RETRIM_EVERY_S));
+        assert!(!retrims_on_pressure(true, false, short, RETRIM_EVERY_S));
     }
 
     #[test]
