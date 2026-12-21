@@ -575,6 +575,18 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DISPLAY_MODE_ROW",
     "LARP_WINDOW_MODE",
     "LARP_SHADER_CACHE_FAST_WRITE",
+    // Tequila v0.5.x CPU/Reflex/placement, idle targets and first-draw
+    // contention ports: timing, placement, lock ordering and resource
+    // lifetime only; none changes a pipeline description.
+    "LARP_REFLEX_CPU_SLEEP",
+    "LARP_CORES",
+    "LARP_CS_SPIN_FLOOR",
+    "LARP_SHARPEN_IDLE_TRIM",
+    "LARP_WARP_IDLE_TRIM",
+    "LARP_RR_IDLE_GUIDES",
+    "LARP_CREATED_HINTS_SPLIT",
+    "LARP_PIPELINE_LOOKUP_FAST",
+    "LARP_RESIDENCY_FAST_SETTLE",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

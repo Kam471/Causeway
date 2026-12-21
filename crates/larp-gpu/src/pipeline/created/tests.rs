@@ -150,8 +150,9 @@ fn catalog_shares_registered_shader_payloads() {
 
         // Simulate the next process, whose noted keys and disk index are empty.
         *NOTED.lock().unwrap() = None;
+        *HINTS.lock().unwrap() = Hints::default();
         let _ = register_batch();
-        let (added, total) = save_to(&dir.0, &mut disk, &NOTED, |_, _, _| {
+        let (added, total) = save_to(&dir.0, &mut disk, &NOTED, &HINTS, |_, _, _| {
             panic!("warm save opened the shader store for appending")
         })
         .unwrap()
@@ -181,7 +182,7 @@ fn catalog_shares_registered_shader_payloads() {
     assert!(Arc::ptr_eq(&first[0], &second[0]));
     assert_ne!(first[1].hash, second[1].hash);
     assert_eq!(
-        save_to(&dir.0, &mut disk, &NOTED, append_shaders)
+        save_to(&dir.0, &mut disk, &NOTED, &HINTS, append_shaders)
             .unwrap()
             .unwrap(),
         (2, CONTAINER_COUNT + 2)

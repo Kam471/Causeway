@@ -481,6 +481,66 @@ fn target_slot<T>(slots: &[Option<Arc<T>>], matches: impl Fn(&T) -> bool) -> Opt
         })
 }
 
+fn trim_idle<T>(targets: &mut [Option<Arc<T>>]) -> bool {
+    let mut busy = false;
+    for entry in targets {
+        if let Some(target) = entry {
+            if Arc::strong_count(target) == 1 {
+                *entry = None;
+            } else {
+                busy = true;
+            }
+        }
+    }
+    busy
+}
+
+/// `LARP_WARP_IDLE_TRIM` (default on; `0`/`off` restores keeping idle warp
+/// targets and the output texture for the run): Tequila v0.5.0, adapted.
+fn idle_trim_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_WARP_IDLE_TRIM");
+        crate::said_switch(
+            "LARP_WARP_IDLE_TRIM",
+            on,
+            "frame warp: idle mirror targets and output texture are released at frame origin",
+        )
+    })
+}
+
+impl super::WarpWork {
+    /// Run on the submit thread at frame origin. A recorded WarpWork owns its
+    /// output through the fence. Keep busy margin sets visible to target_slot
+    /// across rapid toggles, retrying until the last list releases its hold.
+    pub(crate) fn trim_disabled() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        if !idle_trim_on() {
+            return;
+        }
+        static TRIMMED: AtomicU64 = AtomicU64::new(0);
+        let generation = super::GENERATION.load(Ordering::Acquire);
+        if super::active() || TRIMMED.load(Ordering::Relaxed) == generation {
+            return;
+        }
+        let Some(engine) = super::ENGINE.get() else { return };
+        let output = {
+            // Avoid blocking on a warp. Retry at the next origin.
+            let Ok(mut engine) = engine.try_lock() else { return };
+            if super::active() || generation != super::GENERATION.load(Ordering::Acquire) {
+                return;
+            }
+            if !engine.margin.trim_idle_targets() {
+                TRIMMED.store(generation, Ordering::Relaxed);
+            }
+            engine.out_size = [0, 0];
+            engine.output.take()
+        };
+        drop(output);
+    }
+}
+
 impl Margin {
     fn disable(&mut self) {
         // Latch the failure: the plain warp runs until a retry is due
@@ -514,17 +574,18 @@ impl Margin {
     pub(super) fn before_resize(&mut self) {
         // Keep delayed guards visible to target_slot, so even across repeated
         // resizes at most two sets of textures and NGX handles can exist.
-        for entry in &mut self.targets {
-            if entry.as_ref().is_some_and(|t| Arc::strong_count(t) == 1) {
-                *entry = None;
-            }
-        }
+        self.trim_idle_targets();
         // A resize is the natural retry point for a latched failure: the
         // sizes that were refused are gone. The next `record` may re-make
         // the pass and targets; in-flight Holds keep the old Arcs alive
         // and target_slot still refuses to evict or rewrite theirs.
         self.failed = false;
         self.cooldown = 0;
+    }
+
+    /// Returns true while a recorded list still owns a target set.
+    pub(super) fn trim_idle_targets(&mut self) -> bool {
+        trim_idle(&mut self.targets)
     }
 
     /// Inputs enter and leave in READ, output in WRITE. None means no
@@ -612,6 +673,44 @@ impl Margin {
             self.disable();
         }
         Some((ok, hold))
+    }
+}
+
+#[cfg(test)]
+mod idle_target_tests {
+    use super::*;
+
+    #[test]
+    fn off_releases_idle_targets_and_retries_until_all_holds_retire() {
+        let first = Arc::new(1);
+        let second = first.clone();
+        let idle = Arc::new(2);
+        let weak = Arc::downgrade(&idle);
+        let mut targets = [Some(first.clone()), Some(idle)];
+
+        assert!(trim_idle(&mut targets));
+        assert!(weak.upgrade().is_none());
+        assert_eq!(target_slot(&targets, |&id| id == 1), Some(0));
+        assert_eq!(target_slot(&targets, |_| false), Some(1));
+        drop(first);
+        assert!(trim_idle(&mut targets));
+        drop(second);
+        assert!(!trim_idle(&mut targets));
+        assert!(targets.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn rapid_off_on_cannot_bypass_the_two_busy_slot_limit() {
+        let first = Arc::new(1);
+        let second = Arc::new(2);
+        let mut targets = [Some(first.clone()), Some(second.clone())];
+        assert!(trim_idle(&mut targets));
+        assert_eq!(target_slot(&targets, |_| false), None);
+        drop(second);
+        assert!(trim_idle(&mut targets));
+        assert_eq!(target_slot(&targets, |_| false), Some(1));
+        drop(first);
+        assert!(!trim_idle(&mut targets));
     }
 }
 

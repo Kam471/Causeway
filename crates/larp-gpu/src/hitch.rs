@@ -35,6 +35,9 @@ fn threshold_from(value: Option<&str>) -> u64 {
 /// Adds `us` microseconds waited to `slot`.
 #[inline]
 pub(crate) fn note_us(slot: usize, us: u64) {
+    // Reflex's CPU-load policy reads its per-frame waits independently of
+    // the hitch diagnostics' gate (Tequila v0.5.0, adapted).
+    crate::reflex::note_wait(slot, us);
     if us > 0 && threshold_us() != 0 {
         US[slot].fetch_add(us, Ordering::Relaxed);
     }

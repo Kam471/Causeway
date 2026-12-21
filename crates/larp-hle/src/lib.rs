@@ -161,8 +161,11 @@ impl ImportResolver for HleResolver {
             };
         }
         match self.host.resolve(dll, symbol) {
+            // The floor only swaps the address of an import the host policy
+            // already allows, so a denied DLL stays denied and the import
+            // keeps host provenance.
             Some(address) => Resolution::Found {
-                address,
+                address: modules::waits::spin_floor::enter_override(dll, symbol).unwrap_or(address),
                 provenance: Provenance::Host,
             },
             None => Resolution::Missing,

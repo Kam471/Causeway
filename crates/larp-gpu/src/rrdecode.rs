@@ -316,6 +316,36 @@ unsafe impl Send for Outputs {}
 unsafe impl Sync for Outputs {}
 
 static OUTPUTS: Mutex<Option<Arc<Outputs>>> = Mutex::new(None);
+/// Whether converted guide targets may be resident (Tequila v0.5.0, adapted).
+static TARGETS_LIVE: AtomicBool = AtomicBool::new(false);
+
+/// `LARP_RR_IDLE_GUIDES` (default on; `0`/`off` restores keeping decoded
+/// guide targets cached while RR is not using them).
+fn idle_guides_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_RR_IDLE_GUIDES");
+        crate::said_switch(
+            "LARP_RR_IDLE_GUIDES",
+            on,
+            "DLSS Ray Reconstruction: unused decoded guide targets are released while RR is not using them",
+        )
+    })
+}
+
+fn release_if_live(live: &AtomicBool) -> bool {
+    live.load(Ordering::Relaxed) && live.swap(false, Ordering::Relaxed)
+}
+
+/// Lets the cached decoded guide targets go while no Ray Reconstruction
+/// feature reads them (not ready, refused or turned off). Lists that
+/// recorded a decode keep their own references through `list.hold`.
+pub(crate) fn release_unused_targets() {
+    if idle_guides_on() && release_if_live(&TARGETS_LIVE) {
+        *OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 struct Heaps(Vec<ID3D12DescriptorHeap>);
 // SAFETY: as above.
 unsafe impl Send for Heaps {}
@@ -420,6 +450,8 @@ pub(crate) fn record(
     let host = crate::host::host().ok_or("no host device")?;
     let device = &host.device;
     let modes = modes();
+    // Set before recording: a failed record may already have made targets.
+    TARGETS_LIVE.store(true, Ordering::Relaxed);
     let outputs = {
         let mut slot = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
         match slot.as_ref().filter(|o| o.size == size) {
@@ -560,6 +592,21 @@ pub(crate) fn record(
             specular: outputs.specular.clone(),
             reactive: None,
         }))
+    }
+}
+
+#[cfg(test)]
+mod idle_guide_tests {
+    use super::*;
+
+    #[test]
+    fn release_only_reports_live_targets_once() {
+        let live = AtomicBool::new(false);
+        assert!(!release_if_live(&live));
+        live.store(true, Ordering::Relaxed);
+        assert!(release_if_live(&live));
+        assert!(!release_if_live(&live));
+        assert!(!live.load(Ordering::Relaxed));
     }
 }
 

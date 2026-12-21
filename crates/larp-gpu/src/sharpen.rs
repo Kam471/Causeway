@@ -75,7 +75,8 @@
 //! picture stays as DLSS made it.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -184,11 +185,82 @@ pub fn hdr_highlights() -> bool {
 /// The strength asked for, 0 (off) to 1, as an `f32`'s bits. Nothing until
 /// the settings have asked ([`ask`]), which they do at the start.
 static ASKED: AtomicU32 = AtomicU32::new(0);
+static TRIM_DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// `LARP_SHARPEN_IDLE_TRIM` (default on; `0`/`off` restores keeping the
+/// scratch target and disabled copy for the run): release the output-size
+/// scratch target when sharpening is switched off or idle (Tequila v0.5.0).
+fn idle_trim_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_SHARPEN_IDLE_TRIM");
+        crate::said_switch(
+            "LARP_SHARPEN_IDLE_TRIM",
+            on,
+            "sharpening: idle and disabled scratch targets are released at frame origin",
+        )
+    })
+}
 
 /// Asks for a strength, 0 (off) to 1; taken at the next dispatch.
 pub fn ask(strength: f64) {
-    let s = if strength.is_finite() { strength.clamp(0.0, 1.0) as f32 } else { 0.0 };
-    ASKED.store(s.to_bits(), Relaxed);
+    // Off always has zero bits, including for negative zero and values that round to zero.
+    let s = if strength.is_finite() && strength > 0.0 { strength.min(1.0) as f32 } else { 0.0 };
+    if ASKED.swap(s.to_bits(), AcqRel) != 0 && s == 0.0 {
+        TRIM_DISABLED.store(true, Release);
+    }
+}
+
+/// Retire the disabled copy at frame origin, keeping driver work out of
+/// settings callbacks. Recorded lists hold their own references.
+pub(crate) fn trim_disabled() {
+    if !idle_trim_on() {
+        return;
+    }
+    if TRIM_DISABLED.load(Relaxed)
+        && TRIM_DISABLED.swap(false, AcqRel)
+        && let Some(Some(pass)) = PASS.get()
+    {
+        drop(take_disabled_copy(&ASKED, &pass.copy));
+    }
+    trim_idle();
+}
+
+/// Frames without a request after which the scratch target goes back: the
+/// upscaler switched to the title's own, or its context went, with
+/// sharpening still on (an output-size texture otherwise held for the run).
+const IDLE_FRAMES: u64 = 240;
+/// The request frame ([`LAST_DLSS`]) whose idle target was last let go.
+static TRIMMED_AT: AtomicU64 = AtomicU64::new(0);
+
+fn idle_since(last: u64, now: u64) -> bool {
+    last != 0 && now.saturating_sub(last) > IDLE_FRAMES
+}
+
+/// At frame origin: a load and a compare, unless a target went idle.
+fn trim_idle() {
+    let last = LAST_DLSS.load(Relaxed);
+    if TRIMMED_AT.load(Relaxed) == last || !idle_since(last, crate::frame::current()) {
+        return;
+    }
+    TRIMMED_AT.store(last, Relaxed);
+    let Some(Some(pass)) = PASS.get() else { return };
+    let mut copy = pass.copy.lock().unwrap_or_else(|e| e.into_inner());
+    // A request stores its frame before taking the lock: one under way keeps it.
+    if idle_since(LAST_DLSS.load(Relaxed), crate::frame::current())
+        && let Some(target) = copy.take()
+    {
+        drop(copy);
+        // Recorded lists hold their own references.
+        drop(target);
+        tracing::debug!("sharpening: no request for {IDLE_FRAMES} frames; scratch target released");
+    }
+}
+
+fn take_disabled_copy<T>(asked: &AtomicU32, copy: &Mutex<Option<T>>) -> Option<T> {
+    let mut copy = copy.lock().unwrap_or_else(|e| e.into_inner());
+    // Sharpening may have been re-enabled while the request was pending.
+    if asked.load(Acquire) == 0 { copy.take() } else { None }
 }
 
 /// The strength asked for, 0 (off) to 1.
@@ -691,8 +763,9 @@ unsafe impl Send for Pass {}
 // SAFETY: as above.
 unsafe impl Sync for Pass {}
 
+static PASS: OnceLock<Option<Pass>> = OnceLock::new();
+
 fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
-    static PASS: OnceLock<Option<Pass>> = OnceLock::new();
     PASS.get_or_init(|| Pass::new(device).map_err(|e| give_up(format!("its heap or root signature ({e})"))).ok())
         .as_ref()
 }
@@ -1043,6 +1116,24 @@ mod tests {
         for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("False")] {
             assert!(!parse_hdr_safe(off), "{off:?}: turns the guard off");
         }
+    }
+
+    #[test]
+    fn an_idle_scratch_target_goes_only_after_the_idle_frames() {
+        assert!(!idle_since(0, 10_000), "never requested: nothing to trim");
+        assert!(!idle_since(100, 100 + IDLE_FRAMES), "still within the idle frames");
+        assert!(idle_since(100, 101 + IDLE_FRAMES));
+        assert!(!idle_since(500, 100), "a request newer than the frame read keeps it");
+    }
+
+    #[test]
+    fn asking_off_normalizes_zero_and_requests_the_disabled_trim() {
+        let previous = strength();
+        for (value, want) in [(f64::NAN, 0.0), (-0.5, 0.0), (-0.0, 0.0), (0.0, 0.0), (0.25, 0.25), (2.0, 1.0)] {
+            ask(value);
+            assert_eq!(strength(), want, "{value}");
+        }
+        ask(f64::from(previous));
     }
 
     #[test]
