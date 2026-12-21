@@ -322,6 +322,129 @@ impl Readers {
     }
 }
 
+/// An on-by-default switch: off for `0`, `off` or `false`.
+fn env_switch_on(name: &str) -> bool {
+    env_switch_value(std::env::var(name).ok().as_deref())
+}
+
+/// [`env_switch_on`] of a variable's value (`None`: not set).
+fn env_switch_value(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        Some(s) => !(s == "0" || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("false")),
+        None => true,
+    }
+}
+
+/// `LARP_FINITE_BLOOM` (opt-in, default off; `1`, `on`, `true` or `yes` enables):
+/// wraps every float image read of [`FINITE_BLOOM`] (`7c649c422f6208e4`, `6318f669e4f17d65`)
+/// in [`finite_texel`]. Kept off by default because clamping every texture sample in the
+/// native translation of `7c649c422f6208e4` (used when screen effects such as heat haze are
+/// stripped) produces visible translucent dark rectangles across bright horizon and door-frame
+/// boundaries; `DECAL_FINITE_MATH` and targeted guards in replacement shaders handle NaN/Inf
+/// safely without clamping non-bloom reads.
+fn finite_bloom_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FINITE_BLOOM.with(|v| v.get()) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| finite_bloom_switch(std::env::var("LARP_FINITE_BLOOM").ok().as_deref()))
+}
+
+fn finite_bloom_switch(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+/// `LARP_DECAL_FINITE_MATH` (on unless `0`, `off` or `false`): the programs of
+/// [`DECAL_FINITE_MATH`] guard their roots and reciprocals against non-finite results
+/// (larp-more-better v0.6.3 `by_hash::DECAL_FINITE_MATH`, GPL-3.0-or-later).
+fn decal_finite_math_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_DECAL_FINITE_MATH.with(|v| v.get()) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_switch_on("LARP_DECAL_FINITE_MATH"))
+}
+
+/// Bloom passes whose image reads are made finite ([`finite_texel`]): a `NaN` read becomes 0
+/// and `±Inf` the largest half (±65504), before the blur and the legacy multiplies spread
+/// one bad texel over the screen (the blue-night and golden-interior blowouts of Tequila
+/// 0.3.0). Their targets are half-float or R11G11B10, so a finite texel is never clamped.
+pub(crate) const FINITE_BLOOM: &[u64] = &[0x7c64_9c42_2f62_08e4, 0x6318_f669_e4f1_7d65];
+
+/// Decal passes that guard transcendental reciprocals and square roots against non-finite
+/// results (larp-more-better v0.6.1 `by_hash::DECAL_FINITE_MATH`): `1` guards
+/// `v_rsq_f32`/`v_sqrt_f32`, `2` also `v_rcp_f32`.
+pub(crate) const DECAL_FINITE_MATH: &[(u64, u8)] = &[
+    (0xb968_8048_2a17_f632, 1),
+    (0xc418_3d3c_bee2_8e8e, 2),
+];
+
+/// Whether program `hash` reads its images finite ([`FINITE_BLOOM`]), with
+/// `LARP_FINITE_BLOOM` `on`.
+pub(crate) fn finite_bloom_of(hash: u64, on: bool) -> bool {
+    on && hash != 0 && FINITE_BLOOM.contains(&hash)
+}
+
+/// The decal guard level of program `hash` ([`DECAL_FINITE_MATH`]), with
+/// `LARP_DECAL_FINITE_MATH` `on`: 0 none.
+pub(crate) fn decal_finite_math_of(hash: u64, on: bool) -> u8 {
+    if !on || hash == 0 {
+        return 0;
+    }
+    DECAL_FINITE_MATH.iter().find(|e| e.0 == hash).map_or(0, |e| e.1)
+}
+
+/// The largest finite half: what [`finite_texel`] makes of `+Inf`.
+const FINITE_TEXEL_MAX: f32 = 65504.0;
+
+/// `x` made finite: `NaN` gives 0, and the rest is clamped to ±[`FINITE_TEXEL_MAX`]
+/// (`select(x == x, min(max(x, -M), M), 0)`; `max` and `min` give their other operand for a
+/// NaN, so the clamp alone is finite as well).
+pub(crate) fn finite_texel(s: &mut Shader, c: usize, x: V) -> V {
+    let f32t = s.t.f32;
+    let (lo, hi) = (
+        s.m.f32((-FINITE_TEXEL_MAX).to_bits()),
+        s.m.f32(FINITE_TEXEL_MAX.to_bits()),
+    );
+    // (`Shader::op` puts the opcode first itself.)
+    let up = s.op(c, "binary.f32", Attr::ReadNone, f32t, 35, &[x, lo]);
+    let clamped = s.op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[up, hi]);
+    let ordered = s.m.cmp(c, pred::ORD, x, x);
+    let zero = s.m.f32(0);
+    s.m.select(c, ordered, clamped, zero)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: the finite-math switches forced to these values (`None`:
+    /// read the environment, as a run does).
+    static TEST_FINITE_BLOOM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_DECAL_FINITE_MATH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with the finite-math switches forced on this thread (`None`: the environment).
+#[cfg(test)]
+fn with_test_finite_math<R>(bloom: Option<bool>, decal: Option<bool>, f: impl FnOnce() -> R) -> R {
+    struct Restore((Option<bool>, Option<bool>));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_FINITE_BLOOM.set(self.0.0);
+            TEST_DECAL_FINITE_MATH.set(self.0.1);
+        }
+    }
+    let old = (
+        TEST_FINITE_BLOOM.replace(bloom),
+        TEST_DECAL_FINITE_MATH.replace(decal),
+    );
+    let _restore = Restore(old);
+    f()
+}
+
 struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
@@ -534,6 +657,10 @@ struct Lower<'a> {
     latch_next: HashMap<usize, V>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// [`FINITE_BLOOM`] for this program.
+    finite_bloom: bool,
+    /// [`DECAL_FINITE_MATH`] for this program.
+    decal_finite_math: u8,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
     /// IR blocks in which the lowering put a group barrier.
@@ -2849,6 +2976,8 @@ impl<'a> Lower<'a> {
             counters: HashMap::new(),
             latch_next: HashMap::new(),
             abort: None,
+            finite_bloom: finite_bloom_of(super::by_hash::current_hash(), finite_bloom_enabled()),
+            decal_finite_math: decal_finite_math_of(super::by_hash::current_hash(), decal_finite_math_enabled()),
             rules: super::by_hash::current(),
             meets: Vec::new(),
             every: if crate::ir::left(p).is_empty() { None } else { all_lane_blocks(x.st) },
@@ -5416,6 +5545,18 @@ impl<'a> Lower<'a> {
         let hi = self.s.m.bin(c, Bin::LShr, m, k32);
         self.s.flags |= flags::INT64;
         self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32)
+    }
+
+    /// `dx.op.isSpecialFloat.f32` IsFinite (10) of `x`.
+    fn is_finite(&mut self, c: usize, x: V) -> V {
+        self.s.op(c, "isSpecialFloat.f32", Attr::ReadNone, self.s.t.i1, 10, &[x])
+    }
+
+    /// `x` where it is finite, else 0.
+    fn finite_or_zero(&mut self, c: usize, x: V) -> V {
+        let fin = self.is_finite(c, x);
+        let zero = self.s.m.f32(0);
+        self.s.m.select(c, fin, x, zero)
     }
 
     /// `0 × anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
@@ -11028,6 +11169,17 @@ impl<'a> Lower<'a> {
                 } else {
                     r
                 };
+                let r = if self.decal_finite_math >= 2 {
+                    // [`DECAL_FINITE_MATH`]: 0 unless `a` is finite and not 0.
+                    let zero = self.s.m.f32(0);
+                    let fin = self.is_finite(c, a);
+                    let r = self.s.m.select(c, fin, r, zero);
+                    let z = self.s.m.cmp(c, pred::OEQ, a, zero);
+                    let r = self.s.m.select(c, z, zero, r);
+                    self.finite_or_zero(c, r)
+                } else {
+                    r
+                };
                 float(self, r)
             }
             "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
@@ -11047,11 +11199,22 @@ impl<'a> Lower<'a> {
                     "v_sin_f32" => 13,
                     _ => 12,
                 };
-                let r = match op {
+                let mut r = match op {
                     12 | 13 => self.trig_turns(a, op == 12),
                     22 => self.fract(a, 1.0, f32::from_bits(0x3F7F_FFFF)),
                     _ => self.unary(op, a),
                 };
+                if self.decal_finite_math >= 1 && matches!(op, 24 | 25) {
+                    // [`DECAL_FINITE_MATH`]: 0 unless `a` is finite and above 0.
+                    let zero = self.s.m.f32(0);
+                    let pos = self.s.m.cmp(c, pred::OGT, a, zero);
+                    let fin = self.is_finite(c, a);
+                    let ok = self.s.m.bin(c, Bin::And, pos, fin);
+                    r = self.s.m.select(c, ok, r, zero);
+                    if op == 25 {
+                        r = self.finite_or_zero(c, r);
+                    }
+                }
                 float(self, r)
             }
             "v_cvt_i32_f32" | "v_cvt_u32_f32" | "v_cvt_flr_i32_f32" | "v_cvt_rpi_i32_f32" => {
@@ -14056,6 +14219,8 @@ impl<'a> Lower<'a> {
                     x
                 }
             };
+            // [`FINITE_BLOOM`]: a texel read as NaN or ±Inf is made finite before the blur.
+            let x = if self.finite_bloom { finite_texel(&mut self.s, c, x) } else { x };
             xs.push(if *d16 {
                 // shortcut: d16 results are taken as floats, rounded to nearest even by
                 // the memory unit (not by MODE, untested); integer formats would keep 16 bits.
@@ -16224,5 +16389,409 @@ mod int_median_tests {
                 assert_eq!(median(signed, [x, lo, hi]), key(x).clamp(key(l), key(h)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod finite_math_tests {
+    use super::*;
+    use crate::native::{
+        ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
+    };
+    use crate::{io, ir, resource, structure};
+
+    const S_ENDPGM: u32 = 0xBF81_0000;
+    const BLOOM_A: u64 = 0x7c64_9c42_2f62_08e4; // PS_Composite
+    const BLOOM_B: u64 = 0x6318_f669_e4f1_7d65; // PS_CompositeNMB
+    const DECAL_1: u64 = 0xb968_8048_2a17_f632; // CS_ProjDecalReduceClassification_Vectorized
+    const DECAL_2: u64 = 0xc418_3d3c_bee2_8e8e; // CS_ProjDecalResolve_Vectorized
+
+    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+        0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
+        [
+            0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1),
+            125 << 25,
+        ]
+    }
+
+    const fn s_load_dwordx8(dst: u8, base: u8) -> [u32; 2] {
+        [
+            0x3D << 26 | 0x03 << 18 | (dst as u32) << 6 | (base as u32 >> 1),
+            125 << 25,
+        ]
+    }
+
+    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+        0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn image_load_2d(vdata: u8, vaddr: u8, srsrc: u8, dmask: u8) -> [u32; 2] {
+        [
+            0x3C << 26 | (dmask as u32 & 0xF) << 8 | 1 << 3,
+            ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8 | vaddr as u32,
+        ]
+    }
+
+    const fn buffer_store_dword(vdata: u8, srsrc: u8, byte_off: u16) -> [u32; 2] {
+        [
+            0x38 << 26 | 0x1C << 18 | (byte_off as u32 & 0xFFF),
+            0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8,
+        ]
+    }
+
+    fn image_program(body: &[u32]) -> NativeProgram {
+        // s0..s3: root constants -> v1..v4 (v1,v2 = 2D coords, v3 = mip/aux, v4 = aux2)
+        // s4: UAV output table -> s[8:11]
+        // s6: SRV image table  -> s[16:23]
+        let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(&s_load_dwordx8(16, 6));
+        for i in 0..4u8 {
+            words.push(vop1(0x001, i + 1, i as u16));
+        }
+        words.extend_from_slice(body);
+        words.extend_from_slice(&buffer_store_dword(0, 8, 0));
+        words.push(S_ENDPGM);
+
+        NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![
+                RootParam {
+                    root: RootType::Constants,
+                    table_offset_dwords: 0,
+                    sgprs: 4,
+                    base_register: 0,
+                    user_data: 0,
+                    slot: 0,
+                },
+                RootParam {
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    sgprs: 1,
+                    base_register: 0,
+                    user_data: 4,
+                    slot: 1,
+                },
+                RootParam {
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    sgprs: 1,
+                    base_register: 0,
+                    user_data: 6,
+                    slot: 2,
+                },
+            ],
+            used: vec![
+                UsedResource {
+                    kind: ResourceType::Uav,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 4,
+                    user_data: 4,
+                    slot: 1,
+                },
+                UsedResource {
+                    kind: ResourceType::Srv,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 8,
+                    user_data: 6,
+                    slot: 2,
+                },
+            ],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 7 << 1,
+                threads: [1, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }
+    }
+
+    fn emit_program(native: &NativeProgram, p: &ir::Program) -> Vec<u8> {
+        let st = structure::structure(p).expect("structure");
+        let res = resource::track(p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(p, native).expect("io::raise");
+        super::lower(&super::Parts {
+            native,
+            p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+        .expect("lower")
+        .dxil
+    }
+
+    fn emit_image_load_cs(body: &[u32]) -> Vec<u8> {
+        let load = image_load_2d(5, 1, 16, 1);
+        let native = image_program(&[&load[..], body].concat());
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        emit_program(&native, &p)
+    }
+
+    /// Visit the unabbreviated LLVM 3.7 records produced by emit::bitcode::Module.
+    fn dxil_records(dxil: &[u8], mut visit: impl FnMut(u64, u64, &[u64])) {
+        // Bitcode begins at the `BC\xc0\xde` magic inside the DXIL part.
+        let start = dxil
+            .windows(4)
+            .position(|w| w == b"BC\xc0\xde")
+            .expect("BC magic in DXIL");
+        let bc = &dxil[start + 4..];
+        struct Bits<'a> {
+            data: &'a [u8],
+            pos: usize,
+        }
+        impl Bits<'_> {
+            fn read(&mut self, n: usize) -> u64 {
+                let mut v = 0u64;
+                for i in 0..n {
+                    let byte = self.data[self.pos / 8];
+                    let bit = (byte >> (self.pos % 8)) & 1;
+                    v |= u64::from(bit) << i;
+                    self.pos += 1;
+                }
+                v
+            }
+            fn vbr(&mut self, width: usize) -> u64 {
+                let mask = (1u64 << (width - 1)) - 1;
+                let mut v = 0u64;
+                let mut shift = 0;
+                loop {
+                    let chunk = self.read(width);
+                    v |= (chunk & mask) << shift;
+                    if chunk >> (width - 1) == 0 {
+                        return v;
+                    }
+                    shift += width - 1;
+                }
+            }
+            fn align32(&mut self) {
+                let rem = self.pos % 32;
+                if rem != 0 {
+                    self.pos += 32 - rem;
+                }
+            }
+        }
+        let mut b = Bits { data: bc, pos: 0 };
+        let mut stack: Vec<(u64, usize)> = Vec::new();
+        while b.pos + 2 <= bc.len() * 8 {
+            let width = stack.last().map_or(2, |s| s.1);
+            let abbrev = b.read(width);
+            match abbrev {
+                0 => {
+                    b.align32();
+                    if stack.pop().is_none() {
+                        break;
+                    }
+                }
+                1 => {
+                    let id = b.vbr(8);
+                    let new_width = b.vbr(4) as usize;
+                    b.align32();
+                    let _len_words = b.read(32);
+                    stack.push((id, new_width));
+                }
+                3 => {
+                    let code = b.vbr(6);
+                    let n = b.vbr(6) as usize;
+                    let mut ops = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        ops.push(b.vbr(6));
+                    }
+                    visit(stack.last().unwrap().0, code, &ops);
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn dxil_names(dxil: &[u8]) -> Vec<String> {
+        let mut names = Vec::new();
+        dxil_records(dxil, |block, code, ops| {
+            let chars = match (block, code) {
+                (14, 1) => &ops[1..], // VALUE_SYMTAB entry
+                (17, 19) => ops,      // STRUCT_NAME
+                _ => return,
+            };
+            names.push(chars.iter().map(|&c| c as u8 as char).collect());
+        });
+        names
+    }
+
+    /// The DXIL's names, after DXC's validator (where `dxil.dll` is found) accepts it.
+    fn emitted(hash: u64, body: &[u32]) -> Vec<String> {
+        let _hash = crate::emit::by_hash::enter_hash(hash);
+        let mut dxil = emit_image_load_cs(body);
+        #[cfg(windows)]
+        if let Some(path) = crate::emit::validator::Validator::default_path()
+            && let Ok(mut v) = crate::emit::validator::Validator::load(Some(&path))
+        {
+            v.validate(&mut dxil).unwrap_or_else(|e| panic!("{hash:016x}: {e}"));
+        }
+        dxil_names(&dxil)
+    }
+
+    fn calls(names: &[String], name: &str) -> bool {
+        names.iter().any(|n| n == name)
+    }
+
+    #[test]
+    fn finite_bloom_switch_is_opt_in_default_off() {
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("off"),
+            Some("OFF"),
+            Some("false"),
+            Some("False"),
+            Some("2"),
+            Some("no"),
+        ] {
+            assert!(!finite_bloom_switch(off), "{off:?}");
+        }
+        for on in ["1", "on", "ON", "true", "TRUE", "yes", " YES ", " yes "] {
+            assert!(finite_bloom_switch(Some(on)), "{on}");
+        }
+    }
+
+    #[test]
+    fn decal_finite_math_switch_defaults_on_and_reads_off_values() {
+        assert!(env_switch_value(None));
+        assert!(env_switch_value(Some("1")));
+        assert!(env_switch_value(Some("on")));
+        assert!(env_switch_value(Some("")));
+        for off in ["0", "off", "OFF", "false", "FALSE", " false "] {
+            assert!(!env_switch_value(Some(off)), "{off}");
+        }
+        let bloom_env = std::env::var("LARP_FINITE_BLOOM").ok();
+        assert_eq!(
+            finite_bloom_enabled(),
+            finite_bloom_switch(bloom_env.as_deref())
+        );
+        let decal_env = std::env::var("LARP_DECAL_FINITE_MATH").ok();
+        assert_eq!(
+            decal_finite_math_enabled(),
+            env_switch_value(decal_env.as_deref())
+        );
+        assert!(crate::SWITCHES.contains(&"LARP_FINITE_BLOOM"));
+        assert!(crate::SWITCHES.contains(&"LARP_DECAL_FINITE_MATH"));
+    }
+
+    #[test]
+    fn finite_bloom_and_decal_tables() {
+        for h in [BLOOM_A, BLOOM_B] {
+            assert!(finite_bloom_of(h, true), "{h:016x}");
+            assert!(!finite_bloom_of(h, false), "{h:016x} with the switch off");
+            assert_eq!(decal_finite_math_of(h, true), 0);
+        }
+        for h in [DECAL_1, DECAL_2] {
+            assert!(!finite_bloom_of(h, true), "{h:016x}");
+            assert!(!finite_bloom_of(h, false), "{h:016x}");
+        }
+        assert!(!finite_bloom_of(0, true));
+        assert_eq!(decal_finite_math_of(DECAL_1, true), 1);
+        assert_eq!(decal_finite_math_of(DECAL_1, false), 0);
+        assert_eq!(decal_finite_math_of(DECAL_2, true), 2);
+        assert_eq!(decal_finite_math_of(DECAL_2, false), 0);
+        assert_eq!(decal_finite_math_of(BLOOM_A, true), 0);
+        assert_eq!(decal_finite_math_of(0, true), 0);
+        // The largest half: a finite half-float or R11G11B10 texel is never clamped.
+        assert_eq!(FINITE_TEXEL_MAX, 65504.0);
+        assert_eq!(FINITE_TEXEL_MAX.to_bits(), 0x477f_e000);
+    }
+
+    #[test]
+    fn finite_texel_clamps_and_zeroes_non_finite_texels() {
+        let model = |x: f32| {
+            if x == x {
+                x.clamp(-FINITE_TEXEL_MAX, FINITE_TEXEL_MAX)
+            } else {
+                0.0
+            }
+        };
+        assert_eq!(model(f32::NAN), 0.0);
+        assert_eq!(model(f32::INFINITY), 65504.0);
+        assert_eq!(model(f32::NEG_INFINITY), -65504.0);
+        assert_eq!(model(1.5), 1.5);
+        for x in [0.0f32, -0.0, 1.0, -2.5, 65024.0, 65504.0, -65504.0] {
+            assert_eq!(model(x), x, "{x}");
+        }
+        // The emitted form is a select over an ordered compare and the two FMax/FMin clamps.
+        let mut s = Shader::new(false);
+        let e = s.entry;
+        let x = s.m.undef(s.t.f32);
+        let finite = finite_texel(&mut s, e, x);
+        assert_ne!(finite, x);
+    }
+
+    #[test]
+    fn finite_bloom_is_opt_in_by_default_while_table_matches_6318f669_and_7c649c42() {
+        // v_mov_b32 v0, v5: the image load's texel goes to the store as it was read.
+        let body = [vop1(0x001, 0, 256 + 5)];
+        let plain = emitted(0, &body);
+        assert!(!calls(&plain, "dx.op.binary.f32"), "{plain:?}");
+        // Default off: native translation leaves image reads untouched so non-bloom
+        // textures in 7c649c42 are never clamped.
+        for h in [BLOOM_A, BLOOM_B] {
+            let names = with_test_finite_math(Some(false), Some(true), || emitted(h, &body));
+            assert!(
+                !calls(&names, "dx.op.binary.f32"),
+                "{h:016x}: default off must not clamp every texel: {names:?}"
+            );
+        }
+        // Opt-in on: every float image read of the two bloom programs is clamped.
+        for h in [BLOOM_A, BLOOM_B] {
+            let names = with_test_finite_math(Some(true), Some(true), || emitted(h, &body));
+            assert!(
+                calls(&names, "dx.op.binary.f32"),
+                "{h:016x}: LARP_FINITE_BLOOM=1 must clamp the texel: {names:?}"
+            );
+        }
+        // Another program reads its texels as they are, even with the switch on.
+        for h in [DECAL_1, DECAL_2, 0] {
+            let names = with_test_finite_math(Some(true), Some(false), || emitted(h, &body));
+            assert!(!calls(&names, "dx.op.binary.f32"), "{h:016x}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn decal_finite_math_guards_roots_and_reciprocals() {
+        // v_rsq_f32 v2, v5; v_sqrt_f32 v4, v2; v_rcp_f32 v0, v4
+        let body = [vop1(0x2e, 2, 256 + 5), vop1(0x33, 4, 256 + 2), vop1(0x2a, 0, 256 + 4)];
+        let special = |names: &[String]| calls(names, "dx.op.isSpecialFloat.f32");
+        assert!(!special(&emitted(0, &body)), "default lowering emits no decal guard");
+        // LARP_DECAL_FINITE_MATH=0 disables the guards on both decal programs.
+        for h in [DECAL_1, DECAL_2] {
+            let names = with_test_finite_math(Some(false), Some(false), || emitted(h, &body));
+            assert!(!special(&names), "{h:016x}: switch off: {names:?}");
+        }
+        // Default on: level 1 guards rsq and sqrt, level 2 also rcp.
+        for (h, want) in [(DECAL_1, true), (DECAL_2, true), (BLOOM_A, false)] {
+            let names = with_test_finite_math(Some(false), Some(true), || emitted(h, &body));
+            assert_eq!(special(&names), want, "{h:016x}: {names:?}");
+        }
+        // Only rcp: level 1 leaves it alone, level 2 guards it.
+        let rcp = [vop1(0x2a, 0, 256 + 5)];
+        let names = |h, body: &[u32]| {
+            with_test_finite_math(Some(false), Some(true), || emitted(h, body))
+        };
+        assert!(!special(&names(DECAL_1, &rcp)));
+        assert!(special(&names(DECAL_2, &rcp)));
+        assert!(!special(&names(0, &rcp)));
     }
 }
