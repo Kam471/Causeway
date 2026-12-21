@@ -82,6 +82,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LOOKED",
     // MiniXS 8b03945 (larpcity 2252): runtime only.
     "LARP_PICKS_BUCKETS",
+    // Per-frame heap pass scheduling and copy memo (Tequila v0.5.1): host
+    // bookkeeping only, no pipeline or shader description follows.
+    "LARP_HEAP_PASS_PARALLEL",
+    "LARP_HEAP_PASS_TRACE_MS",
+    "LARP_COPY_MEMO",
     // MiniXS 2b6a2ae: runtime only.
     "LARP_RT_DEFER_UNMAP",
     // MiniXS 5cdc5e8 residency tiers: runtime only.
@@ -1550,6 +1555,34 @@ mod tests {
             assert_eq!(entries.get(&name(1)), Some(&name(2)));
         }
         for longer in ["LARP_PANEL_COLOR_2", "LARP_OPT_COPY_BATCH_2", "LARP_SHADER_REPLACE"] {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from(longer), OsString::from("1"))].into_iter()));
+            assert!(decode(&bytes, &changed.identity()).is_none(), "{longer} should change the identity");
+        }
+    }
+
+    /// The per-frame heap pass and copy memo runtime switches (Tequila v0.5.1)
+    /// change only host scheduling and caching, so toggling them keeps the
+    /// warm manifest.
+    #[test]
+    fn heap_pass_runtime_switches_keep_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for (key, value) in [
+            ("LARP_HEAP_PASS_PARALLEL", "0"),
+            ("LARP_HEAP_PASS_TRACE_MS", "5"),
+            ("LARP_COPY_MEMO", "0"),
+        ] {
+            assert!(RUNTIME_ONLY.contains(&key), "{key}");
+            assert!(!affects_blobs(OsStr::new(key)), "{key}");
+            let mut recording = base.clone();
+            recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            assert_eq!(recording.identity(), base.identity(), "{key}={value} changed the identity");
+            let entries = decode(&bytes, &recording.identity())
+                .unwrap_or_else(|| panic!("{key}={value} invalidated the manifest"));
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+        for longer in ["LARP_HEAP_PASS_PARALLEL_2", "LARP_HEAP_PASS_TRACE_MS_2", "LARP_COPY_MEMO_2"] {
             let mut changed = base.clone();
             changed.env.extend(blob_env([(OsString::from(longer), OsString::from("1"))].into_iter()));
             assert!(decode(&bytes, &changed.identity()).is_none(), "{longer} should change the identity");
