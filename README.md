@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2.5
+# Causeway
 
 **A Windows launcher and Direct3D 12 compatibility layer for the Xbox Series build.**
 
