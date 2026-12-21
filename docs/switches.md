@@ -788,3 +788,13 @@ editor is open, reopen the editor before saving.
 | Switch | Default | What it changes |
 |---|---|---|
 | `LARP_D16_BIAS` | On | The console's 16-bit depth-stencil formats (raw 118-120) are hosted as 24-bit `D24_UNORM_S8_UINT` and its planes. When the title's rasterizer state on such a target sets a depth bias, the host's `DepthBias` is multiplied by 256 (saturating) so the offset is in the host's 24-bit units instead of 256 times too small; the clamp and slope-scaled bias are unchanged, and native PC formats 45-47 are never scaled. Set to `0` or `off` to pass the title's bias through unchanged. Adapted from larp-more-better v0.8.1 (Beer's `D16_S8` scaling; clancy-larp `87084edf`). Since it changes the host rasterizer description, toggling it changes the pipeline identity for affected passes; no shader translator or shader cache key changes. |
+
+## Layer v62
+
+| Switch | Default | What it changes |
+|---|---|---|
+| `LARP_BARRIER_COMPUTE_WRITES` | On | The compute queue's write layouts (`LAYOUT_COMPUTE_UNORDERED_ACCESS` 26 and `LAYOUT_COMPUTE_COPY_DEST` 29) count as written for the order between host queues, alongside the render-target, unordered-access, depth-write, copy-dest, resolve-dest and direct-queue layouts. Set to `0` or `off` to restore the old list without the compute queue's two layouts. Adapted from Legend `e3ea0d4c`. |
+| `LARP_REFLEX_SLEEP_GUARD` | On | After five pre-tick Reflex sleeps in a row each longer than 250 ms, the layer stops asking the driver to sleep before game ticks until the mode or frame generation changes, and warns once; normal pacing and single long sleeps are untouched. Set to `0` or `off` to keep asking on every tick as before. Adapted from Legend `94d6d58b`, `f43baaa6`, `0ce9ab04` and `37df2b61`. |
+| `LARP_RT_SHORT_SCRATCH` | On | A ray-tracing structure build whose title scratch range is smaller than the host's need for that build runs in the layer's shared scratch buffer (counted) instead of being ended and dropped; if that buffer cannot be made, only the builds that need the layer's scratch are taken out while title-scratch builds still run. Set to `0` or `off` to restore the old refusal. Adapted from Legend `0fe08e19`, independent of `LARP_RT_REFIT_LEASE`. |
+
+Non-switch fixes in layer v62: object detail distance (`lod_scale`) now tops out at 2.0 instead of 4.0 (crash guardrail; 4 exhausted the title's fixed culling-record pool and the old 4 choice is intentionally not restorable), NVAPI is loaded from System32 only, and a mod DLL finds the libraries beside its own file first. The F10 `When::Reset` settle already waits for input to stop (240 ms quiet, held keys waited out) under `LARP_F10_SETTLE`; no new debounce was needed.

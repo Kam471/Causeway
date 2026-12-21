@@ -64,7 +64,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::Interface;
 
@@ -498,6 +498,7 @@ fn give(wanted: u8) {
         }
         ACTIVE.store(given, Relaxed);
         LIMIT_GIVEN.store(limit.interval_us, Relaxed);
+        *sleep_guard() = SleepGuard::default();
         GIVEN.store(wanted, Relaxed);
         return;
     }
@@ -544,6 +545,7 @@ fn give(wanted: u8) {
     };
     ACTIVE.store(active, Relaxed);
     LIMIT_GIVEN.store(limit.interval_us, Relaxed);
+    *sleep_guard() = SleepGuard::default();
     GIVEN.store(wanted, Relaxed);
 }
 
@@ -558,10 +560,14 @@ pub(crate) fn interface() -> Result<Query, String> {
     static QUERY: OnceLock<Result<Query, String>> = OnceLock::new();
     QUERY
         .get_or_init(|| {
-            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
             let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
-            // SAFETY: a terminated name.
-            let module = unsafe { LoadLibraryW(name.as_ptr()) };
+            // The driver's own, from System32 (and, for Proton, dxvk-nvapi's
+            // there too): the plain search starts in the program's folder,
+            // where a mod's proxy DLL could come in through it. Adapted from
+            // Legend 670542c9 (GPL-3.0-or-later).
+            // SAFETY: a terminated name and no file handle.
+            let module = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
             if module.is_null() {
                 return Err("no nvapi64.dll: the card's driver is not NVIDIA's".into());
             }
@@ -790,6 +796,61 @@ fn sleep_mode() -> Sleep {
     })
 }
 
+/// A sleep longer than this is not pacing any more: the driver sleeps for a
+/// part of a frame (33 ms was the longest of all our measured runs), and this
+/// is the whole of one at 4 fps.
+const LONG_SLEEP: Duration = Duration::from_millis(250);
+/// So many long sleeps in a row and the driver is taken to hang. One alone,
+/// or a few with others between them, also comes of a loading screen or a
+/// window being moved.
+const LONG_SLEEPS: u32 = 5;
+
+/// Looks after the driver's sleep: where it holds the title's update thread
+/// for long again and again, the game is better off without it. (A sleep that
+/// never returns cannot be helped here: its thread is in the driver.)
+/// `LARP_REFLEX_SLEEP_GUARD` (default on; `0`/`off` restores old behaviour):
+/// adapted from Legend `94d6d58b`/`f43baaa6`/`0ce9ab04`/`37df2b61`
+/// (GPL-3.0-or-later).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SleepGuard {
+    /// Long sleeps since the last that was not.
+    long: u32,
+    /// No sleeps any more, until the mode changes or they are asked for anew.
+    given_up: bool,
+    /// Whether frame generation was running when the sleeps were last asked for.
+    generating: bool,
+}
+
+impl SleepGuard {
+    /// A sleep of `took` is over. True for the one that has the sleeps given up.
+    fn slept(&mut self, took: Duration) -> bool {
+        self.long = if took > LONG_SLEEP { self.long + 1 } else { 0 };
+        let give_up = !self.given_up && self.long >= LONG_SLEEPS;
+        self.given_up |= give_up;
+        give_up
+    }
+
+    /// Whether the driver may sleep now. Sleeps nobody asks for are over, and
+    /// so are those before frame generation was turned on or off: the next
+    /// ones are a new chance.
+    fn may_sleep(&mut self, asked: bool, generating: bool) -> bool {
+        if !asked || generating != self.generating {
+            *self = Self { generating, ..Self::default() };
+        }
+        asked && !self.given_up
+    }
+}
+
+fn sleep_guard() -> std::sync::MutexGuard<'static, SleepGuard> {
+    static GUARD: Mutex<SleepGuard> = Mutex::new(SleepGuard { long: 0, given_up: false, generating: false });
+    GUARD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn sleep_guard_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_REFLEX_SLEEP_GUARD"))
+}
+
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
@@ -803,7 +864,11 @@ pub fn tick_begin() {
     // reset checks, and held over the sleep and the first marker.
     let _token = reset_defer().then(Token::acquire).flatten();
     let frame = number();
-    if sleeps(mode, depth, LAST_PC_US.load(Relaxed)) {
+    let asked = sleeps(mode, depth, LAST_PC_US.load(Relaxed));
+    let generating = crate::dlssfg::running().is_some();
+    let guard = sleep_guard_on();
+    let may_sleep = if guard { sleep_guard().may_sleep(asked, generating) } else { asked };
+    if may_sleep {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let slept_ok = match api {
@@ -814,10 +879,20 @@ pub fn tick_begin() {
         if !slept_ok {
             REFUSED.fetch_add(1, Relaxed);
         }
-        let slept = before.elapsed().as_micros() as u64;
+        let took = before.elapsed();
+        let slept = took.as_micros() as u64;
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
+        if guard && sleep_guard().slept(took) {
+            tracing::warn!(
+                "Reflex: the driver held the update thread for more than {} ms {LONG_SLEEPS} times in a row (the last \
+                 for {:.0} ms); no more sleeps before a game tick until the mode or frame generation changes, the \
+                 markers go on",
+                LONG_SLEEP.as_millis(),
+                took.as_secs_f64() * 1e3,
+            );
+        }
     } else if matches!(mode, Sleep::Depth { .. }) {
         SKIPPED.fetch_add(1, Relaxed);
     }
@@ -1755,5 +1830,60 @@ mod sleep_tests {
         assert!(sleeps(depth(1, 60_000), 0, 60_001));
         assert!(!sleeps(depth(1, 60_000), 0, 60_000));
         assert!(!sleeps(depth(1, 60_000), 0, 0));
+    }
+
+    #[test]
+    fn only_a_sleep_that_hangs_again_and_again_is_given_up() {
+        use super::{LONG_SLEEP, LONG_SLEEPS, SleepGuard};
+        use std::time::Duration;
+        let mut guard = SleepGuard::default();
+        // Pacing, also that of generated frames and at a low frame rate, for an hour and more.
+        for i in 0..500_000u64 {
+            assert!(!guard.slept(Duration::from_micros(i % 250_001)));
+        }
+        assert_eq!(guard, SleepGuard::default());
+        // Single long ones, and rows one short of it.
+        for _ in 0..100 {
+            for _ in 1..LONG_SLEEPS {
+                assert!(!guard.slept(Duration::from_secs(2)));
+            }
+            assert!(!guard.slept(LONG_SLEEP), "the limit itself is not over it");
+            assert!(!guard.given_up);
+        }
+        // A row of them: given up, and said once.
+        let said: Vec<bool> = (0..LONG_SLEEPS + 2).map(|_| guard.slept(Duration::from_millis(251))).collect();
+        assert_eq!(said.iter().position(|&s| s), Some(LONG_SLEEPS as usize - 1));
+        assert_eq!(said.iter().filter(|&&s| s).count(), 1);
+        assert!(guard.given_up);
+        // A short one after it changes nothing.
+        assert!(!guard.slept(Duration::ZERO) && guard.given_up);
+        // The switch is on by default and 0/off restores the old unguarded path.
+        assert!(crate::portswitch::on(None));
+        assert!(!crate::portswitch::on(Some("0")));
+        assert!(!crate::portswitch::on(Some("off")));
+    }
+
+    #[test]
+    fn sleeps_asked_for_anew_are_a_new_chance() {
+        use super::{LONG_SLEEPS, SleepGuard};
+        use std::time::Duration;
+        let mut guard = SleepGuard::default();
+        assert!(guard.may_sleep(true, true) && !guard.may_sleep(false, true));
+        let hang = |guard: &mut SleepGuard, generating| {
+            for _ in 0..LONG_SLEEPS {
+                assert!(guard.may_sleep(true, generating));
+                guard.slept(Duration::from_secs(1));
+            }
+            assert!(!guard.may_sleep(true, generating) && !guard.may_sleep(true, generating), "for as long as they are asked for");
+        };
+        // Frame generation on: off, nobody asks for them.
+        hang(&mut guard, true);
+        assert!(!guard.may_sleep(false, false));
+        assert!(guard.may_sleep(true, true));
+        // In a mode where sleeps are always asked for, turning frame generation off is a new chance.
+        hang(&mut guard, true);
+        assert!(guard.may_sleep(true, false));
+        hang(&mut guard, false);
+        assert!(guard.may_sleep(true, true));
     }
 }

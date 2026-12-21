@@ -143,6 +143,8 @@ const INVERTED = [
   'LARP_DESC_READ_YIELD', 'LARP_REFLEX_FIRST_FLIP', 'LARP_XMEM_STALE_RESERVATIONS',
   // layer v61: on by default, a "0" line turns it off
   'LARP_D16_BIAS',
+  // layer v62: on by default, a "0" line turns them off
+  'LARP_BARRIER_COMPUTE_WRITES', 'LARP_REFLEX_SLEEP_GUARD', 'LARP_RT_SHORT_SCRATCH',
   // ab-1226: on in the build, a "0" line turns them off
   'LARP_AUDIO_MMCSS',
   'LARP_BARRIER_MERGE',

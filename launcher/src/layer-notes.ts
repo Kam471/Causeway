@@ -506,4 +506,19 @@ export const layerNotes: Record<string, Impact> = {
     "The game sets depth bias for shadow passes in 16-bit depth units. On PC the layer holds that depth as 24-bit, so the bias is multiplied by 256 to keep the same offset and avoid ripple patterns around headlights. Turn off to pass the title's value unchanged.",
     "Fixes shadow bias units; no effect on passes without a 16-bit depth target.", 'safe', 'cleaner shadow bias',
   ),
+  LARP_BARRIER_COMPUTE_WRITES: note(
+    "Count the compute queue's write layouts as written.",
+    "Barriers that leave a texture in an unordered-access or copy-destination layout on the compute queue now count as writing it when the layer orders work between its queues. Turn off for the older list that only knew the graphics and direct-queue layouts.",
+    "Barrier ordering bookkeeping only.", 'safe', 'steadier barrier order',
+  ),
+  LARP_REFLEX_SLEEP_GUARD: note(
+    "Give up the driver's Reflex sleep if it keeps hanging.",
+    "If five pre-tick sleeps in a row each take longer than 250 ms, the layer stops asking the driver to sleep before game ticks until the mode or frame generation changes. Single long sleeps and normal pacing are untouched. Turn off to keep asking on every tick.",
+    "Guards against repeated driver sleep stalls; markers stay active.", 'safe', 'fewer long stalls',
+  ),
+  LARP_RT_SHORT_SCRATCH: note(
+    "Use the layer's scratch when the title gave too little.",
+    "A ray-tracing build whose title scratch range is smaller than the host needs now runs in a range of the layer's shared scratch buffer instead of being dropped. If that buffer cannot be made, only the builds that need it are taken out this time. Turn off for the old refusal.",
+    "Affects ray-tracing structure builds only.", 'safe', 'fewer dropped RT builds',
+  ),
 }
