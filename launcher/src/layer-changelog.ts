@@ -25,6 +25,16 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 65,
+    name: 'Ray Reconstruction completeness and memory-window safety',
+    summary: 'Complete the DLSS Ray Reconstruction port from larp-more-better v0.8.1, keep loose memory windows clear of GPU-owned buffers, re-trim the driver cache while RAM pressure lasts, and remove two per-call allocations.',
+    groups: [
+      { title: 'Ray Reconstruction', items: ['Ray Reconstruction hands back to the title\'s reflection denoisers after a sustained Super Resolution fallback and returns after sixteen reconstructed frames.', 'A Ray Reconstruction failure is remembered for the whole boot even across a frame reset; raw-route failures leave the stock state alone.', 'Ray Reconstruction uses the GPU-synchronous camera, carries the last valid camera over one missed read, and clears it on reset, resize and failure.', 'A frame reset refreshes live upscaler contexts so G-buffer watching follows a live toggle.'] },
+      { title: 'Memory and windows', items: ['Loose memory windows never copy bytes inside buffers the GPU owns; a buffer taken over a window retires it, and asks whose memory was taken during lookup are looked up again.', 'The driver cache is trimmed again every 30 seconds while physical RAM pressure lasts.'] },
+      { title: 'Loading', items: ['XMem scatter mapping reuses a per-thread snapshot and the device-type registry name check compares without allocating.'] },
+    ],
+  },
+  {
     version: 64,
     addedSwitches: ['LARP_MFG_BUILTIN', 'LARP_D3D12_BG_MODE', 'LARP_SAVE_RETRY', 'LARP_STORE_MIN_FREE_GB', 'LARP_LOW_RAM_GUARD', 'LARP_FRAME_PACING', 'LARP_FRAME_WAITABLE_TIMER', 'LARP_VSYNC', 'LARP_ROAD_NORMAL_GRADIENTS', 'LARP_READBACK_BOX', 'LARP_TEX_SHAPE_CACHE', 'LARP_DS_PS5_FEEL', 'LARP_DSTORAGE_INFLATE_RECLAIM', 'LARP_PANEL_KEY', 'LARP_SWAPCHAIN_BUFFERS', 'LARP_PRESENT_MAX_INFLIGHT', 'LARP_SL_PRELOAD', 'LARP_HAIR_TABLES', 'LARP_FED_CBV_SNAPSHOT', 'LARP_PROMOTED_CBV_BOUNDS', 'LARP_DRIVER_CACHE_PRESSURE_TRIM', 'LARP_FINITE_BLOOM', 'LARP_DECAL_FINITE_MATH', 'LARP_HEAP_PASS_PARALLEL', 'LARP_COPY_MEMO', 'LARP_HEAP_PASS_TRACE_MS', 'LARP_WAVEC_BARRIERS', 'LARP_FINITE_LEGACY_MUL', 'LARP_REG_OPT', 'LARP_EXCHANGE_BANKS', 'LARP_TILE_BALANCE_CLAMP', 'LARP_SOUND_LEGACY_MULS', 'LARP_COLD_PSO_EVICT', 'LARP_COLD_PSO_AFTER_S', 'LARP_DSTORAGE_LOW_IO_PRIO', 'LARP_DSTORAGE_MIP_NORMAL_PRIO', 'LARP_LOG_HITCH_DETAIL', 'LARP_FG_F9_ACCEPTED_PRESENT', 'LARP_CARD_CBV_ZERO_PAD', 'LARP_DISPLAY_MODE_ROW', 'LARP_WINDOW_MODE', 'LARP_GEOMETRY_CHUNK_MB', 'LARP_SHADER_CACHE_FAST_WRITE', 'LARP_REFLEX_CPU_SLEEP', 'LARP_CS_SPIN_FLOOR', 'LARP_SHARPEN_IDLE_TRIM', 'LARP_WARP_IDLE_TRIM', 'LARP_RR_IDLE_GUIDES', 'LARP_CREATED_HINTS_SPLIT', 'LARP_PIPELINE_LOOKUP_FAST', 'LARP_RESIDENCY_FAST_SETTLE', 'LARP_CORES', 'LARP_RR_RAW', 'LARP_RR_RAW_TITLE', 'LARP_RR_RAW_KEEP', 'LARP_RR_RAW_GUIDES', 'LARP_RR_RAW_SPECMV', 'LARP_RR_RAW_PROBE', 'LARP_RR_HIT_DISTANCE', 'LARP_RR_HIT_SOURCE', 'LARP_RR_HIT_FILTER', 'LARP_RR_DENOISER', 'LARP_RR_RT_BLEND', 'LARP_RT_ULTRA', 'LARP_RT_EXPERIMENTAL', 'LARP_RT_GI_ULTRA', 'LARP_RT_Q3_PROBES', 'LARP_RT_PROBE_ATLAS_32'],
     name: 'Beer RR raw reflections, pacing, memory and presets',

@@ -882,3 +882,14 @@ Layer v64 / launcher 2.12.0 ports bounded fixes from larp-more-better v0.8.1, VO
 | `LARP_RT_PROBE_ATLAS_32` | Off | Off by default. Set to `1`, `on` or `true` to raise the radiance probe atlas from 16 to 32 cells; kept off because the larger atlas breaks interior mirror reflections with bright colour blowouts. From larp-more-better v0.8.1 (`rtultra`). |
 
 Non-switch fixes in layer v64: the launcher clamps and refits a maximized captionless window to the monitor work area (VODKA `c5da06e4`, `92e401b8`); the launcher adds one-click PS5 Pro, Beer RR, High End PC and Low End hardware presets with preview, backup and restore (the Beer RR preset also sets LARP_ALIAS_SHARE=0 so raw reflections can arm); F9 reports retained host pipelines from kept counters; descriptor heaps and query heaps get separate VRAM accounting; and the translator keeps DXIL screen-space derivative intrinsics lane-dependent and gives the quad-mask pixel stage a dynamic user-data row with `LARP_NV_USER_ZERO=1`. The v64 build also carries the Beer RR raw-reflection host modules (`rrraw`, `rrhit`), title hooks (`rrtitle`), RT Ultra helpers (`rtultra`) and RR hit-distance decode and source controls behind the switches above.
+
+## Layer v65
+
+Layer v65 / launcher 2.13.0 carries bounded follow-ups from larp-more-better v0.8.1, Tequila v0.5.x, larpcity and CNF Inevitable Build 1.0.17. No new switches and no shader/title-data changes.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_DRIVER_CACHE_PRESSURE_TRIM` | On | Changed in v65: also asks the driver cache to trim its mappings again every 30 s while physical RAM pressure lasts. `0` or `off` disables. From Tequila `23e524a`. |
+| `LARP_WINDOW_CLEAR_OF_TAKEN` | On | Changed in v65: loose windows outside buffers leave taken sub-ranges out of every copy (including windows whose own ask meets a taken buffer), a buffer taken over a loose window retires it so later asks make clipped windows or find the buffer's own copy, and an ask whose memory was taken while its lookup ran is looked up again. `0` or `off` restores the previous clamp-only behaviour. From CNF Inevitable Build 1.0.17. |
+
+Non-switch fixes in layer v65: DLSS Ray Reconstruction sustained-fallback denoiser handback (`RR_DENOISING`), sticky boot failure latch (`RR_EVER_BROKEN`), last-valid camera carry with GPU-synchronous and stock resolve camera matrices, live-context RR flag refresh on frame reset, guide-decode failure latching; XMem scatter snapshot scratch reuse (larpcity #655) and allocation-free device-type registry name comparison (larpcity #660).
