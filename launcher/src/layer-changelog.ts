@@ -25,6 +25,18 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 64,
+    addedSwitches: ['LARP_MFG_BUILTIN', 'LARP_D3D12_BG_MODE', 'LARP_SAVE_RETRY', 'LARP_STORE_MIN_FREE_GB', 'LARP_LOW_RAM_GUARD', 'LARP_FRAME_PACING', 'LARP_FRAME_WAITABLE_TIMER', 'LARP_VSYNC', 'LARP_ROAD_NORMAL_GRADIENTS', 'LARP_READBACK_BOX', 'LARP_TEX_SHAPE_CACHE', 'LARP_DS_PS5_FEEL', 'LARP_DSTORAGE_INFLATE_RECLAIM', 'LARP_PANEL_KEY', 'LARP_SWAPCHAIN_BUFFERS', 'LARP_PRESENT_MAX_INFLIGHT', 'LARP_SL_PRELOAD', 'LARP_HAIR_TABLES', 'LARP_FED_CBV_SNAPSHOT', 'LARP_PROMOTED_CBV_BOUNDS', 'LARP_DRIVER_CACHE_PRESSURE_TRIM'],
+    name: 'Pacing, memory, haptics and launcher presets',
+    summary: 'Port a large batch of fixes from the leading community projects: steadier frame pacing, a warm driver cache at startup, a built-in MFG unlocker, PS5 haptics, memory and streaming guards, translator fixes, and one-click hardware presets in the launcher.',
+    groups: [
+      { title: 'Pacing and presentation', items: ['Frame waits use a reusable high-resolution timer and an adaptive blocking-flip pacer that pauses during frame generation.', 'The native swap chain now uses three buffers by default, presents are bounded when frame generation is off, and Streamline no longer loads at startup unless frame generation needs it.', 'Explicit VSync with exact refresh divisors is available as an opt-in switch; the performance overlay key can be changed or turned off.', 'The built-in Multi Frame Generation unlocker offers up to 5 generated frames on newer NVIDIA cards, with the external DLL path unchanged.'] },
+      { title: 'Memory and streaming', items: ['Startup holds briefly at the end of loading to warm the NVIDIA driver cache so the first 3D scene no longer stalls on multi-file cache mappings.', 'A low RAM guard gives back decoded streaming data and trims mapped driver cache views when memory pressure starts.', 'Texture read-backs copy only the requested box and rows, the texture shape cache is bounded, and DirectStorage decode failures shed queued copies and retry.', 'The texture cache store keeps 50 GB free on its drive by default, table constant views are bound to their real descriptor size, and D3D12 background work is disabled after pipelines drain.'] },
+      { title: 'Rendering and input', items: ['Hair colour uploads and fed frame-heap constant buffers are snapshotted at recording time.', 'PS5 haptic feel applies automatically when a PlayStation pad is connected.', 'Road material normal gradients, screen-space derivative intrinsics and the quad-mask row are corrected in the shader translator, and sampler fallbacks are preserved.', 'Save reads retry briefly when a file is busy.'] },
+      { title: 'Launcher', items: ['One-click PS5 Pro, High End PC and Low End hardware presets preview their changes, back up settings and can restore the previous choices.', 'A maximized window without a caption is clamped and refitted to the monitor work area when the display changes.'] },
+    ],
+  },
+  {
     version: 63,
     name: 'Causeway window title, FSR resets and manifest folders',
     summary: 'Show Causeway in the game window title, keep a requested FSR reset for the next recorded frame, match DRED breadcrumbs by list name, and create missing folders when saving the pipeline manifest.',
