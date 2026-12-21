@@ -102,8 +102,16 @@ mod bitcode;
 #[cfg(test)]
 mod buffer_tests;
 pub(crate) mod by_hash;
-pub use by_hash::{code_key, rules_for};
+pub use by_hash::{
+    RR_RAW, RrRaw, RrRtBlend, code_key, parse_rr_rt_blend, rr_raw, rr_raw as rr_raw_for, rr_rt_blend,
+    rules_for,
+};
 pub use shader::dropped_wave_pins;
+
+/// Runs `f` with `raw` as the raw-reflection keep mask scoped to the program being translated.
+pub fn with_rr_raw<R>(raw: RrRaw, f: impl FnOnce() -> R) -> R {
+    by_hash::with_rr_raw(raw, f)
+}
 pub mod sites;
 mod container;
 mod f16native;
@@ -919,6 +927,17 @@ pub fn conservatively<R>(f: impl FnOnce() -> R) -> R {
 /// (`lower::with_quad_mask`). Programs of other stages translate as by [`translate`].
 pub fn translate_quad_masked(container: &[u8]) -> Result<HostShader, ShaderError> {
     lower::with_quad_mask(|| translate(container))
+}
+
+/// [`translate`] of a raw-reflection program with the cull keep mask `raw`; every other program
+/// translates as by [`translate`].
+pub fn translate_rr_raw(container: &[u8], raw: RrRaw) -> Result<HostShader, ShaderError> {
+    by_hash::with_rr_raw(raw, || translate(container))
+}
+
+/// [`rules_for`] of the translation [`translate_rr_raw`] makes.
+pub fn rules_for_rr_raw(container: &[u8], raw: RrRaw) -> [u8; 32] {
+    by_hash::with_rr_raw(raw, || rules_for(container))
 }
 
 /// The pixel stage of the quad mask variant of a pipeline that has none (depth or

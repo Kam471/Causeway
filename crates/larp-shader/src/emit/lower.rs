@@ -45,6 +45,9 @@ mod meshcounts;
 /// `v_dot4_i32_i8` and `v_dot4c_i32_i8` (`LARP_DOT4_I8`), a child module likewise.
 #[path = "dot4.rs"]
 mod dot4;
+/// Raw-reflection lowering (`by_hash::raw_sites`), a child module likewise.
+#[path = "lower/rr_raw.rs"]
+mod rr_raw;
 use super::meshexact::{MeshExact, Plan};
 
 type Why = &'static str;
@@ -671,6 +674,10 @@ struct Lower<'a> {
     decal_finite_math: u8,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
+    /// Raw-reflection sites for this one program ([`super::by_hash::raw_sites`]).
+    raw: rr_raw::Sites,
+    /// Writes captured instead of stored, for a raw-reflection constant read.
+    capture: Option<Vec<V>>,
     /// IR blocks in which the lowering put a group barrier.
     meets: Vec<usize>,
     /// The branches a stripped form left out ([`crate::ir::left`]): where the console's
@@ -1849,7 +1856,17 @@ pub fn host_uses_wave32() -> bool {
     if LANE_PAIRS.get() {
         return false;
     }
+    #[cfg(test)]
+    if let Some(lanes) = TEST_HOST_WAVE.get() {
+        return lanes == 32;
+    }
     HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 32
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's host wave size, for its thread only ([`set_host_max_wave`] is the process's).
+    pub(crate) static TEST_HOST_WAVE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
@@ -3015,6 +3032,7 @@ impl<'a> Lower<'a> {
             scalars,
             free: HashMap::new(),
             free_on: false,
+            capture: None,
             free_phis: Vec::new(),
             free_bits: HashSet::new(),
             sections: HashMap::new(),
@@ -3026,6 +3044,7 @@ impl<'a> Lower<'a> {
             finite_bloom: finite_bloom_of(super::by_hash::current_hash(), finite_bloom_enabled()),
             decal_finite_math: decal_finite_math_of(super::by_hash::current_hash(), decal_finite_math_enabled()),
             rules: super::by_hash::current(),
+            raw: rr_raw::Sites::current(),
             meets: Vec::new(),
             every: if crate::ir::left(p).is_empty() { None } else { all_lane_blocks(x.st) },
             quad_live: HashMap::new(),
@@ -3767,6 +3786,7 @@ impl<'a> Lower<'a> {
         {
             return Err(unsupported(0, "a join made after the joins were filled"));
         }
+        self.raw.verify()?;
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
@@ -6494,6 +6514,10 @@ impl<'a> Lower<'a> {
 
     /// [`Self::write`] of a dword already placed (SDWA applied).
     fn write_placed(&mut self, inst: &Inst, reg: Reg, x: V, guard: Option<V>) {
+        if let Some(values) = &mut self.capture {
+            values.push(x);
+            return;
+        }
         let Some(new) = inst.write(reg) else { return };
         // (the register's old value is the register's, not what the scalars made)
         let free = std::mem::replace(&mut self.free_on, false);
@@ -11425,6 +11449,7 @@ impl<'a> Lower<'a> {
                     Cast::UiToFp
                 };
                 let r = self.s.m.cast(c, op, a, self.s.t.f32);
+                let r = self.raw_ray(inst, r)?;
                 float(self, r)
             }
             "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16" => {
@@ -11590,6 +11615,7 @@ impl<'a> Lower<'a> {
                     // or `fneg` may flush a denormal or quiet a signalling NaN).
                     let (a, bb) = (self.modified_src_bits(inst, 0)?, self.modified_src_bits(inst, 1)?);
                     let r = self.s.m.select(c, cond, bb, a);
+                    let r = self.raw_tag(inst, r)?;
                     return int(self, r);
                 }
                 if v.abs != 0 || v.neg != 0 {
@@ -11599,6 +11625,7 @@ impl<'a> Lower<'a> {
                 }
                 let (a, bb) = (s(self, 0)?, s(self, 1)?);
                 let r = self.s.m.select(c, cond, bb, a);
+                let r = self.raw_tag(inst, r)?;
                 int(self, r)
             }
             "v_add_co_u32" | "v_sub_co_u32" | "v_subrev_co_u32" | "v_add_co_ci_u32"
@@ -11816,6 +11843,7 @@ impl<'a> Lower<'a> {
             }
             _ => {
                 let r = self.integer(inst, name)?;
+                let r = self.raw_cycle(inst, r)?;
                 int(self, r)
             }
         }
@@ -13177,6 +13205,7 @@ impl<'a> Lower<'a> {
             }
             _ => return Err(inst.name()),
         };
+        let r = self.raw_compare(inst, r)?;
         self.lane_bits_for(inst, r);
         Ok(())
     }

@@ -50,6 +50,14 @@ const NOT_IN_KEY: &[(&str, &str)] = &[
         "LARP_HOST_FLOAT",
         "keyed in larp-gpu shader_cache::build only when its bits are not 0 (strip_key_blocks keeps the unset key ab-1221's), so naming it in SWITCHES would re-key every translation even unset",
     ),
+    (
+        "LARP_CORPUS_DXBC_DIR",
+        "test only: location of the title shader corpus used by comparison tests",
+    ),
+    (
+        "LARP_RR_RAW_REQUIRE",
+        "test only: makes the raw-reflection corpus tests fail instead of skipping when the corpus is absent",
+    ),
 ];
 
 /// Every `"LARP_..."` literal in `dir` and below, and where it was first seen.
