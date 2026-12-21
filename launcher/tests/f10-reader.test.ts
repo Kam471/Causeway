@@ -87,10 +87,11 @@ test('F10 overrides win on a fresh launch and every mapped Default restores the 
   const choices: Record<string,string> = {
     resolution:'3840x2400', frame_rate:'30', upscaler:'off', upscaler_mode:'native',
     upscaler_sharpening:'off', frame_generation:'off', frame_generator:'dlss', fullscreen:'off',
-    mfg_unlocker:'off', keyboard_prompts:'off', ds_haptics:'off', haptics_gain:'8',
+    display_mode:'windowed', mfg_unlocker:'off', keyboard_prompts:'off', ds_haptics:'off', haptics_gain:'8',
     ds_trigger_rumble:'vibration', pad_rumble:'off', vehicle_camera:'on', ray_tracing:'off',
     graphics:'ultra', reflex:'off', texture_detail:'full', first_person:'off',
     first_person_fov:'game', ultrawide_hud:'off', exit_game:'off', pad_hides_cursor:'off',
+    panel_key:'off',
   }
   const mappings = Array.from(reader.matchAll(/\b([a-z0-9_]+)='(LARP_[A-Z0-9_]+)'/g), ([, key, name]) => [key, name])
   assert.deepEqual(mappings.map(([key]) => key).sort(), Object.keys(choices).sort())

@@ -474,6 +474,8 @@ pub const ROW_VARS: &[(&str, &str)] = &[
     ("ultrawide_hud", "LARP_ULTRAWIDE_HUD"),
     ("exit_game", "LARP_EXIT_GAME"),
     ("pad_hides_cursor", "LARP_PAD_HIDES_CURSOR"),
+    ("display_mode", "LARP_WINDOW_MODE"),
+    ("panel_key", "LARP_PANEL_KEY"),
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -517,7 +519,7 @@ pub const KNOWN_PICTURE: &[&str] = &[
     "vehicle_camera", "ray_tracing",
     "graphics", "reflex", "texture_detail", "first_person", "first_person_fov", "exposure",
     "ultrawide_hud", "exit_game", "pad_hides_cursor", "scaling_mode", "taa", "motion_blur",
-    "motion_blur_limit", "motion_blur_scale", "gamma", "sync_interval",
+    "motion_blur_limit", "motion_blur_scale", "gamma", "sync_interval", "display_mode", "panel_key",
 ];
 
 /// Untested-page keys of the same file (its untested("...") calls), pinned by the drift test.
@@ -2836,7 +2838,7 @@ mod tests {
         let mut ours: Vec<(String, String)> = ROW_VARS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         from_script.sort();
         ours.sort();
-        assert_eq!(from_script.len(), 24);
+        assert_eq!(from_script.len(), 26);
         assert_eq!(from_script, ours, "ROW_VARS mirrors launch.ps1's $rowVars");
     }
 

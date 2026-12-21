@@ -75,6 +75,22 @@ pub(super) const CONTROLS: &[Control] = &[
     row(64, "LARP_CREATED_HINTS_SPLIT", r#""0""#),
     row(64, "LARP_PIPELINE_LOOKUP_FAST", r#""0""#),
     row(64, "LARP_RESIDENCY_FAST_SETTLE", r#""0""#),
+    row(64, "LARP_RR_RAW", r#""1""#),
+    row(64, "LARP_RR_RAW_TITLE", r#""beer""#),
+    row(64, "LARP_RR_RAW_KEEP", r#""0x444""#),
+    row(64, "LARP_RR_RAW_GUIDES", r#""off""#),
+    row(64, "LARP_RR_RAW_SPECMV", r#""1""#),
+    row(64, "LARP_RR_RAW_PROBE", r#""1""#),
+    row(64, "LARP_RR_HIT_DISTANCE", r#""0""#),
+    row(64, "LARP_RR_HIT_SOURCE", r#""prespatial""#),
+    row(64, "LARP_RR_HIT_FILTER", r#""nearest""#),
+    row(64, "LARP_RR_DENOISER", r#""light""#),
+    row(64, "LARP_RR_RT_BLEND", r#""on""#),
+    row(64, "LARP_RT_ULTRA", r#""crisp""#),
+    row(64, "LARP_RT_EXPERIMENTAL", r#""1""#),
+    row(64, "LARP_RT_GI_ULTRA", r#""1""#),
+    row(64, "LARP_RT_Q3_PROBES", r#""16""#),
+    row(64, "LARP_RT_PROBE_ATLAS_32", r#""1""#),
     row(62, "LARP_BARRIER_COMPUTE_WRITES", r#""0""#),
     row(62, "LARP_REFLEX_SLEEP_GUARD", r#""0""#),
     row(62, "LARP_RT_SHORT_SCRATCH", r#""0""#),
@@ -279,6 +295,39 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_WORKER_STACK_MB" => number(0, 128),
         "LARP_RR_HOLD_FRAMES" => number(0, 60),
         "LARP_DROP_HOLD_MS" | "LARP_RR_GBUFFER_LOG_MS" => number(0, u32::MAX),
+        "LARP_RR_RAW" => matches!(value, "0" | "1" | "arm"),
+        "LARP_RR_RAW_TITLE" => matches!(value, "beer" | "hooks" | "full" | "0" | "off"),
+        "LARP_RR_RAW_KEEP" => {
+            let digits = value
+                .strip_prefix("0x")
+                .or_else(|| value.strip_prefix("0X"))
+                .unwrap_or(value);
+            !digits.is_empty()
+                && digits.len() <= 3
+                && digits.bytes().all(|b| b.is_ascii_hexdigit())
+                && !digits.bytes().all(|b| b == b'0')
+        }
+        "LARP_RR_RAW_GUIDES" => matches!(value, "surfaces" | "off" | "none" | "0" | "false"),
+        "LARP_RR_RAW_PROBE" => matches!(value, "off" | "0" | "false" | "sparse" | "1"),
+        "LARP_RR_HIT_DISTANCE" => matches!(value, "0" | "1" | "off" | "on" | "false" | "true"),
+        "LARP_RR_HIT_SOURCE" => {
+            matches!(value, "postspatial" | "prespatial" | "post" | "pre" | "spatial")
+        }
+        "LARP_RR_HIT_FILTER" => matches!(value, "bilateral3" | "bilateral" | "nearest" | "legacy"),
+        "LARP_RR_DENOISER" => matches!(value, "stock" | "light" | "raw"),
+        "LARP_RR_RT_BLEND" => {
+            matches!(
+                value,
+                "off" | "default" | "auto" | "stock" | "on" | "strip" | "raw" | "bypass"
+            ) || value
+                .parse::<f32>()
+                .is_ok_and(|n| n.is_finite() && (0.0..=1.0).contains(&n))
+        }
+        "LARP_RT_ULTRA" => matches!(
+            value,
+            "off" | "0" | "false" | "stock" | "keep" | "auto" | "crisp" | "max" | "raw" | "rr"
+        ),
+        "LARP_RT_Q3_PROBES" => matches!(value, "32" | "16" | "8"),
         _ => matches!(value, "0" | "1") && get(name).is_some(),
     }
 }
@@ -393,7 +442,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 170);
+        assert_eq!(names.len(), 186);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

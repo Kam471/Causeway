@@ -70,6 +70,7 @@
       { id: 'ps5_pro', label: 'PS5 Pro', tag: '12-16 GB · Ray Reconstruction', summary: 'DLSS Ray Reconstruction, 2x frame generation, Reflex boost and fast RT.', active: false },
       { id: 'high_end', label: 'High End PC', tag: '16-32 GB RTX 4080 class and up', summary: 'Ultra quality tiers with DLSS Ray Reconstruction and Reflex boost.', active: false },
       { id: 'low_end', label: 'Low End', tag: '6 GB · 1080p Series S · 30 FPS', summary: 'Series S at 30 FPS with DLSS Performance and frame generation off.', active: false },
+      { id: 'beer-rr', label: 'Beer RR', tag: 'RTX · Raw reflections', summary: 'Beer RR raw reflections with DLSS Ray Reconstruction', active: false },
     ],
     presetRestore: null,
     iniShadows: { path: 'settings.ini', stamp: 'ini-1', rows: [] },

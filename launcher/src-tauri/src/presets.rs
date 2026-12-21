@@ -98,6 +98,10 @@ static OWNED_SWITCHES: &[&str] = &[
     "LARP_KEPT_MIPS_MB",
     "LARP_WEATHER_FIX",
     "LARP_RAIN_FIX",
+    "LARP_RR_RAW",
+    "LARP_RR_RAW_TITLE",
+    "LARP_RR_RT_BLEND",
+    "LARP_RT_ULTRA",
 ];
 
 pub const PRESETS: &[Preset] = &[
@@ -296,6 +300,89 @@ pub const PRESETS: &[Preset] = &[
         ],
         series_s: true,
         frame_rate: Some(30),
+    },
+    Preset {
+        id: "beer-rr",
+        label: "Beer RR",
+        tag: "RTX · Raw reflections",
+        summary: "Beer RR raw reflections with DLSS Ray Reconstruction",
+        switches: &[
+            sw("LARP_UPSCALER", "\"dlss-rr\""),
+            sw("LARP_UPSCALER_SCALE", "\"0.66666667\""),
+            sw("LARP_FRAME_GENERATION", "\"2\""),
+            sw("LARP_FRAME_GENERATOR", "\"dlss\""),
+            line_off("LARP_RAY_TRACING"),
+            sw("LARP_RT_PRESET", "\"fast\""),
+            sw("LARP_RR_SPEC_ALBEDO", "\"envbrdf\""),
+            sw("LARP_ANISOTROPY", "\"16\""),
+            sw("LARP_KEPT_MIPS_MB", "\"2048\""),
+            sw("LARP_WEATHER_FIX", "\"1\""),
+            sw("LARP_RAIN_FIX", "\"1\""),
+            sw("LARP_RR_RAW", "\"1\""),
+            sw("LARP_RR_RAW_TITLE", "\"beer\""),
+            sw("LARP_RR_RT_BLEND", "\"off\""),
+            sw("LARP_RT_ULTRA", "\"crisp\""),
+        ],
+        settings: &[
+            ("upscaler", "dlss-rr"),
+            ("upscaler_mode", "quality"),
+            ("upscaler_sharpening", "off"),
+            ("frame_generation", "2x"),
+            ("frame_generator", "dlss"),
+            ("reflex", "boost"),
+            ("ray_tracing", "full"),
+            ("graphics", "default"),
+            ("first_person", "off"),
+            ("motion_blur", "off"),
+            ("bvh_quality", "ultra"),
+            ("rt_directional_shadows", "medium"),
+            ("rt_lod_light_shadows", "on"),
+            ("rt_dynamic_shadows", "on"),
+            ("global_illumination_quality", "high"),
+            ("reflection_quality", "high"),
+            ("mirror_quality", "high"),
+            ("directional_shadow_quality", "high"),
+            ("local_shadow_quality", "high"),
+            ("shadow_soft_shadows", "high"),
+            ("directional_screen_space_shadow_quality", "0"),
+            ("lighting_quality", "high"),
+            ("particle_quality", "high"),
+            ("subsurface_scatter_quality", "high"),
+            ("tessellation", "high"),
+            ("volumetrics_quality", "medium"),
+            ("water_quality", "high"),
+            ("async_compute_enabled", "off"),
+            ("damage_models_enabled", "on"),
+            ("decal_quality", "high"),
+            ("decoration_resolution_shift", "0"),
+            ("deepsurface_quality", "high"),
+            ("fur_display_quality", "high"),
+            ("hair_gpu_memory_budget", "high"),
+            ("hair_simulation_quality", "high"),
+            ("texture_streaming_quality", "high"),
+            ("ped_max_texture_quality", "high"),
+            ("ped_prop_max_texture_quality", "high"),
+            ("pom_quality", "high"),
+            ("shadow_alpha_shadow_quality", "high"),
+            ("shadow_alpha_tinted_shadows", "on"),
+            ("shadow_grass_shadows", "high"),
+            ("shadow_long_shadows", "on"),
+            ("shadow_particle_shadows", "on"),
+            ("tree_tessellation_enabled", "off"),
+            ("vehicle_max_texture_quality", "ultra"),
+            ("vehicle_hd_count", "2"),
+            ("volumetrics_lighting_quality", "medium"),
+            ("volumetrics_raymarch_resolution_unclamped", "off"),
+            ("water_lighting_quality", "high"),
+            ("water_simulation_quality", "high"),
+            ("water_surface_wave_sim_quality", "high"),
+            ("weapon_max_texture_quality", "medium"),
+            ("map_msaa", "on"),
+            ("vrs_enabled", "off"),
+            ("timecycle_quality", "medium"),
+        ],
+        series_s: false,
+        frame_rate: None,
     },
 ];
 
@@ -1135,6 +1222,32 @@ mod tests {
     }
 
     #[test]
+    fn beer_rr_preset_extends_ps5_pro_with_raw_reflection_switches() {
+        let beer = find("beer-rr").unwrap();
+        let ps5 = find("ps5_pro").unwrap();
+        assert_eq!(beer.label, "Beer RR");
+        assert_eq!(beer.summary, "Beer RR raw reflections with DLSS Ray Reconstruction");
+        assert_eq!(beer.settings, ps5.settings);
+        assert_eq!(beer.series_s, ps5.series_s);
+        assert_eq!(beer.frame_rate, ps5.frame_rate);
+        let switch = |name: &str| {
+            let t = target_switch(beer, name).unwrap_or_else(|| panic!("{name} missing"));
+            (t.on, t.val.map(|v| v.trim_matches('"')))
+        };
+        assert_eq!(switch("LARP_RR_RAW"), (true, Some("1")));
+        assert_eq!(switch("LARP_RR_RAW_TITLE"), (true, Some("beer")));
+        assert_eq!(switch("LARP_RR_RT_BLEND"), (true, Some("off")));
+        assert_eq!(switch("LARP_RT_ULTRA"), (true, Some("crisp")));
+        for target in ps5.switches {
+            assert_eq!(
+                switch(target.name),
+                (target.on, target.val.map(|v| v.trim_matches('"')))
+            );
+        }
+        assert_eq!(beer.switches.len(), ps5.switches.len() + 4);
+    }
+
+    #[test]
     fn rewriting_settings_preserves_comments_formatting_and_unrelated_rows() {
         let original = concat!(
             "\u{feff}; player notes\r\n[picture]\r\n",
@@ -1375,6 +1488,86 @@ mod tests {
         let state = p.load_state(&daily);
         assert!(!state.series_s);
         assert_eq!(p.frame_rate(), "30", "High End leaves the saved cap alone");
+        fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn beer_rr_preset_previews_applies_and_restores() {
+        let p = fixture();
+        let daily = p.read_daily().unwrap();
+        let dir_key = key(&p);
+        let stamp = ini_doc(&p).stamp;
+        let before_ini = fs::read(ini_path(&p)).unwrap();
+        let before_state = fs::read(&p.state).unwrap();
+
+        let view = preview(&p, "beer-rr", &dir_key, "60", &stamp).unwrap();
+        assert_eq!(view.label, "Beer RR");
+        assert!(view.blocked.is_none());
+        for name in [
+            "LARP_RR_RAW",
+            "LARP_RR_RAW_TITLE",
+            "LARP_RR_RT_BLEND",
+            "LARP_RT_ULTRA",
+        ] {
+            assert!(view.switches.iter().any(|c| c.name == name), "{name}");
+        }
+        assert!(view.settings.iter().any(|c| {
+            c.key == "reflection_quality" && c.after.as_deref() == Some("high")
+        }));
+        assert!(view.settings.iter().any(|c| {
+            c.key == "upscaler" && c.after.as_deref() == Some("dlss-rr")
+        }));
+        assert_eq!(fs::read(&p.state).unwrap(), before_state);
+
+        let undo = apply(&p, "beer-rr", &dir_key, "60", &stamp).unwrap().unwrap();
+        let state = p.load_state(&daily);
+        assert_eq!(
+            state.overrides.get("LARP_RR_RAW").map(|v| v.val.as_str()),
+            Some("\"1\"")
+        );
+        assert_eq!(
+            state
+                .overrides
+                .get("LARP_RR_RAW_TITLE")
+                .map(|v| v.val.as_str()),
+            Some("\"beer\"")
+        );
+        assert_eq!(
+            state
+                .overrides
+                .get("LARP_RR_RT_BLEND")
+                .map(|v| v.val.as_str()),
+            Some("\"off\"")
+        );
+        assert_eq!(
+            state.overrides.get("LARP_RT_ULTRA").map(|v| v.val.as_str()),
+            Some("\"crisp\"")
+        );
+        let settings = fs::read_to_string(ini_path(&p)).unwrap();
+        assert!(settings.contains("upscaler = dlss-rr"));
+        assert!(settings.contains("reflection_quality = high"));
+        assert!(settings.contains("bvh_quality = ultra"));
+        let run = model::rewrite(&daily, &state).0.join("\n");
+        assert!(run.contains("$env:LARP_RR_RAW = \"1\""));
+        assert!(run.contains("$env:LARP_RR_RAW_TITLE = \"beer\""));
+        assert!(run.contains("$env:LARP_RR_RT_BLEND = \"off\""));
+        assert!(run.contains("$env:LARP_RT_ULTRA = \"crisp\""));
+        let views = views(&p, &daily, &state);
+        assert!(views.iter().find(|v| v.id == "beer-rr").unwrap().active);
+        let after_key = key(&p);
+        let after_cap = p.frame_rate();
+        let after_stamp = ini_doc(&p).stamp;
+        assert!(can_restore(
+            Some(&undo),
+            &state,
+            &daily,
+            &after_cap,
+            &after_stamp
+        ));
+        restore(&p, &undo, &after_key, &after_cap, &after_stamp).unwrap();
+        assert_eq!(fs::read(ini_path(&p)).unwrap(), before_ini);
+        assert_eq!(fs::read(&p.state).unwrap(), before_state);
+        assert_eq!(key(&p), dir_key);
         fs::remove_dir_all(&p.root).unwrap();
     }
 
