@@ -1387,6 +1387,22 @@ pub(super) mod tests {
             }
         }
 
+        /// True for the Microsoft Basic Render Driver (WARP): some of the GPU execution tests here
+        /// crash WARP itself, so they skip on CI's software adapter and run on real hardware.
+        pub fn software(&self) -> bool {
+            use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+            let Ok(dxgi) = self.device.cast::<IDXGIDevice>() else {
+                return true;
+            };
+            let Ok(adapter) = (unsafe { dxgi.GetAdapter() }) else {
+                return true;
+            };
+            let Ok(desc) = (unsafe { adapter.GetDesc() }) else {
+                return true;
+            };
+            desc.VendorId == 0x1414 && desc.DeviceId == 0x008c
+        }
+
         pub(in super::super) fn pass(
             &self,
             root: &str,
