@@ -50,7 +50,12 @@ pub(crate) fn f10_open() -> bool {
 mod gyro;
 mod pad_tune;
 mod pad_poll;
+mod feel;
 mod haptics;
+// `ps5_feel_choice` normalizes the LARP_DS_PS5_FEEL switch for settings
+// wiring; this tree's settings/overlay modules do not call it yet.
+#[allow(unused_imports)]
+pub(crate) use feel::ps5_feel_choice;
 mod playstation;
 mod ps5_trigger;
 mod script;
@@ -68,9 +73,10 @@ pub fn playstation_pad_present() -> bool {
 }
 
 /// Installs the DualSense adaptive-trigger hook when `LARP_DS_TRIGGERS=1` is
-/// set, and the audio-haptics mixer hook when `LARP_DS_HAPTICS=1` is, and
-/// registers a console control handler so Ctrl+C and a console close release
-/// the pads cleanly.
+/// set, the PS5 feel when a PlayStation pad is present at startup
+/// (`LARP_DS_PS5_FEEL`, default auto), and the audio-haptics mixer hook when
+/// `LARP_DS_HAPTICS=1` is, and registers a console control handler so Ctrl+C
+/// and a console close release the pads cleanly.
 pub fn install_dualsense_triggers() {
     playstation::install_hook();
     haptics::install();
@@ -126,6 +132,12 @@ pub fn dualsense_bluetooth_enabled() -> bool {
 /// The F10 "Haptics gain" row: the actuator gain in dB, at once.
 pub fn set_dualsense_haptics_gain_db(db: f32) {
     haptics::set_gain_db(db);
+}
+
+/// The F10 "Haptics gain" row back at its default (+8 dB, or 0 dB while the
+/// PS5 feel patches the title's haptics gain).
+pub fn reset_dualsense_haptics_gain_default() {
+    haptics::reset_gain_db();
 }
 
 /// The F10 "Trigger rumble style" row: `Some(true)` the rigid wall,

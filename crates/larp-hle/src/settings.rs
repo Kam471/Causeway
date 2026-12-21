@@ -536,9 +536,10 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::DsHaptics => {
             crate::modules::gameinput::set_dualsense_haptics(if value == Some(1.0) { "on" } else { "off" });
         }
-        Target::DsHapticsGain => {
-            crate::modules::gameinput::set_dualsense_haptics_gain_db(value.unwrap_or(8.0) as f32);
-        }
+        Target::DsHapticsGain => match value {
+            Some(db) => crate::modules::gameinput::set_dualsense_haptics_gain_db(db as f32),
+            None => crate::modules::gameinput::reset_dualsense_haptics_gain_default(),
+        },
         Target::DsTriggerRumble => {
             crate::modules::gameinput::set_dualsense_trigger_rumble(value.map(|v| v == 1.0));
         }

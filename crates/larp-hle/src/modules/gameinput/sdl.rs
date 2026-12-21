@@ -678,6 +678,8 @@ impl Thread<'_> {
         // The R2 notch and the PS5 rumble curve follow the DualSense: in
         // standby until one is open, back to it when the last one goes.
         playstation::dualsense_open(self.pads.iter().flatten().any(|pad| pad.dualsense));
+        // The PS5 feel's hooks act on any open PlayStation pad.
+        playstation::sdl_playstation_open(self.pads.iter().flatten().any(|pad| pad.playstation));
         self.read();
         self.lights();
         self.rumble();

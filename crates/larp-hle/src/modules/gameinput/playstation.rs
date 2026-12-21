@@ -1422,6 +1422,33 @@ pub(super) fn mode() -> Mode {
     *MODE
 }
 
+#[cfg(windows)]
+static CONNECTED_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static SDL_PLAYSTATION_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// SDL's reader says each tick whether it has a PlayStation pad open
+/// (DualSense or DualShock 4), for the PS5 feel's hooks.
+pub(super) fn sdl_playstation_open(open: bool) {
+    #[cfg(windows)]
+    SDL_PLAYSTATION_OPEN.store(open, std::sync::atomic::Ordering::Release);
+    #[cfg(not(windows))]
+    let _ = open;
+}
+
+/// Whether a PlayStation pad is open now, without listing HID devices.
+#[cfg(windows)]
+pub(super) fn connected() -> bool {
+    mode() != Mode::Off
+        && (CONNECTED_NOW.load(std::sync::atomic::Ordering::Acquire)
+            || SDL_PLAYSTATION_OPEN.load(std::sync::atomic::Ordering::Acquire))
+}
+
+#[cfg(not(windows))]
+pub(super) fn connected() -> bool {
+    false
+}
+
 /// Whether a PlayStation pad (DualSense, DualSense Edge or DualShock 4) is
 /// connected, read from the HID device paths alone, without opening one:
 /// the runner draws PlayStation prompts at the start when it is (unless
@@ -2090,6 +2117,7 @@ mod host {
                 continue;
             };
             tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad connected");
+            super::CONNECTED_NOW.store(true, Ordering::Release);
             // A connecting pad rearms suspended audio-haptics capture (LARP_PAD_HAPTICS_REARM, larpcity PR #6861).
             haptics::on_playstation_connected();
             if pad == Sony::DualSense && bluetooth {
@@ -2100,7 +2128,11 @@ mod host {
                 .name("PlayStation pad reader".into())
                 .spawn(move || read(raw as HANDLE, id, link, reports))
             {
-                lock().retain(|pad| pad.id != id);
+                {
+                    let mut pads = lock();
+                    pads.retain(|pad| pad.id != id);
+                    super::CONNECTED_NOW.store(!pads.is_empty(), Ordering::Release);
+                }
                 // SAFETY: just opened, and no reader has it.
                 unsafe { CloseHandle(handle) };
                 tracing::warn!(%error, "could not start a PlayStation pad reader");
@@ -2310,7 +2342,11 @@ mod host {
         // Release adaptive triggers before closing the HID handle so resistance
         // does not stick until the pad is power-cycled (#1285).
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output, false);
-        lock().retain(|pad| pad.id != id);
+        {
+            let mut pads = lock();
+            pads.retain(|pad| pad.id != id);
+            super::CONNECTED_NOW.store(!pads.is_empty(), Ordering::Release);
+        }
         // SAFETY: ours, and nothing uses them any more.
         unsafe {
             for event in [event, wrote] {
