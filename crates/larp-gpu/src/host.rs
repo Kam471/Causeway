@@ -34,6 +34,7 @@ mod removal;
 mod removal_diag;
 mod retirement;
 mod title_window;
+mod vblanks;
 
 pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
 pub(crate) use removal_diag::dred_name;
@@ -14850,6 +14851,78 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
     if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
 }
 
+fn parse_vsync_request(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+}
+
+/// Whether explicit VSync (`LARP_VSYNC=1`) was requested (from VODKA
+/// v0.9.0-rc.4, default off as upstream). Off restores Causeway's interval-0
+/// presents and tearing flags exactly.
+fn vsync_requested() -> bool {
+    static VSYNC: OnceLock<bool> = OnceLock::new();
+    *VSYNC.get_or_init(|| parse_vsync_request(std::env::var("LARP_VSYNC").ok().as_deref()))
+}
+
+/// Resolved `(sync_interval, flags)` for `IDXGISwapChain::Present`.
+/// With `LARP_VSYNC=1`, the base interval is one, extended for native
+/// exact-refresh-divisor caps by [`present_vblanks`]; otherwise interval 0
+/// with the tearing policy as before.
+pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
+    if vsync_requested() {
+        return (1, DXGI_PRESENT(0));
+    }
+    (0, present_flags())
+}
+
+/// Hold a VSync cap to the exact number of refreshes per frame while
+/// adaptive flip pacing is idle (VODKA v0.9.0-rc.4, from larp-more-better
+/// b72e757d06). Returns the refresh count `k` to pass to Present and
+/// publishes the matching flip-clock period to [`crate::frame`].
+fn present_vblanks(hwnd: HWND, sync: u32, flags: DXGI_PRESENT, generating: bool) -> u32 {
+    let presenting = vblanks::Presenting {
+        vsync: sync == 1,
+        // ALLOW_TEARING on the chain is a capability. Only the Present flags enable it.
+        tearing: flags.contains(DXGI_PRESENT_ALLOW_TEARING),
+        generating: generating || crate::dlssfg::generating(),
+        warping: crate::framewarp::active(),
+        cap_pacing: !crate::frame::adaptive_holding(),
+    };
+    let interval = std::time::Duration::from_micros(u64::from(crate::frame::interval_us()));
+    let held = vblanks::held(
+        presenting,
+        || crate::outputrate::exact_refresh(hwnd.0 as usize),
+        || interval,
+    );
+    crate::frame::hold_to_vblanks(held.map(|(k, refresh)| vblanks::hold_period(refresh, k)));
+    let k = held.map_or(1, |(k, _)| k);
+    vblanks::say(k, held.map(|(_, refresh)| refresh), interval);
+    k
+}
+
+/// Bounded drain of older queued presents while a divisor cap holds the
+/// swap chain at more than one vblank per frame.
+fn drain_flips(swap_chain: &IDXGISwapChain3, vblanks: u32) {
+    let mut output = None;
+    // SAFETY: the presenter owns the live swap chain throughout the bounded wait.
+    unsafe {
+        vblanks::drain_flips(
+            vblanks,
+            || {
+                let presents = swap_chain.GetLastPresentCount().ok()?;
+                let mut stats = DXGI_FRAME_STATISTICS::default();
+                swap_chain.GetFrameStatistics(&mut stats).ok()?;
+                Some(presents.wrapping_sub(stats.PresentCount))
+            },
+            || {
+                output
+                    .get_or_insert_with(|| swap_chain.GetContainingOutput().ok())
+                    .as_ref()
+                    .is_some_and(|output: &IDXGIOutput| output.WaitForVBlank().is_ok())
+            },
+        );
+    }
+}
+
 struct Presenter {
     swap_chain: IDXGISwapChain3,
     width: u32,
@@ -15029,6 +15102,7 @@ impl Host {
             crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now, &mut reflex);
         crate::hitch::note_us(crate::hitch::DLSSFG, dlssfg_started.elapsed().as_micros() as u64);
         if dlssfg_presented {
+            crate::frame::hold_to_vblanks(None);
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -15219,9 +15293,16 @@ impl Host {
             }
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
+                let (base, flags) = present_params();
+                let held = present_vblanks(p.hwnd, base, flags, false);
+                let sync_interval = vblanks::effective_sync(base, held);
                 let called = std::time::Instant::now();
-                presented(crate::reflex::present(Some(&mut reflex), || p.swap_chain.Present(0, present_flags())));
+                let hr = crate::reflex::present(Some(&mut reflex), || p.swap_chain.Present(sync_interval, flags));
+                presented(hr);
                 crate::hitch::note_us(crate::hitch::PRESENT, called.elapsed().as_micros() as u64);
+                if held > 1 && hr.0 == 0 && !crate::frame::adaptive_holding() {
+                    drain_flips(&p.swap_chain, held);
+                }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
                 }
@@ -15465,6 +15546,21 @@ fn leave_dxgi_fullscreen(swap_chain: &IDXGISwapChain3) {
     match unsafe { swap_chain.SetFullscreenState(false, None) } {
         Ok(()) => tracing::info!("display mode: left DXGI exclusive fullscreen"),
         Err(e) => tracing::warn!(error = %e, "display mode: could not leave DXGI exclusive fullscreen"),
+    }
+}
+
+#[cfg(test)]
+mod present_policy_tests {
+    use super::parse_vsync_request;
+
+    #[test]
+    fn vsync_request_is_opt_in_with_upstream_spellings() {
+        for value in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("2")] {
+            assert!(!parse_vsync_request(value), "{value:?}");
+        }
+        for value in ["1", " ON ", "True"] {
+            assert!(parse_vsync_request(Some(value)), "{value:?}");
+        }
     }
 }
 
@@ -16388,10 +16484,15 @@ extern "system" fn window_proc(
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
     // The window thread only requests a check; DXGI calls stay on the
     // presenting thread (vodka 30e05ef, Beer-by-Foxhound b001b2f).
-    if crate::perf_flags::altenter_fix()
-        && wants_fullscreen_check(hwnd as usize, SHOWN_IN.load(Ordering::Acquire), message)
-    {
+    let shown = SHOWN_IN.load(Ordering::Acquire);
+    if crate::perf_flags::altenter_fix() && wants_fullscreen_check(hwnd as usize, shown, message) {
         CHECK_FULLSCREEN.store(true, Ordering::Relaxed);
+    }
+    if shown != 0
+        && hwnd as usize == shown
+        && matches!(message, WM_DISPLAYCHANGE | WM_DPICHANGED | WM_WINDOWPOSCHANGED)
+    {
+        crate::outputrate::display_changed();
     }
     // GIMZZY: F2 frees the mouse pointer and shows it over the picture; F2 again leaves it to the window.
     if hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {

@@ -468,6 +468,13 @@ pub fn generated_each() -> u32 {
     GENERATED_EACH.load(Relaxed)
 }
 
+/// Whether any frame generation is active at the last present (DLSS,
+/// Streamline, FSR or MVFG). The frame clock suspends adaptive holds and the
+/// native VSync divisor hold while true.
+pub(crate) fn generating() -> bool {
+    GENERATED_EACH.load(Relaxed) != 0
+}
+
 /// The generator that generates now.
 pub fn running() -> Option<Generator> {
     Generator::BOTH.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
@@ -1727,10 +1734,11 @@ impl Presenting {
     fn present(&mut self, reflex: Option<&mut crate::reflex::Presentation>) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let mut at = None;
+        let (sync_interval, flags) = crate::host::present_params();
         let hr = crate::reflex::present(reflex, || {
             if gaps::enabled() { at = Some(Instant::now()); }
             // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-            unsafe { self.swap_chain.Present(0, crate::host::present_flags()) }
+            unsafe { self.swap_chain.Present(sync_interval, flags) }
         });
         if hr.0 != 0 {
             self.break_cadence();
