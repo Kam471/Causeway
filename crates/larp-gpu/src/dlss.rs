@@ -321,9 +321,11 @@ fn teardown_rr_globals() {
     crate::gbuffer::watch(false);
     crate::rrhit::clear();
     crate::rrhit::clear_camera();
+    clear_rr_camera();
     crate::rrdecode::clear();
     crate::rrraw::clear();
     *RR_FELL_BACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    reset_rr_denoising();
 }
 
 /// The title's frame reset is about to set its output and render size, the
@@ -332,6 +334,7 @@ pub fn resetting() {
     crate::slotfree::frame_reset();
     crate::rrhit::invalidate();
     crate::rrhit::clear_camera();
+    clear_rr_camera();
     let asked = asked_for();
     let next_upscaler = upscaler_of(asked);
     if crate::rrraw::state::boot_mode() && next_upscaler != DLSS_RR {
@@ -339,10 +342,13 @@ pub fn resetting() {
     }
     if next_upscaler == DLSS_RR {
         RR_BROKEN.store(false, Relaxed);
+        reset_rr_denoising();
         crate::rrraw::state::reset_boot_generation();
         crate::gbuffer::watch(true);
         crate::rrdecode::prepare();
+        set_live_contexts_rr(true);
     } else {
+        set_live_contexts_rr(false);
         teardown_rr_globals();
     }
     let was = TAKEN.swap(asked, Relaxed);
@@ -1809,6 +1815,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         list.mark_work();
         if reset {
             crate::rrhit::clear_camera();
+            clear_rr_camera();
             // Drop any stale hit-distance snapshot across a scene cut if not captured this frame.
             if !crate::rrhit::has_fresh() {
                 crate::rrhit::invalidate();
@@ -1838,7 +1845,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // anew: its history starts over (the camera came or went). A short
         // miss while the RR feature still answers holds the last RR picture
         // instead of making Super Resolution (`LARP_RR_HOLD_FRAMES`).
-        let rr_inputs = ctx.rr.then(|| rr_inputs(render, planes, fov, depth_inverted, raw_matrices));
+        let rr_inputs = ctx.rr.then(|| rr_inputs([render, upscale], planes, fov, depth_inverted, raw_matrices));
         if ctx.rr && rr_inputs.as_ref().is_some_and(|r| r.is_err()) {
             let feature_is_rr = ctx
                 .feature
@@ -2064,7 +2071,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
         let raw_result = if raw_eval.raw { reconstructed.map(|r| r && raw_hit_recorded) } else { reconstructed };
         let counts_as_fallback = raw_exit.report(raw_result);
-        let _ = counts_as_fallback;
+        if let Some(rr_reconstructed) = reconstructed
+            && rr_active()
+            && (rr_reconstructed || counts_as_fallback)
+        {
+            note_rr_evaluated(rr_reconstructed);
+        }
         pause_history_noted(succeeded(result));
         if succeeded(result) {
             EVALUATED.fetch_add(1, Relaxed);
@@ -2130,6 +2142,8 @@ static RR_FELL_BACK_DETAIL: Mutex<Option<(&'static str, Option<[u32; 2]>, [u32; 
     Mutex::new(None);
 /// A ray reconstruction call failed: Super Resolution for the rest of the run.
 static RR_BROKEN: AtomicBool = AtomicBool::new(false);
+/// A ray reconstruction call failed at any point in this boot, which a later frame reset does not forget.
+static RR_EVER_BROKEN: AtomicBool = AtomicBool::new(false);
 /// Since the last report: evaluations by ray reconstruction.
 static RECONSTRUCTED: AtomicU64 = AtomicU64::new(0);
 
@@ -2171,9 +2185,17 @@ fn rr_fell_back(why: Option<&'static str>, render: [u32; 2], seen: Option<([u32;
     }
 }
 
+fn latch_rr_broken(raw: bool, broken: &AtomicBool, ever: &AtomicBool) -> bool {
+    if raw {
+        return false;
+    }
+    ever.store(true, Relaxed);
+    !broken.swap(true, Relaxed)
+}
+
 fn rr_broke(why: &'static str) {
     crate::rrdecode::release_unused_targets();
-    if !RR_BROKEN.swap(true, Relaxed) {
+    if latch_rr_broken(false, &RR_BROKEN, &RR_EVER_BROKEN) {
         tracing::warn!("DLSS Ray Reconstruction failed ({why}); DLSS Super Resolution does the upscaling from now on");
     }
 }
@@ -2183,16 +2205,82 @@ pub fn rr_active() -> bool {
     crate::gbuffer::watching() && !RR_BROKEN.load(Relaxed)
 }
 
-/// Whether a Ray Reconstruction call has failed at any point in this boot (ported from LMB
-/// v0.8.1; this fork latches `RR_BROKEN` for the run).
+/// Whether a Ray Reconstruction call has failed at any point in this boot, which a later frame
+/// reset does not forget (ported from LMB v0.8.1).
 pub(crate) fn rr_broken() -> bool {
-    RR_BROKEN.load(Relaxed)
+    RR_EVER_BROKEN.load(Relaxed)
 }
 
-/// Whether Ray Reconstruction is denoising the frames right now (ported from LMB v0.8.1). This
-/// fork has no sustained-fallback state, so an active, unbroken RR is denoising.
+const RR_STOCK_AFTER_FALLBACKS: u32 = 4;
+const RR_RAW_AFTER_RECONSTRUCTIONS: u32 = 16;
+
+static RR_DENOISING: AtomicBool = AtomicBool::new(true);
+static RR_FALLBACK_TOTAL: AtomicU32 = AtomicU32::new(0);
+static RR_DENOISE_RUNS: Mutex<RrDenoiseRuns> = Mutex::new(RrDenoiseRuns::new());
+
+/// Cumulative count of Ray Reconstruction evaluations that fell back to Super Resolution.
+#[allow(dead_code)]
+pub(crate) fn rr_fallback_total() -> u32 {
+    RR_FALLBACK_TOTAL.load(Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RrDenoiseRuns {
+    denoising: bool,
+    fallbacks: u32,
+    reconstructions: u32,
+}
+
+impl RrDenoiseRuns {
+    const fn new() -> Self {
+        Self { denoising: true, fallbacks: 0, reconstructions: 0 }
+    }
+
+    fn evaluated(&mut self, reconstructed: bool) -> bool {
+        if reconstructed {
+            self.fallbacks = 0;
+            self.reconstructions = self.reconstructions.saturating_add(1);
+            if !self.denoising && self.reconstructions >= RR_RAW_AFTER_RECONSTRUCTIONS {
+                self.denoising = true;
+            }
+        } else {
+            self.reconstructions = 0;
+            self.fallbacks = self.fallbacks.saturating_add(1);
+            if self.denoising && self.fallbacks > RR_STOCK_AFTER_FALLBACKS {
+                self.denoising = false;
+            }
+        }
+        self.denoising
+    }
+}
+
+fn note_rr_evaluated(reconstructed: bool) {
+    if !reconstructed {
+        RR_FALLBACK_TOTAL.fetch_add(1, Relaxed);
+    }
+    let mut runs = RR_DENOISE_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    let was = runs.denoising;
+    let now = runs.evaluated(reconstructed);
+    RR_DENOISING.store(now, Relaxed);
+    if was != now {
+        if now {
+            tracing::info!(frames = runs.reconstructions, "DLSS Ray Reconstruction: denoising again; title reflection denoisers bypassed");
+        } else {
+            tracing::info!(frames = runs.fallbacks, "DLSS Ray Reconstruction: sustained Super Resolution fallback; title reflection denoisers restored");
+        }
+    }
+}
+
+fn reset_rr_denoising() {
+    *RR_DENOISE_RUNS.lock().unwrap_or_else(|e| e.into_inner()) = RrDenoiseRuns::new();
+    RR_DENOISING.store(true, Relaxed);
+}
+
+/// Whether Ray Reconstruction is denoising the frames right now (ported from LMB v0.8.1):
+/// [`rr_active`], and not held in a sustained Super Resolution fallback, so the title's own
+/// reflection denoisers can stand in.
 pub fn rr_denoising() -> bool {
-    rr_active()
+    rr_active() && RR_DENOISING.load(Relaxed)
 }
 
 static LIVE_CONTEXTS: Mutex<Vec<(usize, [u32; 2], [u32; 2], bool)>> = Mutex::new(Vec::new());
@@ -2239,6 +2327,13 @@ fn record_dispatched_sizes(render: [u32; 2], upscale: [u32; 2]) {
     }
     LAST_DISPATCH_OUTPUT_DIMS.store(pack_dims(upscale), std::sync::atomic::Ordering::Release);
     LAST_DISPATCH_RENDER_DIMS.store(pack_dims(render), std::sync::atomic::Ordering::Release);
+}
+
+fn set_live_contexts_rr(rr: bool) {
+    let mut guard = LIVE_CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    for entry in guard.iter_mut() {
+        entry.3 = rr;
+    }
 }
 
 fn register_live_context(ptr: usize, render: [u32; 2], output: [u32; 2], rr: bool) {
@@ -2301,6 +2396,89 @@ pub(crate) fn raw_render() -> Option<[u32; 2]> {
     }
 }
 
+type RrCameraMatrices = [[[f32; 4]; 4]; 2];
+
+/// The last valid RR camera pair, carried over one missed camera read (ported from LMB v0.8.1).
+#[derive(Default)]
+struct RrCameraCarry(Option<([[u32; 2]; 2], RrCameraMatrices)>);
+
+impl RrCameraCarry {
+    fn resolve(&mut self, sizes: [[u32; 2]; 2], fresh: Option<RrCameraMatrices>) -> Option<RrCameraMatrices> {
+        if let Some(matrices) = fresh {
+            self.0 = Some((sizes, matrices));
+            return Some(matrices);
+        }
+        // Taking the slot limits carry to one miss, even if the size changed.
+        self.0.take().filter(|&(previous, _)| previous == sizes).map(|(_, matrices)| matrices)
+    }
+}
+
+static LAST_VALID_RR_CAMERA: Mutex<RrCameraCarry> = Mutex::new(RrCameraCarry(None));
+
+/// Clears the cached last-valid RR camera (called on a frame reset, teardown and a raw camera).
+pub fn clear_rr_camera() {
+    LAST_VALID_RR_CAMERA.lock().unwrap_or_else(|e| e.into_inner()).0 = None;
+}
+
+fn gpu_camera_matrices(
+    cam: crate::rrhit::GpuCamera,
+    render: [u32; 2],
+    planes: [f32; 2],
+    fov: f32,
+    depth_inverted: bool,
+) -> Option<RrCameraMatrices> {
+    if planes.iter().any(|p| p.is_nan()) || render[0] == 0 || render[1] == 0 {
+        return None;
+    }
+    let near = f64::from(planes[0].min(planes[1]));
+    let far = f64::from(planes[0].max(planes[1]));
+    let aspect = if cam.scale[0] > 0.0 && cam.scale[1] > 0.0 {
+        f64::from(cam.scale[1] / cam.scale[0])
+    } else {
+        f64::from(render[0]) / f64::from(render[1])
+    };
+    let (to_clip_f64, _, _) = crate::dlssfg::perspective_lh(near, far, f64::from(fov), aspect, depth_inverted)?;
+    let to_clip = to_clip_f64.map(|row| row.map(|v| v as f32));
+    Some([cam.world_to_view_lh, to_clip])
+}
+
+#[doc(hidden)]
+pub fn rr_camera_matrices(
+    render: [u32; 2],
+    planes: [f32; 2],
+    fov: f32,
+    depth_inverted: bool,
+) -> Result<RrCameraMatrices, &'static str> {
+    stock_rr_camera_matrices([render, render], planes, fov, depth_inverted)
+}
+
+fn stock_rr_camera_matrices(
+    sizes: [[u32; 2]; 2],
+    planes: [f32; 2],
+    fov: f32,
+    depth_inverted: bool,
+) -> Result<RrCameraMatrices, &'static str> {
+    let [render, _] = sizes;
+    if planes.iter().any(|p| p.is_nan()) || sizes.iter().flatten().any(|&extent| extent == 0) {
+        clear_rr_camera();
+        return Err(RR_NO_CAMERA);
+    }
+    // Primary: the GPU-synchronous camera from the resolve's CBV (zero CPU-vs-GPU drift), with
+    // the calling thread's viewport camera disambiguating pipelined inversions and as fallback.
+    let mut cpu_cached: Option<Option<RrCameraMatrices>> = None;
+    let mut cpu_matrices = || -> Option<RrCameraMatrices> {
+        *cpu_cached.get_or_insert_with(|| crate::dlssfg::camera_matrices(planes, fov, depth_inverted))
+    };
+    let fresh = crate::rrhit::take_camera_for_frame(crate::frame::current(), || cpu_matrices().map(|m| m[0]))
+        .and_then(|cam| gpu_camera_matrices(cam, render, planes, fov, depth_inverted))
+        .or_else(cpu_matrices);
+    LAST_VALID_RR_CAMERA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .resolve(sizes, fresh)
+        .ok_or(RR_NO_CAMERA)
+}
+
 /// Converts the trace pose through the same handedness and translation path as the stock resolve
 /// camera (ported from LMB v0.8.1).
 pub(crate) fn raw_trace_camera_matrices(
@@ -2315,19 +2493,7 @@ pub(crate) fn raw_trace_camera_matrices(
     }
     let scale = [camera.projection[0][0], camera.projection[1][1]];
     let camera = crate::rrhit::GpuCamera::from_rh_pose(camera.world_to_view, camera.position, scale)?;
-    if planes.iter().any(|p| p.is_nan()) || render[0] == 0 || render[1] == 0 {
-        return None;
-    }
-    let near = f64::from(planes[0].min(planes[1]));
-    let far = f64::from(planes[0].max(planes[1]));
-    let aspect = if camera.scale[0] > 0.0 && camera.scale[1] > 0.0 {
-        f64::from(camera.scale[1] / camera.scale[0])
-    } else {
-        f64::from(render[0]) / f64::from(render[1])
-    };
-    let (to_clip_f64, _, _) = crate::dlssfg::perspective_lh(near, far, f64::from(fov), aspect, depth_inverted)?;
-    let to_clip = to_clip_f64.map(|row| row.map(|v| v as f32));
-    Some([camera.world_to_view_lh, to_clip])
+    gpu_camera_matrices(camera, render, planes, fov, depth_inverted)
 }
 
 /// `LARP_RR_HOLD_FRAMES`: while the RR feature still answers (Super
@@ -2499,22 +2665,42 @@ fn bind_rr_guide_params(
 /// to clip) for a `render`-sized dispatch, or why ray reconstruction cannot
 /// do it.
 fn rr_inputs(
-    render: [u32; 2],
+    sizes: [[u32; 2]; 2],
     planes: [f32; 2],
     fov: f32,
     depth_inverted: bool,
     raw_matrices: Option<Result<[[[f32; 4]; 4]; 2], &'static str>>,
 ) -> Result<(crate::gbuffer::Guides, [[[f32; 4]; 4]; 2]), &'static str> {
     if RR_BROKEN.load(Relaxed) {
+        crate::rrhit::clear_camera();
+        clear_rr_camera();
+        return Err("a ray reconstruction call failed earlier in the run");
+    }
+    if crate::rrdecode::failed() {
+        crate::rrhit::clear_camera();
+        clear_rr_camera();
+        rr_broke("the guide decode pass failed to compile");
         return Err("a ray reconstruction call failed earlier in the run");
     }
     if !crate::rrdecode::ready() {
+        crate::rrhit::clear_camera();
+        clear_rr_camera();
         return Err("the guide decode pass is not made (yet)");
     }
-    let guides = crate::gbuffer::guides(render)?;
+    let guides = match crate::gbuffer::guides(sizes[0]) {
+        Ok(guides) => guides,
+        Err(why) => {
+            crate::rrhit::clear_camera();
+            clear_rr_camera();
+            return Err(why);
+        }
+    };
     let camera = match raw_matrices {
-        Some(result) => result?,
-        None => crate::dlssfg::camera_matrices(planes, fov, depth_inverted).ok_or(RR_NO_CAMERA)?,
+        Some(result) => {
+            clear_rr_camera();
+            result?
+        }
+        None => stock_rr_camera_matrices(sizes, planes, fov, depth_inverted)?,
     };
     Ok((guides, camera))
 }
@@ -2657,6 +2843,93 @@ mod tests {
             assert_eq!(unavailable(backend, "none", &errors), "Not there: none.");
         }
         assert_eq!(unavailable(DLSS, "no hooks", &[OnceLock::new()]), "Not there: no hooks.");
+    }
+
+    #[test]
+    fn rr_broken_latches_for_the_boot_and_raw_failures_do_not() {
+        let broken = AtomicBool::new(false);
+        let ever = AtomicBool::new(false);
+        assert!(!latch_rr_broken(true, &broken, &ever));
+        assert!(!broken.load(Relaxed) && !ever.load(Relaxed));
+        assert!(latch_rr_broken(false, &broken, &ever));
+        assert!(broken.load(Relaxed) && ever.load(Relaxed));
+        // A frame reset clears `broken` for a retry but never forgets the boot's failure.
+        broken.store(false, Relaxed);
+        assert!(ever.load(Relaxed));
+        assert!(latch_rr_broken(false, &broken, &ever));
+    }
+
+    #[test]
+    fn rr_denoising_hands_back_to_stock_only_after_a_sustained_sr_fallback() {
+        let mut runs = RrDenoiseRuns::new();
+        for _ in 0..RR_STOCK_AFTER_FALLBACKS {
+            assert!(runs.evaluated(false));
+        }
+        assert!(!runs.evaluated(false), "the fifth consecutive fallback restores the stock denoisers");
+        for _ in 1..RR_RAW_AFTER_RECONSTRUCTIONS {
+            assert!(!runs.evaluated(true));
+        }
+        assert!(runs.evaluated(true), "sixteen reconstructed frames bypass the stock denoisers again");
+
+        let mut flicker = RrDenoiseRuns::new();
+        for _ in 0..40 {
+            for _ in 0..RR_STOCK_AFTER_FALLBACKS {
+                assert!(flicker.evaluated(false));
+            }
+            assert!(flicker.evaluated(true), "a single RR frame resets the fallback run");
+        }
+    }
+
+    #[test]
+    fn rr_camera_carries_once_and_expires_on_resize() {
+        let mut carry = RrCameraCarry::default();
+        let sizes = [[1280, 720], [2560, 1440]];
+        let matrices = [[[1.0; 4]; 4]; 2];
+        assert_eq!(carry.resolve(sizes, Some(matrices)), Some(matrices));
+        assert_eq!(carry.resolve(sizes, None), Some(matrices));
+        assert_eq!(carry.resolve(sizes, None), None);
+        for resized in [[[1920, 1080], sizes[1]], [sizes[0], [3840, 2160]]] {
+            assert_eq!(carry.resolve(sizes, Some(matrices)), Some(matrices));
+            assert_eq!(carry.resolve(resized, None), None);
+            assert_eq!(carry.resolve(sizes, None), None);
+        }
+    }
+
+    #[test]
+    fn rr_camera_prefers_gpu_cbv_and_validates_degenerate_planes() {
+        crate::rrhit::clear_camera();
+        clear_rr_camera();
+        // Without a GPU CBV or CPU camera hook, RR skips instead of feeding identity matrices.
+        assert_eq!(rr_camera_matrices([2560, 1440], [0.1, 1000.0], 1.0472, true), Err(RR_NO_CAMERA));
+
+        let cam = crate::rrhit::GpuCamera {
+            world_to_view_lh: [
+                [0.0, 0.0, -1.0, 0.0],
+                [-1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [10.0, -20.0, 30.0, 1.0],
+            ],
+            scale: [1.0, 16.0 / 9.0],
+        };
+        crate::rrhit::note_camera(cam, crate::frame::current());
+
+        // Degenerate NaN planes or zero render dimensions still return Err(RR_NO_CAMERA).
+        assert_eq!(rr_camera_matrices([0, 1440], [0.1, 100.0], 1.0, true), Err(RR_NO_CAMERA));
+        assert_eq!(rr_camera_matrices([1920, 1080], [f32::NAN, 100.0], 1.0, true), Err(RR_NO_CAMERA));
+
+        // A valid GPU CBV produces finite non-identity matrices and caches the last valid camera.
+        let lh = rr_camera_matrices([2560, 1440], [0.1, 1000.0], 1.0472, true).expect("GPU CBV camera");
+        assert_eq!(lh[0], cam.world_to_view_lh);
+        assert!(lh[1].iter().flatten().all(|v| v.is_finite()));
+        assert!(lh[1][0][0] > 0.0 && lh[1][1][1] > 0.0);
+
+        // Clearing the GPU camera without a reset holds the last valid non-identity camera.
+        crate::rrhit::clear_camera();
+        assert_eq!(rr_camera_matrices([2560, 1440], [0.1, 1000.0], 1.0472, true), Ok(lh));
+
+        // A reset clears the last-valid cache: Err again instead of identity.
+        clear_rr_camera();
+        assert_eq!(rr_camera_matrices([2560, 1440], [0.1, 1000.0], 1.0472, true), Err(RR_NO_CAMERA));
     }
 
     /// The render size for an output and a scale asked for.
