@@ -36,6 +36,7 @@ mod retirement;
 mod title_window;
 
 pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
+pub(crate) use removal_diag::dred_name;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.

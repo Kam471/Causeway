@@ -294,3 +294,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ### Causeway 2.10.1
 
 - [Ryuki V1.3.2](https://github.com/YukiRyuu/ryuki-v1) (`307111d`/`ac4f089`, GPL-3.0-or-later) inspired the launcher's foreign-file check: OptiScaler, ReShade, MFG Unlocker, Special K and other files beside the game are named using file names, sibling `OptiScaler.ini`/`ReShade.ini` and PE version info, and the launch prompt can move them aside to `play\mods-off` or remember keeping them. Causeway's implementation adapts the detection, reversible move and prompt to its own Rust/Tauri launcher and aliases; it is not a copy of Ryuki's PowerShell script.
+
+### Pending batch (Mothercore v0.4.0-rc1 audit)
+
+- [Mothercore](https://github.com/motherforge/mothercore) v0.4.0-rc1 commit `d2bad675` (GPL-3.0-or-later) supplied the DRED breadcrumb fallback: with device-removed data on, command lists are named after the address the layer holds them at, and device-removed report nodes match by list pointer first, then by that debug name. Causeway adapts the name to `larp list ...` and keeps the change diagnostic-only under `LARP_D3D12_DRED`. The other six commits in that release were reviewed and deferred or found not applicable; see `docs/port-notes.md`.
