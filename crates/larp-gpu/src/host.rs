@@ -41,6 +41,10 @@ mod vblanks;
 mod bgmode;
 mod fed;
 mod present_policy;
+mod rrraw;
+use rrraw::AfterSignal;
+pub use rrraw::adapter_info;
+pub(crate) use rrraw::{QueueFence, capture_completed};
 use fed::PreludeSnapshots;
 use present_policy::{oldest_excess_flight, present_max_inflight};
 pub(crate) use bgmode::apply_background_mode;
@@ -1826,16 +1830,6 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
-/// The active adapter's vendor id and dedicated video memory in bytes (ported from LMB v0.8.1
-/// for RT Ultra's adapter log).
-pub fn adapter_info() -> Option<(u32, u64)> {
-    let host = host()?;
-    let adapter = host.adapter.as_ref()?;
-    // SAFETY: a plain DXGI descriptor query on a live adapter.
-    let desc = unsafe { adapter.GetDesc1() }.ok()?;
-    Some((desc.VendorId, desc.DedicatedVideoMemory as u64))
-}
-
 /// Native driver blob compatibility for the adapter selected by D3D12.
 pub(crate) fn windows_pipeline_identity(adapter: &IDXGIAdapter3, pix: bool) -> Option<WindowsIdentity> {
     // SAFETY: the live adapter fills a descriptor with value fields.
@@ -2340,36 +2334,6 @@ fn uses_tag(ptr: usize, wanted: u32) -> u64 {
         0
     }
 }
-
-/// A successful signal behind a set of host lists on their actual execution queue (ported from
-/// LMB v0.8.1).
-#[derive(Clone, Copy)]
-pub(crate) struct QueueFence {
-    pub(crate) queue: usize,
-    pub(crate) value: u64,
-}
-
-impl QueueFence {
-    pub(crate) fn reached(self, completed: impl FnOnce(usize) -> u64) -> bool {
-        let done = completed(self.queue);
-        // D3D12 reports UINT64_MAX on device removal.
-        done != u64::MAX && done >= self.value
-    }
-
-    pub(crate) fn is_complete(self) -> bool {
-        host().is_some_and(|host| {
-            // SAFETY: a plain query of the queue's live fence.
-            self.reached(|queue| unsafe { host.fences[queue].GetCompletedValue() })
-        })
-    }
-}
-
-/// The completed value of host queue `queue`'s fence (0 without a host).
-pub(crate) fn capture_completed(queue: usize) -> u64 {
-    host().map_or(0, |h| unsafe { h.fences[queue].GetCompletedValue() })
-}
-
-type AfterSignal = Box<dyn FnOnce(QueueFence) + Send>;
 
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
@@ -7047,28 +7011,6 @@ impl Host {
                 #[cfg(feature = "diagnostics")]
                 barrier_marks: Mutex::default(),
             })
-        }
-    }
-
-    /// Submits `runs` ahead and waits for their queue fence; the T4 test helper from LMB v0.8.1
-    /// without this fork's absent T4 queue.
-    #[cfg(test)]
-    pub(crate) fn wait_for_t4_test(&self, runs: &[&HostList]) {
-        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-        let (submitted, sent) = self
-            .submit(runs, true, false, crate::queues::GRAPHICS, [0; 2])
-            .expect("T4 test submission");
-        drop(submitted);
-        // SAFETY: the test keeps its lists and all resources until this fence.
-        unsafe {
-            let event = CreateEventW(None, false, false, None).expect("T4 test event");
-            self.fences[sent.queue]
-                .SetEventOnCompletion(sent.fence, event)
-                .expect("finish T4 test submission");
-            let status = WaitForSingleObject(event, 10_000);
-            let _ = CloseHandle(event);
-            assert_eq!(status, WAIT_OBJECT_0);
-            self.device.GetDeviceRemovedReason().expect("T4 test device stayed live");
         }
     }
 
@@ -11948,142 +11890,6 @@ impl HostList {
         }
     }
 
-    /// Records a title barrier call's texture entries as LMB v0.8.1 does (`stated_all`), keeping
-    /// this fork's three-field entry table (host copy, subresource range, layout).
-    pub(crate) fn stated_all(
-        &self,
-        copies: &[std::sync::Arc<crate::resource::HostTexture>],
-        textures: &[crate::barriers::Texture],
-        says: &[(usize, bool)],
-        _refine: bool,
-    ) -> usize {
-        let count = textures.len().min(says.len());
-        if count == 0 {
-            return 0;
-        }
-        {
-            let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
-            for &(at, written) in says.iter().take(count) {
-                let copy = &copies[at];
-                let n = named
-                    .entry(std::sync::Arc::as_ptr(copy) as usize)
-                    .or_insert_with(|| Named::of(copy));
-                n.write |= written;
-            }
-        }
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let base_idx = entries.len();
-        entries.reserve(count);
-        for (texture, &(at, _)) in textures.iter().zip(says).take(count) {
-            let stated = crate::barriers::stated_layout(texture.layout);
-            if stated != crate::barriers::LAYOUT_KEEP
-                && crate::barriers::subresource_in_range(copies[at].shape(), texture.sub, 0)
-            {
-                copies[at].note_recorded_layout0(stated);
-            }
-            entries.push((copies[at].clone(), texture.sub, stated));
-        }
-        base_idx
-    }
-
-    /// The host layout of flattened subresource `subresource` of `copy` at this point of the
-    /// list's recording: the submitted layout with this list's own barrier entries covering
-    /// `subresource` applied in order (ported from LMB v0.8.1).
-    pub(crate) fn layout_of_now(
-        &self,
-        copy: &std::sync::Arc<crate::resource::HostTexture>,
-        subresource: u32,
-    ) -> Option<u32> {
-        self.layout_from(copy, subresource, None)
-    }
-
-    pub(crate) fn layout_now(&self, copy: &std::sync::Arc<crate::resource::HostTexture>) -> Option<u32> {
-        if copy.shape() != [1, 1, 1] {
-            return None;
-        }
-        self.layout_of_now(copy, 0)
-    }
-
-    pub(crate) fn layout_from(
-        &self,
-        copy: &std::sync::Arc<crate::resource::HostTexture>,
-        subresource: u32,
-        prefix: Option<u32>,
-    ) -> Option<u32> {
-        let initial = prefix.or_else(|| copy.layout_of(subresource))?;
-        let shape = copy.shape();
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let relevant = entries.iter().filter_map(|(held, sub, stated)| {
-            std::sync::Arc::ptr_eq(held, copy).then_some((*sub, *stated))
-        });
-        crate::barriers::resolve_subresource_layout(shape, initial, relevant, subresource)
-    }
-
-    /// A concrete subresource-0 layout from this recording or its ordered submission prefix.
-    /// A pooled copy needs a local transition (ported from LMB v0.8.1).
-    pub(crate) fn ordered_layout0(
-        &self,
-        copy: &std::sync::Arc<crate::resource::HostTexture>,
-        prefix: Option<u32>,
-    ) -> Option<u32> {
-        use crate::barriers::LAYOUT_KEEP;
-        let initial = if copy.pooled() { LAYOUT_KEEP } else { prefix.unwrap_or(LAYOUT_KEEP) };
-        self.layout_from(copy, 0, Some(initial)).filter(|&layout| layout != LAYOUT_KEEP)
-    }
-
-    /// Overlay the layouts left by this closed predecessor in the same submission (ported from
-    /// LMB v0.8.1).
-    pub(crate) fn raw_surface_prefix_layouts(&self, views: &mut crate::rrraw::guides::surfaces::PrefixLayouts) {
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        for (copy, sub, layout) in entries.iter() {
-            if *layout == crate::barriers::LAYOUT_KEEP
-                || !crate::barriers::subresource_in_range(copy.shape(), *sub, 0)
-            {
-                continue;
-            }
-            for (view, prior) in views.iter_mut() {
-                if std::sync::Arc::ptr_eq(view, copy) {
-                    *prior = Some(*layout);
-                }
-            }
-        }
-    }
-
-    /// Like [`HostList::layout_of_now`], but for unpooled DLSS-RR guide targets: if this list
-    /// has no barrier entry for `copy` yet and its submitted layout is still
-    /// `LAYOUT_UNDEFINED`, observes the latest non-undefined subresource-0 layout recorded across
-    /// open lists (ported from LMB v0.8.1).
-    pub(crate) fn guide_layout_of_now(
-        &self,
-        copy: &std::sync::Arc<crate::resource::HostTexture>,
-        subresource: u32,
-    ) -> Option<u32> {
-        let initial = copy.layout_of(subresource)?;
-        let shape = copy.shape();
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let mut has_own = false;
-        let relevant = entries.iter().filter_map(|(held, sub, stated)| {
-            if std::sync::Arc::ptr_eq(held, copy) {
-                has_own = true;
-                Some((*sub, *stated))
-            } else {
-                None
-            }
-        });
-        let resolved = crate::barriers::resolve_subresource_layout(shape, initial, relevant, subresource)?;
-        if subresource == 0
-            && !has_own
-            && !copy.pooled()
-            && resolved == crate::barriers::LAYOUT_UNDEFINED
-        {
-            let recorded = copy.recorded_layout0();
-            if recorded != crate::barriers::LAYOUT_UNDEFINED {
-                return Some(recorded);
-            }
-        }
-        Some(resolved)
-    }
-
     /// The list is submitted, in the title's order: its textures are in
     /// the layouts its barriers leave them in
     /// (`crate::resource::HostTexture::stated`).
@@ -12516,23 +12322,6 @@ impl HostList {
             }
         }
         self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
-    }
-
-    /// Marks that a command on the list does work, so the list is not skipped as untouched
-    /// (ported from LMB v0.8.1).
-    #[inline]
-    pub(crate) fn mark_work(&self) {
-        self.has_gpu_work.store(true, Ordering::Relaxed);
-    }
-
-    /// Registers work to run once the list's submission's queue fence signals (ported from LMB
-    /// v0.8.1).
-    pub(crate) fn after_signal(&self, work: impl FnOnce(QueueFence) + Send + 'static) {
-        self.deferred().after_signal.push(Box::new(work));
-    }
-
-    fn take_after_signal(&self, work: &mut Vec<AfterSignal>) {
-        work.append(&mut self.deferred().after_signal);
     }
 
     /// Notes a pipeline the list binds.
@@ -15286,6 +15075,7 @@ impl Host {
             let rows = crate::passrec::rows(list, texture, frame);
             crate::barriers::record_textures(list, &unread);
             list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
+            crate::rrraw::present(copy);
             crate::cardzones::layer_close(list);
             copy.close();
             let flown = match slot {
@@ -15573,48 +15363,8 @@ fn leave_dxgi_fullscreen(swap_chain: &IDXGISwapChain3) {
     }
 }
 
-
 #[cfg(test)]
-mod altenter_tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use super::{AssociationTarget, association_targets, exclusive_after_event, wants_fullscreen_check, WM_ACTIVATE, WM_SIZE};
-
-    #[test]
-    fn dxgi_recovery_queries_once_per_event_and_requires_exclusive_mode() {
-        let pending = AtomicBool::new(false);
-        for state in [None, Some(false), Some(true)] {
-            assert!(!exclusive_after_event(&pending, || panic!("unexpected DXGI query")));
-            pending.store(true, Ordering::Relaxed);
-            assert_eq!(exclusive_after_event(&pending, || state), state == Some(true));
-            assert!(!pending.load(Ordering::Relaxed));
-        }
-    }
-
-    #[test]
-    fn association_targets_cover_proxy_plain_and_distinct_parent_once_each() {
-        use AssociationTarget::{Factory, Parent, Plain};
-        // No Streamline proxy: the plain factory is the one used.
-        assert_eq!(association_targets(Some(10), 10, Some(10)), [Factory]);
-        assert_eq!(association_targets(Some(10), 10, None), [Factory]);
-        assert_eq!(association_targets(None, 10, None), [Factory]);
-        // Streamline proxy in front: both identities, plus a distinct parent.
-        assert_eq!(association_targets(Some(10), 20, Some(10)), [Factory, Plain]);
-        assert_eq!(association_targets(Some(10), 20, Some(20)), [Factory, Plain]);
-        assert_eq!(association_targets(Some(10), 20, Some(30)), [Factory, Plain, Parent]);
-        assert_eq!(association_targets(Some(0), 20, Some(0)), [Factory]);
-    }
-
-    #[test]
-    fn fullscreen_check_only_for_the_shown_window_on_activate_or_size() {
-        assert!(wants_fullscreen_check(7, 7, WM_ACTIVATE));
-        assert!(wants_fullscreen_check(7, 7, WM_SIZE));
-        assert!(!wants_fullscreen_check(7, 7, 0x000F));
-        assert!(!wants_fullscreen_check(8, 7, WM_SIZE));
-        assert!(!wants_fullscreen_check(0, 0, WM_SIZE));
-        assert!(!wants_fullscreen_check(7, 0, WM_ACTIVATE));
-    }
-}
+mod altenter_tests;
 
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -17109,67 +16859,7 @@ mod lately_filter_tests {
 }
 
 #[cfg(test)]
-mod borderless_tests {
-    use super::{Borderless, should_switch};
-
-    /// The window's switches decided in one place: only when the window is
-    /// not the mode asked for. A menu option left asking for the other mode
-    /// switches once and never again, even with queued asks.
-    #[test]
-    fn the_window_never_switches_back_and_forth() {
-        let run = |mut borderless: bool, desired: &[bool]| {
-            let mut switches = 0;
-            for &want in desired {
-                if should_switch(borderless, want) {
-                    borderless = !borderless;
-                    switches += 1;
-                }
-            }
-            (switches, borderless)
-        };
-        // The reported case: the old option saved off with the start in
-        // borderless: the start wins once, the off ask switches back once,
-        // and the rest of the messages leave it alone.
-        assert_eq!(run(false, &[true, true, true]), (1, true));
-        assert_eq!(run(true, &[false, false, false, false]), (1, false));
-        // Desired off with the window already framed: nothing switches.
-        assert_eq!(run(false, &[false; 200]), (0, false));
-        // Desired on with the window borderless: nothing switches.
-        assert_eq!(run(true, &[true; 200]), (0, true));
-        // Alternating asks settle at the latest mode, one switch each.
-        assert_eq!(run(false, &[true, false, true, false]), (4, false));
-        // A stale ask equal to the window's mode switches nothing.
-        assert!(!should_switch(false, false));
-        assert!(!should_switch(true, true));
-        assert!(should_switch(false, true));
-        assert!(should_switch(true, false));
-    }
-
-    fn short(exact: bool, composed: bool, wine: bool) -> bool {
-        Borderless {
-            exact,
-            composed,
-            wine,
-        }
-        .stays_short()
-    }
-
-    #[test]
-    fn windows_keeps_a_pixel_off_only_for_composed_flip() {
-        assert!(short(false, true, false));
-        assert!(!short(false, false, false));
-        assert!(!short(true, true, false));
-    }
-
-    #[test]
-    fn wine_covers_its_monitor_exactly() {
-        // winex11 sets _NET_WM_STATE_FULLSCREEN only for a window that
-        // covers its whole monitor.
-        assert!(!short(false, true, true));
-        assert!(!short(false, false, true));
-        assert!(!short(true, true, true));
-    }
-}
+mod borderless_tests;
 
 /// Deduplicates upload buffers by key and sums each unique buffer's width once.
 fn dedup_buffers_by_key<T>(
@@ -17243,32 +16933,7 @@ fn retire_unique_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource
 }
 
 #[cfg(test)]
-mod mips_retire_batch_tests {
-    use super::dedup_buffers_by_key;
-
-    #[test]
-    fn deduplicates_upload_buffers_and_counts_unique_bytes_once() {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        struct Buf {
-            ptr: usize,
-            bytes: usize,
-        }
-
-        let arena_a = Buf { ptr: 0x1000, bytes: 32 << 20 };
-        let own_b = Buf { ptr: 0x2000, bytes: 12 << 20 };
-        let arena_c = Buf { ptr: 0x3000, bytes: 32 << 20 };
-
-        let input = [arena_a, arena_a, own_b, arena_a, arena_c, own_b];
-        let (unique, total_bytes) = dedup_buffers_by_key(input, |b| b.ptr, |b| b.bytes);
-
-        assert_eq!(unique, vec![arena_a, own_b, arena_c]);
-        assert_eq!(total_bytes, (32 + 12 + 32) << 20);
-
-        let (empty, empty_bytes) = dedup_buffers_by_key(Vec::<Buf>::new(), |b| b.ptr, |b| b.bytes);
-        assert!(empty.is_empty());
-        assert_eq!(empty_bytes, 0);
-    }
-}
+mod mips_retire_batch_tests;
 
 #[cfg(test)]
 mod list_wait_tests {

@@ -4466,6 +4466,7 @@ mod tests {
             builder_spilled: OnceLock::new(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            rr_raw: OnceLock::new(),
             cull: false,
             composite: false,
         })
@@ -4830,6 +4831,7 @@ mod cold_tests {
             builder_spilled: OnceLock::new(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            rr_raw: OnceLock::new(),
             cull: false,
             composite: false,
         })

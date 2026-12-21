@@ -339,6 +339,25 @@ impl Heap {
     pub(crate) fn end(&self) -> u64 {
         increment(self.desc.kind).map_or(self.start, |step| self.start + u64::from(step) * u64::from(self.desc.count))
     }
+
+    /// Whether this heap's memory is ours (`Memory::zeroed`), rather than the
+    /// title's placed memory.
+    pub(crate) fn owns_memory(&self) -> bool {
+        self.memory.is_some()
+    }
+
+    /// The handle range of a shader-visible view heap, for fault-safe lookups
+    /// into the heap's descriptor records (`view_safe`): `(start, end)`, or
+    /// `None` for any other heap or one with no start.
+    pub(crate) fn checked_view_bounds(&self) -> Option<(u64, u64)> {
+        if self.desc.kind != VIEWS_KIND || self.desc.flags & SHADER_VISIBLE == 0 || self.start == 0 {
+            return None;
+        }
+        let step = u64::from(increment(VIEWS_KIND)?);
+        let bytes = step.checked_mul(u64::from(self.desc.count))?;
+        let end = self.start.checked_add(bytes)?;
+        (end > self.start).then_some((self.start, end))
+    }
 }
 
 const VIEWS_KIND: u32 = 0;
@@ -2345,6 +2364,48 @@ pub(crate) fn view(handle: u64) -> Option<View> {
         return None;
     }
     view_at(i, generation)
+}
+
+/// Fault-safe and stripe-coherent variant of [`view`]: brackets a fault-safe
+/// read of the 16-byte record header with the same [`Stripe`] sequence check
+/// as [`read_record`], so optional lookups into placed or title-memory heaps
+/// neither fault on unmapped pages nor tear across a concurrent descriptor
+/// write (ported from LMB v0.8.1 `descriptor.rs` `view_safe`; adapted to this
+/// fork's stripe protocol and `host::read_into`). `own_memory` is accepted for
+/// the upstream contract; `host::read_into` already distinguishes our own
+/// committed memory from guarded title views.
+pub(crate) fn view_safe(handle: u64, own_memory: bool) -> Option<View> {
+    use std::sync::atomic::{Ordering, fence};
+    let _ = own_memory;
+    if handle == 0 || !handle.is_multiple_of(16) {
+        return None;
+    }
+    let stripe = stripe(handle);
+    let mut bytes = [0u8; 16];
+    for attempt in 0..64 {
+        let before = stripe.load(Ordering::Acquire);
+        if before.is_multiple_of(STRIPE_DONE) {
+            if !crate::host::read_into(handle as *const u8, &mut bytes) {
+                return None;
+            }
+            fence(Ordering::Acquire);
+            if stripe.load(Ordering::Relaxed) == before {
+                let tag = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+                let i = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+                let generation = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+                if tag != VIEW_TAG {
+                    return None;
+                }
+                return view_at(i, generation);
+            }
+        }
+        if attempt < 32 {
+            std::hint::spin_loop();
+        } else {
+            std::thread::yield_now();
+        }
+    }
+    None
 }
 
 /// The address in the record words `i` and `generation`, if they name a

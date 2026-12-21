@@ -69,6 +69,10 @@ static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
 
+/// Cache entry name of a raw-reflection sibling translation
+/// (`larp_shader::emit::translate_rr_raw`), beside the program's own.
+pub(crate) const RR_RAW_ID: &str = "shader-rr-raw.dxil";
+
 /// Keeps translated shaders in `dir` from now on.
 pub fn use_shader_cache(dir: PathBuf) {
     match Cache::open(dir) {
@@ -194,7 +198,7 @@ pub fn translate_into_cache(container: &[u8]) -> bool {
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| larp_shader::emit::translate(c).map_err(|e| e.to_string());
-    translation(container, "shader.dxil", translate)
+    translation(container, "shader.dxil", || larp_shader::emit::rules_for(container), translate)
 }
 
 /// The quad mask variant of a pixel program's translation
@@ -202,19 +206,32 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
 /// is one: an entry of its own, beside the program's translation.
 pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| larp_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
-    translation(container, "shader-quad-mask.dxil", translate)
+    translation(container, "shader-quad-mask.dxil", || larp_shader::emit::rules_for(container), translate)
 }
 
 /// The conservative translation (`larp_shader::emit::translate_conservative`), for the retry
 /// after the host refused a compute program's pipeline: an entry of its own.
 pub(crate) fn host_shader_conservative(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| larp_shader::emit::translate_conservative(c).map_err(|e| e.to_string());
-    translation(container, "shader-conservative.dxil", translate)
+    translation(container, "shader-conservative.dxil", || larp_shader::emit::rules_for(container), translate)
+}
+
+/// The raw-reflection sibling of one of the five ray-generation programs
+/// (`larp_shader::emit::translate_rr_raw`), from the cache when there is one:
+/// an entry of its own under [`RR_RAW_ID`], and for the cull program one per
+/// keep mask (its rules digest includes the mask, `rules_for_rr_raw`).
+pub(crate) fn host_shader_rr_raw(
+    container: &[u8],
+    raw: larp_shader::emit::RrRaw,
+) -> Result<HostShader, String> {
+    let translate = move |c: &[u8]| larp_shader::emit::translate_rr_raw(c, raw).map_err(|e| e.to_string());
+    translation(container, RR_RAW_ID, || larp_shader::emit::rules_for_rr_raw(container, raw), translate)
 }
 
 fn translation(
     container: &[u8],
     id: &'static str,
+    rules: impl FnOnce() -> [u8; 32],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
     match CACHE.get() {
@@ -224,7 +241,7 @@ fn translation(
             build(),
             larp_shader::emit::host_uses_wave32(),
             larp_shader::emit::differs_by_diagnostics(container),
-            &larp_shader::emit::rules_for(container),
+            &rules(),
             container,
             translate,
         ),
