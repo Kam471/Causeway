@@ -93,7 +93,7 @@
 //! held and installed under the lock afterwards, what was decided before
 //! decided again there ([`upload_then`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
@@ -386,15 +386,79 @@ fn unaligned_blocks() -> bool {
 /// Shapes by description key, first level shown and whether the texture is
 /// a mip handle's (`crate::mips`); `None`: the layout library does not know
 /// the description.
-static SHAPES: Mutex<BTreeMap<([u32; 14], u32, bool), Option<Arc<Shape>>>> = Mutex::new(BTreeMap::new());
+type ShapeKey = ([u32; 14], u32, bool);
+
+// Keep hits read-only. A stream of distinct descriptions (including failed
+// layouts) must not retain every layout and footprint table for the run.
+// Live textures own their own Arc and survive FIFO eviction.
+const MAX_SHAPES: usize = 4096;
+#[derive(Default)]
+struct ShapeCache {
+    entries: BTreeMap<ShapeKey, Option<Arc<Shape>>>,
+    order: VecDeque<ShapeKey>,
+}
+
+static SHAPES: Mutex<ShapeCache> = Mutex::new(ShapeCache { entries: BTreeMap::new(), order: VecDeque::new() });
+
+fn cache_shape(cache: &Mutex<ShapeCache>, key: ShapeKey, made: Option<Arc<Shape>>) -> Option<Arc<Shape>> {
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    // A concurrent miss may have populated this key while we built it.
+    if let Some(hit) = cache.entries.get(&key) {
+        return hit.clone();
+    }
+    let retired = if cache.order.len() == MAX_SHAPES {
+        let oldest = cache.order.pop_front().unwrap();
+        cache.entries.remove(&oldest)
+    } else {
+        None
+    };
+    cache.order.push_back(key);
+    cache.entries.insert(key, made.clone());
+    drop(cache);
+    drop(retired);
+    made
+}
 
 fn shape(key: &[u32; 14], first: u32, handle: bool) -> Option<Arc<Shape>> {
-    if let Some(s) = SHAPES.lock().unwrap_or_else(|e| e.into_inner()).get(&(*key, first, handle)) {
+    let id = (*key, first, handle);
+    if !crate::perf_flags::texture_shape_cache() {
+        // Pre-`LARP_TEX_SHAPE_CACHE`: unbounded map, last miss wins.
+        static OLD: Mutex<BTreeMap<ShapeKey, Option<Arc<Shape>>>> = Mutex::new(BTreeMap::new());
+        if let Some(s) = OLD.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+            return s.clone();
+        }
+        let made = make_shape(key, first, handle).map(Arc::new);
+        OLD.lock().unwrap_or_else(|e| e.into_inner()).insert(id, made.clone());
+        return made;
+    }
+    if let Some(s) = SHAPES.lock().unwrap_or_else(|e| e.into_inner()).entries.get(&id) {
         return s.clone();
     }
-    let made = make_shape(key, first, handle).map(Arc::new);
-    SHAPES.lock().unwrap_or_else(|e| e.into_inner()).insert((*key, first, handle), made.clone());
-    made
+    cache_shape(&SHAPES, id, make_shape(key, first, handle).map(Arc::new))
+}
+
+#[cfg(test)]
+mod shape_cache_tests {
+    use super::{ShapeCache, MAX_SHAPES, cache_shape, make_shape};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn shape_churn_bounds_negative_entries_and_releases_only_cache_ownership() {
+        let cache = Mutex::new(ShapeCache::default());
+        let key = [3, 0, 0, 0, 48, 0, 48, 0x10001, 28, 1, 0, 1, 0, 0];
+        let id = (key, 0, true);
+        let live = cache_shape(&cache, id, make_shape(&key, 0, true).map(Arc::new)).unwrap();
+        assert!(Arc::ptr_eq(&live, &cache_shape(&cache, id, None).unwrap()));
+        for first in 1..=MAX_SHAPES as u32 {
+            assert!(cache_shape(&cache, (key, first, true), None).is_none());
+        }
+        let cache = cache.lock().unwrap();
+        assert_eq!(cache.entries.len(), MAX_SHAPES);
+        assert_eq!(cache.order.len(), MAX_SHAPES);
+        assert!(!cache.entries.contains_key(&id));
+        assert_eq!(Arc::strong_count(&live), 1);
+        assert_eq!(live.base, 0);
+    }
 }
 
 /// The shape of a texture of description `key` whose view shows the levels

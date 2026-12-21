@@ -1000,6 +1000,13 @@ static KEPT_FOR_DRAWS: AtomicU64 = AtomicU64::new(0);
 static KEPT_COMPUTE: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 
+/// Host pipelines currently retained for use, excluding unasked warmups
+/// released at once. Causeway has no cold eviction; every kept pipeline
+/// stays counted here.
+pub(crate) fn live_count() -> u64 {
+    KEPT_FOR_DRAWS.load(Ordering::Relaxed) + KEPT_COMPUTE.load(Ordering::Relaxed)
+}
+
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 /// Threads inside a wait on [`DONE`] (entered before the wait's own check of its pipeline, left when it

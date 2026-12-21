@@ -824,11 +824,12 @@ mod sampler {
                     ));
                 }
             }
-            // Host pipelines made and loaded so far; and, while any is being
+            // Host pipelines retained for use; and, while any is being
             // made, those being made now and those queued behind them (the
             // queue's count holds both).
-            let [made, loaded, making, waiting] = crate::pipeline::host_counts();
-            rows.push(line(larp_core::i18n::text("perf.pipelines"), format!("{}", made + loaded), Tone::Value));
+            let [_, _, making, waiting] = crate::pipeline::host_counts();
+            let ready = crate::pipeline::live_host_count();
+            rows.push(line(larp_core::i18n::text("perf.pipelines"), ready.to_string(), Tone::Value));
             rows.push(integrity_row(
                 crate::draw::dropped_total() + crate::list::indirect_dropped_total(),
                 crate::shader_cache::counts().1,

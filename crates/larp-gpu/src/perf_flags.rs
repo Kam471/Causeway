@@ -670,6 +670,36 @@ pub(crate) fn async_resident() -> bool {
     env_bool(&ON, "LARP_ASYNC_RESIDENT", "asynchronous residency of new read-only textures")
 }
 
+/// Texture read-backs honor the destination corner and the source box or
+/// selected mip footprint, and land only the copied rows so untouched
+/// destination bytes survive (`LARP_READBACK_BOX`, default on; `0`/`off`
+/// restores the old whole-footprint read-back that refused a destination
+/// corner and overwrote the full rows). From recompdev/tequila 702ab48 and
+/// 4c2fc50, GPL-3.0-or-later.
+#[inline]
+pub(crate) fn readback_box() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_READBACK_BOX",
+        "texture read-backs honor destination corner and source box",
+    )
+}
+
+/// Cached texture shapes are bounded with FIFO eviction and evicted
+/// footprints release outside the lock (`LARP_TEX_SHAPE_CACHE`, default on;
+/// `0`/`off` restores the unbounded shape map). From recompdev/tequila
+/// 0f20cf2, GPL-3.0-or-later.
+#[inline]
+pub(crate) fn texture_shape_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_TEX_SHAPE_CACHE",
+        "bounded cached texture shapes, released outside the lock",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{flag_on, opt_in_on};
