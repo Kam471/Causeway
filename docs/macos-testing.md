@@ -157,6 +157,38 @@ gameplay, audio and advancing past `PLAYER (A)` remain unverified (Xbox A maps t
 the 8 GB Air: free 5-10 GiB before Play #3 and reuse the warm manifest,
 `blobs-metal-library-v1-*` and the 870 MiB d3dm cache.
 
+**Warm Play #3 (same fixed head, all caches reused, 18:21:22-18:45:12Z):** before the run,
+deleting only rebuildable items (build targets, caches, Wine, old kit and guest) freed about
+4.6 GiB: 7.4 -> 11.28 GiB exact (12 GiB `df`). Meter transfer was 1.309 GB RX (26.2% of the
+5 GB budget) / 54.38 MB TX. The 23m51s run reused the warm caches throughout: the warm
+manifest loaded 52,702 entries in 4.0 s, grew to 1,941,032 B and logged 0 `not saved`
+warnings; all 60,671 pipelines finished by about 7.5 min; `loaded_with_blob=2,309` (compute
+2,278 in 9.5 s vs 1,966.9 s uncached), `made_without=5,756`, `no_blob_from_host=0`;
+`pipelines/` held 58,316 files / 353 MiB and the Apple d3dm cache was 1.2 GiB.
+
+Prompt driving with `Return`/`Enter` (Xbox A) succeeded: `ACCOUNT PICKER` -> `UI TEXT SIZE`
+-> `FINISH SETUP?` -> `LEGAL NOTICES` (photosensitivity countdown) -> `ROCKSTAR GAMES LEGAL
+TERMS & POLICIES`. Text, gradients, icons and silhouettes rendered cleanly at 50-52
+draws/frame, 30.0-30.3 fps and 1,907 MiB VRAM on Legal Terms (UI FPS only, not gameplay).
+
+The run then exited with a title-module unhandled exception `0xc0000005` (null-pointer read
+at offset `0x38`, `rax=0`, inside the game module) at 18:44:59-18:45:04Z on Legal Terms. It
+was not a GPU page fault, fence timeout, D3DMetal error or disk-reserve stop; teardown was
+clean, with minimum free disk 8.44 GiB and 11.52 GiB after exit. There were 0 page
+faults/fence/D24/D32/FSR4 errors. Warnings were 5 GFX10 compute translation failures, 2 host
+DLL refusals, 25 non-fatal `MTLCompilerService` helper crashes and 2 metal-shaderconverter
+warnings. Main menu and in-world gameplay were not reached.
+
+**Privacy note:** on the crash the title's Breakpad handler attempted an outbound crash-dump
+upload (~0.97 MB). Block outbound crash telemetry in test runs (stub the upload endpoint or
+block it at the firewall).
+
+**Next steps:** inspect the local minidump offline to see whether a stubbed online, legal or
+HLE call returned null or whether this is a screen-transition issue; block the Breakpad
+upload; then run Play #4 with fully warm caches (all 60,671 pipelines, 1.94 MB manifest,
+58,316 blob files and 1.2 GiB d3dm cache; 12 GiB free) to test whether the `0xc0000005` crash
+reproduces deterministically.
+
 ```sh
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
 ```
