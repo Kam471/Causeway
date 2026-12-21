@@ -1930,6 +1930,17 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
     }
 }
 
+/// A stalled driver may hold a process-wide lock. Even a device status
+/// query or reading debug messages could block the failure report.
+#[cold]
+pub(crate) fn fail_without_device(what: &str) -> ! {
+    tracing::error!("{what}");
+    match ON_FAILURE.get() {
+        Some(report) => report(what),
+        None => std::process::abort(),
+    }
+}
+
 /// `VKD3D_CONFIG`, if it asks vkd3d-proton for its fault report or its
 /// breadcrumbs (`fault`, `breadcrumbs`, `breadcrumbs_sync`,
 /// `breadcrumbs_trace`: whole names between commas or semicolons, as it

@@ -1,5 +1,5 @@
 //! The graphics driver's shader cache files, mapped into the process, kept
-//! out of its working set.
+//! out of its working set, and warmed under a bounded startup hold.
 //!
 //! NVIDIA's driver maps its disk cache of compiled shaders
 //! (`%LOCALAPPDATA%\NVIDIA\DXCache\*.nvph`) whole into the process, and the
@@ -26,13 +26,49 @@
 //!
 //! `LARP_DRIVER_CACHE_TRIM`: seconds between looks, 0 for none (default
 //! [`DEFAULT_EVERY`]).
+//!
+//! `LARP_DRIVER_CACHE_WARM` (default auto: on for NVIDIA on native Windows,
+//! off on Wine/other vendors; `1`/`on`/`true`/`yes` forces, `0`/`off`/`false`/`no`
+//! disables): at loading end, hold the title while a worker warms the
+//! indirect-draw clamp pipeline (and, when the driver's cache is not mapped
+//! yet, a tiny probe pipeline), with stalls bounded by a deadline and the
+//! watchdog fed throughout. A large mapped DXCache view can be only the first
+//! of several files; warming the clamp under the same hold and trim guard as
+//! the probe keeps a secondary cache file's CRC walk from freezing the first
+//! 3D scene (vodka 0a38d9b1/e55a8b27, #4984, credit @fromthemoonx;
+//! clancy-larp 36fe69f, GPL-3.0-or-later).
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, Once, OnceLock};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::System::Memory::WIN32_MEMORY_REGION_INFORMATION;
 
 const DEFAULT_EVERY: u64 = 60;
 /// Looks for views not yet taken out, then the thread ends.
 const LOOKS: u32 = 5;
 const PIECE: usize = 64 << 20;
+const PAGE: usize = 4096;
+/// A view of the driver's cache is at least this long; shorter mappings are
+/// not asked for a name.
+const MIN_CACHE_REGION: usize = 4 << 20;
+/// A single mapped view at least this large means the driver's cache is
+/// mapped already; below it a fresh probe warms the mapping.
+const MAPPED_CACHE: usize = 1 << 30;
+const RAM_MARGIN: u64 = 512 << 20;
+
+// Advisory only. The startup hold has its own deadline and never waits for
+// this idle thread to finish or assumes a trim freed any RAM.
+static PROBING: AtomicBool = AtomicBool::new(false);
+static WARM_MAPPED: AtomicBool = AtomicBool::new(false);
+static LAST_MAPPED_MB: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn is_probing() -> bool {
+    PROBING.load(Ordering::Acquire)
+}
+
+fn warm_mapped() -> bool {
+    WARM_MAPPED.load(Ordering::Acquire) && !is_probing()
+}
 
 /// Seconds between looks, 0 for none.
 fn every() -> u64 {
@@ -42,15 +78,16 @@ fn every() -> u64 {
         .unwrap_or(DEFAULT_EVERY)
 }
 
-/// Whether a mapped file is the driver's shader cache, by its path as the
-/// system gives it (`\Device\HarddiskVolume3\Users\...\NVIDIA\DXCache\x.nvph`).
-fn is_driver_cache(path: &str) -> bool {
-    path.to_ascii_lowercase().contains("\\nvidia\\dxcache\\")
+/// Whether the address-space walk jumps over whole allocations
+/// (`LARP_VODKA_VAS_SKIP`, default on; `0`/`off` steps through every region, as before).
+fn skip_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_VODKA_VAS_SKIP"))
 }
 
 /// Starts the thread once (the frame line's second calls this).
 pub(crate) fn second() {
-    static STARTED: std::sync::Once = std::sync::Once::new();
+    static STARTED: Once = Once::new();
     STARTED.call_once(|| {
         let every = every();
         if every == 0 {
@@ -59,22 +96,73 @@ pub(crate) fn second() {
             );
             return;
         }
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("larp driver cache trim".into())
             .spawn(move || run(every));
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "driver shader cache: trim thread did not start");
+        }
     });
 }
 
-/// Once the title's render phases are built (`wait_until_all_made`): NVIDIA's
-/// driver maps its disk shader cache into the process at its first
-/// compilation. With every loading pipeline answered from our own cache on
-/// disk nothing is compiled there, and the first new world pipeline would pay
-/// the multi-second mapping. If less than [`MAPPED_CACHE`] bytes are mapped,
-/// a background thread has the driver compile one tiny compute pipeline,
-/// never used, whose code differs every start so it is never in the cache;
-/// nothing waits for it. From clancy-larp 36fe69f (ka1qux,
-/// GPL-3.0-or-later), adapted.
-const MAPPED_CACHE: usize = 1 << 30;
+/// Whether a mapped file is the driver's shader cache, by its path as the
+/// system gives it (`\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph`).
+///
+/// @HombaGay420 (#3816): a relocated cache (`%LOCALAPPDATA%\NVIDIA\DXCache` as a junction or
+/// symlink to another folder, #3815) maps under its target's path instead, so
+/// views under the resolved cache folder count as well.
+fn is_driver_cache(path: &str) -> bool {
+    in_driver_cache(path, resolved_cache_dir())
+}
+
+fn in_driver_cache(path: &str, resolved: Option<&str>) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.contains("\\nvidia\\dxcache\\") || resolved.is_some_and(|dir| path.starts_with(dir))
+}
+
+fn cache_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("NVIDIA").join("DXCache"))
+}
+
+// read_dir follows the same directory junction as final_nt_path. Its NT
+// device name is for matching mapped views, not a Win32 directory path.
+// Count only top-level files, without opening their contents. An incomplete
+// estimate must not authorize a potentially expensive probe.
+fn cache_bytes(dir: &std::path::Path) -> Option<u64> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(0),
+        Err(_) => return None,
+    };
+    let mut bytes = 0u64;
+    for (i, entry) in entries.enumerate() {
+        if i >= 65_536 {
+            return None;
+        }
+        let metadata = entry.ok()?.metadata().ok()?;
+        if metadata.is_file() {
+            bytes = bytes.checked_add(metadata.len())?;
+        }
+    }
+    Some(bytes)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WarmMode {
+    Off,
+    On,
+    Auto,
+}
+
+impl WarmMode {
+    fn parse(value: Option<&str>) -> Self {
+        match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" | "no" => Self::Off,
+            "1" | "on" | "true" | "yes" => Self::On,
+            _ => Self::Auto,
+        }
+    }
+}
 
 fn decide_warm(asked: Option<&str>, nvidia: bool, wine: bool) -> bool {
     match asked.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -84,121 +172,381 @@ fn decide_warm(asked: Option<&str>, nvidia: bool, wine: bool) -> bool {
     }
 }
 
+/// The active startup warm mode, or `None` when `LARP_DRIVER_CACHE_WARM`
+/// leaves the old startup path (off explicitly, or auto on another vendor or
+/// under Wine).
+fn effective_warm_mode(asked: Option<&str>, nvidia: bool, wine: bool) -> Option<WarmMode> {
+    decide_warm(asked, nvidia, wine).then(|| WarmMode::parse(asked))
+}
+
+fn fits_in_ram(available: Option<u64>, cache: Option<u64>) -> bool {
+    let required = cache.and_then(|n| n.checked_add(RAM_MARGIN));
+    matches!((available, required), (Some(avail), Some(needed)) if avail >= needed)
+}
+
+/// `\Device\HarddiskVolumeN\...\` (lowercase, trailing backslash) of the
+/// folder `%LOCALAPPDATA%\NVIDIA\DXCache` finally resolves to, once. The
+/// system follows junctions and symlinks while opening (a reparse loop just
+/// fails to open), and this only widens which mapped views count. It never
+/// deletes or writes anything there; a trim only drops pages from our working set.
+fn resolved_cache_dir() -> Option<&'static str> {
+    static DIR: OnceLock<Option<String>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = cache_dir()?;
+        let resolved = final_nt_path(&dir)?;
+        tracing::debug!(dir = %dir.display(), %resolved, "driver shader cache folder");
+        Some(resolved)
+    })
+    .as_deref()
+}
+
+fn final_nt_path(dir: &std::path::Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, GetFinalPathNameByHandleW, OPEN_EXISTING, VOLUME_NAME_NT,
+    };
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: a NUL-terminated path; no access rights, only to name the folder.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut name = [0u16; 1024];
+    // SAFETY: a valid handle; writes at most name.len() words.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(handle, name.as_mut_ptr(), name.len() as u32, VOLUME_NAME_NT)
+    };
+    // SAFETY: the handle opened above.
+    unsafe { CloseHandle(handle) };
+    let n = n as usize;
+    (n > 0 && n < name.len()).then(|| cache_prefix(&String::from_utf16_lossy(&name[..n])))?
+}
+
+/// Lowercase with one trailing backslash, so `...\DXCache2` never matches.
+/// Refuses a bare volume root, which would accept every mapped file on it.
+fn cache_prefix(nt: &str) -> Option<String> {
+    let trimmed = nt.trim_end_matches('\\');
+    let rest = trimmed.strip_prefix("\\Device\\")?;
+    // At least volume plus one folder.
+    (rest.matches('\\').count() >= 1).then(|| format!("{}\\", trimmed.to_ascii_lowercase()))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct CacheView {
+    base: usize,
+    len: usize,
+    path: String,
+}
+
+// Serialize scans and trims so a stale snapshot cannot forget a mapping the
+// other thread just trimmed. Never hold this lock across a driver compile.
+struct TrimState {
+    done: Vec<CacheView>,
+    // Only a successful startup check permits later trims to open the
+    // inline compilation gate. A skipped probe keeps bounded worker waits.
+    allow_inline: bool,
+}
+
+static STATE: Mutex<TrimState> = Mutex::new(TrimState { done: Vec::new(), allow_inline: false });
+
+#[derive(Debug, PartialEq, Eq)]
+enum WarmAction {
+    Skip,
+    Probe,
+    Clamp,
+    Trim,
+}
+
+impl TrimState {
+    fn begin_warm(&mut self, mode: WarmMode, views: &[CacheView], has_headroom: impl FnOnce() -> bool) -> WarmAction {
+        // Off still permits trimming existing views. Do not enable inline
+        // compiles until all requested startup work has succeeded.
+        self.allow_inline = false;
+        match mode {
+            WarmMode::On => WarmAction::Probe,
+            WarmMode::Off if !needs_probe(views) => WarmAction::Trim,
+            WarmMode::Auto if !needs_probe(views) => WarmAction::Clamp,
+            WarmMode::Auto if has_headroom() => WarmAction::Probe,
+            _ => WarmAction::Skip,
+        }
+    }
+
+    fn publish_warm(&self) -> bool {
+        let mapped = self.allow_inline && !is_probing() && !needs_probe(&self.done);
+        WARM_MAPPED.store(mapped, Ordering::Release);
+        mapped
+    }
+}
+
+// The startup thread sets PROBING under STATE before releasing it to
+// compile. Check under the same lock and keep it through every take_out.
+fn lock_for_trim() -> Option<std::sync::MutexGuard<'static, TrimState>> {
+    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    (!is_probing()).then_some(state)
+}
+
+struct ProbeGuard<'a>(&'a AtomicBool);
+
+impl<'a> ProbeGuard<'a> {
+    fn begin(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::Release);
+        Self(flag)
+    }
+}
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn needs_probe(views: &[CacheView]) -> bool {
+    !views.iter().any(|v| v.len >= MAPPED_CACHE)
+}
+
+fn trim_views(
+    done: &mut Vec<CacheView>,
+    fresh: &[&CacheView],
+    retrim: bool,
+    mut trim: impl FnMut(&CacheView) -> u64,
+) -> u64 {
+    let earlier = done.len();
+    let mut skipped = 0;
+    for &view in fresh {
+        let missed = trim(view);
+        skipped += missed;
+        if missed == 0 {
+            done.push(view.clone());
+        }
+    }
+    if retrim {
+        for view in &done[..earlier] {
+            skipped += trim(view);
+        }
+    }
+    skipped
+}
+
+/// An internal, never dispatched PSO. Its literal changes on every launch
+/// and survives optimization because the shader writes it to the UAV.
 fn warm_source(literal: u32) -> String {
     format!("RWByteAddressBuffer u : register(u0); [numthreads(1, 1, 1)] void main() {{ u.Store(0, {literal}u); }}")
 }
 
 fn compile_probe() -> windows::core::Result<()> {
+    use crate::host;
+    use std::mem::ManuallyDrop;
     use windows::Win32::Graphics::Direct3D12::{
-        D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_ROOT_PARAMETER_TYPE_UAV, D3D12_SHADER_BYTECODE, ID3D12PipelineState,
+        D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_ROOT_PARAMETER_TYPE_UAV,
+        D3D12_SHADER_BYTECODE, ID3D12PipelineState,
     };
     use windows::core::s;
-    let device = &crate::host::host().ok_or_else(windows::core::Error::empty)?.device;
+
+    let device = &host::host().ok_or_else(windows::core::Error::empty)?.device;
     let literal = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u32;
-    let code = crate::host::compile(&warm_source(literal), s!("main"), s!("cs_5_1"))?;
-    let params = [crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)];
-    let root = crate::host::root_signature_from_params(device, &params)?;
+    let source = warm_source(literal);
+    let code = host::compile(&source, s!("main"), s!("cs_5_1"))?;
+    let params = [host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)];
+    let root = host::root_signature_from_params(device, &params)?;
     let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-        // SAFETY: a borrowed pointer the description never releases; `root` outlives the call.
-        pRootSignature: unsafe { std::mem::transmute_copy(&root) },
-        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+        pRootSignature: ManuallyDrop::new(Some(root)),
+        CS: D3D12_SHADER_BYTECODE {
+            pShaderBytecode: code.as_ptr().cast(),
+            BytecodeLength: code.len(),
+        },
         ..Default::default()
     };
-    // SAFETY: the description points at live data.
-    unsafe { device.CreateComputePipelineState::<ID3D12PipelineState>(&desc) }.map(drop)
+    // SAFETY: the signature and shader bytes live through creation.
+    let result = unsafe { device.CreateComputePipelineState::<ID3D12PipelineState>(&desc) };
+    drop(ManuallyDrop::into_inner(desc.pRootSignature));
+    result.map(drop)
 }
 
-fn mapped_bytes() -> usize {
-    find().iter().map(|v| v.1).sum()
+fn wait_for_probe(
+    recv: &std::sync::mpsc::Receiver<bool>,
+    interval: Duration,
+    limit: Duration,
+    mut progress: impl FnMut(Duration),
+) -> Result<bool, std::sync::mpsc::RecvTimeoutError> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let start = Instant::now();
+    loop {
+        let remaining = limit.saturating_sub(start.elapsed());
+        match recv.recv_timeout(interval.min(remaining)) {
+            Err(RecvTimeoutError::Timeout) if start.elapsed() < limit => progress(start.elapsed()),
+            result => return result,
+        }
+    }
+}
+
+fn probe(
+    guard: ProbeGuard<'static>,
+    forced: bool,
+    warm_clamp: impl FnOnce() -> bool + Send + 'static,
+) -> Result<(), &'static str> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (send, recv) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new().name("larp-cache-probe".into()).spawn(move || {
+        // @fromthemoonx (#4984): even with a large DXCache view mapped,
+        // creating the indirect clamp can page in a second file. Keep both
+        // operations under one deadline and trim guard. On a mapped auto
+        // start, reuse the real clamp without forcing a fresh shader.
+        let probe_ok = !forced || compile_probe().is_ok();
+        let clamp_ok = warm_clamp();
+        drop(guard);
+        let _ = send.send(probe_ok && clamp_ok);
+    });
+    let worker = worker.map_err(|_| "spawn failed")?;
+    // Mapping the file precedes the driver's CRC walk. Keep the render
+    // phase held and the watchdog fed until the driver actually returns.
+    let result = wait_for_probe(&recv, Duration::from_secs(15), Duration::from_secs(600), |elapsed| {
+        tracing::info!(elapsed_s = elapsed.as_secs(), "driver shader cache: waiting for startup probe");
+    });
+    if result == Err(RecvTimeoutError::Timeout) {
+        // Never release the title into the driver's global lock.
+        crate::host::fail_without_device(
+            "NVIDIA driver cache probe exceeded 600 s. Retry with LARP_DRIVER_CACHE_WARM=0.",
+        );
+    }
+    worker.join().map_err(|_| "thread exited")?;
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("compile failed"),
+        Err(_) => Err("thread exited"),
+    }
 }
 
 /// `LARP_DRIVER_CACHE_WARM` (default auto: on for NVIDIA on native Windows,
-/// off on Wine/other vendors; `1`/`on` forces, `0`/`off` disables): map the
-/// driver's shader cache at the end of loading on a background thread.
-pub(crate) fn warm_after_phases() {
-    static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    ONCE.get_or_init(|| {
-        let Some(host) = crate::host::host() else { return };
-        let _ = host;
-        let asked = std::env::var("LARP_DRIVER_CACHE_WARM").ok();
-        let on = decide_warm(
-            asked.as_deref(),
-            crate::vendor::vendor() == crate::vendor::NVIDIA,
-            crate::host::on_wine(),
-        );
+/// off on Wine/other vendors; `1`/`on` forces, `0`/`off` disables): hold the
+/// title at the end of loading while the indirect clamp (and a probe, when
+/// the cache is not mapped yet) is warmed on a worker under a bounded
+/// deadline. `0`/`off` (or auto on another vendor/Wine) returns before the
+/// scan, restoring the old no-hold startup path.
+pub(crate) fn warm_at_startup(warm_clamp: impl FnOnce() -> bool + Send + 'static) {
+    if crate::host::host().is_none() {
+        return;
+    }
+    let asked = std::env::var("LARP_DRIVER_CACHE_WARM").ok();
+    let nvidia = crate::vendor::vendor() == crate::vendor::NVIDIA;
+    let wine = crate::host::on_wine();
+    let Some(mode) = effective_warm_mode(asked.as_deref(), nvidia, wine) else {
         tracing::info!(
-            on,
+            on = false,
             "pipelines: the driver's shader cache is warmed at the end of loading (LARP_DRIVER_CACHE_WARM)"
         );
-        if !on {
-            return;
-        }
-        let spawned = std::thread::Builder::new().name("larp driver cache warm".into()).spawn(|| {
-            let began = std::time::Instant::now();
-            let before = mapped_bytes();
-            if before >= MAPPED_CACHE {
-                tracing::info!(mapped_mb = before >> 20, "pipelines: the driver's shader cache was mapped already");
-                return;
-            }
-            let made = compile_probe();
-            let after = mapped_bytes();
-            tracing::info!(
-                made = made.is_ok(),
-                error = made.err().map(|e| e.to_string()),
-                mapped_mb_before = before >> 20,
-                mapped_mb = after >> 20,
-                ms = began.elapsed().as_millis() as u64,
-                "pipelines: the driver's shader cache mapped by a probe pipeline"
-            );
-        });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "pipelines: the driver cache warming thread did not start");
-        }
-    });
+        return;
+    };
+    tracing::info!(
+        on = true,
+        mode = ?mode,
+        "pipelines: the driver's shader cache is warmed at the end of loading (LARP_DRIVER_CACHE_WARM)"
+    );
+    let _ = warm_views(mode, find, startup_headroom, warm_clamp, |view| take_out(view, || {}));
 }
 
-// `LARP_DRIVER_CACHE_TRIM` docs live at the module top.
+fn startup_headroom() -> bool {
+    let cache = cache_dir().and_then(|dir| cache_bytes(&dir));
+    let available = crate::host::available_physical_ram();
+    if fits_in_ram(available, cache) {
+        return true;
+    }
+    let mb = |n: Option<u64>| n.map_or_else(|| "unknown".to_owned(), |n| (n >> 20).to_string());
+    tracing::info!(
+        status = "skipped_low_ram", avail_phys_mb = %mb(available), cache_mb = %mb(cache),
+        margin_mb = RAM_MARGIN >> 20,
+        "driver shader cache: insufficient or unknown RAM headroom, keeping compiles on workers"
+    );
+    false
+}
+
+// Returns whether the caller should wake pipeline workers after releasing STATE.
+fn warm_views(
+    mode: WarmMode,
+    mut scan: impl FnMut() -> Vec<CacheView>,
+    has_headroom: impl FnOnce() -> bool,
+    warm_clamp: impl FnOnce() -> bool + Send + 'static,
+    trim: impl FnMut(&CacheView) -> u64,
+) -> bool {
+    let started = Instant::now();
+    if mode == WarmMode::Off {
+        tracing::info!(status = "disabled", "driver shader cache: startup warm-map disabled");
+    }
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut views = scan();
+    let action = state.begin_warm(mode, &views, has_headroom);
+    if action == WarmAction::Skip {
+        return false;
+    }
+    let forced = action == WarmAction::Probe;
+    let status = if matches!(action, WarmAction::Probe | WarmAction::Clamp) {
+        let guard = ProbeGuard::begin(&PROBING);
+        drop(state);
+        let result = probe(guard, forced, warm_clamp);
+        state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        views = scan();
+        state.allow_inline = result.is_ok();
+        result.err().unwrap_or(if forced { "compiled" } else { "clamp warmed" })
+    } else {
+        "already mapped"
+    };
+    let done = &mut state.done;
+    done.retain(|view| views.contains(view));
+    let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
+    let skipped = trim_views(done, &fresh, false, trim);
+    let mapped = state.publish_warm();
+    debug_assert_eq!(mapped, warm_mapped());
+    tracing::info!(
+        forced, status, views = views.len(), mapped_mb = LAST_MAPPED_MB.load(Ordering::Relaxed), warm_mapped = mapped,
+        skipped, elapsed_ms = started.elapsed().as_millis(),
+        "driver shader cache: startup warm-map"
+    );
+    !fresh.is_empty()
+}
 
 fn run(every: u64) {
-    let mut done = Vec::new();
-    for _ in 0..LOOKS {
+    for look in 1..=LOOKS {
         std::thread::sleep(Duration::from_secs(every));
-        let views = fresh(find(), &done);
-        if views.is_empty() {
+        let Some(mut state) = lock_for_trim() else {
+            tracing::debug!(look, "driver shader cache: skipping trim while startup probe is active");
+            continue;
+        };
+        let views = find();
+        let done = &mut state.done;
+        done.retain(|view| views.contains(view));
+        let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
+        if fresh.is_empty() {
+            state.publish_warm();
             continue;
         }
         let before = working_set();
-        for &(base, len) in &views {
-            take_out(base, len, Duration::from_millis(2));
-        }
+        let skipped = trim_views(done, &fresh, false, |view| take_out(view, || {}));
+        state.publish_warm();
         let after = working_set();
-        done.extend(views.iter().map(|v| v.0));
         let mb = |b: u64| b >> 20;
         tracing::info!(
-            "driver shader cache: {} views of {} MB taken out of the working set once; the working set {} -> {} MB",
+            "driver shader cache (LARP_DRIVER_CACHE_TRIM), look {look} of {LOOKS}: {} views of {} MB mapped; \
+             new views {} trimmed from the working set ({skipped} pieces skipped as the range was no longer that view, must be 0); \
+             the working set {} -> {} MB",
             views.len(),
-            mb(views.iter().map(|v| v.1 as u64).sum()),
+            views.iter().map(|v| v.len as u64).sum::<u64>() >> 20,
+            fresh.len(),
             mb(before),
             mb(after),
         );
     }
 }
-
-/// The views of `found` whose base is not among those taken out already.
-fn fresh(found: Vec<(usize, usize)>, done: &[usize]) -> Vec<(usize, usize)> {
-    found.into_iter().filter(|v| !done.contains(&v.0)).collect()
-}
-
-/// Whether the address-space walk jumps over whole allocations
-/// (`LARP_VODKA_VAS_SKIP`, default on; `0`/`off` steps through every region, as before).
-fn skip_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::portswitch::env_on("LARP_VODKA_VAS_SKIP"))
-}
-
-const PAGE: usize = 4096;
-/// A view of the driver's cache is at least this long; shorter mappings are not asked for a name.
-const MIN_CACHE_REGION: usize = 4 << 20;
 
 fn query(at: usize) -> Option<windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION> {
     use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
@@ -208,13 +556,83 @@ fn query(at: usize) -> Option<windows_sys::Win32::System::Memory::MEMORY_BASIC_I
     (unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } != 0).then_some(m)
 }
 
-/// The end of the allocation `alloc_base` that contains `from`, in a number of
-/// `VirtualQuery` calls that grows with the log of its regions (doubling steps,
-/// then a binary search), where walking region by region takes one a region.
-/// (Method after skuza-oss/vodka abd2817.)
+fn mapped_path(at: usize) -> Option<String> {
+    use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut name = [0u16; 1024];
+    // SAFETY: queries a mapping in this process and writes at most name.len() words.
+    let n = unsafe {
+        K32GetMappedFileNameW(
+            GetCurrentProcess(),
+            at as *const _,
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    (n > 0 && (n as usize) < name.len()).then(|| String::from_utf16_lossy(&name[..n as usize]))
+}
+
+/// Query the whole allocation containing `at`, even across protection changes.
+/// Cache only the API address. The mapping can change between pieces.
+fn allocation_info(at: usize) -> Option<WIN32_MEMORY_REGION_INFORMATION> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    use windows_sys::Win32::System::Memory::MemoryRegionInfo;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    type Query = unsafe extern "system" fn(*mut c_void, *const c_void, i32, *mut c_void, usize, *mut usize) -> i32;
+    static API: std::sync::OnceLock<Option<Query>> = std::sync::OnceLock::new();
+    let query = API.get_or_init(|| {
+        if crate::host::on_wine() {
+            return None;
+        }
+        // SAFETY: the memory API set resolves to an already loaded system
+        // module. The signature matches QueryVirtualMemoryInformation.
+        unsafe {
+            let module = GetModuleHandleA(c"api-ms-win-core-memory-l1-1-4.dll".as_ptr().cast());
+            if module.is_null() {
+                return None;
+            }
+            let proc = GetProcAddress(module, c"QueryVirtualMemoryInformation".as_ptr().cast())?;
+            Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Query>(proc))
+        }
+    });
+    let query = query.as_ref()?;
+
+    let mut info = WIN32_MEMORY_REGION_INFORMATION::default();
+    // SAFETY: the query inspects our own address space and fills the
+    // supplied structure. The allocation can disappear between queries.
+    let ok = unsafe {
+        query(
+            GetCurrentProcess(),
+            at as *const _,
+            MemoryRegionInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size_of_val(&info),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(info)
+}
+
+fn allocation_end(base: usize, from: usize) -> Option<usize> {
+    let info = allocation_info(base)?;
+    let end = base.checked_add(info.RegionSize)?;
+    (info.AllocationBase as usize == base && end >= from && end.is_multiple_of(PAGE)).then_some(end)
+}
+
+/// Skip the allocation in one query where possible, falling back to
+/// galloping and binary search with `VirtualQuery` from `from`.
+/// Avoids walking tens of thousands of 4KB/64KB sub-regions inside fragmented
+/// `MEM_PRIVATE` game arenas or 16 GB DXCache `MEM_MAPPED` views (cut `find()`
+/// from ~80,000 ms / 35% kernel CPU down to <50 ms).
 fn skip_allocation(alloc_base: usize, from: usize) -> usize {
+    allocation_end(alloc_base, from).unwrap_or_else(|| walk_allocation(alloc_base, from))
+}
+
+fn walk_allocation(alloc_base: usize, from: usize) -> usize {
     let mut lo = from;
-    let mut step = 64usize << 10;
+    let mut step = 64usize << 10; // start at 64 KiB
     let mut hi: Option<usize> = None;
     while let Some(probe) = lo.checked_add(step) {
         if let Some(m) = query(probe)
@@ -231,7 +649,8 @@ fn skip_allocation(alloc_base: usize, from: usize) -> usize {
         return lo;
     };
     while lo < hi {
-        let aligned = (lo + (hi - lo) / 2) & !(PAGE - 1);
+        let mid = lo + ((hi - lo) / 2);
+        let aligned = mid & !(PAGE - 1);
         if aligned <= lo {
             if let Some(m) = query(lo)
                 && m.AllocationBase as usize == alloc_base
@@ -251,61 +670,82 @@ fn skip_allocation(alloc_base: usize, from: usize) -> usize {
     lo
 }
 
-/// The views of the driver's shader cache in the process: base and length.
-fn find() -> Vec<(usize, usize)> {
-    if skip_on() { find_skipping() } else { find_walking() }
+// memoryapi.h: MappedDataFile is the second bit, independent of other attributes.
+const MAPPED_DATA_FILE: u32 = 1 << 1;
+
+/// At an allocation boundary the region query gives us its complete extent
+/// without first walking the page table of a potentially multi-GiB region.
+/// A hole, an interior address after a concurrent remap, or unavailable
+/// metadata goes through the original VirtualQuery walk.
+fn allocation_span(at: usize, info: &WIN32_MEMORY_REGION_INFORMATION) -> Option<(usize, bool)> {
+    let end = at.checked_add(info.RegionSize)?;
+    if at == 0 || info.AllocationBase as usize != at || end <= at || !end.is_multiple_of(PAGE) {
+        return None;
+    }
+    // SAFETY: the query initializes this union. All bit patterns are valid u32s.
+    let flags = unsafe { info.Anonymous.Flags };
+    Some((end, flags & MAPPED_DATA_FILE != 0))
+}
+
+fn scan_region(at: usize) -> Option<(usize, bool)> {
+    use windows_sys::Win32::System::Memory::MEM_MAPPED;
+    if let Some(span) = allocation_info(at).and_then(|info| allocation_span(at, &info)) {
+        return Some(span);
+    }
+    let m = query(at)?;
+    let base = m.BaseAddress as usize;
+    let alloc = m.AllocationBase as usize;
+    let next = base.checked_add(m.RegionSize)?;
+    if alloc == 0 {
+        return Some((next, false));
+    }
+    if m.Type == MEM_MAPPED && alloc == base && base == at {
+        let len = view_len(base);
+        return if len == 0 { Some((next, false)) } else { Some((base.checked_add(len)?, true)) };
+    }
+    Some((skip_allocation(alloc, next), false))
+}
+
+/// The views of the driver's shader cache in the process: base, length and
+/// mapped path.
+fn find() -> Vec<CacheView> {
+    let views = if skip_on() { find_skipping() } else { find_walking() };
+    let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
+    LAST_MAPPED_MB.store(mapped >> 20, Ordering::Relaxed);
+    views
 }
 
 /// [`find`] stepping over each allocation whole ([`skip_allocation`]), and
 /// sleeping 1 ms every 128 steps so the walk does not hold the address-space
 /// lock against the title's threads.
-fn find_skipping() -> Vec<(usize, usize)> {
-    use windows_sys::Win32::System::Memory::MEM_MAPPED;
-    use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+fn find_skipping() -> Vec<CacheView> {
     let mut views = Vec::new();
     let mut at = 0usize;
-    let mut name = [0u16; 1024];
     let mut steps = 0u32;
-    while let Some(m) = query(at) {
-        let base = m.BaseAddress as usize;
-        let alloc = m.AllocationBase as usize;
-        let mut next = base.checked_add(m.RegionSize);
-        if alloc != 0 {
-            let end = skip_allocation(alloc, base.saturating_add(m.RegionSize));
-            if m.Type == MEM_MAPPED && alloc == base && end.saturating_sub(base) >= MIN_CACHE_REGION {
-                // SAFETY: our own process; `name` holds that many characters.
-                let n = unsafe {
-                    K32GetMappedFileNameW(GetCurrentProcess(), base as *const _, name.as_mut_ptr(), name.len() as u32)
-                };
-                if n > 0 && is_driver_cache(&String::from_utf16_lossy(&name[..n as usize])) {
-                    views.push((base, end - base));
-                }
-            }
-            if end > base {
-                next = Some(end);
-            }
+    while let Some((end, file)) = scan_region(at) {
+        if end <= at {
+            break;
         }
+        let len = end - at;
+        if file && len >= MIN_CACHE_REGION
+            && let Some(path) = mapped_path(at).filter(|p| is_driver_cache(p))
+        {
+            views.push(CacheView { base: at, len, path });
+        }
+        at = end;
         steps = steps.wrapping_add(1);
         if steps.is_multiple_of(128) {
             std::thread::sleep(Duration::from_millis(1));
-        }
-        match next {
-            Some(n) if n > at => at = n,
-            _ => break,
         }
     }
     views
 }
 
-/// [`find`] as it was: region by region.
-fn find_walking() -> Vec<(usize, usize)> {
+/// [`find`] as it was with `LARP_VODKA_VAS_SKIP=0`: region by region.
+fn find_walking() -> Vec<CacheView> {
     use windows_sys::Win32::System::Memory::{MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery};
-    use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut views = Vec::new();
     let mut at = 0usize;
-    let mut name = [0u16; 1024];
     loop {
         // SAFETY: plain data filled in by the query.
         let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
@@ -315,19 +755,10 @@ fn find_walking() -> Vec<(usize, usize)> {
         }
         let base = m.BaseAddress as usize;
         // One entry per view: its first region (a view's regions share its allocation base).
-        if m.Type == MEM_MAPPED && m.AllocationBase as usize == base {
-            // SAFETY: our own process; `name` holds that many characters.
-            let n = unsafe {
-                K32GetMappedFileNameW(
-                    GetCurrentProcess(),
-                    base as *const _,
-                    name.as_mut_ptr(),
-                    name.len() as u32,
-                )
-            };
-            if n > 0 && is_driver_cache(&String::from_utf16_lossy(&name[..n as usize])) {
-                views.push((base, view_len(base)));
-            }
+        if m.Type == MEM_MAPPED && m.AllocationBase as usize == base
+            && let Some(path) = mapped_path(base).filter(|p| is_driver_cache(p))
+        {
+            views.push(CacheView { base, len: view_len(base), path });
         }
         match base.checked_add(m.RegionSize) {
             Some(next) if next > at => at = next,
@@ -338,36 +769,80 @@ fn find_walking() -> Vec<(usize, usize)> {
 }
 
 /// The length of the view at `base`: its regions while they share it as
-/// their allocation base.
+/// their allocation base (O(log N) via [`skip_allocation`]).
 fn view_len(base: usize) -> usize {
-    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
-    let mut at = base;
-    loop {
-        // SAFETY: plain data filled in by the query.
-        let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out pointer of the right size.
-        if unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } == 0
-            || m.AllocationBase as usize != base
-        {
-            return at - base;
-        }
-        at = m.BaseAddress as usize + m.RegionSize;
+    let Some(m) = query(base) else {
+        return 0;
+    };
+    if m.AllocationBase as usize != base {
+        return 0;
     }
+    let end = skip_allocation(base, (m.BaseAddress as usize).saturating_add(m.RegionSize));
+    end.saturating_sub(base)
+}
+
+/// A single allocation snapshot must cover both endpoints of `[at, last]`.
+fn covers_piece(
+    view: &CacheView,
+    at: usize,
+    last: usize,
+    info: &WIN32_MEMORY_REGION_INFORMATION,
+) -> bool {
+    // SAFETY: the query initialized the union; all bit patterns are valid u32s.
+    let flags = unsafe { info.Anonymous.Flags };
+    flags & MAPPED_DATA_FILE != 0
+        && info.AllocationBase as usize == view.base
+        && info.RegionSize == view.len
+        && view.base <= at
+        && at <= last
+        && view
+            .base
+            .checked_add(info.RegionSize)
+            .is_some_and(|end| last < end)
+}
+
+fn still_view(view: &CacheView, at: usize, last: usize) -> bool {
+    // VirtualQuery can scan the whole remaining run of identical pages
+    // at each endpoint, repeatedly walking the tail of a multi-GiB view.
+    if let Some(info) = allocation_info(at) {
+        return covers_piece(view, at, last, &info);
+    }
+    // Wine, older Windows, or a failed query. Never retry a known mismatch.
+    [at, last].into_iter().all(|addr| {
+        query(addr).is_some_and(|m| {
+            m.Type == windows_sys::Win32::System::Memory::MEM_MAPPED
+                && m.AllocationBase as usize == view.base
+        })
+    })
 }
 
 /// Takes `[base, base + len)` out of the working set, [`PIECE`] bytes at a
-/// time with `pause` between.
-fn take_out(base: usize, len: usize, pause: Duration) {
+/// time with 2 ms between, each piece only while the range is still that
+/// view. Returns the pieces skipped (must be 0). `piece` runs before each.
+fn take_out(view: &CacheView, piece: impl Fn()) -> u64 {
     use windows_sys::Win32::System::Memory::VirtualUnlock;
-    let mut at = base;
-    while at < base + len {
-        let n = PIECE.min(base + len - at);
-        // SAFETY: a view of the process's own; on memory that is not locked the call
-        // fails with ERROR_NOT_LOCKED and has taken the pages out of the working set.
+    let mut at = view.base;
+    let Some(end) = view.base.checked_add(view.len) else {
+        return view.len.div_ceil(PIECE) as u64;
+    };
+    let mut skipped = 0;
+    while at < end {
+        piece();
+        let n = PIECE.min(end - at);
+        if !still_view(view, at, at + n - 1)
+            || mapped_path(at).as_deref() != Some(view.path.as_str())
+        {
+            skipped += (end - at).div_ceil(PIECE) as u64;
+            break;
+        }
+        // SAFETY: a view of the process's own, checked just above; on memory
+        // that is not locked the call fails with ERROR_NOT_LOCKED and has
+        // taken the pages out of the working set.
         unsafe { VirtualUnlock(at as *const _, n) };
         at += n;
-        std::thread::sleep(pause);
+        std::thread::sleep(Duration::from_millis(2));
     }
+    skipped
 }
 
 /// The process's working set in bytes.
@@ -389,6 +864,30 @@ fn working_set() -> u64 {
 mod tests {
     use super::*;
 
+    // Only tests exercising the real startup guard share STATE and PROBING.
+    static STARTUP_TEST: Mutex<()> = Mutex::new(());
+
+    fn cache_view(len: usize) -> CacheView {
+        CacheView { base: PAGE, len, path: String::new() }
+    }
+
+    fn named_view(base: usize, len: usize) -> CacheView {
+        CacheView { base, len, path: String::new() }
+    }
+
+    #[test]
+    fn startup_warm_modes_default_to_auto() {
+        for value in ["0", " off ", "FALSE", "no"] {
+            assert_eq!(WarmMode::parse(Some(value)), WarmMode::Off);
+        }
+        for value in ["1", "ON", " true ", "yes"] {
+            assert_eq!(WarmMode::parse(Some(value)), WarmMode::On);
+        }
+        for value in [None, Some("auto"), Some(""), Some("2"), Some("invalid")] {
+            assert_eq!(WarmMode::parse(value), WarmMode::Auto);
+        }
+    }
+
     #[test]
     fn warming_is_on_for_nvidia_on_windows_unless_asked() {
         assert!(decide_warm(None, true, false));
@@ -398,6 +897,183 @@ mod tests {
         assert!(decide_warm(Some(" ON "), false, true));
         assert!(!decide_warm(Some("0"), true, false));
         assert!(!decide_warm(Some("no"), true, false));
+        assert_eq!(effective_warm_mode(None, true, false), Some(WarmMode::Auto));
+        assert_eq!(effective_warm_mode(None, true, true), None);
+        assert_eq!(effective_warm_mode(None, false, false), None);
+        assert_eq!(effective_warm_mode(Some("auto"), false, false), None);
+        assert_eq!(effective_warm_mode(Some(" ON "), false, true), Some(WarmMode::On));
+        assert_eq!(effective_warm_mode(Some("0"), true, false), None);
+        assert_eq!(effective_warm_mode(Some("no"), true, false), None);
+        assert_eq!(effective_warm_mode(Some("2"), true, false), Some(WarmMode::Auto));
+    }
+
+    #[test]
+    fn auto_warms_only_the_clamp_for_a_mapped_cache_without_forcing_a_probe() {
+        let mut state = TrimState { done: Vec::new(), allow_inline: false };
+        let views = [cache_view(1 << 30)];
+        let no_check = || panic!("unexpected RAM check");
+        assert_eq!(state.begin_warm(WarmMode::Auto, &views, no_check), WarmAction::Clamp);
+        assert!(!state.allow_inline);
+        assert_eq!(state.begin_warm(WarmMode::Off, &views, no_check), WarmAction::Trim);
+        assert!(!state.allow_inline);
+        assert_eq!(state.begin_warm(WarmMode::Off, &[], no_check), WarmAction::Skip);
+        assert_eq!(state.begin_warm(WarmMode::On, &views, no_check), WarmAction::Probe);
+        assert_eq!(state.begin_warm(WarmMode::Auto, &[], || false), WarmAction::Skip);
+        assert!(!state.allow_inline);
+        assert_eq!(state.begin_warm(WarmMode::Auto, &[], || true), WarmAction::Probe);
+    }
+
+    #[test]
+    fn auto_requires_known_physical_headroom_including_the_margin() {
+        let cache = 12u64 << 30;
+        let needed = cache + RAM_MARGIN;
+        assert!(!fits_in_ram(Some(4 << 30), Some(cache)));
+        assert!(!fits_in_ram(Some(needed - 1), Some(cache)));
+        assert!(fits_in_ram(Some(needed), Some(cache)));
+        assert!(fits_in_ram(Some(16 << 30), Some(cache)));
+        assert!(!fits_in_ram(None, Some(0)));
+        assert!(!fits_in_ram(Some(u64::MAX), None));
+        assert!(!fits_in_ram(Some(u64::MAX), Some(u64::MAX)));
+    }
+
+    #[test]
+    fn probe_guard_clears_on_error_and_unwind() {
+        let flag = AtomicBool::new(false);
+        let failure = || -> Result<(), ()> {
+            let _guard = ProbeGuard::begin(&flag);
+            assert!(flag.load(Ordering::Acquire));
+            Err(())
+        };
+        assert_eq!(failure(), Err(()));
+        assert!(!flag.load(Ordering::Acquire));
+        assert!(std::panic::catch_unwind(|| {
+            let _guard = ProbeGuard::begin(&flag);
+            panic!("synthetic probe failure");
+        }).is_err());
+        assert!(!flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn live_probe_blocks_trimming_and_skipped_probe_keeps_workers() {
+        let _serial = STARTUP_TEST.lock().unwrap();
+        let mut state = STATE.lock().unwrap();
+        let guard = ProbeGuard::begin(&PROBING);
+        state.done.push(cache_view(1 << 30));
+        state.allow_inline = true;
+        assert!(!state.publish_warm());
+        assert!(!warm_mapped());
+        drop(state);
+        assert!(lock_for_trim().is_none(), "no take_out during CRC walk");
+        drop(guard);
+        let mut state = lock_for_trim().unwrap();
+        assert!(state.publish_warm());
+        assert!(warm_mapped());
+        state.allow_inline = false;
+        assert!(!state.publish_warm(), "a later trim cannot override a skipped probe");
+        assert!(!warm_mapped());
+        state.done.clear();
+    }
+
+    #[test]
+    fn disabled_and_low_ram_starts_skip_the_clamp() {
+        let _serial = STARTUP_TEST.lock().unwrap();
+        let off = WarmMode::parse(Some("0"));
+        // A panic on the probe worker would be reported as a failed compile.
+        // Observe any unexpected call on the test thread instead.
+        static CALLED: AtomicBool = AtomicBool::new(false);
+        let clamp = || CALLED.swap(true, Ordering::Relaxed);
+        let no_trim = |_: &CacheView| panic!("unexpected trim");
+        assert!(!warm_views(off, Vec::new, || panic!(), clamp, no_trim));
+        assert!(!warm_views(WarmMode::Auto, Vec::new, || false, clamp, no_trim));
+        // Off still trims existing mappings without opening the inline gate.
+        assert!(warm_views(off, || vec![cache_view(1 << 30)], || panic!(), clamp, |_| 0));
+        assert!(!CALLED.load(Ordering::Relaxed));
+        assert!(!warm_mapped());
+        lock_for_trim().unwrap().done.clear();
+    }
+
+    #[test]
+    fn mapped_auto_holds_trims_on_the_probe_worker_and_rescans_after_the_clamp() {
+        let _serial = STARTUP_TEST.lock().unwrap();
+        let caller = std::thread::current().id();
+        let second = std::sync::Arc::new(AtomicBool::new(false));
+        let mapped = second.clone();
+        let mut scans = 0;
+        let mut trimmed = Vec::new();
+        let first = cache_view(8 << 30);
+        lock_for_trim().unwrap().done.push(first.clone());
+        let changed = warm_views(
+            WarmMode::Auto,
+            || {
+                scans += 1;
+                if second.load(Ordering::Acquire) {
+                    assert!(!is_probing());
+                    vec![first.clone(), cache_view(16 << 30)]
+                } else {
+                    vec![first.clone()]
+                }
+            },
+            || panic!("already mapped"),
+            move || {
+                assert_ne!(std::thread::current().id(), caller);
+                assert!(STATE.try_lock().is_ok(), "no trim lock across driver calls");
+                assert!(lock_for_trim().is_none(), "no take_out while the clamp maps DXCache");
+                assert!(!warm_mapped());
+                mapped.store(true, Ordering::Release);
+                true
+            },
+            |view| {
+                trimmed.push(view.len);
+                0
+            },
+        );
+        assert!(changed);
+        assert_eq!(scans, 2);
+        assert_eq!(trimmed, [16 << 30]);
+        assert!(warm_mapped());
+        let mut state = lock_for_trim().unwrap();
+        state.done.clear();
+        state.allow_inline = false;
+        assert!(!state.publish_warm());
+    }
+
+    #[test]
+    fn failed_clamp_restores_trims_and_keeps_inline_compiles_disabled() {
+        let _serial = STARTUP_TEST.lock().unwrap();
+        assert!(warm_views(WarmMode::Auto, || vec![cache_view(1 << 30)], || panic!(), || false, |_| 0));
+        let mut state = lock_for_trim().unwrap();
+        assert!(!state.publish_warm());
+        state.done.clear();
+    }
+
+    #[test]
+    fn progress_timeouts_keep_waiting_for_the_probe() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let (send, recv) = channel();
+        let mut ticks = 0;
+        let result = wait_for_probe(&recv, Duration::ZERO, Duration::from_secs(60), |_| {
+            ticks += 1;
+            if ticks == 3 {
+                send.send(true).unwrap();
+            }
+        });
+        assert_eq!(result, Ok(true));
+        assert_eq!(ticks, 3);
+        // A live but blocked clamp must time out even before the next progress tick.
+        let expired = wait_for_probe(&recv, Duration::from_secs(15), Duration::ZERO, |_| panic!());
+        assert_eq!(expired, Err(RecvTimeoutError::Timeout));
+        drop(send);
+        assert_eq!(wait_for_probe(&recv, Duration::ZERO, Duration::ZERO, |_| panic!()), Err(RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn needs_probe() {
+        let small = cache_view(16 << 20);
+        assert!(super::needs_probe(&[]));
+        assert!(super::needs_probe(std::slice::from_ref(&small)));
+        assert!(super::needs_probe(&[small.clone(), cache_view((1 << 30) - PAGE)]));
+        assert!(!super::needs_probe(&[small, cache_view(1 << 30)]));
+        assert!(!super::needs_probe(&[cache_view((1 << 30) + PAGE)]));
     }
 
     #[test]
@@ -411,13 +1087,35 @@ mod tests {
 
     #[test]
     fn a_view_is_taken_out_once() {
-        let found = vec![(0x1000_0000, 8 << 30), (0x9000_0000, 2 << 30)];
-        assert_eq!(fresh(found.clone(), &[]), found);
-        assert_eq!(
-            fresh(found.clone(), &[0x1000_0000]),
-            vec![(0x9000_0000, 2 << 30)]
-        );
-        assert!(fresh(found, &[0x1000_0000, 0x9000_0000]).is_empty());
+        let mut done = Vec::new();
+        let first = named_view(0x1000_0000, 8 << 30);
+        let second = named_view(0x9000_0000, 2 << 30);
+        let fresh = [&first, &second];
+        let mut seen = Vec::new();
+        assert_eq!(trim_views(&mut done, &fresh, false, |v| {
+            seen.push(v.base);
+            0
+        }), 0);
+        assert_eq!(seen, [0x1000_0000, 0x9000_0000]);
+        assert_eq!(done.len(), 2);
+        // Already done views are filtered out by the caller.
+        assert!(done.contains(&first) && done.contains(&second));
+        let skipped = trim_views(&mut done, &[], false, |_| panic!("already taken out"));
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn retrim_visits_earlier_views_after_the_fresh_ones() {
+        let mut done = vec![named_view(0x1000_0000, 8 << 30)];
+        let fresh = named_view(0x9000_0000, 2 << 30);
+        let mut seen = Vec::new();
+        let skipped = trim_views(&mut done, &[&fresh], true, |v| {
+            seen.push(v.len);
+            0
+        });
+        assert_eq!(skipped, 0);
+        assert_eq!(seen, [2 << 30, 8 << 30]);
+        assert_eq!(done.len(), 2);
     }
 
     #[test]
@@ -436,14 +1134,146 @@ mod tests {
         ));
     }
 
-    /// A touched view of a section is in the working set, and out of it
-    /// after `take_out`; its bytes stay readable.
+    #[test]
+    fn names_a_relocated_driver_cache() {
+        let dir = cache_prefix(r"\Device\HarddiskVolume7\Shaders\DXCache").unwrap();
+        assert_eq!(dir, r"\device\harddiskvolume7\shaders\dxcache\");
+        let dir = Some(dir.as_str());
+        assert!(in_driver_cache(r"\Device\HarddiskVolume7\Shaders\DXCache\408da91c.nvph", dir));
+        assert!(in_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\NVIDIA\DXCache\a.nvph",
+            dir
+        ));
+        assert!(!in_driver_cache(r"\Device\HarddiskVolume7\Shaders\DXCache2\a.nvph", dir));
+        assert!(!in_driver_cache(r"\Device\HarddiskVolume7\Shaders\other.bin", dir));
+        assert!(!in_driver_cache(r"\Device\HarddiskVolume7\Shaders\DXCache\a.nvph", None));
+    }
+
+    #[test]
+    fn refuses_a_volume_root_as_the_cache_folder() {
+        assert_eq!(cache_prefix(r"\Device\HarddiskVolume7\"), None);
+        assert_eq!(cache_prefix(r"\Device\HarddiskVolume7"), None);
+        assert_eq!(cache_prefix(r"C:\Shaders\DXCache"), None);
+        assert_eq!(
+            cache_prefix(r"\Device\HarddiskVolume7\DXCache\").as_deref(),
+            Some(r"\device\harddiskvolume7\dxcache\")
+        );
+    }
+
+    #[test]
+    fn skips_all_pieces_if_the_view_end_overflows() {
+        let view = CacheView {
+            base: usize::MAX - PAGE + 1,
+            len: PIECE + PAGE,
+            path: String::new(),
+        };
+        assert_eq!(take_out(&view, || {}), 2);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn checks_both_endpoints_and_identity_of_large_file_views() {
+        // Synthetic metadata only. No large mapping or working-set changes.
+        let base = 1usize << 36;
+        let len = 16usize << 30;
+        let end = base + len;
+        let view = CacheView {
+            base,
+            len,
+            path: String::new(),
+        };
+        let mut info = WIN32_MEMORY_REGION_INFORMATION {
+            AllocationBase: base as *mut _,
+            RegionSize: len,
+            ..Default::default()
+        };
+        info.Anonymous.Flags = 0b10; // MappedDataFile
+        assert!(covers_piece(&view, base, end - 1, &info));
+        info.Anonymous.Flags = 0b10000010; // Also carries an unrelated attribute.
+        assert_eq!(allocation_span(base, &info), Some((end, true)));
+        assert_eq!(allocation_span(base + PAGE, &info), None);
+        let mut fake = info;
+        fake.RegionSize = 0;
+        assert_eq!(allocation_span(base, &fake), None);
+        fake.RegionSize = usize::MAX;
+        assert_eq!(allocation_span(base, &fake), None);
+        fake.RegionSize = len;
+        fake.Anonymous.Flags = 1;
+        assert_eq!(allocation_span(base, &fake), Some((end, false)));
+        assert_eq!(len / PIECE, 256);
+        for at in (base..end).step_by(PIECE) {
+            assert!(covers_piece(&view, at, at + PIECE - 1, &info));
+        }
+        assert!(covers_piece(&view, end - PAGE, end - 1, &info));
+        assert!(!covers_piece(&view, base - PAGE, base, &info));
+        assert!(!covers_piece(&view, end - PAGE, end, &info));
+        assert!(!covers_piece(&view, end, end - 1, &info));
+
+        // Even if the current piece still fits, a replacement is not this view.
+        let at = base + PIECE;
+        let last = at + PIECE - 1;
+        info.AllocationBase = (base + PAGE) as *mut _;
+        assert!(!covers_piece(&view, at, last, &info));
+        info.AllocationBase = base as *mut _;
+        for size in [len - PAGE, len + PAGE] {
+            info.RegionSize = size;
+            assert!(!covers_piece(&view, at, last, &info));
+        }
+        info.RegionSize = len;
+        // Unknown, private, image, pagefile and physical mappings.
+        for flags in [0, 1, 4, 8, 16] {
+            info.Anonymous.Flags = flags;
+            assert!(!covers_piece(&view, at, last, &info));
+        }
+    }
+
+    #[test]
+    fn skips_a_partly_committed_reservation_without_crossing_its_end() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+
+        let size = 32 * PAGE;
+        // SAFETY: reserve private pages and commit only the first one.
+        let ptr = unsafe { VirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, PAGE_READWRITE) };
+        assert!(!ptr.is_null());
+        let base = ptr as usize;
+        // SAFETY: the first page lies in our reservation.
+        let committed = unsafe { VirtualAlloc(ptr, PAGE, MEM_COMMIT, PAGE_READWRITE) };
+        let from = base + PAGE;
+        let direct = allocation_end(base, from);
+        let walked = walk_allocation(base, from);
+        let skipped = skip_allocation(base, from);
+        let scanned = scan_region(base);
+        let interior = allocation_end(from, from + PAGE);
+        let too_short = allocation_end(base, base + size + PAGE);
+        let private = CacheView {
+            base,
+            len: size,
+            path: String::new(),
+        };
+        let mistaken_for_file = still_view(&private, from, base + size - 1);
+        // SAFETY: release the whole reservation by its original base.
+        unsafe { VirtualFree(ptr, 0, MEM_RELEASE) };
+        assert_eq!(committed, ptr);
+        assert_eq!(walked, base + size);
+        assert_eq!(skipped, walked);
+        assert_eq!(scanned, Some((walked, false)));
+        assert!(direct.is_none_or(|end| end == walked));
+        assert_eq!(interior, None);
+        assert_eq!(too_short, None);
+        assert!(!mistaken_for_file);
+    }
+
+    /// A touched file view is in the working set, and out of it after
+    /// `take_out`; its bytes stay readable.
     #[test]
     fn takes_a_view_out_of_the_working_set() {
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Memory::{
-            CreateFileMappingW, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-            PAGE_READWRITE, UnmapViewOfFile,
+            CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE,
+            UnmapViewOfFile,
         };
         use windows_sys::Win32::System::ProcessStatus::K32QueryWorkingSetEx;
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -462,10 +1292,33 @@ mod tests {
             );
             q.iter().filter(|e| e[1] & 1 != 0).count()
         };
-        // SAFETY: a section of ours, mapped, written, read and unmapped here.
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "larp-drivercache-test-{}-{}.bin",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _cleanup = Cleanup(path.clone());
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(LEN as u64).unwrap();
+        // SAFETY: a temporary file of ours, mapped, written, read and unmapped here.
         unsafe {
             let section = CreateFileMappingW(
-                INVALID_HANDLE_VALUE,
+                file.as_raw_handle(),
                 std::ptr::null(),
                 PAGE_READWRITE,
                 0,
@@ -473,15 +1326,19 @@ mod tests {
                 std::ptr::null(),
             );
             assert!(!section.is_null());
-            let view = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, LEN).Value as *mut u8;
+            let mapped = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, LEN);
+            CloseHandle(section);
+            let view = mapped.Value as *mut u8;
             assert!(!view.is_null());
             for i in (0..LEN).step_by(4096) {
                 view.add(i).write(i as u8 | 1);
             }
             let base = view as usize;
             assert_eq!(resident(base), LEN / 4096);
-            assert_eq!(view_len(base), LEN);
-            take_out(base, LEN, Duration::ZERO);
+            let path = mapped_path(base).expect("a named file view");
+            let cache = CacheView { base, len: view_len(base), path };
+            assert_eq!(cache.len, LEN);
+            assert_eq!(take_out(&cache, || {}), 0);
             assert!(
                 resident(base) < LEN / 4096 / 8,
                 "{} pages still in the working set",
@@ -492,8 +1349,8 @@ mod tests {
                     .step_by(4096)
                     .all(|i| view.add(i).read() == i as u8 | 1)
             );
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.cast() });
-            CloseHandle(section);
+            UnmapViewOfFile(mapped);
         }
+        drop(file);
     }
 }

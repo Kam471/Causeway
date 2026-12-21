@@ -1603,6 +1603,10 @@ fn tell_episode() {
     );
 }
 
+fn cache_needs_watchdog(warming: bool, probing: bool) -> bool {
+    warming || probing
+}
+
 /// Starts, once, the thread that feeds the title's watchdog twice a second
 /// while pipelines are queued or being made ([`WAITING`]) or a title thread
 /// waits for one, while no frame has begun for a few seconds
@@ -1624,7 +1628,9 @@ fn tell_episode() {
 /// that stretch grows with what the workers compile beside it (2.3 s with
 /// every pipeline loaded from its blob in one run; with the blobs refused
 /// and compiled anew, 88 s in another, and three more were ended by
-/// the watchdog 30 s into it with no wait of ours under way).
+/// the watchdog 30 s into it with no wait of ours under way). Also feeds
+/// while the driver cache's startup warm or live probe runs
+/// ([`cache_needs_watchdog`]).
 fn feeder() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
@@ -1648,6 +1654,7 @@ fn feeder() {
                     && (WAITING.load(Ordering::Relaxed) != 0
                         || IN_WAIT.load(Ordering::Relaxed) != 0
                         || AT_PHASES.load(Ordering::Relaxed)
+                        || cache_needs_watchdog(WARMING_CACHE.load(Ordering::Relaxed), crate::drivercache::is_probing())
                         || stalled
                         || feeds_always())
                 {
@@ -2467,6 +2474,10 @@ const HOLD_EMPTY: Duration = Duration::from_secs(3);
 /// fed meanwhile, [`feeder`]).
 static AT_PHASES: AtomicBool = AtomicBool::new(false);
 
+/// The render-phase fence is over and the driver cache's startup warm still
+/// runs ([`wait_until_all_made`]): the watchdog is fed meanwhile.
+static WARMING_CACHE: AtomicBool = AtomicBool::new(false);
+
 /// Returns when no pipeline is queued or being made: called on the
 /// title's thread where the title itself waits for all its pipeline jobs,
 /// at the end of the routine that builds its render phases
@@ -2500,7 +2511,6 @@ pub fn wait_until_all_made() {
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     PHASES_DONE.store(true, Ordering::Relaxed);
-    crate::drivercache::warm_after_phases();
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
@@ -2514,6 +2524,19 @@ pub fn wait_until_all_made() {
             "pipelines: the world's load is over, no more of its pipelines are marked to keep (LARP_KEEP_WORLD_LOAD=0 to disable)"
         );
     }
+    // The render-phase fence has cleared AT_PHASES and the queue can be
+    // empty. Keep feeding through the cache scan and the first creation of
+    // the indirect clamp.
+    feeder();
+    struct Warming;
+    impl Drop for Warming {
+        fn drop(&mut self) {
+            WARMING_CACHE.store(false, Ordering::Relaxed);
+        }
+    }
+    WARMING_CACHE.store(true, Ordering::Relaxed);
+    let _warming = Warming;
+    crate::drivercache::warm_at_startup(|| crate::indirect::own_pipeline().is_some());
 }
 
 /// Pipelines made of those ever queued (by workers and by title threads).
@@ -4188,6 +4211,19 @@ mod tests {
         // And the newer frame starts again with a whole budget.
         run_with_frame_budget(&spent, budget, false, 11, |left| waits.push(left));
         assert_eq!(waits[2], budget);
+    }
+}
+
+#[cfg(test)]
+mod driver_cache_watchdog_tests {
+    use super::cache_needs_watchdog;
+
+    #[test]
+    fn watchdog_covers_both_the_scan_and_a_live_driver_probe() {
+        assert!(!cache_needs_watchdog(false, false));
+        assert!(cache_needs_watchdog(true, false));
+        assert!(cache_needs_watchdog(false, true));
+        assert!(cache_needs_watchdog(true, true));
     }
 }
 
