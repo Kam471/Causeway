@@ -42,7 +42,8 @@ use fed::PreludeSnapshots;
 use present_policy::{oldest_excess_flight, present_max_inflight};
 pub(crate) use bgmode::apply_background_mode;
 pub(crate) use fed::fill_at_recording;
-pub(crate) use present_policy::{buffers, present_params, present_vblanks};
+pub(crate) use present_policy::{buffers, no_tearing, present_flags, present_params, present_vblanks};
+use present_policy::{OVERSIZED_SWAPCHAIN, TEARING, oversized_composed, swap_chain_flags};
 
 pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
 pub(crate) use removal_diag::dred_name;
@@ -543,160 +544,10 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
 }
 
 #[cfg(test)]
-mod oversized_generation_tests {
-    use super::{downscaled, oversized_generation_warning};
-
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-9
-    }
-
-    #[test]
-    fn an_output_larger_than_its_window_names_the_downscale() {
-        // #2445: 4K frames in a 1440p window (a 1440p monitor's whole
-        // screen, or a 1440p window on a 4K monitor): two thirds each way,
-        // 56% more pixels made than shown.
-        let (kw, kh, surplus) = downscaled((3840, 2160), (2560, 1440)).unwrap();
-        assert!(close(kw, 2.0 / 3.0) && close(kh, 2.0 / 3.0) && close(surplus, 5.0 / 9.0));
-        let said = oversized_generation_warning((3840, 2160), (2560, 1440)).unwrap();
-        assert!(
-            said.starts_with(
-                "frame generation is making 3840x2160 frames shown in a 2560x1440 window, which scales them down (to 67% of their width and 67% of their height): 56% of each generated frame's pixels"
-            ),
-            "{said}"
-        );
-        assert!(said.contains("LARP_RESOLUTION=2560x1440"), "{said}");
-        // 4K in a 1080p window: three quarters.
-        assert!(close(
-            downscaled((3840, 2160), (1920, 1080)).unwrap().2,
-            0.75
-        ));
-    }
-
-    #[test]
-    fn a_stretched_window_scales_down_only_one_axis() {
-        // 4K stretched across a 5120x1440 ultrawide client: scaled up across
-        // (all its columns' samples shown), two thirds down.
-        let (kw, kh, surplus) = downscaled((3840, 2160), (5120, 1440)).unwrap();
-        assert!(close(kw, 1.0) && close(kh, 2.0 / 3.0) && close(surplus, 1.0 / 3.0));
-        let said = oversized_generation_warning((3840, 2160), (5120, 1440)).unwrap();
-        assert!(
-            said.contains("(to 100% of their width and 67% of their height): 33%"),
-            "{said}"
-        );
-        // A 5120x1440 output in a 3440x1440 window: across only.
-        let (kw, kh, _) = downscaled((5120, 1440), (3440, 1440)).unwrap();
-        assert!(close(kw, 3440.0 / 5120.0) && close(kh, 1.0));
-    }
-
-    #[test]
-    fn an_output_that_fits_its_window_or_an_unknown_size_says_nothing() {
-        assert_eq!(downscaled((2560, 1440), (2560, 1440)), None);
-        // A 1440p output in a 4K window is scaled up: nothing to say.
-        assert_eq!(downscaled((2560, 1440), (3840, 2160)), None);
-        assert_eq!(downscaled((3840, 2160), (0, 0)), None);
-        assert_eq!(
-            oversized_generation_warning((1920, 1080), (2560, 1440)),
-            None
-        );
-    }
-}
+mod oversized_generation_tests;
 
 #[cfg(test)]
-mod copy_runs_tests {
-    use super::*;
-
-    #[test]
-    fn repeated_copy_spans_keep_the_last_input_index() {
-        let mut batch = Vec::new();
-        for _ in 0..32 {
-            batch.extend([(1, 12, 7), (2, 12, 7), (1, 19, 7)]);
-        }
-        let runs = copy_runs_core(batch.len(), |i| batch[i]);
-        assert_eq!(runs, vec![vec![93, 94, 95]]);
-        assert_eq!(runs, copy_runs_ref(&batch));
-
-        // A shorter write at the same start, a partial overlap, and
-        // an empty span must retain the general planner's semantics.
-        for tail in [(1, 12, 5), (1, 18, 3), (1, 19, 0)] {
-            batch.push(tail);
-            assert_eq!(copy_runs_core(batch.len(), |i| batch[i]), copy_runs_ref(&batch));
-            batch.pop();
-        }
-    }
-
-    fn copy_runs_ref(copies: &[(usize, u64, u64)]) -> Vec<Vec<usize>> {
-        if copies.is_empty() {
-            return Vec::new();
-        }
-        if copies.len() == 1 {
-            return vec![vec![0]];
-        }
-        let mut later: std::collections::HashMap<usize, Spans> = std::collections::HashMap::new();
-        let mut kept = vec![false; copies.len()];
-        let mut scratch = Vec::new();
-        for (i, &(to, at, len)) in copies.iter().enumerate().rev() {
-            let later = later.entry(to).or_default();
-            if !later.covers(at, at + len) {
-                kept[i] = true;
-                later.add(at, at + len, &mut scratch);
-            }
-        }
-        let mut runs: Vec<Vec<usize>> = Vec::new();
-        let mut run: std::collections::HashMap<usize, Spans> = std::collections::HashMap::new();
-        for (i, &(to, at, len)) in copies.iter().enumerate().filter(|(i, _)| kept[*i]) {
-            if runs.is_empty() || run.get(&to).is_some_and(|s| s.meets(at, at + len)) {
-                runs.push(Vec::new());
-                run.clear();
-            }
-            run.entry(to).or_default().add(at, at + len, &mut scratch);
-            if let Some(last) = runs.last_mut() {
-                last.push(i);
-            }
-        }
-        runs
-    }
-
-    #[test]
-    fn copy_runs_matches_reference_fuzz() {
-        let mut seed: u64 = 0x1234_5678_9ABC_DEF0;
-        let mut next = || -> u64 {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let fixed: Vec<Vec<(usize, u64, u64)>> = vec![
-            vec![],
-            vec![(1, 0, 16)],
-            vec![(1, 0, 20), (1, 0, 10), (1, 10, 10)],
-            vec![(1, 5, 10), (1, 0, 10), (1, 10, 10)],
-            vec![(1, 0, 10), (1, 10, 10), (1, 5, 10)],
-            vec![(1, 5, 0), (1, 0, 5), (1, 5, 10)],
-            vec![(1, 0, 5), (1, 5, 0), (1, 5, 10)],
-            vec![(1, 0, 10), (2, 0, 10), (1, 0, 10), (3, 0, 10)],
-        ];
-        for case in &fixed {
-            let expected = copy_runs_ref(case);
-            let actual = copy_runs_core(case.len(), |i| case[i]);
-            assert_eq!(actual, expected, "fixed case failed: {case:?}");
-        }
-        for _ in 0..2000 {
-            let n = (next() % 40) as usize;
-            let bufs = 1 + (next() % 5) as usize;
-            let max_off = 1 + (next() % 64);
-            let mut case = Vec::with_capacity(n);
-            for _ in 0..n {
-                let to = 1 + (next() as usize % bufs);
-                let at = next() % max_off;
-                let len = if next() % 20 == 0 { 0 } else { 1 + (next() % 16) };
-                case.push((to, at, len));
-            }
-            let expected = copy_runs_ref(&case);
-            let actual = copy_runs_core(case.len(), |i| case[i]);
-            assert_eq!(actual, expected, "fuzz case failed: {case:?}");
-        }
-    }
-}
+mod copy_runs_tests;
 
 /// The report's line of the copy queue, per frame: copies and
 /// megabytes by [`CopyClass`], lists and fence signals, and the host
@@ -883,32 +734,7 @@ pub(crate) fn host_ram_ok() -> bool {
 }
 
 #[cfg(test)]
-mod host_ram_floor_tests {
-    use super::*;
-
-    #[test]
-    fn the_ram_floor_is_a_megabyte_count_with_a_sane_default() {
-        assert_eq!(host_ram_floor_from(None), 768);
-        assert_eq!(host_ram_floor_from(Some("512")), 512);
-        assert_eq!(host_ram_floor_from(Some(" 0 ")), 0);
-        assert_eq!(host_ram_floor_from(Some("soon")), 768);
-    }
-
-    #[test]
-    fn the_measured_death_state_is_not_room() {
-        // 147 MiB resident free with a 768 MiB floor: no new host copies.
-        assert!(!host_ram_ok_for(Some(147 << 20), 768));
-        assert!(host_ram_ok_for(Some(768 << 20), 768));
-        assert!(!host_ram_ok_for(Some((768 << 20) - (1 << 20)), 768));
-    }
-
-    #[test]
-    fn unknown_ram_and_a_zero_floor_count_as_room() {
-        assert!(host_ram_ok_for(None, 768));
-        assert!(host_ram_ok_for(Some(0), 0));
-        assert!(host_ram_ok_for(None, 0));
-    }
-}
+mod host_ram_floor_tests;
 
 /// How many references are held on a host object (its COM count): ours
 /// all, since the host's views and commands hold none. A buffer or texture
@@ -14721,39 +14547,6 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 /// The swap chain's buffer count before the three-buffer native policy
 /// and the fallback when `LARP_SWAPCHAIN_BUFFERS` is `2` or `off`.
 pub(crate) const BUFFERS: u32 = 2;
-/// Whether the swap chain was made to present without waiting for the
-/// screen's refresh and with tearing allowed (the system says it can:
-/// `DXGI_FEATURE_PRESENT_ALLOW_TEARING`). A present that names it goes to the
-/// screen when it is made, which a screen of variable refresh follows
-/// (G-SYNC, FreeSync); one that does not is held to the fixed refresh, in a
-/// window as on the whole screen. Set where the swap chain is made.
-static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// `LARP_NO_TEARING=1`: tearing is never asked for, so the swap chain is
-/// made without `ALLOW_TEARING` and every present waits for the screen
-/// ([`TEARING`], [`swap_chain_flags`], [`present_flags`]). For a tear band
-/// under a borderless window in Direct Flip. Off: tearing where the system
-/// allows it, as before. Read once.
-pub(crate) fn no_tearing() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_NO_TEARING").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
-    })
-}
-
-/// `LARP_OVERSIZED_COMPOSED=1`: a swap chain bigger than its monitor drops tearing and keeps the borderless window a pixel short. Off: as before. Read once.
-fn oversized_composed() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_OVERSIZED_COMPOSED").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")))
-}
-
-/// Whether the swap chain is wider or taller than the monitor its window is
-/// on (a picture of 3840x2160 on a 2560x1440@240 Hz screen, which shows no
-/// signal at all when that goes to Direct Flip): set where the swap chain
-/// is made, read where a borderless window is placed
-/// ([`switch_borderless`]), which then stays a pixel short of the monitor.
-static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// The swap chain's size now, `w << 32 | h`: set where it is made and at
 /// every resize.
 static OUTPUT_SIZE: AtomicU64 = AtomicU64::new(0);
@@ -14865,16 +14658,6 @@ pub(crate) fn window_pixels() -> Option<[u32; 4]> {
     Some([(size >> 32) as u32, size as u32, width, height])
 }
 
-/// The swap chain's flags, at its making and at every resize (which must
-/// name them again).
-fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
-    if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
-}
-
-/// The flags of a present at interval 0 ([`TEARING`]).
-pub(crate) fn present_flags() -> DXGI_PRESENT {
-    if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
-}
 
 
 struct Presenter {

@@ -1,6 +1,50 @@
 //! Swap-chain buffer count, present flight limit and explicit VSync parameters (VODKA 0.9.0-rc.4).
 use super::*;
 
+/// Whether the swap chain was made to present without waiting for the
+/// screen's refresh and with tearing allowed (the system says it can:
+/// `DXGI_FEATURE_PRESENT_ALLOW_TEARING`). A present that names it goes to the
+/// screen when it is made, which a screen of variable refresh follows
+/// (G-SYNC, FreeSync); one that does not is held to the fixed refresh, in a
+/// window as on the whole screen. Set where the swap chain is made.
+pub(super) static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `LARP_NO_TEARING=1`: tearing is never asked for, so the swap chain is
+/// made without `ALLOW_TEARING` and every present waits for the screen
+/// ([`TEARING`], [`swap_chain_flags`], [`present_flags`]). For a tear band
+/// under a borderless window in Direct Flip. Off: tearing where the system
+/// allows it, as before. Read once.
+pub(crate) fn no_tearing() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_NO_TEARING").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
+/// `LARP_OVERSIZED_COMPOSED=1`: a swap chain bigger than its monitor drops tearing and keeps the borderless window a pixel short. Off: as before. Read once.
+pub(super) fn oversized_composed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_OVERSIZED_COMPOSED").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")))
+}
+
+/// Whether the swap chain is wider or taller than the monitor its window is
+/// on (a picture of 3840x2160 on a 2560x1440@240 Hz screen, which shows no
+/// signal at all when that goes to Direct Flip): set where the swap chain
+/// is made, read where a borderless window is placed
+/// ([`switch_borderless`]), which then stays a pixel short of the monitor.
+pub(super) static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The swap chain's flags, at its making and at every resize (which must
+/// name them again).
+pub(super) fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
+    if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
+}
+
+/// The flags of a present at interval 0 ([`TEARING`]).
+pub(crate) fn present_flags() -> DXGI_PRESENT {
+    if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
+}
+
 const NATIVE_BUFFERS_DEFAULT: u32 = 3;
 
 /// `LARP_SWAPCHAIN_BUFFERS`: native (non-Streamline) buffer count, 2 to 4.
