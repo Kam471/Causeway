@@ -1370,6 +1370,29 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
 /// it is mapped.
 const VIEW_MOST: usize = 64 * PAGE;
 
+/// Whether a mapping joins the live views beside it ([`map_joined`]), from
+/// `LARP_VIEW_JOIN` and whether the host is Apple Wine: as asked, else
+/// disabled on Apple Wine and enabled on every other host. From `mathiash98/vodka-macos`
+/// `d36398fe` (after `zzoko/larp-macos` patch
+/// `0010-view-join-off-loading-crash.patch`).
+fn join_policy(macos: bool, setting: Option<&str>) -> bool {
+    match setting {
+        Some("0") => false,
+        Some("1") => true,
+        _ => !macos,
+    }
+}
+
+fn join_live_views() -> bool {
+    static JOIN: OnceLock<bool> = OnceLock::new();
+    *JOIN.get_or_init(|| {
+        let macos = larp_core::virtual_cpu::process().apple_wine();
+        let enabled = join_policy(macos, std::env::var("LARP_VIEW_JOIN").ok().as_deref());
+        tracing::info!(macos, enabled, "joining live views (LARP_VIEW_JOIN)");
+        enabled
+    })
+}
+
 /// [`map`], after joining the view to its neighbours: where the view that
 /// ends at `base` shows the places just before `slice`'s in the same
 /// section, or the view that starts at the range's end those just after,
@@ -1383,6 +1406,9 @@ const VIEW_MOST: usize = 64 * PAGE;
 /// too ([`joins`]).
 fn map_joined(physical: &mut Physical, mut base: usize, mut len: usize, mut slice: Slice) -> bool {
     let fresh = (base, base + len);
+    if !join_live_views() {
+        return map(physical, base, len, slice, fresh);
+    }
     let mut joined = 0;
     if let Some((&at, (size, s))) = physical.views.range(..base).next_back()
         && at + size == base
@@ -2413,6 +2439,17 @@ mod tests {
         let base = usize::MAX - 2 * PAGE;
         assert_eq!(physical_mapping_end(base, 2), Some(usize::MAX));
         assert_eq!(physical_mapping_end(base, 3), None);
+    }
+
+    #[test]
+    fn join_policy_defaults_off_on_apple_wine_and_accepts_overrides() {
+        assert!(!join_policy(true, None));
+        assert!(!join_policy(true, Some("0")));
+        assert!(!join_policy(true, Some("invalid")));
+        assert!(join_policy(true, Some("1")));
+        assert!(join_policy(false, None));
+        assert!(join_policy(false, Some("1")));
+        assert!(!join_policy(false, Some("0")));
     }
 
     #[test]

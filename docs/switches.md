@@ -856,3 +856,9 @@ Non-switch fixes in layer v62: object detail distance (`lod_scale`) now tops out
 ## Layer v63
 
 No new switches in layer v63. Non-switch fixes: the game window title now shows `Americas | Causeway | ...`; a requested FSR reset is kept across a skipped or failed dispatch and passed to frame generation; DRED device-removed reports name command lists and match breadcrumbs by list name after the pointer (diagnostic only, with `LARP_D3D12_DRED`); diagnostics builds default to the `info` log filter unless `LARP_LOG` overrides it; the HLE override-name check uses a set lookup; and saving the pipeline warm manifest creates missing parent folders. The existing `LARP_DESC_SUBMIT_REBIND` remains opt-in; the H2 A/B result and open `regions` diagnostics are recorded in `docs/port-notes.md`.
+
+## Draft PR #19 macOS switch (layer v63 unchanged)
+
+| Switch | Default | What it changes |
+|---|---|---|
+| `LARP_VIEW_JOIN` | Off on Apple Wine, on elsewhere | Controls whether `XMemMapPhysicalPages` joins a newly mapped physical-page range to live neighbouring views (`crates/larp-hle/src/modules/xmem.rs::map_joined`). A join lifts and remaps the neighbour view briefly, so another title worker can read an unmapped page; on Apple Wine each range stays mapped as its own view, while contiguous pages within one request still share a view. Set `1` to restore joins on Apple Wine for A/B, or `0` to disable joins on any host; unset uses the host default. Logged once as `joining live views (LARP_VIEW_JOIN) macos=... enabled=...`. Ported from `mathiash98/vodka-macos` `d36398fe` (after `zzoko/larp-macos` patch `0010-view-join-off-loading-crash.patch` and `baghdady92usa/larp-macos` `422c8f03`). Runtime only; no shader cache change. |

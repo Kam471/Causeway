@@ -446,7 +446,7 @@ SMB/relay streaming timing, GPU, cache or the Legal Terms screen itself: it fire
 `Confirm` during the post-confirm start/transition. Root cause remains the PC-side title
 worker path.
 
-**Fork research (candidate at the time of Play #5, not yet in Causeway):**
+**Fork research and `LARP_VIEW_JOIN`:**
 [vodka-macos `d36398fe`](https://github.com/mathiash98/vodka-macos/commit/d36398fecd218a35019087a3c0940977e6740768)
 and
 [baghdady92usa/larp-macos `422c8f03`](https://git.gtahub.st/baghdady92usa/larp-macos/commit/422c8f0356024d430a713785ac8b0f7c8b845ef1)
@@ -456,9 +456,12 @@ restoring joins for A/B; both follow `zzoko/larp-macos` patch
 briefly while mapping a longer view, so another title worker can read an unmapped page.
 `vodka-macos` reports one load that hit a read at address `0x38` with joins and passed without
 them; the larp-macos patch notes record 4/4 loads reaching the world with joins off (M4 Max
-measurements: 19.0 vs 19.4 fps and world entry 28 vs 32 s with joins on/off). Causeway's
-`crates/larp-hle/src/modules/xmem.rs::map_joined` still joins live views unconditionally; this
-is the proposed bounded fix pending A/B validation.
+measurements: 19.0 vs 19.4 fps and world entry 28 vs 32 s with joins on/off). In this branch,
+`crates/larp-hle/src/modules/xmem.rs` adds `join_policy`/`join_live_views`: joins default off
+on Apple Wine and on for other hosts (`LARP_VIEW_JOIN=0` disables joins, `=1` restores them
+for A/B), and the log prints `joining live views (LARP_VIEW_JOIN) macos=... enabled=...`.
+`map_joined` returns `map(...)` when joins are off, keeping contiguous pages of one request
+in one view. This is a bounded candidate fix pending Air/Pro A/B validation.
 
 ```sh
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
