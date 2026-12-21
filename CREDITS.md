@@ -298,3 +298,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ### Pending batch (Mothercore v0.4.0-rc1 audit)
 
 - [Mothercore](https://github.com/motherforge/mothercore) v0.4.0-rc1 commit `d2bad675` (GPL-3.0-or-later) supplied the DRED breadcrumb fallback: with device-removed data on, command lists are named after the address the layer holds them at, and device-removed report nodes match by list pointer first, then by that debug name. Causeway adapts the name to `larp list ...` and keeps the change diagnostic-only under `LARP_D3D12_DRED`. The other six commits in that release were reviewed and deferred or found not applicable; see `docs/port-notes.md`.
+
+### Pending batch (Vertex v3.3.0 audit)
+
+- [Vertex v3.3.0](https://git.gtahub.st/proneon/Vertex/releases/tag/v3.3.0) (GPL-3.0-or-later) informed three bounded ports: the `info` default log filter even in diagnostics builds (adapted from Vertex's audio/APU debug-flood fix), the O(1) HLE override-name check in `kernel.rs` (Vertex v3.3.0, from Tequila `4ceff60a`), and FSR reset retention across skipped/failed dispatches in `fsr.rs` (Mothercore `a6c4bc1f` via Vertex). Vertex's shader speed wave, title-data masks, per-frame reset gating, Build-Once pipeline, AMD coherent-view/tile-balance work and launcher/update changes were reviewed and deferred or found not applicable; see `docs/port-notes.md`.
