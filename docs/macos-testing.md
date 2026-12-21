@@ -461,7 +461,43 @@ measurements: 19.0 vs 19.4 fps and world entry 28 vs 32 s with joins on/off). In
 on Apple Wine and on for other hosts (`LARP_VIEW_JOIN=0` disables joins, `=1` restores them
 for A/B), and the log prints `joining live views (LARP_VIEW_JOIN) macos=... enabled=...`.
 `map_joined` returns `map(...)` when joins are off, keeping contiguous pages of one request
-in one view. This is a bounded candidate fix pending Air/Pro A/B validation.
+in one view. The M2 Pro fix run below eliminated the background init crash in its
+30-minute run.
+
+**M2 Pro Play #2A and `LARP_VIEW_JOIN` fix run (PR #19 head `60116dfe`, 21:14-22:10Z):**
+A warm repeat on the 16 GB M2 Pro reproduced the same title worker-thread `0xc0000005`
+(`read 0x38`, `rax=0`, 7-frame chain) while idling on `CONTROLLER DISCONNECTED` at 9
+draws/frame before Account Picker or Legal input, confirming the fault is background init
+rather than gated on pressing past Legal Notices. The repeat loaded 51,904 manifest entries
+in 3,660 ms, queued 60,673, used `loaded_with_blob=1,497` and `made_without=6,706`, wrote
+6,474 blobs (0 failures), grew the pipeline cache to 353 MiB and hit 28 `MTLCompilerService`
+helper crashes before the crash.
+
+A new private guest from `60116dfe` (run 30m06s, `LARP_VIEW_JOIN` unset) logged
+`joining live views (LARP_VIEW_JOIN) macos=true enabled=false`, finished with **0 crashes,
+0 page faults and 0 unhandled exceptions**, and streamed 2.594 GiB RX: the background init
+crash was eliminated in this run. It looked up the new `warm-manifest-v1-cw-1.bin` (miss,
+3,637 ms) while reusing the scoped blob cache; later saved that manifest at 2,317,032 B.
+It loaded 5,047 blobs (`compute` 2,729; `graphics` 476; `mesh` 1,842), made 7,315 without
+blobs (`compute` 0; `graphics` 507; `mesh` 6,808, longest 3,704.5 ms), wrote 7,278 blobs
+(1.8 MB payload, 0 failures/refused/damaged), and grew pipelines from 353 to 507 MiB.
+
+**New blocker - D3DMetal 4.0b4 AGX mesh-pipeline compile deadlock:** the fix run froze at
+`Compiling pipelines 12169 / 22866` over a dark 3-draw spinner. Both pipeline workers were
+blocked in D3DMetal/AGXMetal mesh creation
+(`CreateRenderPipelineStateWithMeshDescriptor -> createMeshProgramVariant ->
+_dispatch_group_wait_slow -> _dlock_wait`), while `MTLCompilerService` was idle; there were
+47 new helper `.ips` crashes and 1,546 AGXMetal XPC interruption errors. The stuck watchdog
+released the render-phase wait at 22:00:25Z (`left=10697`), but the progress overlay stayed
+frozen through the 22:09:55Z hard cap; Account Picker, Legal Notices and main menu/world
+were never reached. One proposed bounded fix is now in the draft: on D3DMetal, mesh
+pipelines default to the existing compute/vertex replay path instead of native mesh
+descriptors, with `LARP_METAL_MESH_NATIVE=1` restoring native mesh for rollback/A-B, and
+the stuck progress banner now hides when the watchdog releases the title. This fix still
+needs a physical warm run. Next warm run: reuse the 507 MiB cache and the new manifest,
+leave `LARP_VIEW_JOIN` unset, use default mesh replay (no `LARP_METAL_MESH_NATIVE`), and
+check whether setup UI returns without helper crashes or deadlock; use
+`LARP_METAL_MESH_NATIVE=1` only as a separate native-mesh A/B diagnostic run.
 
 ```sh
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
