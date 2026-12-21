@@ -143,28 +143,57 @@ impl Record {
     }
 
     fn body(&self) -> Vec<u8> {
-        let mut body = vec![self.count];
+        let state = self.state.as_deref().unwrap_or_default();
+        let mut body = Vec::with_capacity(2 + self.shaders.len() + state.len());
+        body.push(self.count);
         body.extend_from_slice(&self.shaders);
         body.push(u8::from(self.state.is_some()));
-        body.extend_from_slice(self.state.as_deref().unwrap_or_default());
+        body.extend_from_slice(state);
         body
     }
 }
 
 /// This run's creations: their keys and their shaders' hashes, and what
 /// of them is not looked up in the files yet (records by key, containers
-/// by hash); and the key lists ([`KEY_FILES`]).
+/// by hash).
 #[derive(Default)]
 struct Noted {
     /// Shared after the first successful scan, when
     /// LARP_CREATED_RECORD_SKIP is on. Only the saver takes the disk lock.
     indexed: Option<Arc<HashSet<String>>>,
-    keys: HashSet<String>,
+    keys: crate::host::FastSet<String>,
     fresh: Vec<(String, Vec<u8>)>,
-    shaders: HashSet<String>,
+    shaders: crate::host::FastSet<String>,
     fresh_shaders: Vec<Arc<Shader>>,
-    listed: [HashSet<String>; 3],
+}
+
+/// Draw-time key lists ([`KEY_FILES`]) kept apart from creation records so a
+/// first draw need not wait for record serialization or grow the creation
+/// sets (Tequila v0.5.2, adapted).
+#[derive(Default)]
+struct Hints {
+    listed: [crate::host::FastSet<String>; 3],
     fresh_listed: [Vec<String>; 3],
+}
+
+impl Hints {
+    fn note(&mut self, list: usize, key: &str) {
+        if self.listed[list].insert(key.to_owned()) {
+            self.fresh_listed[list].push(key.to_owned());
+        }
+    }
+}
+
+fn hints_split_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_CREATED_HINTS_SPLIT");
+        crate::said_switch(
+            "LARP_CREATED_HINTS_SPLIT",
+            on,
+            "pipeline creation: draw hints are kept apart from creation records",
+        )
+    })
 }
 
 impl Noted {
@@ -193,6 +222,7 @@ impl Noted {
 }
 
 static NOTED: Mutex<Option<Noted>> = Mutex::new(None);
+static HINTS: std::sync::LazyLock<Mutex<Hints>> = std::sync::LazyLock::new(Mutex::default);
 
 /// The title created the pipeline with `key`, described by `record`, of
 /// `shaders`: put aside for the next save, with the containers of its
@@ -202,8 +232,15 @@ pub(crate) fn note(key: &str, record: &Record, shaders: &[Arc<Shader>]) {
     if super::blobs::dir().is_none() {
         return;
     }
-    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
-    noted.get_or_insert_with(Noted::default).note(key, record, shaders);
+    if hints_split_on() {
+        let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+        noted.get_or_insert_with(Noted::default).note(key, record, shaders);
+    } else {
+        // Rollback: one lock path for records and hints, as before.
+        let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+        let _hints = HINTS.lock().unwrap_or_else(|e| e.into_inner());
+        noted.get_or_insert_with(Noted::default).note(key, record, shaders);
+    }
 }
 
 /// A draw asked for the quad mask variant of the pipeline with `key`.
@@ -228,20 +265,32 @@ fn note_key(list: usize, key: &str) {
     if super::blobs::dir().is_none() {
         return;
     }
-    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
-    let noted = noted.get_or_insert_with(Noted::default);
-    if noted.listed[list].insert(key.to_owned()) {
-        noted.fresh_listed[list].push(key.to_owned());
+    if hints_split_on() {
+        let mut hints = HINTS.lock().unwrap_or_else(|e| e.into_inner());
+        hints.note(list, key);
+    } else {
+        let _noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut hints = HINTS.lock().unwrap_or_else(|e| e.into_inner());
+        hints.note(list, key);
     }
 }
 
 /// Whether anything waits for a save.
 pub(crate) fn waiting() -> bool {
-    NOTED
+    let notes = NOTED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .is_some_and(|n| !n.fresh.is_empty() || !n.fresh_shaders.is_empty() || n.fresh_listed.iter().any(|l| !l.is_empty()))
+        .is_some_and(|n| !n.fresh.is_empty() || !n.fresh_shaders.is_empty());
+    if notes {
+        return true;
+    }
+    HINTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .fresh_listed
+        .iter()
+        .any(|l| !l.is_empty())
 }
 
 /// The files as the saves of this run know them: the keys of the list's
@@ -379,34 +428,44 @@ pub(crate) fn save() -> Option<io::Result<(usize, usize)>> {
     let dir = super::blobs::dir()?;
     // Held over the writes: one save at a time.
     let mut disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
-    save_to(dir, &mut disk, &NOTED, append_shaders)
+    save_to(dir, &mut disk, &NOTED, &HINTS, append_shaders)
 }
 
 fn save_to(
     dir: &Path,
     disk: &mut Option<Disk>,
     noted: &Mutex<Option<Noted>>,
+    hints: &Mutex<Hints>,
     append_shaders: impl FnOnce(&Path, u64, &[Arc<Shader>]) -> io::Result<u64>,
 ) -> Option<io::Result<(usize, usize)>> {
-    let (fresh, fresh_shaders, fresh_listed) = {
+    // Lock order: creation records, then hints (same as note/note_key).
+    let (fresh, fresh_shaders) = {
         let mut noted = noted.lock().unwrap_or_else(|e| e.into_inner());
-        let noted = noted.as_mut()?;
-        (
-            std::mem::take(&mut noted.fresh),
-            std::mem::take(&mut noted.fresh_shaders),
-            std::mem::take(&mut noted.fresh_listed),
-        )
+        match noted.as_mut() {
+            Some(noted) => (
+                std::mem::take(&mut noted.fresh),
+                std::mem::take(&mut noted.fresh_shaders),
+            ),
+            None => (Vec::new(), Vec::new()),
+        }
+    };
+    let fresh_listed = {
+        let mut hints = hints.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut hints.fresh_listed)
     };
     if fresh.is_empty() && fresh_shaders.is_empty() && fresh_listed.iter().all(Vec::is_empty) {
         return None;
     }
-    let put_back = |new_shaders, new, new_listed: [Vec<String>; 3]| {
-        if let Some(noted) = noted.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    let put_back = |new_shaders: Vec<Arc<Shader>>, new: Vec<(String, Vec<u8>)>, new_listed: [Vec<String>; 3]| {
+        if !new_shaders.is_empty() || !new.is_empty() {
+            let mut noted = noted.lock().unwrap_or_else(|e| e.into_inner());
+            let noted = noted.get_or_insert_with(Noted::default);
             noted.fresh_shaders.extend::<Vec<_>>(new_shaders);
             noted.fresh.extend::<Vec<_>>(new);
-            for (fresh, new) in noted.fresh_listed.iter_mut().zip(new_listed) {
-                fresh.extend(new);
-            }
+        }
+        let mut hints = hints.lock().unwrap_or_else(|e| e.into_inner());
+        for (fresh, new) in hints.fresh_listed.iter_mut().zip(new_listed) {
+            fresh.extend(new);
         }
     };
     let disk = match disk {
@@ -805,6 +864,143 @@ pub(crate) fn visit_list(visit: impl FnMut(Listed)) {
     }
 }
 
+/// Cold host pipelines (Tequila v0.5.x `pipeline/created.rs` `cold`, f1b0334
+/// and 1ba5369): the book of made pipelines and their last binds. Its sweep
+/// does nothing unless `crate::cardmem::cold_pipelines_wanted`: memory is
+/// short, at most once a second, and then lets go of at most [`SWEEP_MOST`]
+/// pipelines, oldest first, none drawn within [`after_us`]. Pinned
+/// pipelines (compute, lasting, the culling chain, drawn-tier preloads)
+/// never enter it (`make` `cold_pinned`). `make` holds each made pipeline in
+/// a replaceable slot, empties it for a pipeline let go, keeps the host
+/// pipeline past every recording that may have bound it (`LIMBO`) and hands
+/// it to `crate::host::retire`. The blobs on disk stay, so a pipeline let
+/// go and drawn again is made from its blob.
+///
+/// `LARP_COLD_PSO_EVICT` (default off, nothing is let go, as 0.4.3;
+/// `1`/`on`/`true`/`yes`: cold pipelines may be let go) and
+/// `LARP_COLD_PSO_AFTER_S` (seconds without a draw: default
+/// [`COLD_AFTER_S`], [`TIGHT_COLD_AFTER_S`] on a card of at most
+/// [`TIGHT_CARD`]; at least [`LEAST_AFTER_S`]). Both are runtime-only in the
+/// warm manifest.
+pub(crate) mod cold {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    /// Seconds without a draw before a pipeline may be let go (Tequila
+    /// v0.5.2: 120 s; two minutes undrawn under pressure is the day's, not a
+    /// scene that comes back every minute or so).
+    pub(crate) const COLD_AFTER_S: u64 = 120;
+    /// [`COLD_AFTER_S`] on a card of at most [`TIGHT_CARD`].
+    pub(crate) const TIGHT_COLD_AFTER_S: u64 = 90;
+    /// The least `LARP_COLD_PSO_AFTER_S` honoured.
+    pub(crate) const LEAST_AFTER_S: u64 = 30;
+    /// A card's budget at most this is tight (`crate::cardmem`'s own line).
+    pub(crate) const TIGHT_CARD: u64 = 12 << 30;
+    /// The most a sweep lets go: each one drawn again costs a make from its blob.
+    pub(crate) const SWEEP_MOST: usize = 256;
+    /// The least time between two sweeps that look, in microseconds.
+    pub(crate) const SWEEP_EVERY_US: u64 = 1_000_000;
+
+    /// Whether `budget` (bytes; 0: unknown) is a tight card's.
+    pub(crate) fn tight(budget: u64) -> bool {
+        budget != 0 && budget <= TIGHT_CARD
+    }
+
+    /// `LARP_COLD_PSO_EVICT` as `setting`: off unless set to anything but
+    /// `0`/`off`/`false`/`no` (off by default since 0.5 test5: night
+    /// pipelines let go were made again late, distant building lights popped in).
+    pub(crate) fn enabled_from(setting: Option<&str>) -> bool {
+        setting.is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    }
+
+    /// Whether cold pipelines may be let go at all (`LARP_COLD_PSO_EVICT`).
+    pub(crate) fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = enabled_from(std::env::var("LARP_COLD_PSO_EVICT").ok().as_deref());
+            if !on {
+                tracing::info!("pipelines: cold host pipelines are never let go (LARP_COLD_PSO_EVICT off)");
+            }
+            on
+        })
+    }
+
+    /// The microseconds without a draw after which a pipeline may be let
+    /// go, by `LARP_COLD_PSO_AFTER_S` as `setting` (whole seconds, at least
+    /// [`LEAST_AFTER_S`]) or the default for a `tight` card or not.
+    pub(crate) fn after_us_from(setting: Option<&str>, tight: bool) -> u64 {
+        let default = if tight { TIGHT_COLD_AFTER_S } else { COLD_AFTER_S };
+        let seconds = setting.and_then(|v| v.trim().parse::<u64>().ok()).map_or(default, |s| s.max(LEAST_AFTER_S));
+        seconds.saturating_mul(1_000_000)
+    }
+
+    /// [`after_us_from`] with the run's `LARP_COLD_PSO_AFTER_S`.
+    pub(crate) fn after_us(tight: bool) -> u64 {
+        static SETTING: OnceLock<Option<String>> = OnceLock::new();
+        after_us_from(SETTING.get_or_init(|| std::env::var("LARP_COLD_PSO_AFTER_S").ok()).as_deref(), tight)
+    }
+
+    /// The tracked pipelines by key: the handle and its last draw.
+    pub(crate) struct Cold<H> {
+        entries: HashMap<String, (H, u64)>,
+        swept_us: Option<u64>,
+    }
+
+    impl<H> Default for Cold<H> {
+        fn default() -> Self {
+            Self { entries: HashMap::new(), swept_us: None }
+        }
+    }
+
+    impl<H> Cold<H> {
+        /// The pipeline `key` was made (or bound first) at `now_us`, which
+        /// counts as a draw. A make again replaces the old.
+        pub(crate) fn made(&mut self, key: &str, handle: H, now_us: u64) -> Option<H> {
+            self.entries.insert(key.to_owned(), (handle, now_us)).map(|(h, _)| h)
+        }
+
+        /// A draw bound `key` at `now_us`.
+        pub(crate) fn drawn(&mut self, key: &str, now_us: u64) {
+            if let Some((_, last)) = self.entries.get_mut(key) {
+                *last = (*last).max(now_us);
+            }
+        }
+
+        /// How many pipelines are tracked.
+        pub(crate) fn len(&self) -> usize {
+            self.entries.len()
+        }
+
+        /// One sweep at `now_us`: with `wanted` false (no memory pressure)
+        /// nothing is looked at; else those not drawn for more than
+        /// `after_us` go, oldest first. Each pipeline let go goes to
+        /// `retire`, which must hold it until the card is done with it.
+        pub(crate) fn sweep(&mut self, now_us: u64, after_us: u64, wanted: bool, mut retire: impl FnMut(H)) -> usize {
+            if !wanted || self.swept_us.is_some_and(|at| now_us.saturating_sub(at) < SWEEP_EVERY_US) {
+                return 0;
+            }
+            self.swept_us = Some(now_us);
+            let mut cold: Vec<(u64, String)> = self
+                .entries
+                .iter()
+                .filter(|(_, (_, last))| now_us.saturating_sub(*last) > after_us)
+                .map(|(key, &(_, last))| (last, key.clone()))
+                .collect();
+            // The oldest first: only their last draws order them.
+            if cold.len() > SWEEP_MOST {
+                cold.select_nth_unstable_by_key(SWEEP_MOST, |&(last_us, _)| last_us);
+                cold.truncate(SWEEP_MOST);
+            }
+            for (_, key) in &cold {
+                if let Some((handle, _)) = self.entries.remove(key) {
+                    retire(handle);
+                }
+            }
+            cold.len()
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "created/tests.rs"]
 mod registration_tests;
@@ -927,6 +1123,23 @@ mod tests {
     }
 
     #[test]
+    fn hints_deduplicate_draw_keys_apart_from_creation_records() {
+        let mut hints = Hints::default();
+        hints.note(DRAWN, "alpha");
+        hints.note(DRAWN, "alpha");
+        hints.note(USED, "beta");
+        assert_eq!(hints.fresh_listed[DRAWN], ["alpha"]);
+        assert_eq!(hints.fresh_listed[USED], ["beta"]);
+        let mut noted = Noted::default();
+        let record = Record::new(false);
+        let shader = super::super::shader("compute", b"hints apart from records");
+        noted.note("key", &record, std::slice::from_ref(&shader));
+        assert_eq!(noted.fresh.len(), 1);
+        assert_eq!(noted.fresh_shaders.len(), 1);
+        assert!(hints.fresh_listed[DRAWN] == ["alpha"]);
+    }
+
+    #[test]
     fn only_an_initial_encoding_mark_is_ignored_in_pipeline_history() {
         let key = "ab".repeat(16);
         let line = format!("\u{feff}{key}");
@@ -979,22 +1192,22 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut listed: [HashSet<String>; 3] = Default::default();
-        listed[DRAWN] = HashSet::from(["aaa".to_owned(), "bbb".to_owned()]);
+        let mut listed: [crate::host::FastSet<String>; 3] = Default::default();
+        listed[DRAWN] = ["aaa".to_owned(), "bbb".to_owned()].into_iter().collect();
         let mut fresh_listed: [Vec<String>; 3] = Default::default();
         fresh_listed[DRAWN] = vec!["aaa".to_owned(), "bbb".to_owned()];
-        let noted = Mutex::new(Some(Noted { listed, fresh_listed, ..Noted::default() }));
+        let hints = Mutex::new(Hints { listed, fresh_listed });
+        let noted = Mutex::new(Some(Noted::default()));
         let mut disk = None;
-        assert!(matches!(save_to(&dir, &mut disk, &noted, append_shaders), Some(Ok((0, 0)))));
+        assert!(matches!(save_to(&dir, &mut disk, &noted, &hints, append_shaders), Some(Ok((0, 0)))));
         assert_eq!(read_keys(&dir, DRAWN), HashSet::from(["aaa".to_owned(), "bbb".to_owned()]));
         // Re-noting an existing key and a new key appends only the new key on disk.
         {
-            let mut guard = noted.lock().unwrap();
-            let n = guard.as_mut().unwrap();
-            n.fresh_listed[DRAWN].push("aaa".to_owned());
-            n.fresh_listed[DRAWN].push("ccc".to_owned());
+            let mut guard = hints.lock().unwrap();
+            guard.fresh_listed[DRAWN].push("aaa".to_owned());
+            guard.fresh_listed[DRAWN].push("ccc".to_owned());
         }
-        assert!(matches!(save_to(&dir, &mut disk, &noted, append_shaders), Some(Ok((0, 0)))));
+        assert!(matches!(save_to(&dir, &mut disk, &noted, &hints, append_shaders), Some(Ok((0, 0)))));
         let raw = std::fs::read_to_string(dir.join(KEY_FILES[DRAWN])).unwrap();
         let lines: Vec<&str> = raw.lines().collect();
         assert_eq!(lines, vec!["aaa", "bbb", "ccc"]);
@@ -1027,5 +1240,107 @@ mod tests {
             assert_eq!(expected.get_or_insert(digest), &digest);
             println!("listed resolver cached={fast} records={} references={used} containers={} ms={:.2}", recipes.len(), stored.0.len(), began.elapsed().as_secs_f64() * 1000.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod cold_tests {
+    use super::cold::{
+        COLD_AFTER_S, Cold, LEAST_AFTER_S, SWEEP_EVERY_US, SWEEP_MOST, TIGHT_CARD, TIGHT_COLD_AFTER_S,
+        after_us_from, enabled_from, tight,
+    };
+
+    const MINUTE_US: u64 = 60_000_000;
+    const AFTER_US: u64 = COLD_AFTER_S * 1_000_000;
+
+    fn hex_key(n: u32) -> String {
+        format!("{n:032x}")
+    }
+
+    #[test]
+    fn no_cold_pipeline_is_let_go_without_memory_pressure() {
+        let mut cold = Cold::default();
+        for n in 0..100 {
+            cold.made(&hex_key(n), n, 0);
+        }
+        // Level 0 on a card with room: an hour later, nothing.
+        let mut retired = Vec::new();
+        assert_eq!(cold.sweep(60 * MINUTE_US, AFTER_US, false, |h| retired.push(h)), 0);
+        assert!(retired.is_empty());
+        assert_eq!(cold.len(), 100);
+    }
+
+    #[test]
+    fn under_pressure_only_stale_pipelines_go_and_to_the_retire_queue() {
+        let mut cold = Cold::default();
+        let now = 20 * MINUTE_US;
+        // A cutscene's pipeline drawn 15 minutes ago, an interior's 6.
+        cold.made(&hex_key(1), "cutscene", 5 * MINUTE_US);
+        cold.made(&hex_key(2), "interior", 0);
+        cold.drawn(&hex_key(2), 14 * MINUTE_US);
+        // Drawn exactly the cold age ago, or a minute ago: hot.
+        cold.made(&hex_key(3), "street", 0);
+        cold.drawn(&hex_key(3), now - AFTER_US);
+        cold.made(&hex_key(4), "car", now - MINUTE_US);
+        // A draw never moves a last draw back.
+        cold.drawn(&hex_key(1), 0);
+        // The retire queue holds what goes until the submissions finish.
+        let mut retiring = Vec::new();
+        assert_eq!(cold.sweep(now, AFTER_US, true, |h| retiring.push(h)), 2);
+        retiring.sort_unstable();
+        assert_eq!(retiring, ["cutscene", "interior"]);
+        assert_eq!(cold.len(), 2);
+        // Drawn again, made again from its blob: tracked anew.
+        assert!(cold.made(&hex_key(1), "cutscene again", now).is_none());
+        assert_eq!(cold.len(), 3);
+        // A tight card's shorter age lets the street's go a second later.
+        assert_eq!(cold.sweep(now + SWEEP_EVERY_US, TIGHT_COLD_AFTER_S * 1_000_000, true, |h| retiring.push(h)), 1);
+        assert_eq!(retiring.last(), Some(&"street"));
+    }
+
+    #[test]
+    fn a_sweep_lets_go_at_most_the_oldest_sweep_most_and_looks_once_a_second() {
+        let mut cold = Cold::default();
+        let count = SWEEP_MOST as u32 + 44;
+        for n in 0..count {
+            cold.made(&hex_key(n), n, u64::from(n));
+        }
+        let now = AFTER_US + 10 * MINUTE_US;
+        let mut retired = Vec::new();
+        assert_eq!(cold.sweep(now, AFTER_US, true, |h| retired.push(h)), SWEEP_MOST);
+        retired.sort_unstable();
+        assert_eq!(retired, (0..SWEEP_MOST as u32).collect::<Vec<_>>(), "the oldest draws first");
+        // Within a second of the last look: nothing, whatever the pressure.
+        assert_eq!(cold.sweep(now + SWEEP_EVERY_US - 1, AFTER_US, true, |_| unreachable!()), 0);
+        assert_eq!(cold.sweep(now + SWEEP_EVERY_US, AFTER_US, true, |h| retired.push(h)), 44);
+        assert_eq!(cold.len(), 0);
+        // A sweep with no pressure does not count as a look.
+        let mut cold = Cold::default();
+        cold.made(&hex_key(0), 0, 0);
+        assert_eq!(cold.sweep(now, AFTER_US, false, |_| unreachable!()), 0);
+        assert_eq!(cold.sweep(now, AFTER_US, true, |_| {}), 1);
+    }
+
+    #[test]
+    fn the_cold_switches_read_their_settings() {
+        // LARP_COLD_PSO_EVICT: off unless turned on (upstream v0.5.2).
+        assert!(!enabled_from(None));
+        assert!(enabled_from(Some("1")));
+        assert!(enabled_from(Some("on")));
+        for off in ["0", "off", " FALSE ", "no"] {
+            assert!(!enabled_from(Some(off)), "{off}");
+        }
+        // LARP_COLD_PSO_AFTER_S: 120 s, 90 s on a tight card, at least 30 s.
+        assert_eq!(after_us_from(None, false), 120_000_000);
+        assert_eq!(after_us_from(None, true), 90_000_000);
+        assert_eq!(after_us_from(Some("600"), true), 600_000_000);
+        assert_eq!(after_us_from(Some(" 240 "), false), 240_000_000);
+        assert_eq!(after_us_from(Some("5"), false), LEAST_AFTER_S * 1_000_000);
+        assert_eq!(after_us_from(Some("soon"), false), 120_000_000);
+        // A 12 GiB card is tight; an unknown budget or a 16 GB one not.
+        assert!(tight(TIGHT_CARD));
+        assert!(tight(8 << 30));
+        assert!(!tight(TIGHT_CARD + 1));
+        assert!(!tight(0));
     }
 }

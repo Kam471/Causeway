@@ -305,7 +305,7 @@ pub struct Preview {
 
 // No network details, paths or arbitrary text from another saved profile cross
 // the bridge. Unknown custom switches can still be counted and changed.
-fn display(name: &str, option: Option<model::Value>) -> Option<model::Value> {
+pub(crate) fn display(name: &str, option: Option<model::Value>) -> Option<model::Value> {
     let key = name.strip_prefix("LARP_")?;
     if !key
         .bytes()

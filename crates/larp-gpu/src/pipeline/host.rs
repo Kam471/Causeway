@@ -7,8 +7,7 @@
 
 use std::borrow::Cow;
 use std::ffi::{CStr, CString};
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 
 use larp_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -17,7 +16,21 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Interface, PCSTR};
 
 use super::{Shader, Translated};
-use crate::host::host;
+use crate::host::{FastMap, host};
+
+/// `LARP_PIPELINE_LOOKUP_FAST` (default on; `0`/`off` restores allocating a
+/// fresh root key and formatting the shader name at each use): Tequila v0.5.2.
+fn lookup_fast_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_PIPELINE_LOOKUP_FAST");
+        crate::said_switch(
+            "LARP_PIPELINE_LOOKUP_FAST",
+            on,
+            "pipeline creation: root-key lookup buffers are reused and shader names formatted once",
+        )
+    })
+}
 
 pub(crate) mod replay;
 
@@ -577,8 +590,8 @@ pub(crate) struct TablePlan {
     pub(crate) every_slot: bool,
     /// The constant views in the table the shader reads (`constant_reads`):
     /// dword of the view, end of its reads at fixed offsets, reads at
-    /// computed ones. Diagnostics builds.
-    #[cfg(feature = "diagnostics")]
+    /// computed ones. Read by the host's table binding to bound raw views by
+    /// the actual descriptor size (`LARP_PROMOTED_CBV_BOUNDS`).
     pub(crate) constant_reads: Vec<(u32, u32, u32)>,
 }
 
@@ -649,7 +662,6 @@ impl Plan {
                         bits
                     },
                     every_slot: host.slot_views.contains(&(slot, larp_shader::emit::EVERY_ENTRY)),
-                    #[cfg(feature = "diagnostics")]
                     constant_reads: host
                         .constant_reads
                         .iter()
@@ -684,6 +696,10 @@ impl Stage {
 }
 
 pub(crate) struct HostPipeline {
+    /// Whether its program is one of the hair colour-table resolves, which
+    /// name the two colour textures whose uploads are snapshotted at
+    /// recording (`crate::hairtables`).
+    pub(crate) hair_resolve: bool,
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
@@ -693,6 +709,10 @@ pub(crate) struct HostPipeline {
     pub(crate) replay: Option<Box<replay::Pipeline>>,
     pub(crate) pso: ID3D12PipelineState,
     pub(crate) root: ID3D12RootSignature,
+    /// The raw-reflection sibling PSO of a raw program's compute pipeline
+    /// (`crate::rrraw`), when one was asked for and made or reserved (ported
+    /// from LMB v0.8.1).
+    pub(crate) sibling: Option<Sibling>,
     /// Vertex, then pixel stage, or the compute stage.
     pub(crate) stages: Vec<Stage>,
     /// The vertex buffer slots it reads (bit per slot).
@@ -841,6 +861,64 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
 }
 
 impl HostPipeline {
+    /// The pipeline state bound for `token`: the raw-reflection sibling when
+    /// one is published for the token's program and keep mask, else the
+    /// stock pipeline (ported from LMB v0.8.1).
+    #[inline]
+    pub(crate) fn bound_pso(&self, token: crate::rrraw::state::Token) -> &ID3D12PipelineState {
+        match &self.sibling {
+            None => &self.pso,
+            Some(Sibling::Raw(raw)) => raw.bound(token).unwrap_or(&self.pso),
+        }
+    }
+
+    /// Before a raw frame is bound: makes the cull sibling for the keep mask
+    /// asked for this frame (`LARP_RR_RAW_KEEP`), ported from LMB v0.8.1.
+    pub(crate) fn prepare_raw_frame(&self) {
+        let (Some(Sibling::Raw(raw)), Some(stage)) = (&self.sibling, self.stages.first()) else { return };
+        if raw.program == crate::rrraw::state::CULL
+            && let Some(keep) = crate::rrraw::state::keep_asked()
+        {
+            raw.make(stage, &self.root, keep);
+        }
+    }
+
+    /// Notes what a dispatch of `program` under `token` executed with `pso`
+    /// bound: the sibling when it was the raw PSO, or the absent-sibling taint
+    /// when a raw token asked for one and none was bound (ported from LMB
+    /// v0.8.1).
+    pub(crate) fn raw_executed(
+        &self,
+        list: &crate::host::HostList,
+        program: u64,
+        token: crate::rrraw::state::Token,
+        boot: Option<crate::rrraw::state::BootFrame>,
+        pso: usize,
+    ) {
+        let sibling = matches!(&self.sibling, Some(Sibling::Raw(raw))
+            if raw.bound(token).is_some_and(|sibling| sibling.as_raw() as usize == pso));
+        if let Some(frame) = boot {
+            use crate::rrraw::state::{BootNote, boot_note};
+            boot_note(list, frame, BootNote::Dispatch { program, sibling });
+            return;
+        }
+        match raw_dispatch(token, sibling) {
+            RawDispatch::Sibling => crate::rrraw::state::note_bound(program, token),
+            RawDispatch::Absent => raw_sibling_absent(),
+            RawDispatch::Stock => {}
+        }
+    }
+
+    /// The first stage's shader hash as a number, if it parses.
+    pub(crate) fn raw_program(&self) -> Option<u64> {
+        self.raw_programs().next()
+    }
+
+    /// Every stage's shader hash as a number, in stage order.
+    pub(crate) fn raw_programs(&self) -> impl Iterator<Item = u64> + Clone + '_ {
+        self.stages.iter().filter_map(|stage| u64::from_str_radix(&stage.shader.hash, 16).ok())
+    }
+
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader. With `quad`, the quad mask
     /// variant of the graphics one (`super::quad_pipeline`).
@@ -848,7 +926,9 @@ impl HostPipeline {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
         // has on disk from here on.
-        super::blobs::label(format!("{shaders:?}"));
+        let cached_name = lookup_fast_on().then(|| format!("{shaders:?}"));
+        let shader_name = || cached_name.clone().unwrap_or_else(|| format!("{shaders:?}"));
+        super::blobs::label(shader_name());
         let find = |stage| shaders.iter().find(|s| s.stage == stage);
         let compute = match shaders {
             [cs] if cs.stage == "compute" => Some(cs),
@@ -1253,15 +1333,26 @@ impl HostPipeline {
                 }
             };
             tracing::trace!(?shaders, "host pipeline: made");
-            crate::host::name(&pso, || format!("{shaders:?}"));
+            crate::host::name(&pso, || shader_name());
+            let raw_program = bound.first().and_then(|stage| stage.shader.rr_raw_wanted());
+            let sibling = match (bound.first(), raw_program) {
+                (Some(stage), Some(program)) => {
+                    let blob = root_blob.clone();
+                    let name = move |bytes: &[u8]| super::blobs::name("compute", &blob, &[bytes], "");
+                    Some(Sibling::Raw(RawSibling::new(program, stage, &host.device, &root, Box::new(name))))
+                }
+                _ => None,
+            };
             return Some(HostPipeline {
+                hair_resolve: crate::hairtables::resolves(&shaders[0].hash),
                 compute: true,
                 mesh: false,
                 replay: None,
                 pso,
                 root,
+                sibling,
                 stages: bound,
-                name: format!("{shaders:?}"),
+                name: shader_name(),
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
@@ -1320,15 +1411,17 @@ impl HostPipeline {
                 }
             };
             tracing::trace!(?shaders, "host mesh pipeline: made");
-            crate::host::name(&pso, || format!("{shaders:?}"));
+            crate::host::name(&pso, || shader_name());
             return Some(HostPipeline {
+                hair_resolve: false,
                 compute: false,
                 mesh: true,
                 replay: None,
                 pso,
                 root,
+                sibling: None,
                 stages: bound,
-                name: format!("{shaders:?}"),
+                name: shader_name(),
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
@@ -1448,7 +1541,7 @@ impl HostPipeline {
             }
         };
         tracing::trace!(?shaders, "host pipeline: made");
-        crate::host::name(&pso, || format!("{shaders:?}"));
+        crate::host::name(&pso, || shader_name());
         tracing::trace!(
             ?shaders,
             depth = ?g.depth,
@@ -1460,13 +1553,15 @@ impl HostPipeline {
             "host pipeline: graphics state"
         );
         Some(HostPipeline {
+            hair_resolve: false,
             compute: false,
             mesh: false,
             replay: None,
             pso,
             root,
+            sibling: None,
             stages: bound,
-            name: format!("{shaders:?}"),
+            name: shader_name(),
             slots: g.slots(),
             inputs: g.elements(),
             rects: rect_gs.is_some(),
@@ -1503,6 +1598,196 @@ impl HostPipeline {
                 )
             },
         })
+    }
+}
+
+/// The raw-reflection sibling of a compute pipeline (ported from LMB v0.8.1;
+/// no RR strip sibling in this fork). Only the raw form is ported.
+pub(crate) enum Sibling {
+    Raw(RawSibling),
+}
+
+/// How many keep-mask siblings one program keeps (the cull program's masks
+/// from `LARP_RR_RAW_KEEP`).
+const RAW_KEEP_SLOTS: usize = 4;
+
+/// The blob-name closure of a raw sibling: the root signature and the variant
+/// DXIL in, the blob's cache name out.
+type RawName = Box<dyn Fn(&[u8]) -> String + Send + Sync>;
+
+struct KeepSlot<T> {
+    key: u16,
+    made: OnceLock<Option<T>>,
+}
+
+struct KeepSlots<T>([OnceLock<KeepSlot<T>>; RAW_KEEP_SLOTS]);
+
+impl<T> KeepSlots<T> {
+    fn new() -> Self {
+        Self(Default::default())
+    }
+
+    fn made(&self, key: u16) -> Option<&T> {
+        self.0.iter().filter_map(OnceLock::get).find(|slot| slot.key == key)?.made.get()?.as_ref()
+    }
+
+    fn reserve(&self, key: u16) -> Option<&KeepSlot<T>> {
+        self.0
+            .iter()
+            .map(|slot| slot.get_or_init(|| KeepSlot { key, made: OnceLock::new() }))
+            .find(|slot| slot.key == key)
+    }
+
+    /// Reserves a slot for `key` and makes its program once; returns the
+    /// maker's result, or `None` when another thread made or reserved it.
+    fn fill(&self, key: u16, make: impl FnOnce() -> Result<T, crate::rrraw::state::Refusal>) -> Option<crate::rrraw::state::SiblingResult> {
+        let Some(slot) = self.reserve(key) else {
+            return Some(Err(crate::rrraw::state::Refusal::NoSlot));
+        };
+        let mut published = None;
+        slot.made.get_or_init(|| {
+            let made = make();
+            published = Some(made.as_ref().map(|_| ()).map_err(|refusal| *refusal));
+            made.ok()
+        });
+        published
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RawDispatch {
+    Sibling,
+    Absent,
+    Stock,
+}
+
+fn raw_dispatch(token: crate::rrraw::state::Token, sibling_bound: bool) -> RawDispatch {
+    match (sibling_bound, token.raw) {
+        (true, _) => RawDispatch::Sibling,
+        (false, true) => RawDispatch::Absent,
+        (false, false) => RawDispatch::Stock,
+    }
+}
+
+/// The keep-mask key of `program`'s sibling: only the cull program's sibling
+/// varies by keep mask; the others have one per program.
+fn raw_key(program: u64, keep: u16) -> u16 {
+    if program == crate::rrraw::state::CULL { keep } else { 0 }
+}
+
+fn raw_bound_key(program: u64, token: crate::rrraw::state::Token) -> Option<u16> {
+    token.raw.then(|| raw_key(program, token.knobs.keep))
+}
+
+pub(crate) struct RawSibling {
+    program: u64,
+    device: ID3D12Device,
+    name: RawName,
+    made: KeepSlots<ID3D12PipelineState>,
+}
+
+impl RawSibling {
+    fn new(program: u64, stage: &Stage, device: &ID3D12Device, root: &ID3D12RootSignature, name: RawName) -> Self {
+        let sibling = Self { program, device: device.clone(), name, made: KeepSlots::new() };
+        // Eager make (this fork has no cached-only pipeline warm pass): the
+        // boot sibling is made as the stock pipeline is.
+        sibling.make(stage, root, crate::rrraw::state::boot_keep());
+        sibling
+    }
+
+    #[inline]
+    fn bound(&self, token: crate::rrraw::state::Token) -> Option<&ID3D12PipelineState> {
+        self.made.made(raw_bound_key(self.program, token)?)
+    }
+
+    fn make(&self, stage: &Stage, root: &ID3D12RootSignature, keep: u16) {
+        let filled = self.made.fill(raw_key(self.program, keep), || rr_raw_sibling(stage, &self.device, root, &self.name, keep));
+        if let Some(result) = filled {
+            crate::rrraw::state::note_sibling(self.program, keep, result);
+        }
+    }
+}
+
+#[cold]
+fn raw_sibling_absent() {
+    crate::rrraw::state::taint(crate::rrraw::state::Taint::Refused(crate::rrraw::SIBLING_ABSENT));
+}
+
+/// The host shader fields a binding depends on, comparing stock and raw
+/// variant (ported from LMB v0.8.1 `dual::abi_difference`; this fork's
+/// `HostShader` fields).
+fn abi_difference(a: &larp_shader::emit::HostShader, b: &larp_shader::emit::HostShader) -> Option<&'static str> {
+    let fields: [(&'static str, bool); 9] = [
+        ("stage", a.stage == b.stage),
+        ("user_data", a.user_data == b.user_data),
+        ("static_samplers", a.static_samplers == b.static_samplers),
+        ("root_cbvs", a.root_cbvs == b.root_cbvs),
+        ("root_srvs", a.root_srvs == b.root_srvs),
+        ("root_uavs", a.root_uavs == b.root_uavs),
+        ("root_indexed_views", a.root_indexed_views == b.root_indexed_views),
+        ("half_views", a.half_views == b.half_views),
+        ("slot_views", a.slot_views == b.slot_views),
+    ];
+    fields.iter().find(|(_, same)| !same).map(|(name, _)| *name)
+}
+
+/// Makes the raw-reflection sibling PSO of `stage`'s compute program with
+/// keep mask `keep`: the variant DXIL under the same root signature, refused
+/// when the stock program binds as other than its translation, when the
+/// variant's bindings differ from the stock translation's, when its code is
+/// empty or the same as stock, or when the host refuses it.
+fn rr_raw_sibling(
+    stage: &Stage,
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    name: &dyn Fn(&[u8]) -> String,
+    keep: u16,
+) -> Result<ID3D12PipelineState, crate::rrraw::state::Refusal> {
+    use crate::rrraw::state::Refusal;
+    let hash = &stage.shader.hash;
+    let stock = stage.translated();
+    if stage.quad || stock.replaced {
+        return Err(Refusal::BoundOther);
+    }
+    let other_keep;
+    let variant = if keep == crate::rrraw::state::boot_keep() {
+        stage.shader.rr_raw_translated()
+    } else {
+        other_keep = stage.shader.rr_raw_translated_for(keep);
+        other_keep.as_deref()
+    }
+    .ok_or(Refusal::NoDxil)?;
+    if let Some(field) = abi_difference(&stock.host, &variant.host) {
+        return Err(Refusal::Abi(field));
+    }
+    if stock.host.samplers != variant.host.samplers {
+        return Err(Refusal::Abi("samplers"));
+    }
+    let code = variant.host.dxil.as_slice();
+    if code.is_empty() {
+        return Err(Refusal::NoDxil);
+    }
+    if stock.host.dxil.as_slice() == code {
+        return Err(Refusal::SameAsStock);
+    }
+    let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        // SAFETY: a borrowed pointer the description never releases.
+        pRootSignature: unsafe { std::mem::transmute_copy(root) },
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+        ..Default::default()
+    };
+    let made = super::blobs::pipeline(&name(code), "compute", |cached| unsafe {
+        device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+    });
+    match made {
+        Ok(pso) => {
+            crate::host::name(&pso, || format!("{hash} rr raw {keep:03x}"));
+            Ok(pso)
+        }
+        Err(error) => {
+            tracing::warn!(%hash, keep, %error, "rr raw variant: refused, the stock program stays bound");
+            Err(Refusal::PsoRefused)
+        }
     }
 }
 
@@ -1790,12 +2075,19 @@ struct SamplerKey {
 /// A distinct root signature description: the device, the stage set
 /// (compute's is the only flag difference) and every parameter and static
 /// sampler ([`ParamKey`], [`SamplerKey`]).
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Default, Debug, PartialEq, Eq, Hash)]
 struct RootKey {
     device: usize,
     compute: bool,
     params: Vec<ParamKey>,
     samplers: Vec<SamplerKey>,
+}
+
+// Reuse only the lookup buffers. No borrowed descriptor pointers survive a
+// lookup; a miss moves the complete key into the map, where equality still
+// checks every field.
+thread_local! {
+    static ROOT_SCRATCH: std::cell::Cell<RootKey> = std::cell::Cell::default();
 }
 
 /// A root signature the cache holds, with its serialised blob (the bytes
@@ -1808,7 +2100,7 @@ unsafe impl Sync for CachedRoot {}
 
 /// `LARP_ROOTSIG_CACHE`: the root signatures made, by their description.
 /// Off, the map stays empty and every pipeline creates its own.
-static ROOT_CACHE: RwLock<Option<HashMap<RootKey, CachedRoot>>> = RwLock::new(None);
+static ROOT_CACHE: LazyLock<RwLock<FastMap<RootKey, CachedRoot>>> = LazyLock::new(RwLock::default);
 
 /// The cache's key for the description ([`ROOT_CACHE`]). Two descriptions
 /// that serialise to the same bytes have the same key; the reverse holds
@@ -1819,70 +2111,73 @@ fn root_key(
     samplers: &[D3D12_STATIC_SAMPLER_DESC],
     compute: bool,
 ) -> RootKey {
-    let params = params
-        .iter()
-        .map(|p| {
-            let visibility = p.ShaderVisibility.0;
-            // SAFETY: the union arm read is the one `ParameterType` names,
-            // and a table's ranges are alive while the description is (the
-            // caller keeps them in `ranges`).
-            unsafe {
-                if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS {
-                    let c = p.Anonymous.Constants;
-                    ParamKey::Constants {
-                        register: c.ShaderRegister,
-                        space: c.RegisterSpace,
-                        count: c.Num32BitValues,
-                        visibility,
-                    }
-                } else if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE {
-                    let t = p.Anonymous.DescriptorTable;
-                    let ranges = if t.pDescriptorRanges.is_null() || t.NumDescriptorRanges == 0 {
-                        Vec::new()
-                    } else {
-                        std::slice::from_raw_parts(t.pDescriptorRanges, t.NumDescriptorRanges as usize)
-                            .iter()
-                            .map(|r| RangeKey {
-                                kind: r.RangeType.0,
-                                count: r.NumDescriptors,
-                                register: r.BaseShaderRegister,
-                                space: r.RegisterSpace,
-                                flags: r.Flags.0,
-                                offset: r.OffsetInDescriptorsFromTableStart,
-                            })
-                            .collect()
-                    };
-                    ParamKey::Table { ranges, visibility }
+    let mut key = if lookup_fast_on() {
+        ROOT_SCRATCH.with(|cell| cell.take())
+    } else {
+        RootKey::default()
+    };
+    key.device = device;
+    key.compute = compute;
+    key.params.clear();
+    key.params.extend(params.iter().map(|p| {
+        let visibility = p.ShaderVisibility.0;
+        // SAFETY: the union arm read is the one `ParameterType` names,
+        // and a table's ranges are alive while the description is (the
+        // caller keeps them in `ranges`).
+        unsafe {
+            if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS {
+                let c = p.Anonymous.Constants;
+                ParamKey::Constants {
+                    register: c.ShaderRegister,
+                    space: c.RegisterSpace,
+                    count: c.Num32BitValues,
+                    visibility,
+                }
+            } else if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE {
+                let t = p.Anonymous.DescriptorTable;
+                let ranges = if t.pDescriptorRanges.is_null() || t.NumDescriptorRanges == 0 {
+                    Vec::new()
                 } else {
-                    let d = p.Anonymous.Descriptor;
-                    ParamKey::Descriptor {
-                        kind: p.ParameterType.0,
-                        register: d.ShaderRegister,
-                        space: d.RegisterSpace,
-                        flags: d.Flags.0,
-                        visibility,
-                    }
+                    std::slice::from_raw_parts(t.pDescriptorRanges, t.NumDescriptorRanges as usize)
+                        .iter()
+                        .map(|r| RangeKey {
+                            kind: r.RangeType.0,
+                            count: r.NumDescriptors,
+                            register: r.BaseShaderRegister,
+                            space: r.RegisterSpace,
+                            flags: r.Flags.0,
+                            offset: r.OffsetInDescriptorsFromTableStart,
+                        })
+                        .collect()
+                };
+                ParamKey::Table { ranges, visibility }
+            } else {
+                let d = p.Anonymous.Descriptor;
+                ParamKey::Descriptor {
+                    kind: p.ParameterType.0,
+                    register: d.ShaderRegister,
+                    space: d.RegisterSpace,
+                    flags: d.Flags.0,
+                    visibility,
                 }
             }
-        })
-        .collect();
-    let samplers = samplers
-        .iter()
-        .map(|s| SamplerKey {
-            filter: s.Filter.0,
-            address: [s.AddressU.0, s.AddressV.0, s.AddressW.0],
-            mip_lod_bias: s.MipLODBias.to_bits(),
-            max_anisotropy: s.MaxAnisotropy,
-            comparison: s.ComparisonFunc.0,
-            border: s.BorderColor.0,
-            min_lod: s.MinLOD.to_bits(),
-            max_lod: s.MaxLOD.to_bits(),
-            register: s.ShaderRegister,
-            space: s.RegisterSpace,
-            visibility: s.ShaderVisibility.0,
-        })
-        .collect();
-    RootKey { device, compute, params, samplers }
+        }
+    }));
+    key.samplers.clear();
+    key.samplers.extend(samplers.iter().map(|s| SamplerKey {
+        filter: s.Filter.0,
+        address: [s.AddressU.0, s.AddressV.0, s.AddressW.0],
+        mip_lod_bias: s.MipLODBias.to_bits(),
+        max_anisotropy: s.MaxAnisotropy,
+        comparison: s.ComparisonFunc.0,
+        border: s.BorderColor.0,
+        min_lod: s.MinLOD.to_bits(),
+        max_lod: s.MaxLOD.to_bits(),
+        register: s.ShaderRegister,
+        space: s.RegisterSpace,
+        visibility: s.ShaderVisibility.0,
+    }));
+    key
 }
 
 fn root_signature(
@@ -1895,15 +2190,15 @@ fn root_signature(
     // device, flags, parameters and samplers. The description below is what
     // the key covers, so the serialised bytes are the ones an uncached
     // signature has: no pipeline blob's name moves.)
-    let key = crate::perf_flags::rootsig_cache().then(|| root_key(device.as_raw() as usize, params, samplers, compute));
-    if let Some(key) = &key
-        && let Some(cached) = ROOT_CACHE
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|map| map.get(key))
+    let mut key = crate::perf_flags::rootsig_cache().then(|| root_key(device.as_raw() as usize, params, samplers, compute));
+    if let Some(k) = key.as_ref()
+        && let Some(cached) = ROOT_CACHE.read().unwrap_or_else(|e| e.into_inner()).get(k)
     {
-        return Ok((cached.0.clone(), cached.1.clone()));
+        let root = (cached.0.clone(), cached.1.clone());
+        if lookup_fast_on() {
+            ROOT_SCRATCH.set(key.take().expect("key"));
+        }
+        return Ok(root);
     }
     let input = if compute {
         D3D12_ROOT_SIGNATURE_FLAG_NONE
@@ -1946,12 +2241,127 @@ fn root_signature(
         let blob = bytes.to_vec();
         if let Some(key) = key {
             let mut cache = ROOT_CACHE.write().unwrap_or_else(|e| e.into_inner());
-            cache
-                .get_or_insert_with(HashMap::new)
-                .entry(key)
-                .or_insert_with(|| CachedRoot(root.clone(), blob.clone()));
+            cache.entry(key).or_insert_with(|| CachedRoot(root.clone(), blob.clone()));
         }
         Ok((root, blob))
+    }
+}
+
+#[cfg(test)]
+mod rr_raw_slot_tests {
+    use super::{KeepSlots, RAW_KEEP_SLOTS, RawDispatch, raw_bound_key, raw_dispatch, raw_key};
+    use crate::rrraw::state::{CULL, Knobs, MATERIAL, OPAQUE, Refusal, Token, WATER, WATER_SSR};
+
+    fn token(raw: bool, keep: u16) -> Token {
+        Token { title_frame: 7, serial: 3, raw, issued: true, knobs: Knobs { keep, ..Knobs::BOOT } }
+    }
+
+    #[test]
+    fn rr_raw_only_the_cull_is_keyed_by_the_keep_mask() {
+        assert_eq!(raw_key(CULL, 0x444), 0x444);
+        assert_eq!(raw_key(CULL, 0x244), 0x244);
+        for program in [OPAQUE, WATER, WATER_SSR, MATERIAL] {
+            assert_eq!(raw_key(program, 0x444), raw_key(program, 0x244), "{program:016x}");
+        }
+    }
+
+    #[test]
+    fn rr_raw_stock_token_selects_no_sibling() {
+        for program in [OPAQUE, WATER, WATER_SSR, CULL, MATERIAL] {
+            assert_eq!(raw_bound_key(program, Token::STOCK), None, "{program:016x}");
+            assert_eq!(raw_bound_key(program, token(false, 0x244)), None, "{program:016x}");
+            assert_eq!(raw_bound_key(program, token(true, 0x244)), Some(raw_key(program, 0x244)), "{program:016x}");
+        }
+    }
+
+    #[test]
+    fn rr_raw_keep_slots_hold_one_program_per_mask_and_make_each_once() {
+        let slots = KeepSlots::<u32>::new();
+        assert_eq!(slots.made(0x444), None);
+        assert_eq!(slots.fill(0x444, || Ok(1)), Some(Ok(())));
+        assert_eq!(slots.fill(0x244, || Ok(2)), Some(Ok(())));
+        assert_eq!(slots.made(0x444), Some(&1));
+        assert_eq!(slots.made(0x244), Some(&2));
+        assert_eq!(slots.made(0x144), None);
+        assert_eq!(slots.fill(0x444, || panic!("a mask that has its program is not made again")), None);
+        assert_eq!(slots.made(0x444), Some(&1));
+    }
+
+    #[test]
+    fn rr_raw_refused_mask_stays_refused_and_binds_nothing() {
+        let slots = KeepSlots::<u32>::new();
+        assert_eq!(slots.fill(0x744, || Err(Refusal::Abi("user_data"))), Some(Err(Refusal::Abi("user_data"))));
+        assert_eq!(slots.made(0x744), None);
+        assert_eq!(slots.fill(0x744, || panic!("a refused mask is not tried again")), None);
+        assert_eq!(slots.fill(0x444, || Ok(1)), Some(Ok(())));
+        assert_eq!(slots.made(0x444), Some(&1));
+    }
+
+    #[test]
+    fn rr_raw_keep_slot_is_reserved_before_its_program_is_made_and_only_the_maker_reports() {
+        let slots = std::sync::Arc::new(KeepSlots::<u32>::new());
+        let (entered, has_entered) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let first = {
+            let slots = slots.clone();
+            std::thread::spawn(move || {
+                slots.fill(0x244, || {
+                    entered.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(1)
+                })
+            })
+        };
+        has_entered.recv().unwrap();
+        assert_eq!(slots.made(0x244), None, "a reserved mask binds nothing until its program is published");
+        assert_eq!(slots.fill(0x444, || Ok(2)), Some(Ok(())), "another mask takes the next slot meanwhile");
+        let (started, has_started) = std::sync::mpsc::channel();
+        let second = {
+            let slots = slots.clone();
+            std::thread::spawn(move || {
+                started.send(()).unwrap();
+                slots.fill(0x244, || panic!("a reserved mask is not made a second time"))
+            })
+        };
+        has_started.recv().unwrap();
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Some(Ok(())), "the maker reports what it published");
+        assert_eq!(second.join().unwrap(), None, "the caller that found the mask reserved reports nothing");
+        assert_eq!((slots.made(0x244), slots.made(0x444)), (Some(&1), Some(&2)));
+    }
+
+    #[test]
+    fn rr_raw_dispatch_under_a_raw_token_without_a_published_sibling_is_absent() {
+        let raw = token(true, 0x244);
+        let bound = |slots: &KeepSlots<u32>, token: Token| {
+            raw_dispatch(token, raw_bound_key(CULL, token).and_then(|key| slots.made(key)).is_some())
+        };
+        let slots = KeepSlots::<u32>::new();
+        assert_eq!(bound(&slots, raw), RawDispatch::Absent, "a mask nobody made");
+        assert_eq!(slots.fill(0x244, || Err(Refusal::PsoRefused)), Some(Err(Refusal::PsoRefused)));
+        assert_eq!(bound(&slots, raw), RawDispatch::Absent, "a refused mask");
+        let full = KeepSlots::<u32>::new();
+        for mask in 0..RAW_KEEP_SLOTS as u16 {
+            full.fill(mask, || Ok(0));
+        }
+        assert_eq!(full.fill(0x244, || Ok(1)), Some(Err(Refusal::NoSlot)));
+        assert_eq!(bound(&full, raw), RawDispatch::Absent, "a mask past the last slot");
+        let made = KeepSlots::<u32>::new();
+        made.fill(0x244, || Ok(1));
+        assert_eq!(bound(&made, raw), RawDispatch::Sibling, "the control: a published mask binds");
+        assert_eq!(bound(&made, token(false, 0x244)), RawDispatch::Stock, "a stock token is not absent and binds no sibling");
+        assert_eq!(bound(&made, Token::STOCK), RawDispatch::Stock);
+    }
+
+    #[test]
+    fn rr_raw_mask_past_the_last_slot_is_refused_without_being_made() {
+        let slots = KeepSlots::<u32>::new();
+        for mask in 0..RAW_KEEP_SLOTS as u16 {
+            assert_eq!(slots.fill(mask, || Ok(u32::from(mask))), Some(Ok(())));
+        }
+        assert_eq!(slots.fill(0x444, || panic!("no slot is left to hold it")), Some(Err(Refusal::NoSlot)));
+        assert_eq!(slots.made(0x444), None);
+        assert_eq!(slots.made(1), Some(&1));
     }
 }
 
@@ -2008,6 +2418,25 @@ mod root_key_tests {
         assert_ne!(root_key(1, &[a], &[], true), root_key(1, &[a], &[], false), "the stage set");
         assert_ne!(root_key(1, &[a], &[], true), root_key(2, &[a], &[], true), "the device");
         assert_ne!(root_key(1, &[a, a], &[], true), root_key(1, &[a], &[], true), "a parameter more");
+    }
+
+    #[test]
+    fn root_lookup_reuses_storage_but_clears_previous_layout() {
+        if !lookup_fast_on() {
+            return;
+        }
+        let a = constants(1, 4);
+        let key = root_key(1, &[a], &[], true);
+        let storage = (key.params.as_ptr(), key.samplers.as_ptr());
+        ROOT_SCRATCH.with(|cell| cell.set(key));
+        let empty = root_key(2, &[], &[], false);
+        assert_eq!((empty.device, empty.compute), (2, false));
+        assert!(empty.params.is_empty() && empty.samplers.is_empty());
+        assert_eq!((empty.params.as_ptr(), empty.samplers.as_ptr()), storage);
+        ROOT_SCRATCH.with(|cell| cell.set(empty));
+        let again = root_key(1, &[a], &[], true);
+        assert_eq!((again.params.as_ptr(), again.samplers.as_ptr()), storage);
+        assert_eq!(again, root_key(1, &[a], &[], true));
     }
 
     #[test]

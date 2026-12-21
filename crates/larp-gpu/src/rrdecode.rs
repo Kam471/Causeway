@@ -23,12 +23,16 @@
 //!   normals do not collapse to grazing angles (from Vodka 8c65543, PR #242).
 //!   It only changes anything together with 'envbrdf' above.
 //!
+//! The pass also filters the reflections' hit distance (`crate::rrhit`) into
+//! an R16F guide (`DLSSD.SpecularHitDistance`, `LARP_RR_HIT_FILTER`), depth-
+//! aware and with sky/far misses mapped to a finite maximum.
+//!
 //! The math is here twice: in the shader, and in Rust (test only) to check
 //! it against the title's encoding as its pixel shaders do it. Keep the two
 //! alike.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -39,45 +43,63 @@ const GROUP: u32 = 8;
 /// Descriptor heaps in turn: one per evaluation, none rewritten while a
 /// frame in flight may still read it.
 const HEAPS: usize = 16;
-/// Views in a heap: the four inputs (the colour last, for the reactive
-/// mask), then the four outputs.
-const VIEWS: u32 = 8;
-/// Root constants: the size, the specular albedo's form, the experiment
-/// flags, then the camera (see 'constants').
-const WORDS: u32 = 16;
+/// Views in a heap: the three targets, the hit distance snapshot and the
+/// depth (t3/t4), the colour for the reactive mask (t5), then the five
+/// outputs (u0..u4).
+const VIEWS: u32 = 10;
+/// Root constants: the size, the flags, the planes, the hit snapshot size,
+/// a pad word, then the camera axes and projection scales (see 'constants').
+const WORDS: u32 = 20;
 /// The reactive mask's format (one unorm channel per pixel).
 const REACTIVE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8_UNORM;
+/// The reflections' hit distance format (signed metres).
+const HIT_DISTANCE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16_FLOAT;
 
 /// The state the outputs are in between passes and when handed over.
 const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0,
 );
 
-const ROOT: &str = "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0, numDescriptors=4))";
+const ROOT: &str = "RootConstants(num32BitConstants=20, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=5))";
 
 const SOURCE: &str = r#"
 cbuffer Constants : register(b0)
 {
     uint width;
     uint height;
-    // 0: the decoded F0 (the old bare decode); 1: the environment BRDF.
-    uint spec_envbrdf;
-    // Bit 0: write the reactive mask. Bit 1: the moire fix's signed N.V.
+    // bit 0: hit distance snapshot bound; bit 1: depth inverted (1 near); bit 2: depth bound;
+    // bits 3..4: hit filter mode (0 = bilateral3, 1 = nearest, 2 = legacy);
+    // bit 5: specular albedo is the environment BRDF; bit 6: the moire fix's signed N.V;
+    // bit 7: write the reactive mask.
     uint flags;
-    // The camera's right, up and back axes in the world (it looks down
-    // minus back); in w, 1 / the projection's x and y scales.
-    float4 cam_right;
-    float4 cam_up;
-    float4 cam_back;
+    float near_plane;
+    float far_plane;
+    uint hit_width;
+    uint hit_height;
+    uint padding;
+    float4 cam_right;   // xyz: camera right in the world; w: 1 / projection x scale
+    float4 cam_up;      // xyz: camera up in the world; w: 1 / projection y scale
+    float4 cam_forward; // xyz: camera forward (+Z) in the world; w: 0
 };
 Texture2D<float4> albedo_in : register(t0);
 Texture2D<float4> normals_in : register(t1);
 Texture2D<float4> specular_in : register(t2);
-Texture2D<float4> color_in : register(t3);
+Texture2D<float4> hit_in : register(t3);
+Texture2D<float> depth_in : register(t4);
+Texture2D<float4> color_in : register(t5);
 RWTexture2D<float4> albedo_out : register(u0);
 RWTexture2D<float4> normal_roughness_out : register(u1);
 RWTexture2D<float4> specular_out : register(u2);
-RWTexture2D<unorm float> reactive_out : register(u3);
+RWTexture2D<float> hit_distance_out : register(u3);
+RWTexture2D<unorm float> reactive_out : register(u4);
+
+float linear_depth(float d)
+{
+    float rz = (flags & 2u) != 0u ? d : 1.0 - d;
+    if (!(rz > 1e-6) || !isfinite(rz))
+        return 0.0;
+    return (near_plane * far_plane) / (near_plane + rz * (far_plane - near_plane));
+}
 
 // The title's 24-bit octahedral normal: green, blue, alpha bytes; 12 bits
 // of u, then 12 of v, low byte first.
@@ -92,6 +114,11 @@ float3 oct24(float4 t)
     n.x += n.x >= 0.0 ? -f : f;
     n.y += n.y >= 0.0 ? -f : f;
     return normalize(n);
+}
+
+float valid_sample(float value, float fallback)
+{
+    return isfinite(value) && value >= 0.0 ? value : fallback;
 }
 
 // Karis's analytic fit of the pre-integrated environment BRDF (perceptual
@@ -125,34 +152,172 @@ void larp_rr_decode(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= width || id.y >= height)
         return;
-    albedo_out[id.xy] = float4(albedo_in[id.xy].rgb, 1.0);
+    float3 alb = albedo_in[id.xy].rgb;
     float4 t = normals_in[id.xy];
-    // Red holds smoothness.
+    float3 s_raw = specular_in[id.xy].rgb;
+    bool with_depth = (flags & 4u) != 0u;
+    float sky_rz = with_depth ? ((flags & 2u) != 0u ? depth_in[id.xy] : 1.0 - depth_in[id.xy]) : 1.0;
+    bool sky = with_depth ? sky_rz <= 0.0 : (!any(alb) && !any(t) && !any(s_raw));
+    if (sky)
+    {
+        // A clear texel has no surface. Use neutral diffuse albedo and no
+        // specular or normal guide, also when these textures were used last frame.
+        albedo_out[id.xy] = float4(0.5, 0.5, 0.5, 1.0);
+        normal_roughness_out[id.xy] = 0.0;
+        specular_out[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        if ((flags & 128u) != 0u)
+            reactive_out[id.xy] = reactive_mask(color_in[id.xy].rgb);
+        hit_distance_out[id.xy] = (flags & 1u) != 0u ? 65504.0 : 0.0;
+        return;
+    }
+    alb = float3(valid_sample(alb.x, 0.0), valid_sample(alb.y, 0.0), valid_sample(alb.z, 0.0));
+    albedo_out[id.xy] = float4(alb, 1.0);
+    if (!all(isfinite(t)) || any(t < 0.0))
+        t = float4(0.0, 0.0, 8.0 / 255.0, 128.0 / 255.0); // Rough surface, normal near +Z.
     float3 n = oct24(t);
+    // Red holds smoothness.
     float roughness = saturate(1.0 - t.x);
     normal_roughness_out[id.xy] = float4(n, roughness);
-    if ((flags & 1u) != 0u)
+    if ((flags & 128u) != 0u)
         reactive_out[id.xy] = reactive_mask(color_in[id.xy].rgb);
-    float3 s = saturate(specular_in[id.xy].rgb);
+    float3 s = saturate(float3(valid_sample(s_raw.x, 0.0), valid_sample(s_raw.y, 0.0), valid_sample(s_raw.z, 0.0)));
     float3 a = 1.0 - s * s;
     float3 spec = 1.0 - a * a;
-    if (spec_envbrdf != 0u)
+    if ((flags & 32u) != 0u)
     {
         // The pixel's centre in clip space (y up), then the direction from
-        // it to the camera: in view space (-x / sx, -y / sy, 1) for any
-        // depth, turned into the world by the camera's axes. The signed
-        // N.V (Vodka 8c65543); clamped here, at the BRDF's door: with the
-        // moire fix as saturate(abs(NoV)), without it the old saturate.
+        // it to the camera: in +Z-forward LH view space (-x / sx, -y / sy, -1),
+        // turned into the world by the camera's axes. The signed N.V (Vodka
+        // 8c65543); clamped here, at the BRDF's door: with the moire fix as
+        // saturate(abs(NoV)), without it the old saturate.
         float2 ndc = float2((id.x + 0.5) / width * 2.0 - 1.0, 1.0 - (id.y + 0.5) / height * 2.0);
-        float3 v = normalize(cam_back.xyz - (ndc.x * cam_right.w) * cam_right.xyz - (ndc.y * cam_up.w) * cam_up.xyz);
+        float3 v = normalize(-cam_forward.xyz - (ndc.x * cam_right.w) * cam_right.xyz - (ndc.y * cam_up.w) * cam_up.xyz);
         float signed_nov = dot(n, v);
-        float nov = (flags & 2u) != 0u ? saturate(abs(signed_nov)) : saturate(signed_nov);
+        float nov = (flags & 64u) != 0u ? saturate(abs(signed_nov)) : saturate(signed_nov);
         spec = env_brdf(spec, roughness, nov);
     }
     specular_out[id.xy] = float4(spec, 1.0);
+
+    // Specular hit distance (`DLSSD.SpecularHitDistance`, `LARP_RR_HIT_FILTER`):
+    //   0 = bilateral3 (default): 3x3 center-weighted linear filter stopped on BOTH depth (<= max(4%, 0.08 m))
+    //       and oct24 normal similarity (dot >= 0.90), rough < 0.85. Sky/far reflection misses
+    //       (`abs(raw) >= 9999.0`) map to `max_hit` (`min(far_plane, 1000.0)` or `1000.0` when
+    //       `far_plane <= 1.0` / infinite reverse-Z) rather than falling back to `0.0 m`.
+    //   1 = nearest: single active-guide sample, rough < 0.85, mapping `abs(raw) >= 9999.0` to `max_hit`.
+    //   2 = legacy: prior 5x5 depth-only harmonic mean with rough < 0.48 -> 64.0 m.
+    uint filter_mode = (flags >> 3u) & 3u;
+    float max_hit = (isfinite(far_plane) && far_plane > 1.0) ? min(far_plane, 1000.0) : 1000.0;
+    float hit = (filter_mode == 2u) ? 64.0 : 0.0;
+    if ((flags & 1u) != 0u && hit_width > 0u && hit_height > 0u)
+    {
+        int2 hit_max = int2(int(hit_width) - 1, int(hit_height) - 1);
+        int2 full_max = int2(int(width) - 1, int(height) - 1);
+        float2 uv = (float2(id.xy) + 0.5) / float2(width, height);
+        int2 hc = clamp(int2(floor(uv * float2(hit_width, hit_height))), int2(0, 0), hit_max);
+        bool has_depth = (flags & 4u) != 0u;
+        float zc = has_depth ? linear_depth(depth_in[id.xy]) : 0.0;
+        float eps = zc > 0.0 ? max(zc * 0.04, 0.08) : 1e9;
+        if (filter_mode == 2u)
+        {
+            if (roughness < 0.48)
+            {
+                float inv_sum = 0.0;
+                float w_sum = 0.0;
+                [unroll] for (int dy = -2; dy <= 2; ++dy)
+                {
+                    [unroll] for (int dx = -2; dx <= 2; ++dx)
+                    {
+                        int2 q = clamp(hc + int2(dx, dy), int2(0, 0), hit_max);
+                        float raw = hit_in.Load(int3(q, 0)).x;
+                        float d = abs(raw);
+                        if (!isfinite(raw) || d <= 0.001)
+                            continue;
+                        float w = (dx == 0 && dy == 0) ? 3.0 : 1.0 / (1.0 + 0.5 * float(dx * dx + dy * dy));
+                        if (has_depth && zc > 0.0 && (dx != 0 || dy != 0))
+                        {
+                            int2 dq = clamp(int2(((2u * uint2(q) + 1u) * uint2(width, height) - 1u) / (2u * uint2(hit_width, hit_height))), int2(0, 0), full_max);
+                            float zq = linear_depth(depth_in.Load(int3(dq, 0)));
+                            if (zq <= 0.0 || abs(zq - zc) > eps)
+                                continue;
+                        }
+                        inv_sum += w / clamp(d, 0.12, 64.0);
+                        w_sum += w;
+                    }
+                }
+                if (inv_sum > 0.0)
+                    hit = lerp(64.0, clamp(w_sum / inv_sum, 0.12, 64.0), saturate((0.48 - roughness) / 0.12));
+            }
+        }
+        else if (roughness < 0.85)
+        {
+            if (filter_mode == 1u)
+            {
+                float raw = hit_in.Load(int3(hc, 0)).x;
+                float d = abs(raw);
+                if (isfinite(raw) && d > 0.001)
+                    hit = (d >= 9999.0) ? max_hit : clamp(d, 0.05, max_hit);
+            }
+            else
+            {
+                float d_sum = 0.0;
+                float w_sum = 0.0;
+                bool center_miss = false;
+                uint miss_count = 0u;
+                [unroll] for (int dy = -1; dy <= 1; ++dy)
+                {
+                    [unroll] for (int dx = -1; dx <= 1; ++dx)
+                    {
+                        int2 q = hc + int2(dx, dy);
+                        if (q.x < 0 || q.y < 0 || q.x > hit_max.x || q.y > hit_max.y)
+                            continue;
+                        float raw = hit_in.Load(int3(q, 0)).x;
+                        float d = abs(raw);
+                        if (!isfinite(raw) || d <= 0.001)
+                            continue;
+                        if (dx != 0 || dy != 0)
+                        {
+                            int2 dq = clamp(int2(((2u * uint2(q) + 1u) * uint2(width, height) - 1u) / (2u * uint2(hit_width, hit_height))), int2(0, 0), full_max);
+                            if (has_depth && zc > 0.0)
+                            {
+                                float zq = linear_depth(depth_in.Load(int3(dq, 0)));
+                                if (zq <= 0.0 || abs(zq - zc) > eps)
+                                    continue;
+                            }
+                            float4 tq = normals_in.Load(int3(dq, 0));
+                            if (!all(isfinite(tq)) || any(tq < 0.0))
+                                continue;
+                            if (!any(tq) && !any(albedo_in.Load(int3(dq, 0)).rgb) && !any(specular_in.Load(int3(dq, 0)).rgb))
+                                continue;
+                            if (dot(n, oct24(tq)) < 0.90)
+                                continue;
+                        }
+                        // Keep sky misses out of the valid-hit average so real reflection hits
+                        // near a sky silhouette are never smeared toward max_hit; output max_hit
+                        // when the center ray missed to sky or when all surface-matched taps missed.
+                        if (d >= 9999.0)
+                        {
+                            if (dx == 0 && dy == 0)
+                                center_miss = true;
+                            miss_count += 1u;
+                            continue;
+                        }
+                        float w = (dx == 0 && dy == 0) ? 4.0 : ((dx == 0 || dy == 0) ? 2.0 : 1.0);
+                        d_sum += w * clamp(d, 0.05, max_hit);
+                        w_sum += w;
+                    }
+                }
+                if (center_miss)
+                    hit = max_hit;
+                else if (w_sum > 0.0)
+                    hit = clamp(d_sum / w_sum, 0.05, max_hit);
+                else if (miss_count > 0u)
+                    hit = max_hit;
+            }
+        }
+    }
+    hit_distance_out[id.xy] = hit;
 }
 "#;
-
 /// The three guide experiments' switches, read once. All off by default:
 /// the decode then writes exactly what it always wrote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,26 +358,143 @@ fn modes() -> Modes {
     })
 }
 
-/// The pass's root constants for a 'size' scene: the camera as
-/// 'crate::dlssfg::camera_matrices' gives it (row-major, row vectors,
-/// translation in the fourth row: the world-to-view one's first three
-/// columns are the camera's right, up and back axes in the world; the
-/// view-to-clip one's [0][0] and [1][1] are the x and y scales), the
-/// specular form and the flags. Depth plays no part: the direction to the
-/// camera from a pixel of a perspective camera is the same at every depth.
-fn constants(size: [u32; 2], camera: &[[[f32; 4]; 4]; 2], modes: Modes, reactive_active: bool) -> [u32; WORDS as usize] {
-    let [from_world, to_clip] = camera;
-    let inv = |v: f32| if v.is_finite() && v != 0.0 { 1.0 / v } else { 0.0 };
-    let axis = |j: usize, w: f32| [from_world[0][j], from_world[1][j], from_world[2][j], w];
-    let right = axis(0, inv(to_clip[0][0]));
-    let up = axis(1, inv(to_clip[1][1]));
-    let back = axis(2, 0.0);
-    let flags = u32::from(reactive_active) | (u32::from(modes.moire) << 1);
-    let mut words = [0u32; WORDS as usize];
-    words[..4].copy_from_slice(&[size[0], size[1], u32::from(modes.envbrdf), flags]);
-    for (i, v) in right.iter().chain(&up).chain(&back).enumerate() {
-        words[4 + i] = v.to_bits();
+/// Hit-distance inputs for the decode's root constants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HitPass {
+    has_hit: bool,
+    hit_size: [u32; 2],
+    planes: [f32; 2],
+    depth_inverted: bool,
+    has_depth: bool,
+    filter: HitFilter,
+}
+
+impl Default for HitPass {
+    fn default() -> Self {
+        Self {
+            has_hit: false,
+            hit_size: [0, 0],
+            planes: [0.0; 2],
+            depth_inverted: false,
+            has_depth: false,
+            filter: HitFilter::Bilateral3,
+        }
     }
+}
+
+/// What `LARP_RR_HIT_FILTER` selects for the specular hit-distance guide (ported from LMB
+/// v0.8.1): `bilateral3` (default), `nearest`, or `legacy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitFilter {
+    Bilateral3 = 0,
+    Nearest = 1,
+    Legacy = 2,
+}
+
+static HIT_FILTER_MODE: AtomicU8 = AtomicU8::new(HitFilter::Bilateral3 as u8);
+static HIT_FILTER_INIT: Once = Once::new();
+
+fn hit_filter_from_u8(raw: u8) -> HitFilter {
+    match raw {
+        1 => HitFilter::Nearest,
+        2 => HitFilter::Legacy,
+        _ => HitFilter::Bilateral3,
+    }
+}
+
+fn ensure_hit_filter_init() {
+    HIT_FILTER_INIT.call_once(|| {
+        let mode = parse_hit_filter(std::env::var("LARP_RR_HIT_FILTER").ok().as_deref());
+        tracing::info!(?mode, "DLSS Ray Reconstruction: specular hit distance filter (LARP_RR_HIT_FILTER)");
+        HIT_FILTER_MODE.store(mode as u8, Ordering::Relaxed);
+    });
+}
+
+pub(crate) fn parse_hit_filter(raw: Option<&str>) -> HitFilter {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("nearest" | "point" | "vodka") => HitFilter::Nearest,
+        Some("legacy" | "harmonic" | "harmonic5") => HitFilter::Legacy,
+        _ => HitFilter::Bilateral3,
+    }
+}
+
+/// Returns the live specular hit-distance filter mode (`LARP_RR_HIT_FILTER`, default `Bilateral3`).
+pub fn hit_filter() -> HitFilter {
+    ensure_hit_filter_init();
+    hit_filter_from_u8(HIT_FILTER_MODE.load(Ordering::Relaxed))
+}
+
+/// Live-updates the specular hit-distance filter mode.
+#[allow(dead_code)]
+pub fn set_hit_filter(mode: HitFilter) {
+    ensure_hit_filter_init();
+    HIT_FILTER_MODE.store(mode as u8, Ordering::Relaxed);
+}
+
+/// Canonical string representation of [`HitFilter`].
+#[allow(dead_code)]
+pub fn hit_filter_name(mode: HitFilter) -> &'static str {
+    match mode {
+        HitFilter::Bilateral3 => "bilateral3",
+        HitFilter::Nearest => "nearest",
+        HitFilter::Legacy => "legacy",
+    }
+}
+
+/// The rotation of the row-vector world-to-view matrix is orthonormal.
+/// Its columns are the camera's right, up and forward (+Z) vectors in world
+/// space (ported from LMB v0.8.1).
+fn camera_constants([to_view, to_clip]: &[[[f32; 4]; 4]; 2]) -> [u32; 12] {
+    [
+        to_view[0][0], to_view[1][0], to_view[2][0], to_clip[0][0],
+        to_view[0][1], to_view[1][1], to_view[2][1], to_clip[1][1],
+        to_view[0][2], to_view[1][2], to_view[2][2], 0.0,
+    ]
+    .map(f32::to_bits)
+}
+
+/// A depth texture's format as a compute shader reads its depth (ported from LMB v0.8.1).
+fn depth_view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    Some(match format {
+        DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_FLOAT => DXGI_FORMAT_R32_FLOAT,
+        DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_D24_UNORM_S8_UINT => DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+        DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_D16_UNORM | DXGI_FORMAT_R16_UNORM => DXGI_FORMAT_R16_UNORM,
+        _ => return None,
+    })
+}
+
+/// The pass's root constants for a 'size' scene: the size, the combined flags, the planes,
+/// the hit snapshot size and pad, then the camera as `crate::dlssfg::camera_matrices` gives it
+/// (row-major, row vectors, translation in the fourth row: the world-to-view one's first three
+/// columns are the camera's right, up and forward axes in the world; the view-to-clip one's
+/// [0][0] and [1][1] are the x and y scales).
+fn constants(
+    size: [u32; 2],
+    camera: &[[[f32; 4]; 4]; 2],
+    modes: Modes,
+    reactive_active: bool,
+    hit: HitPass,
+) -> [u32; WORDS as usize] {
+    let flags = u32::from(hit.has_hit)
+        | (u32::from(hit.depth_inverted) << 1)
+        | (u32::from(hit.has_depth) << 2)
+        | ((hit.filter as u32 & 3) << 3)
+        | (u32::from(modes.envbrdf) << 5)
+        | (u32::from(modes.moire) << 6)
+        | (u32::from(reactive_active) << 7);
+    let mut words = [0u32; WORDS as usize];
+    words[..8].copy_from_slice(&[
+        size[0],
+        size[1],
+        flags,
+        hit.planes[0].to_bits(),
+        hit.planes[1].to_bits(),
+        hit.hit_size[0],
+        hit.hit_size[1],
+        0,
+    ]);
+    words[8..].copy_from_slice(&camera_constants(camera));
     words
 }
 
@@ -233,9 +515,10 @@ unsafe impl Sync for Pass {}
 /// The pass once it is made; the first ask starts making it on a thread of
 /// its own (until then the upscaling falls back to Super Resolution), and a
 /// pass that fails to make stays absent (said once).
+static MADE: OnceLock<Option<Pass>> = OnceLock::new();
+static STARTED: AtomicBool = AtomicBool::new(false);
+
 fn pass() -> Option<&'static Pass> {
-    static MADE: OnceLock<Option<Pass>> = OnceLock::new();
-    static STARTED: AtomicBool = AtomicBool::new(false);
     if let Some(made) = MADE.get() {
         return made.as_ref();
     }
@@ -293,6 +576,22 @@ fn root_signature(device: &ID3D12Device, code: &[u8]) -> windows::core::Result<I
     crate::host::root_signature_from_params(device, &[crate::host::root_param_constants(0, WORDS), table])
 }
 
+/// Whether background compilation finished and permanently failed (ported from LMB v0.8.1).
+#[allow(dead_code)]
+pub(crate) fn failed() -> bool {
+    MADE.get().is_some_and(Option::is_none)
+}
+
+/// Retires cached RR decode output textures through the host GPU fence when
+/// the last upscaler context is destroyed (ported from LMB v0.8.1).
+pub(crate) fn clear() {
+    TARGETS_LIVE.store(false, Ordering::Relaxed);
+    let old = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(old) = old {
+        crate::host::retire(old);
+    }
+}
+
 fn make() -> Option<Pass> {
     let host = crate::host::host()?;
     let code = match crate::wine_hlsl::compile(&source(), s!("larp_rr_decode"), crate::wine_hlsl::Stage::Compute) {
@@ -339,6 +638,8 @@ pub(crate) struct Outputs {
     pub albedo: ID3D12Resource,
     pub normal_roughness: ID3D12Resource,
     pub specular: ID3D12Resource,
+    /// The reflections' hit distance in metres (R16F; `DLSSD.SpecularHitDistance`, `crate::rrhit`).
+    pub hit_distance: ID3D12Resource,
     /// The reactive mask, made only when LARP_RR_REACTIVE_MASK=1.
     pub reactive: Option<ID3D12Resource>,
 }
@@ -348,6 +649,36 @@ unsafe impl Send for Outputs {}
 unsafe impl Sync for Outputs {}
 
 static OUTPUTS: Mutex<Option<Arc<Outputs>>> = Mutex::new(None);
+/// Whether converted guide targets may be resident (Tequila v0.5.0, adapted).
+static TARGETS_LIVE: AtomicBool = AtomicBool::new(false);
+
+/// `LARP_RR_IDLE_GUIDES` (default on; `0`/`off` restores keeping decoded
+/// guide targets cached while RR is not using them).
+fn idle_guides_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_RR_IDLE_GUIDES");
+        crate::said_switch(
+            "LARP_RR_IDLE_GUIDES",
+            on,
+            "DLSS Ray Reconstruction: unused decoded guide targets are released while RR is not using them",
+        )
+    })
+}
+
+fn release_if_live(live: &AtomicBool) -> bool {
+    live.load(Ordering::Relaxed) && live.swap(false, Ordering::Relaxed)
+}
+
+/// Lets the cached decoded guide targets go while no Ray Reconstruction
+/// feature reads them (not ready, refused or turned off). Lists that
+/// recorded a decode keep their own references through `list.hold`.
+pub(crate) fn release_unused_targets() {
+    if idle_guides_on() && release_if_live(&TARGETS_LIVE) {
+        *OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 struct Heaps(Vec<ID3D12DescriptorHeap>);
 // SAFETY: as above.
 unsafe impl Send for Heaps {}
@@ -440,6 +771,9 @@ fn reactive_plan(switch_on: bool, colour_present: bool, cached_size_matches: boo
     }
 }
 
+/// Records the decode, returns the outputs and whether a hit-distance snapshot was bound.
+/// `depth`, `planes` and `depth_inverted` feed the hit-distance filter and the sky test;
+/// `color` feeds the reactive mask.
 pub(crate) fn record(
     list: &crate::host::HostList,
     inputs: [&ID3D12Resource; 3],
@@ -447,11 +781,16 @@ pub(crate) fn record(
     color: Option<&ID3D12Resource>,
     camera: &[[[f32; 4]; 4]; 2],
     size: [u32; 2],
-) -> Result<Arc<Outputs>, &'static str> {
+    depth: Option<&ID3D12Resource>,
+    planes: [f32; 2],
+    depth_inverted: bool,
+) -> Result<(Arc<Outputs>, bool), &'static str> {
     let pass = pass().ok_or("the guide decode pass is not made (yet)")?;
     let host = crate::host::host().ok_or("no host device")?;
     let device = &host.device;
     let modes = modes();
+    // Set before recording: a failed record may already have made targets.
+    TARGETS_LIVE.store(true, Ordering::Relaxed);
     let outputs = {
         let mut slot = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
         match slot.as_ref().filter(|o| o.size == size) {
@@ -467,6 +806,7 @@ pub(crate) fn record(
                         albedo: o.albedo.clone(),
                         normal_roughness: o.normal_roughness.clone(),
                         specular: o.specular.clone(),
+                        hit_distance: o.hit_distance.clone(),
                         reactive: Some(output(device, size, REACTIVE_FORMAT)?),
                     });
                     *slot = Some(made.clone());
@@ -482,6 +822,7 @@ pub(crate) fn record(
                     albedo: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
                     normal_roughness: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
                     specular: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
+                    hit_distance: output(device, size, HIT_DISTANCE_FORMAT)?,
                     reactive: if plan.allocate { Some(output(device, size, REACTIVE_FORMAT)?) } else { None },
                 });
                 // The old ones go once the lists that named them have run.
@@ -490,6 +831,25 @@ pub(crate) fn record(
             }
         }
     };
+    // The reflections' hit distance (`crate::rrhit`), Direct-queue serialized single snapshot, and the depth it is filtered by.
+    let hit = crate::rrhit::take_for_decode().filter(|h| h.size[0] > 0 && h.size[1] > 0);
+    let hit_size = hit.as_ref().map_or([0, 0], |h| h.size);
+    let has_hit = hit.is_some();
+    let depth_format = depth.and_then(|d| {
+        // SAFETY: a live texture's description.
+        let desc = unsafe { d.GetDesc() };
+        if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            || desc.DepthOrArraySize != 1
+            || desc.SampleDesc.Count != 1
+            || (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != D3D12_RESOURCE_FLAG_NONE
+            || desc.Width < u64::from(size[0])
+            || desc.Height < size[1]
+        {
+            return None;
+        }
+        depth_view_format(desc.Format)
+    });
+    let depth = depth.filter(|_| depth_format.is_some());
     let heap = {
         let mut heaps = HEAP_LIST.lock().unwrap_or_else(|e| e.into_inner());
         while heaps.0.len() < HEAPS {
@@ -502,24 +862,33 @@ pub(crate) fn record(
                     NodeMask: 0,
                 })
             };
-            heaps
-                .0
-                .push(made.map_err(|_| "no descriptor heap for the guide decode")?);
+            let made = made.map_err(|_| "no descriptor heap for the guide decode")?;
+            crate::hostmem::descriptor_heap(device, &made);
+            heaps.0.push(made);
         }
         heaps.0[NEXT_HEAP.fetch_add(1, Ordering::Relaxed) % HEAPS].clone()
     };
     // Written only when asked, colour is there this call, and a mask
     // texture exists (allocated above when it was wanted and missing).
     let reactive_active = modes.reactive && color.is_some() && outputs.reactive.is_some();
-    let words = constants(size, camera, modes, reactive_active);
-    let outs: [&ID3D12Resource; 4] = [
+    let hit_pass = HitPass {
+        has_hit,
+        hit_size,
+        planes,
+        depth_inverted,
+        has_depth: depth.is_some(),
+        filter: hit_filter(),
+    };
+    let words = constants(size, camera, modes, reactive_active, hit_pass);
+    let outs: [&ID3D12Resource; 5] = [
         &outputs.albedo,
         &outputs.normal_roughness,
         &outputs.specular,
+        &outputs.hit_distance,
         // Bound as a null view when the mask is off: never written then.
         outputs.reactive.as_ref().unwrap_or(&outputs.specular),
     ];
-    let present: Vec<&ID3D12Resource> = outs[..3]
+    let present: Vec<&ID3D12Resource> = outs[..4]
         .iter()
         .copied()
         .chain(outputs.reactive.iter())
@@ -550,13 +919,21 @@ pub(crate) fn record(
             let desc = srv(view_format(input.GetDesc().Format, i == 0 && albedo_srgb));
             device.CreateShaderResourceView(Some(*input), Some(&desc), at(i));
         }
-        // The colour for the reactive mask, a null view when there is none
+        // t3 the hit distance snapshot, t4 the depth (null views when absent: they read zero).
+        let hit_fmt = hit.as_ref().map_or(DXGI_FORMAT_R16G16B16A16_FLOAT, |h| h.format);
+        device.CreateShaderResourceView(hit.as_ref().map(|h| &h.texture), Some(&srv(hit_fmt)), at(3));
+        device.CreateShaderResourceView(depth, Some(&srv(depth_format.unwrap_or(DXGI_FORMAT_R32_FLOAT))), at(4));
+        // t5 the colour for the reactive mask, a null view when there is none
         // (or the mask is off): the shader reads it only under its flag.
         let color_desc = srv(color.map_or(DXGI_FORMAT_R16G16B16A16_FLOAT, |c| srv_format(c.GetDesc().Format)));
-        device.CreateShaderResourceView(color, Some(&color_desc), at(3));
+        device.CreateShaderResourceView(color, Some(&color_desc), at(5));
         for (i, out) in outs.iter().enumerate() {
             let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-                Format: if i == 3 { REACTIVE_FORMAT } else { DXGI_FORMAT_R16G16B16A16_FLOAT },
+                Format: match i {
+                    3 => HIT_DISTANCE_FORMAT,
+                    4 => REACTIVE_FORMAT,
+                    _ => DXGI_FORMAT_R16G16B16A16_FLOAT,
+                },
                 ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                     Texture2D: D3D12_TEX2D_UAV {
@@ -566,8 +943,8 @@ pub(crate) fn record(
                 },
             };
             // The mask's slot is a null view when the mask is off.
-            let resource = if i == 3 && outputs.reactive.is_none() { None } else { Some(*out) };
-            device.CreateUnorderedAccessView(resource, None::<&ID3D12Resource>, Some(&desc), at(4 + i));
+            let resource = if i == 4 && outputs.reactive.is_none() { None } else { Some(*out) };
+            device.CreateUnorderedAccessView(resource, None::<&ID3D12Resource>, Some(&desc), at(5 + i));
         }
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         l.ResourceBarrier(&present.iter().map(|o| crate::host::transition(o, READ, uav)).collect::<Vec<_>>());
@@ -580,18 +957,40 @@ pub(crate) fn record(
         l.ResourceBarrier(&present.iter().map(|o| crate::host::transition(o, uav, READ)).collect::<Vec<_>>());
     }
     list.hold(Box::new(outputs.clone()));
+    if let Some(hit) = hit {
+        list.keep(&hit.texture);
+    }
     // Hand over the mask only when this call wrote it: a cached mask
     // texture must not be mapped stale on a later colour-less frame.
     if reactive_active || outputs.reactive.is_none() {
-        Ok(outputs)
+        Ok((outputs, has_hit))
     } else {
-        Ok(Arc::new(Outputs {
-            size: outputs.size,
-            albedo: outputs.albedo.clone(),
-            normal_roughness: outputs.normal_roughness.clone(),
-            specular: outputs.specular.clone(),
-            reactive: None,
-        }))
+        Ok((
+            Arc::new(Outputs {
+                size: outputs.size,
+                albedo: outputs.albedo.clone(),
+                normal_roughness: outputs.normal_roughness.clone(),
+                specular: outputs.specular.clone(),
+                hit_distance: outputs.hit_distance.clone(),
+                reactive: None,
+            }),
+            has_hit,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod idle_guide_tests {
+    use super::*;
+
+    #[test]
+    fn release_only_reports_live_targets_once() {
+        let live = AtomicBool::new(false);
+        assert!(!release_if_live(&live));
+        live.store(true, Ordering::Relaxed);
+        assert!(release_if_live(&live));
+        assert!(!release_if_live(&live));
+        assert!(!live.load(Ordering::Relaxed));
     }
 }
 
@@ -758,19 +1157,146 @@ mod tests {
     #[test]
     fn the_constants_carry_the_camera_axes_and_scales() {
         // A camera turned a quarter about the world's up (y): right is -z,
-        // back is +x. World to view is the rotation's transpose.
+        // forward is +x. World to view is the rotation's transpose.
         let from_world = [[0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
         let to_clip = [[2.0, 0.0, 0.0, 0.0], [0.0, 4.0, 0.0, 0.0], [0.0, 0.0, 0.1, -1.0], [0.0, 0.0, 0.5, 0.0]];
         let m = Modes { envbrdf: true, reactive: true, moire: true };
-        let w = constants([1920, 1080], &[from_world, to_clip], m, true);
+        let w = constants([1920, 1080], &[from_world, to_clip], m, true, HitPass::default());
         let f = |i: usize| f32::from_bits(w[i]);
-        assert_eq!(&w[..4], &[1920, 1080, 1, 3]);
-        assert_eq!([f(4), f(5), f(6), f(7)], [0.0, 0.0, -1.0, 0.5]);
-        assert_eq!([f(8), f(9), f(10), f(11)], [0.0, 1.0, 0.0, 0.25]);
-        assert_eq!([f(12), f(13), f(14), f(15)], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(&w[..8], &[1920, 1080, 0xe0, 0, 0, 0, 0, 0]);
+        assert_eq!([f(8), f(9), f(10), f(11)], [0.0, 0.0, -1.0, 2.0]);
+        assert_eq!([f(12), f(13), f(14), f(15)], [0.0, 1.0, 0.0, 4.0]);
+        assert_eq!([f(16), f(17), f(18), f(19)], [1.0, 0.0, 0.0, 0.0]);
         // Defaults: bare F0, no flags.
-        let w = constants([1920, 1080], &[from_world, to_clip], Modes::default(), false);
-        assert_eq!(&w[..4], &[1920, 1080, 0, 0]);
+        let w = constants([1920, 1080], &[from_world, to_clip], Modes::default(), false, HitPass::default());
+        assert_eq!(&w[..8], &[1920, 1080, 0, 0, 0, 0, 0, 0]);
+        // Hit/depth/filter bits and planes.
+        let hit = HitPass {
+            has_hit: true,
+            hit_size: [960, 540],
+            planes: [0.1, 1000.0],
+            depth_inverted: true,
+            has_depth: true,
+            filter: HitFilter::Legacy,
+        };
+        let w = constants([1920, 1080], &[from_world, to_clip], Modes::default(), false, hit);
+        assert_eq!(w[2], 1 | 2 | 4 | (2 << 3), "hit, inverted, depth, legacy filter");
+        assert_eq!(f32::from_bits(w[3]), 0.1);
+        assert_eq!(f32::from_bits(w[4]), 1000.0);
+        assert_eq!(&w[5..7], &[960, 540]);
+        assert_eq!(w[7], 0);
+    }
+
+    #[test]
+    fn decode_camera_constants_use_world_axes_and_clip_scale() {
+        let to_view = [
+            [0.0, 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [12.0, 34.0, 56.0, 1.0],
+        ];
+        let mut to_clip = [[0.0; 4]; 4];
+        to_clip[0][0] = 1.25;
+        to_clip[1][1] = 2.5;
+        assert_eq!(
+            camera_constants(&[to_view, to_clip]).map(f32::from_bits),
+            [0.0, -1.0, 0.0, 1.25, 0.0, 0.0, 1.0, 2.5, 1.0, 0.0, 0.0, 0.0],
+        );
+    }
+
+    #[test]
+    fn hit_filter_env_parser_defaults_to_bilateral3_and_supports_nearest_and_legacy() {
+        assert_eq!(parse_hit_filter(None), HitFilter::Bilateral3);
+        assert_eq!(parse_hit_filter(Some("")), HitFilter::Bilateral3);
+        assert_eq!(parse_hit_filter(Some("bilateral3")), HitFilter::Bilateral3);
+        assert_eq!(parse_hit_filter(Some("nearest")), HitFilter::Nearest);
+        assert_eq!(parse_hit_filter(Some("LEGACY")), HitFilter::Legacy);
+        assert_eq!(hit_filter_from_u8(0), HitFilter::Bilateral3);
+        assert_eq!(hit_filter_from_u8(1), HitFilter::Nearest);
+        assert_eq!(hit_filter_from_u8(2), HitFilter::Legacy);
+        assert_eq!(hit_filter_from_u8(9), HitFilter::Bilateral3);
+        for (mode, name) in [
+            (HitFilter::Bilateral3, "bilateral3"),
+            (HitFilter::Nearest, "nearest"),
+            (HitFilter::Legacy, "legacy"),
+        ] {
+            assert_eq!(hit_filter_name(mode), name);
+        }
+    }
+
+    #[test]
+    fn depth_view_format_maps_every_supported_depth_encoding() {
+        assert_eq!(depth_view_format(DXGI_FORMAT_R32_TYPELESS), Some(DXGI_FORMAT_R32_FLOAT));
+        assert_eq!(depth_view_format(DXGI_FORMAT_D32_FLOAT), Some(DXGI_FORMAT_R32_FLOAT));
+        assert_eq!(depth_view_format(DXGI_FORMAT_D32_FLOAT_S8X24_UINT), Some(DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS));
+        assert_eq!(depth_view_format(DXGI_FORMAT_R24G8_TYPELESS), Some(DXGI_FORMAT_R24_UNORM_X8_TYPELESS));
+        assert_eq!(depth_view_format(DXGI_FORMAT_D16_UNORM), Some(DXGI_FORMAT_R16_UNORM));
+        assert_eq!(depth_view_format(DXGI_FORMAT_R8G8B8A8_UNORM), None);
+    }
+
+    /// Rust mirror of the shader's active-guide coordinate mapping (`hc`) and depth tap (`dq`).
+    fn hit_sample_coord(pixel: [u32; 2], full: [u32; 2], hit: [u32; 2]) -> [u32; 2] {
+        let hit_max = [hit[0].saturating_sub(1), hit[1].saturating_sub(1)];
+        let map = |p: u32, f: u32, h: u32, m: u32| {
+            let uv = (p as f32 + 0.5) / (f as f32);
+            ((uv * (h as f32)).floor() as i32).clamp(0, m as i32) as u32
+        };
+        [
+            map(pixel[0], full[0], hit[0], hit_max[0]),
+            map(pixel[1], full[1], hit[1], hit_max[1]),
+        ]
+    }
+
+    fn depth_tap_coord(q: [u32; 2], full: [u32; 2], hit: [u32; 2]) -> [u32; 2] {
+        let full_max = [full[0].saturating_sub(1), full[1].saturating_sub(1)];
+        let map = |qi: u32, f: u32, h: u32, m: u32| {
+            (((2u64 * u64::from(qi) + 1) * u64::from(f) - 1) / (2 * u64::from(h))).min(u64::from(m)) as u32
+        };
+        [
+            map(q[0], full[0], hit[0], full_max[0]),
+            map(q[1], full[1], hit[1], full_max[1]),
+        ]
+    }
+
+    #[test]
+    fn hit_guide_uv_mapping_covers_half_res_full_res_and_all_four_quadrants() {
+        let full = [1920, 1080];
+        let half = [960, 540];
+        for px in [0, 1, 479, 480, 959, 960, 1440, 1918, 1919] {
+            for py in [0, 1, 269, 270, 539, 540, 810, 1078, 1079] {
+                let hc = hit_sample_coord([px, py], full, half);
+                assert_eq!(hc, [px >> 1, py >> 1], "half-res mismatch at ({px},{py})");
+                assert_eq!(depth_tap_coord(hc, full, half), [hc[0] * 2, hc[1] * 2]);
+            }
+        }
+        for &(full_res, q_points) in &[
+            ([1920, 1080], [(100, 100), (1800, 100), (100, 980), (1800, 980), (1919, 1079)]),
+            ([2688, 1560], [(10, 10), (2600, 10), (10, 1500), (2600, 1500), (2687, 1559)]),
+            ([3840, 2160], [(0, 0), (3839, 0), (0, 2159), (3839, 2159), (2500, 1500)]),
+        ] {
+            for (px, py) in q_points {
+                let hc = hit_sample_coord([px, py], full_res, full_res);
+                assert_eq!(hc, [px, py], "full-res quadrant mismatch at ({px},{py})");
+                assert_eq!(depth_tap_coord(hc, full_res, full_res), [px, py]);
+            }
+        }
+        for &(fw, fh, hw, hh) in &[
+            (1920u32, 1080u32, 960u32, 540u32),
+            (1919, 1079, 959, 539),
+            (1919, 1079, 960, 540),
+            (2689, 1561, 1344, 780),
+            (2688, 1560, 2688, 1560),
+            (3840, 2160, 3840, 2160),
+        ] {
+            for qx in 0..hw {
+                let dq = depth_tap_coord([qx, 0], [fw, fh], [hw, hh]);
+                assert_eq!(hit_sample_coord(dq, [fw, fh], [hw, hh])[0], qx, "roundtrip X failed for {fw}/{hw} at qx={qx}");
+            }
+            for qy in 0..hh {
+                let dq = depth_tap_coord([0, qy], [fw, fh], [hw, hh]);
+                assert_eq!(hit_sample_coord(dq, [fw, fh], [hw, hh])[1], qy, "roundtrip Y failed for {fh}/{hh} at qy={qy}");
+            }
+        }
     }
 
     #[test]
@@ -788,6 +1314,13 @@ mod tests {
         assert!(s.contains("saturate((luma - 4.0) / 12.0) * 0.85"));
         assert!(s.contains("saturate(abs(signed_nov))") && s.contains("saturate(signed_nov)"));
         assert!(s.contains("register(t3)") && s.contains("register(u3)"));
+        assert!(s.contains("hit_in : register(t3)") && s.contains("depth_in : register(t4)"));
+        assert!(s.contains("hit_distance_out : register(u3)") && s.contains("reactive_out : register(u4)"));
+        assert!(s.contains("color_in : register(t5)"));
+        assert!(ROOT.contains("numDescriptors=6") && ROOT.contains("numDescriptors=5"));
+        assert!(s.contains("flags & 32u") && s.contains("flags & 64u") && s.contains("flags & 128u"));
+        assert!(s.contains("hit_distance_out[id.xy] = hit") && s.contains("hit_distance_out[id.xy] = (flags & 1u) != 0u ? 65504.0 : 0.0"));
+        assert_eq!(HIT_DISTANCE_FORMAT, DXGI_FORMAT_R16_FLOAT);
         assert_eq!(srv_format(DXGI_FORMAT_R16G16B16A16_TYPELESS), DXGI_FORMAT_R16G16B16A16_FLOAT);
         assert_eq!(srv_format(DXGI_FORMAT_R8G8B8A8_TYPELESS), DXGI_FORMAT_R8G8B8A8_UNORM);
         assert_eq!(srv_format(DXGI_FORMAT_R16G16B16A16_FLOAT), DXGI_FORMAT_R16G16B16A16_FLOAT);

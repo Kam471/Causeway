@@ -129,7 +129,7 @@ pub use threads::disable_thread_calls;
 #[cfg(windows)]
 pub use thunks::UnimplementedPolicy;
 #[cfg(windows)]
-pub use tls::title_tls_index;
+pub use tls::{Rewrite, before_rewrites, redirect_loads, rewrites_between, title_code_before_tls, title_tls_index};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use tls_watch::{TlsWatchCounts, tls_watch_counts};
 #[cfg(windows)]

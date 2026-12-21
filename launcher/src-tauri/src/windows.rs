@@ -13,11 +13,13 @@ mod gamefiles;
 mod ini_edit;
 mod foreign;
 mod f10;
+mod mfg_unlocker;
 mod net;
 mod online;
 mod payload;
 mod pcsetup;
 mod precompile;
+mod presets;
 mod profiles;
 mod local_edit;
 mod recap;
@@ -28,6 +30,7 @@ mod saveshare;
 mod shortcut;
 mod update;
 mod varweather;
+mod window_state;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -58,6 +61,8 @@ struct App {
     runs: Mutex<rig::RunCache>,
     history: Mutex<recap::HistoryCache>,
     in_game: Mutex<ini_edit::History>,
+    /// previous launcher choices and settings.ini bytes for one-step preset restore
+    preset_undo: Mutex<Option<presets::Undo>>,
     /// the last quick check of the game files, for build_id
     game_check: Mutex<Option<gamefiles::Report>>,
     /// one line when the bundled game files were installed or updated this session
@@ -227,6 +232,8 @@ struct Snapshot {
     series_s: bool,
     intro: bool,
     profiles: Vec<ProfileView>,
+    hardware_presets: Vec<presets::PresetView>,
+    preset_restore: Option<String>,
     frame_rate: String,
     rollbacks: Vec<rig::Rollback>,
     shader_packs: Vec<rig::ShaderPack>,
@@ -247,6 +254,14 @@ struct Snapshot {
     layer_pending: Option<PendingLayer>,
     /// A custom script and executable are managed outside the release zip.
     manual_layer: bool,
+    mfg_unlocker: MfgUnlockerView,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MfgUnlockerView {
+    installed: Vec<&'static str>,
+    download_label: &'static str,
 }
 
 fn snapshot(app: &App) -> Snapshot {
@@ -254,7 +269,7 @@ fn snapshot(app: &App) -> Snapshot {
     let frame_rate = p.frame_rate();
     let stamp = p.src_stamp();
     let build = app.build();
-    let (switches, state, profiles, ini_shadows, error, state_note, review_key) = match p.read_daily() {
+    let (switches, state, profiles, ini_shadows, error, state_note, review_key, hardware_presets, preset_restore) = match p.read_daily() {
         Ok(daily) => {
             let (state, state_note) = p.load_state_noted(&daily);
             let mut views: Vec<SwitchView> = daily
@@ -302,9 +317,18 @@ fn snapshot(app: &App) -> Snapshot {
             let mut ini_shadows = rig::ini_shadows(p, &daily, &state);
             ini_shadows.can_undo = app.in_game.lock().unwrap_or_else(|e| e.into_inner()).can_undo(&ini_shadows.stamp);
             let review_key = state.review_key(&daily);
-            (views, state, profiles, ini_shadows, None, state_note, review_key)
+            let hardware_presets = presets::views(p, &daily, &state);
+            let preset_restore = {
+                let undo = app.preset_undo.lock().unwrap_or_else(|e| e.into_inner());
+                if presets::can_restore(undo.as_ref(), &state, &daily, &frame_rate, &ini_shadows.stamp) {
+                    undo.as_ref().map(|u| u.label.to_owned())
+                } else {
+                    None
+                }
+            };
+            (views, state, profiles, ini_shadows, None, state_note, review_key, hardware_presets, preset_restore)
         }
-        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None, String::new()),
+        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None, String::new(), Vec::new(), None),
     };
     Snapshot {
         paths: p.clone(),
@@ -316,6 +340,8 @@ fn snapshot(app: &App) -> Snapshot {
         series_s: state.series_s,
         intro: state.intro,
         profiles,
+        hardware_presets,
+        preset_restore,
         frame_rate,
         rollbacks: rig::rollbacks(p),
         shader_packs: rig::shader_packs(p),
@@ -330,6 +356,10 @@ fn snapshot(app: &App) -> Snapshot {
         payload_status: app.payload_status.lock().unwrap().clone(),
         layer_pending: app.payload_pending.lock().unwrap().clone(),
         manual_layer: !update::layer_updates_supported(p),
+        mfg_unlocker: MfgUnlockerView {
+            installed: mfg_unlocker::installed_mfg_unlockers(&p.play).collect(),
+            download_label: mfg_unlocker::DOWNLOAD_LABEL,
+        },
     }
 }
 
@@ -617,6 +647,81 @@ fn manage_profile(app: State<'_, App>, name: String, expected: String, revision:
     {
         let _lock = app.io.lock().unwrap();
         reply(profiles::manage(&app.paths, &name, &expected, &revision, action))?;
+    }
+    Ok(snapshot(&app))
+}
+
+/// Preview what a hardware preset changes in launcher.json and settings.ini.
+#[tauri::command(async)]
+fn hardware_preset_preview(
+    app: State<'_, App>,
+    id: String,
+    expected: String,
+    expected_frame_rate: String,
+    expected_ini_stamp: String,
+) -> Reply<presets::Preview> {
+    let _lock = app.io.lock().unwrap();
+    reply(presets::preview(
+        &app.paths,
+        &id,
+        &expected,
+        &expected_frame_rate,
+        &expected_ini_stamp,
+    ))
+}
+
+/// Apply one hardware preset and remember how to put the previous files back.
+#[tauri::command(async)]
+fn apply_hardware_preset(
+    app: State<'_, App>,
+    id: String,
+    expected: String,
+    expected_frame_rate: String,
+    expected_ini_stamp: String,
+) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        if let Some(undo) = reply(presets::apply(
+            &app.paths,
+            &id,
+            &expected,
+            &expected_frame_rate,
+            &expected_ini_stamp,
+        ))? {
+            *app.preset_undo.lock().unwrap_or_else(|e| e.into_inner()) = Some(undo);
+        }
+    }
+    Ok(snapshot(&app))
+}
+
+/// Put back the launcher choices and settings.ini from before the last preset.
+#[tauri::command(async)]
+fn restore_hardware_preset(
+    app: State<'_, App>,
+    expected: String,
+    expected_frame_rate: String,
+    expected_ini_stamp: String,
+) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        let Some(undo) = app
+            .preset_undo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
+            return Err("There is no applied preset to restore.".into());
+        };
+        if let Err(e) = presets::restore(
+            &app.paths,
+            &undo,
+            &expected,
+            &expected_frame_rate,
+            &expected_ini_stamp,
+        ) {
+            *app.preset_undo.lock().unwrap_or_else(|e| e.into_inner()) = Some(undo);
+            return Err(format!("{e:#}"));
+        }
     }
     Ok(snapshot(&app))
 }
@@ -1526,6 +1631,66 @@ fn weather_setting(app: State<'_, App>, key: String, value: String) -> Reply<var
     Ok(varweather::view(&app.paths))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MfgResult {
+    snapshot: Snapshot,
+    message: String,
+}
+
+fn mfg_busy() -> bool {
+    rig::game_running() || precompile::active()
+}
+
+/// Downloads the pinned MFG Unlocker release in memory, checks both SHA-256 pins,
+/// validates the x64 DLL and installs it into play\bin\mfg. Only runs when clicked.
+#[tauri::command(async)]
+fn mfg_download(app: State<'_, App>) -> Reply<MfgResult> {
+    if mfg_busy() {
+        return Err("Close the game or finish shader preparation before installing MFG Unlocker.".into());
+    }
+    let dll = reply(mfg_unlocker::RELEASE.download(&mfg_unlocker::NetClient))?;
+    let _lock = app.io.lock().unwrap();
+    if mfg_busy() {
+        return Err("Close the game or finish shader preparation before installing MFG Unlocker.".into());
+    }
+    let name = reply(dll.install(&app.paths.play))?;
+    let message = format!(
+        "Installed MFG Unlocker: bin\\mfg\\{name}. The F10 MFG Unlocker setting still controls whether the layer allows it."
+    );
+    Ok(MfgResult { snapshot: snapshot(&app), message })
+}
+
+/// Installs a user-picked MFGUnlocker.dll, winmm.dll or ZIP after the same validation.
+#[tauri::command(async)]
+fn mfg_install(app: State<'_, App>, path: String) -> Reply<MfgResult> {
+    let _lock = app.io.lock().unwrap();
+    if mfg_busy() {
+        return Err("Close the game or finish shader preparation before installing MFG Unlocker.".into());
+    }
+    let name = reply(mfg_unlocker::install_mfg_unlocker(&app.paths.play, &PathBuf::from(path)))?;
+    let message = format!(
+        "Installed MFG Unlocker: bin\\mfg\\{name}. The F10 MFG Unlocker setting still controls whether the layer allows it."
+    );
+    Ok(MfgResult { snapshot: snapshot(&app), message })
+}
+
+/// Removes only the managed DLL names (MFGUnlocker.dll and winmm.dll) from play\bin\mfg.
+#[tauri::command(async)]
+fn mfg_remove(app: State<'_, App>) -> Reply<MfgResult> {
+    let _lock = app.io.lock().unwrap();
+    if mfg_busy() {
+        return Err("Close the game or finish shader preparation before removing MFG Unlocker.".into());
+    }
+    let removed = reply(mfg_unlocker::remove_mfg_unlocker(&app.paths.play))?;
+    let message = if removed.is_empty() {
+        "No MFG Unlocker DLL found in bin\\mfg.".to_owned()
+    } else {
+        format!("Removed {} from bin\\mfg.", removed.join(" and "))
+    };
+    Ok(MfgResult { snapshot: snapshot(&app), message })
+}
+
 fn game_dir_of(app: &App) -> Reply<PathBuf> {
     gamefiles::game_dir(&app.paths).ok_or_else(|| "No game folder: play\\game-dir.txt is missing".to_owned())
 }
@@ -1703,9 +1868,13 @@ fn main() {
             // the bounded hardware probe runs in the background from the start, so the
             // launch-time system log and the PC setup rows read a cache, never a wait
             pcsetup::warm_system_probe();
-            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), history: Mutex::new(Default::default()), in_game: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
+            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), history: Mutex::new(Default::default()), in_game: Mutex::new(Default::default()), preset_undo: Mutex::new(None), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
             let window = &app.config().app.windows[0];
-            tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
+            let built = tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
+            #[cfg(windows)]
+            if !window.decorations {
+                window_state::install(&built);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1741,6 +1910,9 @@ fn main() {
             apply_settings_code,
             profile_preview,
             manage_profile,
+            hardware_preset_preview,
+            apply_hardware_preset,
+            restore_hardware_preset,
             diff,
             runs,
             read_run,
@@ -1801,6 +1973,9 @@ fn main() {
             vise_toggle,
             addon_install,
             addon_remove,
+            mfg_download,
+            mfg_install,
+            mfg_remove,
             weather_state,
             weather_set,
             weather_setting,

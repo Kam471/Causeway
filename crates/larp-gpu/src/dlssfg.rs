@@ -2,10 +2,11 @@
 //! generators: NVIDIA's DLSS frame generation, through NVIDIA Streamline
 //! ([`crate::streamline`]), or AMD's FSR frame generation
 //! ([`crate::fsrfg`]). How many frames are generated to each of
-//! the title's (none, or one, two or three: 2x to 4x) and by which
+//! the title's (none, or one to five: 2x to 6x, the built-in MFG unlocker
+//! raising DLSS's maximum where the card and gate allow) and by which
 //! generator are asked for at any time ([`ask`], [`ask_generator`], from the
 //! layer's settings: at the start and from its menu), within what the
-//! generator offers ([`offered`]: DLSS up to three, FSR one); off until
+//! generator offers ([`offered`]: DLSS up to five with the unlocker, FSR one); off until
 //! asked. Unless one is named, DLSS generates where Streamline is loaded
 //! and offers it, else FSR where AMD's runtime does. Either generator works
 //! with either of the layer's upscalers: both answer the title's upscaler
@@ -135,8 +136,15 @@ fn color_buffers_hdr_tracks_scrgb_and_asked_hdr10() {
     assert!(!color_buffers_hdr(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM.0, true, true));
 }
 
-/// The most frames generated to one of the title's (a 4x rate).
-const MOST_GENERATED: u32 = 3;
+/// The most frames generated to one of the title's (a 6x rate).
+const MOST_GENERATED: u32 = 5;
+
+/// Raw offered maximum clamped to the current per-title-frame cap; `LARP_MFG_BUILTIN=0`/`off`
+/// restores the old 4x cap (3 generated frames). Pure, so the rollback is tested.
+fn cap_most(most: u32, builtin: bool) -> u32 {
+    let cap = if builtin { MOST_GENERATED } else { crate::mfg::LEGACY_MOST_GENERATED };
+    most.clamp(1, cap)
+}
 
 /// The state our input copies are in between the lists that use them.
 const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -214,6 +222,17 @@ pub(crate) mod report;
 /// 3 MVFG, 4 DLSS through Streamline, 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
+fn asks_dlss_at_start(asked: u32, generator: u32) -> bool {
+    (asked != 0 && matches!(generator, 0 | 1)) || generator == 4
+}
+
+/// Settings are loaded before the gameplay device is made. Streamline is
+/// started for Auto/DLSS frame generation, or when Streamline's generator
+/// is explicitly chosen so F10 can turn generation on later.
+pub(crate) fn dlss_asked_at_start() -> bool {
+    asks_dlss_at_start(ASKED.load(Relaxed), ASKED_GENERATOR.load(Relaxed))
+}
+
 /// [`prepare`]'s findings by generator: the most frames it generates to one
 /// of the title's, or why it is not there.
 static OFFERED: [OnceLock<Result<u32, String>>; 4] = [const { OnceLock::new() }; 4];
@@ -239,14 +258,22 @@ fn can(generator: Generator) -> bool {
 }
 
 /// The most frames `generator` can generate to one of the title's, or why
-/// it cannot in this run.
+/// it cannot in this run. DLSS applies the built-in MFG unlocker's effective
+/// maximum dynamically (`LARP_MFG_BUILTIN`), and Streamline respects the same
+/// rollback cap.
 fn offered_by(generator: Generator) -> Result<u32, String> {
     if let Some(why) = GAVE_UP[generator.index()].get() {
         return Err(format!("given up for the rest of the run: {why}"));
     }
     match OFFERED[generator.index()].get() {
-        Some(Ok(_)) if generator == Generator::Streamline => available_streamline(),
-        Some(found) => found.clone(),
+        Some(Ok(_)) if generator == Generator::Streamline => {
+            available_streamline().map(|most| cap_most(most, crate::mfg::builtin_on()))
+        }
+        Some(Ok(raw)) if generator == Generator::Dlss => {
+            Ok(crate::mfg::effective_max_generated(*raw).clamp(1, MOST_GENERATED))
+        }
+        Some(Ok(raw)) => Ok(*raw),
+        Some(Err(why)) => Err(why.clone()),
         None => Err(NO_UPSCALER.to_owned()),
     }
 }
@@ -351,6 +378,12 @@ pub fn status() -> String {
     if asked > most {
         said.push_str(&format!(" Its most is {}x.", most + 1));
     }
+    if generator == Generator::Dlss
+        && let Some(note) = crate::mfg::status_note()
+    {
+        said.push(' ');
+        said.push_str(&note);
+    }
     said
 }
 
@@ -363,21 +396,73 @@ fn fsr_version() -> String {
     })
 }
 
+/// The four-part version of a `VS_FIXEDFILEINFO`, found by its signature with
+/// the structure version 1.0 behind it (`verrsrc.h`); the signature alone is
+/// also in the code of a file that reads version resources itself.
+pub(crate) fn file_version(file: &[u8]) -> Option<[u16; 4]> {
+    // The signature, then the structure's version where the whole is sought.
+    let start = [0xFEEF_04BD_u32.to_le_bytes(), 0x0001_0000_u32.to_le_bytes()].concat();
+    let at = file.windows(start.len()).position(|w| w == start)?;
+    let u32_at = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?));
+    let (most, least) = (u32_at(at + 8)?, u32_at(at + 12)?);
+    Some([
+        (most >> 16) as u16,
+        most as u16,
+        (least >> 16) as u16,
+        least as u16,
+    ])
+}
+
+#[cfg(test)]
+#[test]
+fn file_version_reads_fixed_file_info() {
+    let fixed: Vec<u8> = [0xFEEF_04BD_u32, 0x0001_0000, (310 << 16) | 9, 16 << 16]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let mut file = vec![0u8; 16];
+    file.extend_from_slice(&fixed);
+    file.extend_from_slice(&[0u8; 8]);
+    assert_eq!(file_version(&file), Some([310, 9, 16, 0]));
+    assert_eq!(file_version(&[0u8; 32]), None);
+    // The 1.0 structure version is required, not just the signature.
+    let mut wrong = fixed.clone();
+    wrong[4..8].copy_from_slice(&2u32.to_le_bytes());
+    assert_eq!(file_version(&wrong), None);
+}
+
+#[cfg(test)]
+#[test]
+fn rollback_switch_and_effective_max_map_generators_to_their_cap() {
+    assert_eq!(cap_most(0, true), 1);
+    assert_eq!(cap_most(3, true), 3);
+    assert_eq!(cap_most(5, true), 5);
+    assert_eq!(cap_most(9, true), 5);
+    // `LARP_MFG_BUILTIN=0`/`off`: old 4x cap (3 generated) for every generator.
+    assert_eq!(cap_most(0, false), 1);
+    assert_eq!(cap_most(3, false), 3);
+    assert_eq!(cap_most(5, false), 3);
+    // DLSS effective max mapping with the built-in unlocker on/off.
+    use crate::mfg::{Arch, effective_max_generated_with};
+    assert_eq!(effective_max_generated_with(5, Arch::Blackwell, true, false, false, false, false, 5, true), 5);
+    assert_eq!(effective_max_generated_with(5, Arch::Ada, true, false, true, false, false, 5, true), 5);
+    assert_eq!(effective_max_generated_with(3, Arch::Ada, true, false, false, true, false, 5, true), 1);
+    assert_eq!(effective_max_generated_with(5, Arch::Blackwell, true, false, false, false, false, 5, false), 3);
+}
+
 /// What was asked for.
 pub(crate) fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
 
 /// The generator asked for, and the count asked for within what it offers.
+/// Uses [`offered_by`] so the built-in MFG unlocker's effective maximum (and
+/// the `LARP_MFG_BUILTIN` rollback) apply here too, and Streamline's most is
+/// read again from its present-path value (`DLSS_MOST`) once it is known.
 fn wanted() -> (Generator, u32) {
     let generator = chosen();
-    match OFFERED[generator.index()].get() {
-        // Streamline's most is known only once its present path has asked
-        // DLSS-G (`DLSS_MOST`); [`prepare`] kept 1, so read it again here.
-        Some(Ok(_)) if generator == Generator::Streamline && can(generator) => {
-            (generator, asked().min(available_streamline().unwrap_or(1)))
-        }
-        Some(Ok(most)) if can(generator) => (generator, asked().min(*most)),
+    match offered_by(generator) {
+        Ok(most) if can(generator) => (generator, asked().min(most)),
         _ => (generator, 0),
     }
 }
@@ -394,9 +479,29 @@ pub fn generated_each() -> u32 {
     GENERATED_EACH.load(Relaxed)
 }
 
+/// Whether any frame generation is active at the last present (DLSS,
+/// Streamline, FSR or MVFG). The frame clock suspends adaptive holds and the
+/// native VSync divisor hold while true.
+pub(crate) fn generating() -> bool {
+    GENERATED_EACH.load(Relaxed) != 0
+}
+
 /// The generator that generates now.
 pub fn running() -> Option<Generator> {
     Generator::BOTH.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
+}
+
+/// Whether a layer-managed generator (DLSS or FSR) is currently running or
+/// actually available to run (including across temporary pauses). Blocked or
+/// restart-pending requests, or requests while the layer upscaler is off,
+/// return `false` so native pacing stays eligible.
+#[allow(dead_code)]
+pub(crate) fn generator_effective() -> bool {
+    generator_effective_for(running().is_some(), wanted().1, crate::dlss::on())
+}
+
+fn generator_effective_for(running: bool, wanted: u32, upscaler_on: bool) -> bool {
+    running || (wanted != 0 && upscaler_on)
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -431,14 +536,13 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
 pub fn prepare() -> Vec<String> {
     let mut lines = Vec::new();
     for generator in Generator::BOTH {
-        let found = OFFERED[generator.index()]
-            .get_or_init(|| match generator {
-                Generator::Dlss => available_dlss(),
-                Generator::Fsr => available_fsr(),
-                Generator::Mvfg => available_mvfg(),
-                Generator::Streamline => available_streamline(),
-            })
-            .clone();
+        let _ = OFFERED[generator.index()].get_or_init(|| match generator {
+            Generator::Dlss => available_dlss(),
+            Generator::Fsr => available_fsr(),
+            Generator::Mvfg => available_mvfg(),
+            Generator::Streamline => available_streamline(),
+        });
+        let found = offered_by(generator);
         let name = generator.name();
         lines.push(match found {
             Ok(most) => format!(
@@ -494,11 +598,19 @@ fn available_dlss() -> Result<u32, String> {
         return Err(format!("frame generation needs a newer driver (at least {:?}.{:?})", driver.0, driver.1));
     }
     if available != Some(1) {
+        let legacy_hint = if matches!(crate::mfg::arch(), crate::mfg::Arch::AmpereTuring)
+            && !crate::mfg::external_loaded()
+        {
+            "; RTX 20/30 lacks hardware DLSS Frame Generation - switch to FSR FG or MVFG, or enable an external MFG Unlocker DLL with Streamline"
+        } else {
+            ""
+        };
         return Err(format!(
             "frame generation is not available (FrameGeneration.Available {available:?}, FeatureInitResult \
-             {init_result:?}; the model nvngx_dlssg.dll is looked for in the model folder LARP_DLSS_PATH)"
+             {init_result:?}; the model nvngx_dlssg.dll is looked for in the model folder LARP_DLSS_PATH){legacy_hint}"
         ));
     }
+    crate::mfg::try_unlock_loaded_providers();
     Ok(most.unwrap_or(1).clamp(1, MOST_GENERATED))
 }
 
@@ -584,6 +696,19 @@ fn input_sizes_fit(render: [u32; 2], vectors: [u32; 2], made_for: [(u64, u32, i3
 }
 
 #[cfg(test)]
+#[test]
+fn streamline_start_is_requested_only_for_dlss_or_explicit_streamline() {
+    assert!(asks_dlss_at_start(1, 0));
+    assert!(asks_dlss_at_start(3, 1));
+    assert!(!asks_dlss_at_start(0, 0));
+    assert!(!asks_dlss_at_start(0, 1));
+    assert!(!asks_dlss_at_start(1, 2));
+    assert!(!asks_dlss_at_start(1, 3));
+    // Explicit Streamline generator is kept so F10 can enable it live.
+    assert!(asks_dlss_at_start(0, 4));
+    assert!(asks_dlss_at_start(2, 4));
+}
+
 #[test]
 fn mvfg_context_matches_the_motion_grid_for_both_vector_resolutions() {
     let render = [1280, 720];
@@ -1001,11 +1126,64 @@ fn framewarp_with_fg_off() {
 /// camera hook or a camera that fits the dispatch's planes and field of view.
 pub(crate) fn camera_matrices(planes: [f32; 2], fov: f32, depth_inverted: bool) -> Option<[[[f32; 4]; 4]; 2]> {
     let camera = CAMERA_SOURCE.get().and_then(|read| read())?;
-    let view = View::of(&camera, planes, fov, depth_inverted)?;
+    let view = View::of_parts(&camera, planes, fov, depth_inverted)?;
     Some([single(&view.from_world), single(&view.to_clip)])
 }
 
 pub(crate) type M4 = [[f64; 4]; 4];
+
+/// Far plane past which the projection switches to the infinite-far form (ported from LMB
+/// v0.8.1).
+const FAR_LIMIT: f64 = 1e30;
+
+/// Left-handed row-vector perspective (`+X` right, `+Y` up, `+Z` forward), matching NVIDIA NGX
+/// DLSS-G and Streamline (`sl::Constants`) conventions. Depth maps to `[0, 1]` (or `[1, 0]` when
+/// `depth_inverted` is true). Ported from LMB v0.8.1 for the raw-reflection trace camera.
+pub(crate) fn perspective_lh(
+    near: f64,
+    far: f64,
+    fov: f64,
+    aspect: f64,
+    depth_inverted: bool,
+) -> Option<(M4, M4, f32)> {
+    if !(near.is_finite()
+        && !far.is_nan()
+        && near > 0.0
+        && near < far.min(FAR_LIMIT)
+        && fov.is_finite()
+        && fov > 0.01
+        && fov < 3.1
+        && aspect.is_finite()
+        && aspect > 0.1
+        && aspect < 10.0)
+    {
+        return None;
+    }
+    let sy = 1.0 / (fov * 0.5).tan();
+    let sx = sy / aspect;
+    let (a, b) = match (far >= FAR_LIMIT, depth_inverted) {
+        (false, false) => (far / (far - near), -near * far / (far - near)),
+        (false, true) => (-near / (far - near), near * far / (far - near)),
+        (true, false) => (1.0, -near),
+        (true, true) => (0.0, near),
+    };
+    let to_clip = [
+        [sx, 0.0, 0.0, 0.0],
+        [0.0, sy, 0.0, 0.0],
+        [0.0, 0.0, a, 1.0],
+        [0.0, 0.0, b, 0.0],
+    ];
+    let from_clip = [
+        [1.0 / sx, 0.0, 0.0, 0.0],
+        [0.0, 1.0 / sy, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0 / b],
+        [0.0, 0.0, 1.0, -a / b],
+    ];
+    if !to_clip.iter().chain(&from_clip).flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    Some((to_clip, from_clip, far.min(FAR_LIMIT) as f32))
+}
 
 fn mul(a: &M4, b: &M4) -> M4 {
     let mut out = [[0.0; 4]; 4];
@@ -1094,6 +1272,66 @@ impl View {
         let to_clip = [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, a, -1.0], [0.0, 0.0, b, 0.0]];
         let from_clip = [[1.0 / sx, 0.0, 0.0, 0.0], [0.0, 1.0 / sy, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0 / b], [0.0, 0.0, -1.0, a / b]];
         Some(View { to_world, from_world, to_clip, from_clip, near: near as f32, far: far as f32, fov: fov as f32, aspect: aspect as f32 })
+    }
+
+    /// From the title's camera parts, with left-handed `+Z` forward view space and the
+    /// projection the dispatch's planes and FOV name (ported from LMB v0.8.1 for the raw
+    /// reflection trace camera).
+    pub(crate) fn of_parts(camera: &Camera, planes: [f32; 2], dispatch_fov: f32, depth_inverted: bool) -> Option<View> {
+        let m = camera.matrix;
+        let axis = |i: usize| [f64::from(m[i][0]), f64::from(m[i][1]), f64::from(m[i][2])];
+        let (right, up, back, at) = (axis(0), axis(1), axis(2), axis(3));
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let all = [right, up, back, at];
+        if !all.iter().flatten().all(|v| v.is_finite()) {
+            return None;
+        }
+        let unit = |a: [f64; 3]| (dot(a, a) - 1.0).abs() < 0.02;
+        let square = |a: [f64; 3], b: [f64; 3]| dot(a, b).abs() < 0.02;
+        if !(unit(right) && unit(up) && unit(back) && square(right, up) && square(up, back) && square(back, right)) {
+            return None;
+        }
+        // Whichever way round the record has them (the title swaps the
+        // dispatch's two when its depth is inverted).
+        if camera.near.is_nan() || camera.far.is_nan() || planes.iter().any(|p| p.is_nan()) {
+            return None;
+        }
+        let (near, far) = (f64::from(camera.near.min(camera.far)), f64::from(camera.near.max(camera.far)));
+        let fov = f64::from(camera.fov_degrees).to_radians();
+        let aspect = f64::from(camera.aspect);
+        let (least, most) = (f64::from(planes[0].min(planes[1])), f64::from(planes[0].max(planes[1])));
+        let close = |a: f64, b: f64| {
+            (a >= FAR_LIMIT && b >= FAR_LIMIT) || (a - b).abs() <= 1e-3 * a.abs().max(b.abs())
+        };
+        if !(close(near, least) && close(far, most) && close(fov, f64::from(dispatch_fov))) {
+            return None;
+        }
+        let (to_clip, from_clip, far_clamped) = perspective_lh(near, far, fov, aspect, depth_inverted)?;
+        // Convert the title's `-Z` forward basis into DLSS-G's `+Z` forward LH view space.
+        let forward = [-back[0], -back[1], -back[2]];
+        let to_world = [
+            [right[0], right[1], right[2], 0.0],
+            [up[0], up[1], up[2], 0.0],
+            [forward[0], forward[1], forward[2], 0.0],
+            [at[0], at[1], at[2], 1.0],
+        ];
+        // The inverse of an orthonormal basis and translation.
+        let from_world = [
+            [right[0], up[0], forward[0], 0.0],
+            [right[1], up[1], forward[1], 0.0],
+            [right[2], up[2], forward[2], 0.0],
+            [-dot(at, right), -dot(at, up), -dot(at, forward), 1.0],
+        ];
+        Some(View {
+            to_world,
+            from_world,
+            to_clip,
+            from_clip,
+            near: near as f32,
+            far: far_clamped,
+            fov: fov as f32,
+            aspect: aspect as f32,
+        })
     }
 
     /// This camera's clip space to `other`'s.
@@ -1629,7 +1867,7 @@ impl Presenting {
                     self.boundary = crate::ngx_present::Boundary::Kept(Instant::now());
                 }
             }
-            self.present(reflex);
+            self.present(host, reflex);
         } else {
             self.break_cadence();
         }
@@ -1643,13 +1881,15 @@ impl Presenting {
         self.boundary = crate::ngx_present::Boundary::Idle;
     }
 
-    fn present(&mut self, reflex: Option<&mut crate::reflex::Presentation>) {
+    fn present(&mut self, host: &Host, reflex: Option<&mut crate::reflex::Presentation>) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let mut at = None;
+        let (sync_interval, flags) = crate::host::present_params();
         let hr = crate::reflex::present(reflex, || {
             if gaps::enabled() { at = Some(Instant::now()); }
+            let _guard = host.present_lock.lock().unwrap_or_else(|e| e.into_inner());
             // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-            unsafe { self.swap_chain.Present(0, crate::host::present_flags()) }
+            unsafe { self.swap_chain.Present(sync_interval, flags) }
         });
         if hr.0 != 0 {
             self.break_cadence();
@@ -1836,9 +2076,11 @@ fn make_ngx(list: &ID3D12GraphicsCommandList, picture: (u32, u32, i32), render: 
     map.set_u32(c"DLSSG.InternalWidth", render[0]);
     map.set_u32(c"DLSSG.InternalHeight", render[1]);
     map.set_u32(c"DLSSG.DynamicResolution", 0);
+    crate::mfg::try_unlock_loaded_providers();
     let mut handle = std::ptr::null_mut();
     // SAFETY: an open list of ours, a map of the core's and its out pointer.
     let result = unsafe { (ngx.create)(list.as_raw(), NGX_FEATURE_FRAME_GENERATION, params, &mut handle) };
+    crate::mfg::try_unlock_loaded_providers();
     if !succeeded(result) || handle.is_null() {
         // SAFETY: a map from `allocate`.
         unsafe { (ngx.destroy)(params) };
@@ -2541,7 +2783,7 @@ pub(crate) fn present(
         // The evaluation list itself painted the first picture into the
         // back buffer: its signal already stood, so submission ends here.
         reflex.submitted();
-        p.present(Some(reflex));
+        p.present(host, Some(reflex));
     }
     // The steps start when the card has made that picture (`pacer`). While
     // the midframe wait bound is on, an earlier pending anchor is
@@ -2999,6 +3241,32 @@ fn use_warped_picture(path: Option<crate::framewarp::WarpPath>, warped: bool, re
     }
 }
 
+/// The panel's extra generated frames for the last DLSS-G present: only
+/// when the preceding swap-chain Present plainly succeeded (`S_OK`), so an
+/// occluded or failed base Present never fabricates generated frames on F9.
+fn shown_extra(accepted: bool, status: u32, presented: u32) -> u32 {
+    if accepted && status == 0 { presented.saturating_sub(1) } else { 0 }
+}
+
+/// `LARP_FG_F9_ACCEPTED_PRESENT` (default on; `0` or `off` restores the old
+/// unconditional F9 accounting from the reported present count).
+fn f9_accepted_from(value: Option<&str>) -> bool {
+    crate::portswitch::on(value)
+}
+
+fn f9_accepted_present() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = f9_accepted_from(std::env::var("LARP_FG_F9_ACCEPTED_PRESENT").ok().as_deref());
+        crate::said_switch(
+            "LARP_FG_F9_ACCEPTED_PRESENT",
+            on,
+            "DLSS frame generation: F9 counts generated frames only after an accepted Present",
+        );
+        on
+    })
+}
+
 /// The title presents a frame with DLSS chosen, `count` frames to be
 /// generated to each (0: off): its camera and inputs are given to Streamline
 /// for the present the caller then makes as it always does (false: the
@@ -3429,9 +3697,14 @@ fn streamline_frame(
     }
     if let Some((status, presented, most, est_vram_bytes, min_width_or_height)) = state {
         // The panel's shown rate (F9) counts the frames Streamline added to the last present.
-        if status == 0 {
-            crate::overlay::perf::presented_more(u64::from(presented.saturating_sub(1)));
-        }
+        let extra = if f9_accepted_present() {
+            shown_extra(crate::host::last_present_accepted(), status, presented)
+        } else if status == 0 {
+            presented.saturating_sub(1)
+        } else {
+            0
+        };
+        crate::overlay::perf::presented_more(u64::from(extra));
         // What the menu offers and a count asked for is held to.
         DLSS_MOST.store(most, Relaxed);
         static STATUS: AtomicU32 = AtomicU32::new(0);
@@ -3881,7 +4154,7 @@ fn pacer() {
                 continue;
             }
             p.boundary = crate::ngx_present::Boundary::Submitted(Instant::now());
-            p.present(None);
+            p.present(host, None);
         }
         // The first generated picture not yet made: once the card has made
         // it, the pictures that wait move by the time that took, so that
@@ -4526,5 +4799,42 @@ mod midframe_wait_tests {
         };
         assert!(shown == Shown::Generated(2));
         assert_eq!(skipped, 5);
+    }
+}
+
+#[cfg(test)]
+mod f9_accounting_tests {
+    use super::{f9_accepted_from, generator_effective_for, shown_extra};
+
+    #[test]
+    fn shown_extra_requires_an_accepted_base_present() {
+        assert_eq!(shown_extra(true, 0, 2), 1);
+        assert_eq!(shown_extra(true, 0, 1), 0);
+        assert_eq!(shown_extra(true, 0, 4), 3);
+        // A non-zero DLSS-G status or an occluded/failed base Present must
+        // never fabricate generated frames on F9.
+        assert_eq!(shown_extra(false, 0, 2), 0);
+        assert_eq!(shown_extra(false, 0, 4), 0);
+        assert_eq!(shown_extra(true, 1, 4), 0);
+    }
+
+    #[test]
+    fn f9_accepted_switch_defaults_on_and_turns_off_only_explicitly() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("junk")] {
+            assert!(f9_accepted_from(on), "{on:?}");
+        }
+        for off in ["0", "off", " OFF ", " 0 "] {
+            assert!(!f9_accepted_from(Some(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn generator_effective_follows_running_or_available_with_upscaler() {
+        assert!(!generator_effective_for(false, 0, false));
+        assert!(!generator_effective_for(false, 0, true));
+        assert!(!generator_effective_for(false, 2, false));
+        assert!(generator_effective_for(false, 2, true));
+        assert!(generator_effective_for(true, 0, false));
+        assert!(generator_effective_for(true, 0, true));
     }
 }

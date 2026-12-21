@@ -5,6 +5,18 @@
 use super::bitcode::{Attr, Md, Module, Ty, V};
 use super::container::{self, Binding, Psv, SigElement};
 
+/// Programs whose `WaveSize` pin was left out so far: the host's waves are
+/// larger than the pin, or it refused the pin. A pin is set only where the
+/// program reads other lanes or shares LDS within one console wave, so such
+/// a program runs at another lane count than the console's and may compute
+/// different results. The host layer says the count (`larp-gpu` meter).
+static DROPPED_WAVE_PINS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`DROPPED_WAVE_PINS`].
+pub fn dropped_wave_pins() -> u64 {
+    DROPPED_WAVE_PINS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 thread_local! {
     /// `(sampler, nonuniform)` of each view-heap handle made on this thread
@@ -214,14 +226,16 @@ pub const USER_QUAD_MASK: u32 = 0x109;
 /// `RootType::Other` code of a user-data dword the host sets to 0. With
 /// `LARP_NV_USER_ZERO=1` on an NVIDIA card, every other user-data read of a
 /// graphics stage adds it to its row (`lower.rs` `user_at`,
-/// `user_zero_wanted`), so the row is one the driver cannot know when it
-/// compiles the program: NVIDIA drivers (reported on generations 20 to 50,
-/// drivers 566 to 621) return stale values for some reads of root constants
-/// at a row the code names, in pixel programs of mesh-shader pipelines
-/// (objects drawn black, grey or flashing). The same rows read at an unknown
-/// row are always right. Unset or `0`: the named rows, as before
+/// `user_zero_wanted`), and the generated quad-mask pixel stage reads its mask
+/// through it (`super::quad_mask_ps`), so the row is one the driver cannot
+/// know when it compiles the program: NVIDIA drivers (reported on generations
+/// 20 to 50, drivers 566 to 621) return stale values for some reads of root
+/// constants at a row the code names, in pixel programs of mesh-shader
+/// pipelines (objects drawn black, grey or flashing). The same rows read at an
+/// unknown row are always right. Unset or `0`: the named rows, as before
 /// (`super::nv_user_zero`). From larp-dilih 1.2.4 (GPL-3.0), itself ported
-/// from larpcity/larp#2811 (cafeoh).
+/// from larpcity/larp#2811 (cafeoh); the quad-mask stage follows VODKA #3920
+/// (@Cheetostain).
 pub const USER_ZERO: u32 = 0x10a;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
@@ -839,6 +853,9 @@ impl Shader {
                     self.flags &= !flag;
                 }
             }
+            if used.wave_ops {
+                self.flags |= flags::WAVE_OPS;
+            }
         }
         let mut resources = None;
         let mut bindings = Vec::new();
@@ -1121,6 +1138,9 @@ impl Shader {
         let pinned = self
             .wave_size
             .filter(|&n| !(super::lower::unpinned_on() && super::lower::pin_droppable(n)));
+        if self.wave_size.is_some() && pinned.is_none() {
+            DROPPED_WAVE_PINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(n) = pinned {
             props.push(i32c(&mut self, 11));
             let n = Some(i32c(&mut self, n));

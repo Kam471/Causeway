@@ -837,6 +837,51 @@ fn texel_block(format: u32) -> Option<(u64, u64, u64)> {
     Some((bytes, block, block))
 }
 
+/// A source box limits the bytes written, but both pitches and the
+/// distance between slices still come from the destination footprint.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadbackRows {
+    pub(crate) row: usize,
+    first_line: usize,
+    column: usize,
+    rows: usize,
+    slices: usize,
+    slice_rows: usize,
+    host_pitch: usize,
+    title_pitch: usize,
+}
+
+impl ReadbackRows {
+    pub(crate) fn offsets(self) -> impl Iterator<Item = (usize, usize)> {
+        (0..self.slices).flat_map(move |slice| {
+            (0..self.rows).map(move |line| {
+                let index = self.first_line + slice * self.slice_rows + line;
+                (index * self.host_pitch + self.column, index * self.title_pitch + self.column)
+            })
+        })
+    }
+
+    pub(crate) fn span(self) -> usize {
+        (self.first_line + (self.slices - 1) * self.slice_rows + self.rows - 1) * self.title_pitch
+            + self.column
+            + self.row
+    }
+
+    /// Whole-footprint rows as the pre-`LARP_READBACK_BOX` path landed them.
+    pub(crate) fn legacy(row: usize, rows: usize, title_pitch: usize) -> Self {
+        Self {
+            row,
+            first_line: 0,
+            column: 0,
+            rows,
+            slices: 1,
+            slice_rows: rows,
+            host_pitch: row.next_multiple_of(256),
+            title_pitch,
+        }
+    }
+}
+
 impl PlacedFootprint {
     /// The bytes it spans in a buffer: every row pitched but the last.
     pub(crate) fn bytes(&self) -> Option<u64> {
@@ -849,10 +894,56 @@ impl PlacedFootprint {
     }
 
     /// For a read back through a host buffer: this footprint at offset 0
-    /// with its rows pitched as the host wants them (multiples of 256
-    /// bytes), then the bytes that buffer needs, the bytes of a row, the
-    /// rows, and the title's own pitch.
-    pub(crate) fn host_rows(&self) -> Option<(PlacedFootprint, [u64; 4])> {
+    /// with 256-byte pitched rows, its size and the rows to land.
+    pub(crate) fn host_rows(
+        &self,
+        [x, y, z]: [u32; 3],
+        [w, h, d]: [u32; 3],
+    ) -> Option<(PlacedFootprint, u64, ReadbackRows)> {
+        let (element, block_w, block_h) = texel_block(self.format)?;
+        if w == 0
+            || h == 0
+            || d == 0
+            || z.checked_add(d)? > self.depth
+            || !u64::from(x).is_multiple_of(block_w)
+            || !u64::from(y).is_multiple_of(block_h)
+            || u64::from(x.checked_add(w)?).div_ceil(block_w) > u64::from(self.width).div_ceil(block_w)
+            || u64::from(y.checked_add(h)?).div_ceil(block_h) > u64::from(self.height).div_ceil(block_h)
+        {
+            return None;
+        }
+        let slice_rows = u64::from(self.height).div_ceil(block_h);
+        let lines = slice_rows * u64::from(self.depth);
+        let row = u64::from(self.width).div_ceil(block_w).checked_mul(element)?;
+        if lines > 1 && row > u64::from(self.row_pitch) {
+            return None;
+        }
+        let pitch = row.max(1).checked_next_multiple_of(256)?;
+        let host = PlacedFootprint {
+            offset: 0,
+            row_pitch: u32::try_from(pitch).ok()?,
+            ..*self
+        };
+        let size = pitch.checked_mul(lines)?;
+        u64::from(self.row_pitch).checked_mul(lines)?;
+        let rows = ReadbackRows {
+            row: (u64::from(w).div_ceil(block_w).checked_mul(element)?) as usize,
+            first_line: (u64::from(z) * slice_rows + u64::from(y) / block_h) as usize,
+            column: (u64::from(x) / block_w * element) as usize,
+            rows: u64::from(h).div_ceil(block_h) as usize,
+            slices: d as usize,
+            slice_rows: slice_rows as usize,
+            host_pitch: pitch as usize,
+            title_pitch: self.row_pitch as usize,
+        };
+        Some((host, size, rows))
+    }
+
+    /// (Pre-`LARP_READBACK_BOX`.) The whole footprint through a host buffer:
+    /// this footprint at offset 0 with 256-byte pitched rows, then the bytes
+    /// that buffer needs, the bytes of a row, the rows, and the title's own
+    /// pitch. The source box is not applied.
+    pub(crate) fn host_rows_legacy(&self) -> Option<(PlacedFootprint, [u64; 4])> {
         let (element, block_w, block_h) = texel_block(self.format)?;
         let lines = (u64::from(self.height).div_ceil(block_h) * u64::from(self.depth)).max(1);
         let row = u64::from(self.width).div_ceil(block_w).checked_mul(element)?;
@@ -1542,6 +1633,10 @@ pub(crate) struct HostTexture {
     /// layer records of its own on the texture at a submission brackets
     /// from it (`crate::barriers::bracket`).
     layouts: std::sync::Mutex<Layouts>,
+    /// Latest host layout recorded for subresource 0 on any command list (ported from LMB v0.8.1
+    /// `HostList::stated_all`), used by `HostList::guide_layout_of_now` when a producer list has
+    /// recorded a non-undefined layout but not yet submitted.
+    recorded_layout0: std::sync::atomic::AtomicU32,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
     /// Cache the dimension beside shape. A volume and an ordinary 2D
@@ -1583,6 +1678,55 @@ pub(crate) struct HostTexture {
     /// in, which holds the views' reads and the copies out of it). None
     /// for a title texture's host copy.
     rest: Option<u32>,
+    /// It lies in the shared alias pool's heap (`crate::poolheap::pooled` in LMB v0.8.1).
+    /// This fork does not pool title texture host copies, so real title textures are never pooled;
+    /// the field and `new_pooled_for_test` keep the raw-reflection refusal path testable.
+    pooled: bool,
+}
+
+/// A texture object at `address` for raw-reflection tests (ported from LMB v0.8.1).
+#[cfg(test)]
+pub(crate) fn texture_at_address_for_test(address: u64, format: u32, flags: u32, size: [u32; 2]) -> This {
+    let desc = ResourceDesc {
+        dimension: 3,
+        alignment: 0,
+        width: u64::from(size[0]),
+        height: size[1],
+        depth_or_array_size: 1,
+        mip_levels: 1,
+        format,
+        sample_count: 1,
+        sample_quality: 0,
+        layout: 0,
+        flags,
+    };
+    let mut this = std::ptr::null();
+    // SAFETY: the description is well formed; the out pointer is ours.
+    let hr = create_at_address(
+        std::ptr::null_mut(),
+        address,
+        &desc,
+        0,
+        std::ptr::null(),
+        &RESOURCE_IIDS[0],
+        &mut this,
+    );
+    assert_eq!(hr, S_OK);
+    this
+}
+
+/// A placed view of the texture at `address` for raw-reflection tests (ported from LMB v0.8.1).
+#[cfg(test)]
+pub(crate) fn placed_view_for_test(address: u64, format: u32, size: [u32; 2]) -> This {
+    texture_at(address, &[3, 0, 0, 0, size[0], 0, size[1], 0x10001, format, 1, 0, 0, 0, 0])
+        .expect("a placed view")
+}
+
+/// Releases a test texture created by [`texture_at_address_for_test`] (ported from LMB v0.8.1).
+#[cfg(test)]
+#[inline(never)]
+pub(crate) fn release_paging_test_texture(this: This) {
+    assert_eq!(resource_release(this), 0);
 }
 
 /// The layouts of a host texture's subresources ([`HostTexture::layouts`]):
@@ -2321,6 +2465,7 @@ impl HostTexture {
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
+            recorded_layout0: std::sync::atomic::AtomicU32::new(layout),
             shape: shape_of(&texture, &desc),
             volume: desc.Dimension == windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D,
             texture,
@@ -2333,7 +2478,26 @@ impl HostTexture {
             casts: Box::default(),
             cast_viewed: std::sync::atomic::AtomicBool::new(false),
             rest: None,
+            pooled: false,
         }
+    }
+
+    /// The host copy of a title texture, made in host layout `layout`: for tests that need a
+    /// `HostTexture` around a live host resource (ported from LMB v0.8.1).
+    #[cfg(test)]
+    pub(crate) fn new_for_test(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout: u32) -> HostTexture {
+        Self::new(texture, layout)
+    }
+
+    /// A pooled host copy for tests (`require_own` refuses these).
+    #[cfg(test)]
+    pub(crate) fn new_pooled_for_test(
+        texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+        layout: u32,
+    ) -> Self {
+        let mut copy = Self::new_for_test(texture, layout);
+        copy.pooled = true;
+        copy
     }
 
     /// A texture of the layer's own that rests in legacy state `rest`
@@ -2360,6 +2524,38 @@ impl HostTexture {
     /// ([`HostTexture::rest`]).
     pub(crate) fn rest(&self) -> Option<u32> {
         self.rest
+    }
+
+    /// Whether it lies in the alias pool's heap (LMB v0.8.1 `HostTexture::pooled`).
+    pub(crate) fn pooled(&self) -> bool {
+        self.pooled
+    }
+
+    /// The layout of flattened subresource `subresource` after the lists submitted so far, or
+    /// `None` if out of range for `self.shape` (ported from LMB v0.8.1).
+    pub(crate) fn layout_of(&self, subresource: u32) -> Option<u32> {
+        let [mips, slices, planes] = self.shape;
+        let total = mips.checked_mul(slices)?.checked_mul(planes)?;
+        if subresource >= total {
+            return None;
+        }
+        let layouts = self.layouts.lock().unwrap_or_else(|e| e.into_inner());
+        if layouts.each.is_empty() {
+            Some(layouts.all)
+        } else {
+            layouts.each.get(subresource as usize).copied()
+        }
+    }
+
+    /// Records the latest host layout covering subresource 0 written during open-list barrier
+    /// translation (ported from LMB v0.8.1).
+    pub(crate) fn note_recorded_layout0(&self, layout: u32) {
+        self.recorded_layout0.store(layout, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The latest host layout covering subresource 0 recorded on any open command list.
+    pub(crate) fn recorded_layout0(&self) -> u32 {
+        self.recorded_layout0.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The layout each of its subresources has after the lists submitted
@@ -3087,6 +3283,7 @@ impl Drop for Resource {
             crate::poolheap::gone(std::ptr::from_ref::<Resource>(self) as usize, at as usize);
         }
         crate::texture::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        crate::hairtables::forget(std::ptr::from_ref::<Resource>(self) as usize);
         if !crate::descriptor::retire_before_host_copy() {
             crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
         }
@@ -4077,6 +4274,7 @@ pub(crate) mod copyback_tests {
         Arc::new(HostTexture {
             texture: resource_interface(),
             layouts: std::sync::Mutex::new(Layouts { all: 0, each: Vec::new() }),
+            recorded_layout0: 0.into(),
             shape: [1; 3],
             volume: false,
             bytes: 0,
@@ -4088,6 +4286,7 @@ pub(crate) mod copyback_tests {
             casts: Box::default(),
             cast_viewed: false.into(),
             rest: None,
+            pooled: false,
         })
     }
 
@@ -4327,10 +4526,66 @@ mod copyable_footprints_tests {
                 row_pitch: 256,
             };
             assert_eq!(odd_fp.bytes(), Some(256 * 2 + 12));
-            let (host, info) = odd_fp.host_rows().expect("host_rows");
+            let (host, size, rows) = odd_fp.host_rows([0; 3], [5, 3, 1]).expect("host_rows");
             assert_eq!(host.row_pitch, 256);
-            assert_eq!(info, [256 * 3, 12, 3, 256]);
+            assert_eq!((size, rows.row, rows.span()), (768, 12, 524));
+            assert_eq!(rows.offsets().collect::<Vec<_>>(), [(0, 0), (256, 256), (512, 512)]);
+            let (_, legacy) = odd_fp.host_rows_legacy().expect("host_rows_legacy");
+            assert_eq!(legacy, [768, 12, 3, 256]);
         }
+    }
+
+    #[test]
+    fn boxed_readback_preserves_row_tails_and_slice_gaps() {
+        let dst = PlacedFootprint { offset: 32, format: 28, width: 80, height: 4, depth: 3, row_pitch: 336 };
+        let (host, size, rows) = dst.host_rows([0; 3], [2, 2, 2]).unwrap();
+        assert_eq!((host.offset, host.row_pitch, size), (0, 512, 6144));
+        assert_eq!(rows.row, 8);
+        assert_eq!(rows.span(), 1688);
+        assert_eq!(rows.offsets().collect::<Vec<_>>(), [(0, 0), (512, 336), (2048, 1344), (2560, 1680)]);
+        let mut title = vec![0xff; 336 * 12];
+        for (_, at) in rows.offsets() {
+            title[at..at + rows.row].fill(0);
+        }
+        assert_eq!(title.iter().filter(|&&v| v == 0).count(), 32);
+        assert_eq!(title[8], 0xff);
+        assert_eq!(title[672], 0xff);
+        assert_eq!(title[1688], 0xff);
+    }
+
+    #[test]
+    fn smaller_mip_lands_only_at_the_requested_destination() {
+        let dst = PlacedFootprint { offset: 512, format: 28, width: 80, height: 4, depth: 3, row_pitch: 336 };
+        let (_, size, rows) = dst.host_rows([78, 2, 1], [2, 2, 2]).unwrap();
+        assert_eq!(rows.offsets().collect::<Vec<_>>(), [(3384, 2328), (3896, 2664), (5432, 3672), (5944, 4008)]);
+        assert_eq!(rows.span() as u64, dst.bytes().unwrap());
+        let mut title = vec![0xff; rows.span()];
+        let mut staging = vec![0; size as usize];
+        for (src, dst) in rows.offsets() {
+            staging[src..src + 8].fill(42);
+            title[dst..dst + rows.row].copy_from_slice(&staging[src..src + rows.row]);
+        }
+        assert_eq!(title.iter().filter(|&&b| b == 42).count(), 32);
+        assert!(!title.contains(&0));
+        for origin in [[79, 2, 1], [78, 3, 1], [78, 2, 2], [u32::MAX, 0, 0]] {
+            assert!(dst.host_rows(origin, [2, 2, 2]).is_none());
+        }
+    }
+
+    #[test]
+    fn readback_uses_block_rows_and_checks_box_extents() {
+        let dst = PlacedFootprint { offset: 0, format: 71, width: 16, height: 12, depth: 1, row_pitch: 48 };
+        let (_, _, full) = dst.host_rows([0; 3], [16, 12, 1]).unwrap();
+        assert_eq!((full.row, full.span()), (32, 128));
+        let (_, _, part) = dst.host_rows([0; 3], [8, 8, 1]).unwrap();
+        assert_eq!((part.row, part.span()), (16, 64));
+        assert_eq!(part.offsets().collect::<Vec<_>>(), [(0, 0), (256, 48)]);
+        assert!(dst.host_rows([0; 3], [20, 8, 1]).is_none());
+        assert!(dst.host_rows([0; 3], [4, 4, 0]).is_none());
+        let (_, _, shifted) = dst.host_rows([4, 4, 0], [8, 8, 1]).unwrap();
+        assert_eq!(shifted.offsets().collect::<Vec<_>>(), [(264, 56), (520, 104)]);
+        assert_eq!(shifted.span(), 120);
+        assert!(dst.host_rows([2, 4, 0], [8, 8, 1]).is_none());
     }
 
     #[test]

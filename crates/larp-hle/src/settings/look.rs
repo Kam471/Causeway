@@ -84,12 +84,13 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
         &[
-            ("look.section.output", &["resolution", "frame_rate", "sync_interval", "fullscreen"]),
+            ("look.section.output", &["resolution", "frame_rate", "sync_interval", "display_mode", "fullscreen"]),
             (
                 "look.section.image",
                 &["gamma", "taa", "motion_blur", "motion_blur_limit", "motion_blur_scale", "ray_tracing", "graphics"],
             ),
             ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*time", "*preset", "*freeze", "*wset", "*wcycle"]),
+            ("look.section.panels", &["panel_key"]),
         ],
     ),
     (
@@ -755,12 +756,21 @@ fn view(s: &State) -> View {
                         // Fixed by the launcher's variable: its value, said to be the launcher's,
                         // not a dead row.
                         Some((text, _)) => {
-                            let value = larp_core::i18n::format("look.env.value", &[&text.as_str()]);
+                            let shown = super::choice_display(opt.def, text);
+                            let value = if opt.def.target == larp_game::settings::Target::DisplayMode {
+                                opt.shown()
+                            } else {
+                                larp_core::i18n::format("look.env.value", &[&shown.as_str()])
+                            };
                             Line::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
                         }
                         None => {
                             let values = option_order(opt.def).into_iter().map(|i| opt.text(menu::pick(i))).collect();
-                            let value = opt.text(menu::pick(option_index(opt.def, menu::index(opt.wanted))));
+                            let value = if opt.def.target == larp_game::settings::Target::DisplayMode {
+                                opt.shown()
+                            } else {
+                                opt.text(menu::pick(option_index(opt.def, menu::index(opt.wanted))))
+                            };
                             let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
                             let control = match opt.wanted {
                                 Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
@@ -855,7 +865,8 @@ fn view(s: &State) -> View {
             match (&opt.env, super::env_var(opt.def)) {
                 (Some((text, _)), Some(var)) => {
                     // The launcher's value for now; a choice here is saved and wins at the next start.
-                    notes.push(larp_core::i18n::format("look.env.about", &[&var, &text.as_str()]))
+                    let shown = super::choice_display(opt.def, text);
+                    notes.push(larp_core::i18n::format("look.env.about", &[&var, &shown.as_str()]))
                 }
                 _ if !opt.def.works() => notes.push(t("look.not_working").to_owned()),
                 _ if menu::live_prompts_row(opt.def) => notes.push(t("look.prompts.live").to_owned()),

@@ -25,6 +25,7 @@
 mod file;
 mod look;
 mod menu;
+mod display;
 /// `LARP_NS_XML`: native-settings' `NativeSettings.xml` from this build's options.
 pub(crate) mod nsxml;
 pub(crate) mod extras;
@@ -122,8 +123,8 @@ impl Opt {
 
     fn text(&self, pick: Pick) -> String {
         match pick {
-            Some(i) => self.def.choices[i].text.to_owned(),
-            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            Some(i) => choice_display(self.def, self.def.choices[i].text),
+            None if let Some(ours) = self.def.target.layer_default() => format!("default ({})", choice_display(self.def, ours)),
             None if self.def.key == "taa" && larp_gpu::dlss::external_active() && !keep_game_taa() => {
                 "default (0)".to_owned()
             }
@@ -131,6 +132,16 @@ impl Opt {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
             },
+        }
+    }
+
+    /// The value the menu shows: the display-mode row shows what the window
+    /// is now (`display::row_mode`), other rows their wanted value.
+    fn shown(&self) -> String {
+        if self.def.target == Target::DisplayMode {
+            display::row_mode(self.wanted).to_owned()
+        } else {
+            self.text(self.wanted)
         }
     }
 
@@ -165,9 +176,72 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
+/// Whether the title's settings manager apply hook is installed (set in [`hooked`],
+/// before title code runs; the raw reflection title checks require it). Ported from
+/// LMB v0.8.1.
+static APPLIED: AtomicBool = AtomicBool::new(false);
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the settings apply hook is installed, so the layer's settings floors reach the
+/// title (ported from LMB v0.8.1).
+pub fn applied() -> bool {
+    APPLIED.load(Ordering::Relaxed)
+}
+
+/// Whether the settings update's condition hook is live (ported from LMB v0.8.1).
+pub fn live() -> bool {
+    state().as_ref().is_some_and(|s| s.live)
+}
+
+/// The upscaler choice this run writes into the title's settings, if any (ported from LMB
+/// v0.8.1; used by the raw reflection boot check).
+pub(crate) fn boot_upscaler() -> Option<u32> {
+    let state = state();
+    let opt = state.as_ref()?.opts.iter().find(|o| o.def.target == Target::Upscaler)?;
+    opt.written().map(|v| v as u32)
+}
+
+/// Whether `LARP_RT_GI_ULTRA` opts into Ultra RT GI (ported from LMB v0.8.1).
+fn gi_ultra_allowed(opt_in: Option<&str>) -> bool {
+    opt_in.is_some_and(|v| v.trim() == "1")
+}
+
+/// Whether the user enabled Ultra RT GI for this launch (`LARP_RT_GI_ULTRA=1`, ported from LMB
+/// v0.8.1).
+pub(crate) fn gi_ultra_requested() -> bool {
+    static REQUESTED: OnceLock<bool> = OnceLock::new();
+    *REQUESTED.get_or_init(|| gi_ultra_allowed(std::env::var("LARP_RT_GI_ULTRA").ok().as_deref()))
+}
+
+/// Holds Ultra GI at High until the user opts in and the Q3 guards are ready (ported from LMB
+/// v0.8.1).
+fn clamp_gi_ultra(
+    written: Option<f64>,
+    title: Option<f64>,
+    gi_ultra_requested: bool,
+    q3_ready: bool,
+) -> Option<f64> {
+    if !(gi_ultra_requested && q3_ready) && written.or(title).is_some_and(|v| v >= 3.0) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            if gi_ultra_requested {
+                println!("settings       Ultra GI held at High because the Q3 safety guards are unavailable");
+            } else {
+                println!("settings       Ultra GI held at High (enable Ultra Ray-Traced GI and restart to use it)");
+            }
+        });
+        return Some(2.0);
+    }
+    written
+}
+
+/// Whether `reflection_quality` is held at Ultra because the raw-reflection title mode is armed
+/// (ported from LMB v0.8.1).
+fn raw_reflections_held(key: &str, armed: bool) -> bool {
+    armed && key == "reflection_quality"
 }
 
 /// The output size this run gives the title (the environment's, else the
@@ -316,6 +390,27 @@ fn launch_env_on(key: &str, text: &str) -> bool {
     }
 }
 
+/// The menu's label for a choice: the file's word, with the overlay keys
+/// spelled out for people (e.g. `pageup` as `Page Up`).
+fn choice_display(def: &Setting, text: &str) -> String {
+    if def.target != Target::PanelKey {
+        return text.to_owned();
+    }
+    match text {
+        "pageup" => "Page Up".to_owned(),
+        "pagedown" => "Page Down".to_owned(),
+        "scrolllock" => "Scroll Lock".to_owned(),
+        "printscreen" => "Print Screen".to_owned(),
+        name => {
+            let mut label = name.to_owned();
+            if let Some(first) = label.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            label
+        }
+    }
+}
+
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
@@ -325,18 +420,13 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if s.target == Target::FrameWarp {
         return larp_gpu::framewarp::Mode::parse(value).map(|m| Some(m as usize));
     }
-    if let Some(i) = s
-        .choices
-        .iter()
-        .position(|c| c.text.eq_ignore_ascii_case(value))
+    if s.target == Target::DisplayMode
+        && let Some(mode) = display::mode_named(value)
+        && let Some(i) = s.choices.iter().position(|c| c.text == mode)
     {
         return Some(Some(i));
     }
-    let n = value.parse::<f64>().ok()?;
-    s.choices
-        .iter()
-        .position(|c| (c.value - n).abs() < 1e-4)
-        .map(Some)
+    s.choice_index(value).map(Some)
 }
 
 /// The launcher's ray-tracing preset switch.
@@ -369,6 +459,11 @@ fn rt_preset(key: &str, fast: bool) -> Option<f64> {
 
 /// The variable that fixes `def` when [`env`] gave it a value: its own, else the preset's.
 fn env_var(def: &Setting) -> Option<&'static str> {
+    if def.target == Target::DisplayMode
+        && let Some(var) = display::env_var()
+    {
+        return Some(var);
+    }
     def.env.or_else(|| rt_preset(def.key, true).map(|_| RT_PRESET_VAR))
 }
 
@@ -394,6 +489,9 @@ fn scale_names(value: Option<&str>) -> bool {
 /// The environment's value for `s`, if a variable fixes it (its own variable, else the
 /// `fast` ray-tracing preset for the rows it covers).
 fn env(s: &Setting) -> Option<(String, f64)> {
+    if s.target == Target::DisplayMode {
+        return display::env_value();
+    }
     if s.env.is_none()
         && let Some(v) = rt_preset(s.key, rt_preset_fast())
     {
@@ -433,7 +531,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::Reflex | Target::Fullscreen | Target::MfgUnlocker | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::Reflex | Target::Fullscreen | Target::DisplayMode | Target::MfgUnlocker | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // A switch, by 0 or 1 as well as by its choices' text.
         Target::MouseSpeed { .. } => None, // never forced by an environment variable
         Target::FirstPerson | Target::Rumble => match text.trim() {
@@ -480,6 +578,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // A start switch: on or off as its feature reads the variable.
         Target::Launch => Some(if launch_env_on(s.key, &text) { 1.0 } else { 0.0 }),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
+        Target::PanelKey => {
+            return panel_key_env(s, var, &text);
+        }
         // The levels down, 0 to 2, or one of the option's own values.
         Target::TextureDetail => match text.trim() {
             "0" => Some(0.0),
@@ -497,12 +598,29 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     }
 }
 
+/// `LARP_PANEL_KEY`: a declared key or alias; an invalid value warns and
+/// falls back to the default F9 (F10 stays the settings menu key).
+fn panel_key_env(s: &Setting, var: &str, text: &str) -> Option<(String, f64)> {
+    let pick = parse(s, text.trim()).unwrap_or_else(|| {
+        tracing::warn!("settings: {var}={text} is not a supported overlay key (F10 is reserved), using F9");
+        None
+    });
+    let index = pick.or_else(|| s.choice_index(s.target.layer_default()?))?;
+    let choice = s.choices[index];
+    Some((choice_display(s, choice.text), choice.value))
+}
+
 /// Gives the layer the value of one of its own options that takes effect
 /// while the title runs (`None`: its default); nothing for the others.
 fn ours(def: &Setting, value: Option<f64>) {
     use larp_gpu::reflex::{self, Mode};
     match def.target {
         Target::Fullscreen => larp_gpu::ask_fullscreen(value == Some(1.0)),
+        Target::DisplayMode => {
+            let mode = display::mode_of(value);
+            display::note_chosen(mode);
+            let _ = larp_gpu::set_borderless(mode != "windowed");
+        }
         Target::MfgUnlocker => larp_gpu::dlss::allow_mfg_unlocker(value != Some(0.0)),
         Target::RayTracing => RT_MODE.store(value.map_or(2, |v| v as u8), std::sync::atomic::Ordering::Relaxed),
         Target::Graphics => GFX_ULTRA.store(value == Some(1.0), std::sync::atomic::Ordering::Relaxed),
@@ -536,15 +654,24 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::DsHaptics => {
             crate::modules::gameinput::set_dualsense_haptics(if value == Some(1.0) { "on" } else { "off" });
         }
-        Target::DsHapticsGain => {
-            crate::modules::gameinput::set_dualsense_haptics_gain_db(value.unwrap_or(8.0) as f32);
-        }
+        Target::DsHapticsGain => match value {
+            Some(db) => crate::modules::gameinput::set_dualsense_haptics_gain_db(db as f32),
+            None => crate::modules::gameinput::reset_dualsense_haptics_gain_default(),
+        },
         Target::DsTriggerRumble => {
             crate::modules::gameinput::set_dualsense_trigger_rumble(value.map(|v| v == 1.0));
         }
         Target::FirstPersonFov => crate::firstperson::set_fov(value.map(|v| v as f32)),
         Target::Rumble => crate::modules::gameinput::set_rumble_enabled(value != Some(0.0)),
         Target::MouseSpeed { aiming } => crate::modules::gameinput::tuning::set(aiming, value),
+        Target::PanelKey => {
+            let default = def.target.layer_default().unwrap_or("f9");
+            let vk = value.map_or_else(
+                || def.choices.iter().find(|c| c.text == default).map_or(0x78, |c| c.value as u8),
+                |v| v as u8,
+            );
+            crate::modules::gameinput::set_perf_key(vk);
+        }
         // Read once by its feature ([`launch_switch`]); kept for it here.
         Target::Launch => {
             let mut launch = LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -561,7 +688,7 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameWarp => larp_gpu::framewarp::status(),
-        Target::Fullscreen | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics | Target::FirstPerson | Target::FirstPersonFov | Target::DsLightbar | Target::DsHapticsGain | Target::DsTriggerRumble | Target::Launch => String::new(),
+        Target::Fullscreen | Target::DisplayMode | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics | Target::FirstPerson | Target::FirstPersonFov | Target::DsLightbar | Target::DsHapticsGain | Target::DsTriggerRumble | Target::Launch | Target::PanelKey => String::new(),
         // Whether the row can change them while the game runs, and whether
         // they play now.
         Target::DsHaptics => {
@@ -635,7 +762,7 @@ fn menu_values(settings: &Path) -> BTreeMap<String, String> {
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 pub fn load(path: PathBuf) {
-    let text = match std::fs::read_to_string(&path) {
+    let mut text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let text = file::default_text();
@@ -659,6 +786,18 @@ pub fn load(path: PathBuf) {
             String::new()
         }
     };
+    // The display-mode row: decide the start's mode, migrate the old
+    // `fullscreen` option out of settings.ini once, then read the file as
+    // it stands. With `LARP_DISPLAY_MODE_ROW=0` nothing of this runs.
+    let display_start = if larp_game::settings::display_mode_row() {
+        let start = display::at_start(Some(&path), true);
+        if let Ok(now) = std::fs::read_to_string(&path) {
+            text = now;
+        }
+        Some(start)
+    } else {
+        None
+    };
     let file = file::File::parse(&text);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
@@ -668,7 +807,7 @@ pub fn load(path: PathBuf) {
             running: None,
             queued: None,
             title: None,
-            env: env(def),
+            env: if larp_game::settings::active(def) { env(def) } else { None },
         })
         .collect();
     for line in file.strays() {
@@ -693,6 +832,11 @@ pub fn load(path: PathBuf) {
             );
             continue;
         };
+        if !larp_game::settings::active(o.def) {
+            // The inactive half of the display-mode pair (the old Fullscreen
+            // row or the new row), handled by the migration above.
+            continue;
+        }
         if o.def.at_launch() {
             // Not read from the file; `default` there asks for nothing.
             if !e.value.eq_ignore_ascii_case("default") {
@@ -718,17 +862,33 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    // An old `on` that chose the start's mode still starts borderless even
+    // where the migration could not write it to the row.
+    if let Some(start) = display_start {
+        if start.from == display::DisplayFrom::OldOption
+            && start.mode != "windowed"
+            && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::DisplayMode)
+            && o.env.is_none()
+            && o.wanted.is_none()
+        {
+            o.wanted = Some(display::pick_of(start.mode));
+        }
+        let _ = display::old_option_left(&file);
+    }
     for o in &mut opts {
         o.running = o.wanted;
-        ours(o.def, o.written());
+        if larp_game::settings::active(o.def) {
+            ours(o.def, o.written());
+        }
     }
     let set: Vec<String> = opts
         .iter()
-        .filter(|o| o.wanted.is_some())
+        .filter(|o| o.wanted.is_some() && larp_game::settings::active(o.def))
         .map(|o| format!("{}={}", o.def.key, o.text(o.wanted)))
         .collect();
     let fixed: Vec<String> = opts
         .iter()
+        .filter(|o| larp_game::settings::active(o.def))
         .filter_map(|o| {
             o.env
                 .as_ref()
@@ -744,7 +904,7 @@ pub fn load(path: PathBuf) {
             format!(
                 "{} of {} options set: {}",
                 set.len(),
-                opts.iter().filter(|o| !o.def.at_launch()).count(),
+                opts.iter().filter(|o| !o.def.at_launch() && larp_game::settings::active(o.def)).count(),
                 set.join(", ")
             )
         },
@@ -772,12 +932,56 @@ pub fn load(path: PathBuf) {
         live: false,
         applied: false,
     });
+    larp_gpu::on_alt_enter(alt_enter_switched);
     extras::start(path);
+}
+
+/// Alt+Enter switched the window, on the window's thread
+/// (`larp_gpu::on_alt_enter`): the display mode is kept in settings.ini as
+/// the menu's row keeps it, so the row shows what is on the screen and the
+/// next start opens in it. Nothing is kept while the environment fixes the
+/// option, as it goes first at the next start anyway.
+fn alt_enter_switched(borderless: bool) {
+    if !larp_game::settings::display_mode_row() {
+        return;
+    }
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    let Some(o) = s.opts.iter().position(|o| o.def.target == Target::DisplayMode) else { return };
+    if s.opts[o].env.is_some() {
+        return;
+    }
+    let kept = s.opts[o].wanted.map_or("windowed", |i| s.opts[o].def.choices[i].text);
+    let wanted = if borderless {
+        display::shown_mode(Some(true), kept, display::over())
+    } else {
+        "windowed"
+    };
+    let to = display::pick_of(wanted);
+    let old_left = display::old_option_left(&s.file);
+    let target = if to == 0 && !old_left { None } else { Some(to) };
+    if s.opts[o].wanted == target {
+        return;
+    }
+    s.opts[o].wanted = target;
+    s.opts[o].running = target;
+    if to != 0 {
+        display::note_chosen(wanted);
+    }
+    if file::reread() {
+        s.file.reread(std::fs::read_to_string(&s.path));
+    }
+    s.file.set(display::ROW, target.map_or("default", |_| wanted), larp_game::settings::Page::Picture);
+    match save(&s.path, &s.file.text()) {
+        Ok(()) => println!("settings       Alt+Enter: display_mode -> {wanted} (kept for the next start)"),
+        Err(e) => tracing::warn!("settings: Alt+Enter's display_mode not written to {} ({e})", s.path.display()),
+    }
 }
 
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
+    APPLIED.store(true, Ordering::Relaxed);
     if let Some(s) = state().as_mut() {
         s.manager = Some(manager);
         s.live = live;
@@ -931,6 +1135,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
+            | Target::DisplayMode
             | Target::RayTracing
             | Target::Graphics
             | Target::MfgUnlocker
@@ -942,6 +1147,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DsTriggerRumble
             | Target::Rumble
             | Target::MouseSpeed { .. }
+            | Target::PanelKey
             | Target::FirstPersonFov
             | Target::Launch
             | Target::FirstPerson => None,
@@ -975,6 +1181,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
+            | Target::DisplayMode
             | Target::RayTracing
             | Target::Graphics
             | Target::MfgUnlocker
@@ -986,6 +1193,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DsTriggerRumble
             | Target::Rumble
             | Target::MouseSpeed { .. }
+            | Target::PanelKey
             | Target::FirstPersonFov
             | Target::Launch
             | Target::FirstPerson => {}
@@ -1008,6 +1216,7 @@ pub unsafe fn applying(block: *mut u8) {
     let external_upscaler = larp_gpu::dlss::external_active();
     let keep_taa = keep_game_taa();
     let mut ours = Vec::new();
+    let (mut reflection, mut gi) = (None, None);
     for o in &mut s.opts {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
@@ -1020,6 +1229,11 @@ pub unsafe fn applying(block: *mut u8) {
             keep_taa,
         );
         let held = floor(o.def.key, written, was);
+        match o.def.key {
+            "reflection_quality" => reflection = Some(held.unwrap_or(was)),
+            "global_illumination_quality" => gi = Some(held.unwrap_or(was)),
+            _ => {}
+        }
         if o.def.env == Some("LARP_FRAME_RATE") {
             // The cap the title runs at, for the opt-in Reflex frame limiter
             // (LARP_REFLEX_LIMIT; from Delusion, CNF's port).
@@ -1066,6 +1280,7 @@ pub unsafe fn applying(block: *mut u8) {
             }
         );
     }
+    crate::rrtitle::settings_applied(reflection, gi);
 }
 
 /// Ray tracing mode (0 off, 1 reduced, 2 full) and whether graphics are held at ultra: the F10 options.
@@ -1123,6 +1338,11 @@ fn effective_block_value(
 /// run (players' report; LA2..SB2, 2026-12-05); Medium (SB4) and High (SB3) did not.
 fn floor(key: &str, written: Option<f64>, title: f64) -> Option<f64> {
     const RT_SUN_SHADOWS_MIN: f64 = 1.0;
+    if raw_reflections_held(key, crate::rrtitle::armed()) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| println!("settings       reflection_quality held at Ultra: raw reflections run only at that level"));
+        return Some(3.0);
+    }
     // GIMZZY ray tracing (F10, `ray_tracing`, LARP_RAY_TRACING): reduced turns the title's ray-traced
     // shadows off, off turns every one of its ray-traced switches off.
     match RT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1132,6 +1352,10 @@ fn floor(key: &str, written: Option<f64>, title: f64) -> Option<f64> {
     }
     if key == "rt_directional_shadows" && written.unwrap_or(title) < RT_SUN_SHADOWS_MIN {
         return Some(RT_SUN_SHADOWS_MIN);
+    }
+    if key == "global_illumination_quality" {
+        let gi_ultra_free = gi_ultra_requested() || crate::rtultra::experimental();
+        return clamp_gi_ultra(written, Some(title), gi_ultra_free, crate::rtultra::q3_ready());
     }
     written
 }
@@ -1211,6 +1435,33 @@ mod floor_tests {
         assert_eq!(effective_block_value("taa", Some(2.0), true, false), Some(2.0));
         assert_eq!(effective_block_value("taa", None, true, true), None);
         assert_eq!(effective_block_value("sharpen", None, true, false), None);
+    }
+
+    #[test]
+    fn reflection_quality_is_held_only_on_a_raw_armed_boot() {
+        use super::raw_reflections_held;
+        assert!(raw_reflections_held("reflection_quality", true));
+        assert!(!raw_reflections_held("reflection_quality", false));
+        assert!(!raw_reflections_held("mirror_quality", true));
+        assert!(!raw_reflections_held("global_illumination_quality", true));
+    }
+
+    #[test]
+    fn gi_ultra_stays_clamped_at_high_even_when_q3_ready_unless_opted_in() {
+        use super::{clamp_gi_ultra, gi_ultra_allowed};
+        assert!(!gi_ultra_allowed(None));
+        assert!(!gi_ultra_allowed(Some("0")));
+        assert!(!gi_ultra_allowed(Some("false")));
+        assert!(gi_ultra_allowed(Some("1")));
+        assert!(gi_ultra_allowed(Some(" 1 ")));
+        // Default holds Ultra GI at High (2.0) even when rtultra::q3_ready() is true.
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), false, true), Some(2.0));
+        assert_eq!(clamp_gi_ultra(None, Some(3.0), false, true), Some(2.0));
+        assert_eq!(clamp_gi_ultra(Some(2.0), Some(2.0), false, true), Some(2.0));
+        // Opting in permits Ultra GI only after the guards have been installed.
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), true, true), Some(3.0));
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), true, false), Some(2.0));
+        assert_eq!(clamp_gi_ultra(None, Some(3.0), true, false), Some(2.0));
     }
 }
 
@@ -1329,6 +1580,8 @@ pub unsafe fn updating(manager: usize) {
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    crate::rtultra::frame();
+    crate::rrtitle::probe();
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {
@@ -1556,6 +1809,62 @@ mod upscaler_when_tests {
         let upscaler = SETTINGS.iter().find(|s| s.target == Target::Upscaler).unwrap();
         let opt = Opt { def: upscaler, wanted: None, running: None, queued: None, title: None, env: None };
         assert_eq!(opt.when(true), upscaler_when(larp_gpu::dlss::live(), defer_upscaler_reset()));
+    }
+}
+
+#[cfg(test)]
+mod panel_key_tests {
+    use super::{SETTINGS, choice_display, panel_key_env, parse};
+
+    fn def() -> &'static larp_game::settings::Setting {
+        SETTINGS.iter().find(|s| s.key == "panel_key").expect("panel_key setting")
+    }
+
+    #[test]
+    fn panel_key_file_choices_accept_aliases_and_exclude_f10() {
+        let def = def();
+        assert_eq!(parse(def, "DEFAULT"), Some(None));
+        for (name, vk) in [
+            ("F9", 0x78),
+            ("f12", 0x7b),
+            ("Ins", 0x2d),
+            ("PGUP", 0x21),
+            ("PgDn", 0x22),
+            ("ScrLk", 0x91),
+            ("PrtSc", 0x2c),
+            ("Off", 0),
+            ("none", 0),
+            ("DISABLED", 0),
+        ] {
+            let pick = parse(def, name).unwrap().unwrap();
+            assert_eq!(def.choices[pick].value, vk as f64, "{name}");
+        }
+        for invalid in ["f10", "F10", "121", "0x79", "F13", "Space"] {
+            assert_eq!(parse(def, invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn panel_key_environment_is_strict_and_falls_back_to_f9() {
+        let def = def();
+        for (text, value, label) in [
+            ("F12", 0x7b, "F12"),
+            ("disabled", 0, "Off"),
+            ("PgUp", 0x21, "Page Up"),
+            ("PgDn", 0x22, "Page Down"),
+            ("ScrLk", 0x91, "Scroll Lock"),
+            ("PrtSc", 0x2c, "Print Screen"),
+            ("default", 0x78, "F9"),
+            ("space", 0x78, "F9"),
+            ("F10", 0x78, "F9"),
+        ] {
+            let (shown, vk) = panel_key_env(def, "LARP_PANEL_KEY", text).unwrap();
+            assert_eq!(vk, value as f64, "{text}");
+            assert_eq!(shown, label, "{text}");
+        }
+        assert_eq!(choice_display(def, "ins"), "Ins");
+        assert_eq!(choice_display(def, "off"), "Off");
+        assert_eq!(choice_display(def, "insert"), "Insert");
     }
 }
 

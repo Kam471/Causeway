@@ -64,6 +64,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
     "LARP_RETIRE_GROUPS",
+    // Constant-view reads and raw-view lengths only; no pipeline description follows.
+    "LARP_PROMOTED_CBV_BOUNDS",
     "LARP_FG_REPORT",
     "LARP_FPS_MONITOR",
     "LARP_F9_GUIDE",
@@ -82,6 +84,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LOOKED",
     // MiniXS 8b03945 (larpcity 2252): runtime only.
     "LARP_PICKS_BUCKETS",
+    // Per-frame heap pass scheduling and copy memo (Tequila v0.5.1): host
+    // bookkeeping only, no pipeline or shader description follows.
+    "LARP_HEAP_PASS_PARALLEL",
+    "LARP_HEAP_PASS_TRACE_MS",
+    "LARP_COPY_MEMO",
     // MiniXS 2b6a2ae: runtime only.
     "LARP_RT_DEFER_UNMAP",
     // MiniXS 5cdc5e8 residency tiers: runtime only.
@@ -89,6 +96,12 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RESIDENCY_ALIAS_POOL",
     // Of the vodka 12-12 ports: runtime knobs and diagnostics, none reaches a pipeline's description.
     "LARP_FENCE_NO_INIT",
+    // Present buffer count and in-flight limit: runtime scheduling only.
+    "LARP_SWAPCHAIN_BUFFERS",
+    "LARP_PRESENT_MAX_INFLIGHT",
+    // Forcing Streamline startup when DLSS frame generation is not requested:
+    // startup selection only.
+    "LARP_SL_PRELOAD",
     "LARP_TEX_BLOCK_STREAMING",
     "LARP_TEX_BLOCK_MB",
     "LARP_UPLOAD_ARENA_SHARED",
@@ -116,6 +129,12 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PANEL_SENSORS",
     "LARP_MENU_SHORTCUT",
     "LARP_SHORT_SPIN",
+    // VODKA v0.9.0-rc.4 frame pacing: wait policy, adaptive flip controller
+    // and native VSync divisor hold change timing only; no pipeline
+    // description follows.
+    "LARP_FRAME_PACING",
+    "LARP_FRAME_WAITABLE_TIMER",
+    "LARP_VSYNC",
     "LARP_DS_NOTCH",
     "LARP_SAMPLER_FILL",
     "LARP_WHEEL_RELEASE",
@@ -287,6 +306,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // release (LARP_DS_HAPTICS_FLAGS, larpcity #3116 / funk-larp 50bc6834):
     // input report bookkeeping only; no pipeline description follows.
     "LARP_DS_HAPTICS_FLAGS",
+    // The PS5 feel patches haptics gain, engine haptics settings and shake
+    // motor levels (LARP_DS_PS5_FEEL, larp-more-better v0.8.1): input/haptics
+    // runtime only; no pipeline description follows.
+    "LARP_DS_PS5_FEEL",
     // Faint quad-mask fades are hidden with empty scissors while their mask
     // variant is made (LARP_QUAD_FAINT_HIDE, Tequila 0.4.2): draw scissors
     // only; no pipeline description follows.
@@ -404,9 +427,14 @@ const RUNTIME_ONLY: &[&str] = &[
     // 269de6f): HLE read path only.
     "LARP_DSTORAGE_DIRECT_MIP",
     // The driver's shader cache is warmed at loading end (LARP_DRIVER_CACHE_WARM,
-    // clancy-larp 36fe69f): a background probe pipeline of its own; no title
-    // pipeline description follows.
+    // clancy-larp 36fe69f; bounded startup hold with the indirect clamp, vodka
+    // 0a38d9b1): a probe pipeline of our own and the indirect-draw clamp; no
+    // title pipeline description follows.
     "LARP_DRIVER_CACHE_WARM",
+    // The driver cache trim on physical RAM pressure onset (Tequila 0.5.0
+    // 049a896, adapted): background working-set maintenance only; no
+    // pipeline description follows.
+    "LARP_DRIVER_CACHE_PRESSURE_TRIM",
     // An already-enlarged NVIDIA shader-heap profile value is preserved
     // (LARP_NVPROFILE_PRESERVE_HEAP, VIctory-MA b3816bd1): driver profile only.
     "LARP_NVPROFILE_PRESERVE_HEAP",
@@ -493,6 +521,74 @@ const RUNTIME_ONLY: &[&str] = &[
     // (LARP_RT_SHORT_SCRATCH, Legend 0fe08e19): build scratch selection only;
     // no pipeline description follows.
     "LARP_RT_SHORT_SCRATCH",
+    // Shiraz 2.7 (VODKA 0.9.0-rc.4): the driver's background work after pipelines are made.
+    "LARP_D3D12_BG_MODE",
+    // Shiraz 2.6/2.7: HLE runtime knobs, none reaches a pipeline description.
+    "LARP_SAVE_RETRY",
+    "LARP_STORE_MIN_FREE_GB",
+    "LARP_LOW_RAM_GUARD",
+    // Texture read-backs honor destination coordinates and source box/mip
+    // extents, landing only copied rows (LARP_READBACK_BOX, Tequila 0.5.2
+    // 702ab48 / 4c2fc50): copyback bookkeeping only; no pipeline description
+    // follows.
+    "LARP_READBACK_BOX",
+    // Cached texture shapes are bounded and evicted footprints release
+    // outside the lock (LARP_TEX_SHAPE_CACHE, Tequila 0.5.2 0f20cf2): layout
+    // cache bookkeeping only; no pipeline description follows.
+    "LARP_TEX_SHAPE_CACHE",
+    // Decode-buffer allocation reclaim only changes failure-path retry; no
+    // pipeline description follows from it.
+    "LARP_DSTORAGE_INFLATE_RECLAIM",
+    // Hair colour-table uploads are snapshotted at recording
+    // (LARP_HAIR_TABLES, VODKA 31c12b6f / 2d2073ba): recording/copy
+    // bookkeeping only; no pipeline description follows.
+    "LARP_HAIR_TABLES",
+    // Unaligned fed frame-heap CBVs copy from the fed card buffer
+    // (LARP_FED_CBV_SNAPSHOT, VODKA c29e1426 / 85f93228): copy bookkeeping
+    // only; no pipeline description follows.
+    "LARP_FED_CBV_SNAPSHOT",
+    // Tequila v0.5.x cold PSO eviction (f1b0334, 1ba5369): when a cold host
+    // pipeline is let go and made again from its blob; runtime only.
+    "LARP_COLD_PSO_EVICT",
+    "LARP_COLD_PSO_AFTER_S",
+    // Tequila v0.5.x DirectStorage I/O priority (ae01ee1, 1ba5369): which
+    // reopened reader handle a request uses; no pipeline description follows.
+    "LARP_DSTORAGE_LOW_IO_PRIO",
+    "LARP_DSTORAGE_MIP_NORMAL_PRIO",
+    // Long-frame submission detail diagnostics (LARP_LOG_HITCH_DETAIL,
+    // VODKA f7c3f471): logging only; no pipeline description follows.
+    "LARP_LOG_HITCH_DETAIL",
+    // DLSS-G F9 accounting only counts generated frames after an accepted
+    // Present (LARP_FG_F9_ACCEPTED_PRESENT, VODKA 5808e5b9): panel
+    // bookkeeping only; no pipeline description follows.
+    "LARP_FG_F9_ACCEPTED_PRESENT",
+    // Zero-padding short card constant-buffer copies to their 256-byte
+    // aligned slot (LARP_CARD_CBV_ZERO_PAD, VODKA fed3bf99): copy
+    // bookkeeping only; no pipeline description follows.
+    "LARP_CARD_CBV_ZERO_PAD",
+    // Streamed geometry's buffers get their card memory in chunks of 1 or 2
+    // MB instead of 4 (LARP_GEOMETRY_CHUNK_MB, clancy-larp v1.11.0 0e62956):
+    // where resources lie in card memory, not how a pipeline is described.
+    "LARP_GEOMETRY_CHUNK_MB",
+    // The F10 display-mode row and its switch (LARP_DISPLAY_MODE_ROW), the
+    // window mode variable it reads (LARP_WINDOW_MODE) and the shader cache's
+    // optional checksummed fast write (LARP_SHADER_CACHE_FAST_WRITE): host
+    // settings and cache durability only; no pipeline description follows.
+    "LARP_DISPLAY_MODE_ROW",
+    "LARP_WINDOW_MODE",
+    "LARP_SHADER_CACHE_FAST_WRITE",
+    // Tequila v0.5.x CPU/Reflex/placement, idle targets and first-draw
+    // contention ports: timing, placement, lock ordering and resource
+    // lifetime only; none changes a pipeline description.
+    "LARP_REFLEX_CPU_SLEEP",
+    "LARP_CORES",
+    "LARP_CS_SPIN_FLOOR",
+    "LARP_SHARPEN_IDLE_TRIM",
+    "LARP_WARP_IDLE_TRIM",
+    "LARP_RR_IDLE_GUIDES",
+    "LARP_CREATED_HINTS_SPLIT",
+    "LARP_PIPELINE_LOOKUP_FAST",
+    "LARP_RESIDENCY_FAST_SETTLE",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -521,11 +617,13 @@ const RUNTIME_ONLY_INPUT: [&str; 10] = [
 /// identity as before.
 const RUNTIME_ONLY_ALIAS: [&str; 1] = ["LARP_ALIAS_SHARE"];
 
-/// Nor do `LARP_FG_MIDFRAME` (where a generated picture is inserted: present timing only) and
+/// Nor do `LARP_FG_MIDFRAME` (where a generated picture is inserted: present timing only),
 /// `LARP_SHADER_SAVE` (shader dump output only) (larpcity 22e84b85 Yahia Kemari and 485281ae
-/// mihalij, GPL-3.0). `LARP_WARM_MANIFEST_KNOBS` (on unless `0` or `off`); off leaves them in the
-/// identity as before.
-const RUNTIME_ONLY_KNOBS: [&str; 2] = ["LARP_FG_MIDFRAME", "LARP_SHADER_SAVE"];
+/// mihalij, GPL-3.0), and `LARP_MFG_BUILTIN` (built-in MFG unlocker rollback switch: frame
+/// generation's offered maximum only; no pipeline description follows)
+/// (larp-more-better v0.8.1). `LARP_WARM_MANIFEST_KNOBS` (on unless `0` or `off`); off leaves
+/// them in the identity as before.
+const RUNTIME_ONLY_KNOBS: [&str; 3] = ["LARP_FG_MIDFRAME", "LARP_SHADER_SAVE", "LARP_MFG_BUILTIN"];
 
 /// Nor do the launcher/menu start options and host fast paths of the
 /// larpcity ports below (tasoby 729379e1, ExzoTikStyle 79b713e0;
@@ -541,7 +639,9 @@ const RUNTIME_ONLY_KNOBS: [&str; 2] = ["LARP_FG_MIDFRAME", "LARP_SHADER_SAVE"];
 /// listed; upstream's LARP_SESSION_WATCH, LARP_OWNED_COPY_STATS,
 /// LARP_TITLE_MEMORY, LARP_SKIP_INTRO and LARP_SKIP_BINK have no reader
 /// here and are not exempted.
-const RUNTIME_ONLY_LCITY: [&str; 19] = [
+const RUNTIME_ONLY_LCITY: [&str; 20] = [
+    // The panel and settings overlay variables change presentation only.
+    "LARP_PANEL_KEY",
     "LARP_PERF_OVERLAY",
     "LARP_PANEL_SCALE",
     "LARP_PANEL_CORNER",
@@ -1286,8 +1386,13 @@ mod tests {
             "LARP_F10_SETTLE",
             "LARP_MAP_KEYS",
             "LARP_PANEL_SECONDS",
+            "LARP_PANEL_KEY",
+            "LARP_SWAPCHAIN_BUFFERS",
+            "LARP_PRESENT_MAX_INFLIGHT",
+            "LARP_SL_PRELOAD",
             "LARP_F10_ORDER", "LARP_DS_RELEASE_RETRY", "LARP_PANEL_PACING", "LARP_PANEL_SENSORS", "LARP_MENU_SHORTCUT", "LARP_SHORT_SPIN", "LARP_DS_NOTCH", "LARP_SAMPLER_FILL", "LARP_WHEEL_RELEASE", "LARP_PAD_POLL_MS", "LARP_WARM_SESSION", "LARP_WINDOW_REPORT",
             "LARP_PAD_TUNE", "LARP_PAD_FACE", "LARP_DPAD_KEYS", "LARP_PAD_VIBRATION",
+            "LARP_DS_PS5_FEEL",
             "LARP_BUFFER_GUARD", "LARP_LIVE_MOUSE", "LARP_KEYBOARD", "LARP_BUILTIN_BINDINGS",
             "LARP_MENU", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_NS_XML", "LARP_NS_LIVE",
             "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE",
@@ -1301,6 +1406,10 @@ mod tests {
             "LARP_ALIAS_LET_GO",
             "LARP_REFLEX_FIRST_FLIP", "LARP_XMEM_STALE_RESERVATIONS", "LARP_DESC_READ_YIELD",
             "LARP_BARRIER_COMPUTE_WRITES", "LARP_REFLEX_SLEEP_GUARD", "LARP_RT_SHORT_SCRATCH",
+            "LARP_FRAME_PACING", "LARP_FRAME_WAITABLE_TIMER", "LARP_VSYNC", "LARP_DS_PS5_FEEL", "LARP_DSTORAGE_INFLATE_RECLAIM",
+            "LARP_COLD_PSO_EVICT", "LARP_COLD_PSO_AFTER_S",
+            "LARP_DSTORAGE_LOW_IO_PRIO", "LARP_DSTORAGE_MIP_NORMAL_PRIO",
+            "LARP_LOG_HITCH_DETAIL", "LARP_FG_F9_ACCEPTED_PRESENT", "LARP_CARD_CBV_ZERO_PAD",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
@@ -1390,6 +1499,21 @@ mod tests {
         assert!(!RUNTIME_ONLY.contains(&"LARP_ANISOTROPY"));
     }
 
+    /// The display-mode row, geometry chunk size and shader-cache durability
+    /// are runtime-only: changing them keeps the warm manifest.
+    #[test]
+    fn display_geometry_and_cache_switches_keep_the_warm_manifest() {
+        for key in [
+            "LARP_DISPLAY_MODE_ROW",
+            "LARP_WINDOW_MODE",
+            "LARP_GEOMETRY_CHUNK_MB",
+            "LARP_SHADER_CACHE_FAST_WRITE",
+        ] {
+            assert!(RUNTIME_ONLY.contains(&key), "{key} is not runtime-only");
+            assert!(!affects_blobs(OsStr::new(key)), "{key} changed the identity");
+        }
+    }
+
     #[test]
     fn raised_anisotropy_changes_the_warm_manifest() {
         let base = parts();
@@ -1463,6 +1587,7 @@ mod tests {
         let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
         for (key, value) in [
             ("LARP_PERF_OVERLAY", "mini"),
+            ("LARP_PANEL_KEY", "f12"),
             ("LARP_PANEL_SCALE", "150"),
             ("LARP_PANEL_CORNER", "bottom-right"),
             ("LARP_PANEL_OPACITY", "0"),
@@ -1482,6 +1607,8 @@ mod tests {
             ("LARP_OPT_LIST_REUSE", "0"),
             ("LARP_OPT_RELEASE_HELD", "1"),
             ("LARP_FAST_HEAP_TABLES", "0"),
+            ("LARP_HAIR_TABLES", "0"),
+            ("LARP_FED_CBV_SNAPSHOT", "0"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
@@ -1491,6 +1618,34 @@ mod tests {
             assert_eq!(entries.get(&name(1)), Some(&name(2)));
         }
         for longer in ["LARP_PANEL_COLOR_2", "LARP_OPT_COPY_BATCH_2", "LARP_SHADER_REPLACE"] {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from(longer), OsString::from("1"))].into_iter()));
+            assert!(decode(&bytes, &changed.identity()).is_none(), "{longer} should change the identity");
+        }
+    }
+
+    /// The per-frame heap pass and copy memo runtime switches (Tequila v0.5.1)
+    /// change only host scheduling and caching, so toggling them keeps the
+    /// warm manifest.
+    #[test]
+    fn heap_pass_runtime_switches_keep_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for (key, value) in [
+            ("LARP_HEAP_PASS_PARALLEL", "0"),
+            ("LARP_HEAP_PASS_TRACE_MS", "5"),
+            ("LARP_COPY_MEMO", "0"),
+        ] {
+            assert!(RUNTIME_ONLY.contains(&key), "{key}");
+            assert!(!affects_blobs(OsStr::new(key)), "{key}");
+            let mut recording = base.clone();
+            recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            assert_eq!(recording.identity(), base.identity(), "{key}={value} changed the identity");
+            let entries = decode(&bytes, &recording.identity())
+                .unwrap_or_else(|| panic!("{key}={value} invalidated the manifest"));
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+        for longer in ["LARP_HEAP_PASS_PARALLEL_2", "LARP_HEAP_PASS_TRACE_MS_2", "LARP_COPY_MEMO_2"] {
             let mut changed = base.clone();
             changed.env.extend(blob_env([(OsString::from(longer), OsString::from("1"))].into_iter()));
             assert!(decode(&bytes, &changed.identity()).is_none(), "{longer} should change the identity");

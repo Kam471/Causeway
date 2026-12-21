@@ -1200,7 +1200,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
     larp_hle::reflex::frame_posted(token);
-    larp_hle::dlss::render_frame_begins();
+    larp_hle::dlss::render_frame_begins(token);
     original(token)
 }
 
@@ -1733,6 +1733,10 @@ extern "system" fn upscaler_mode_picked() -> u32 {
     let caps = unsafe { (UPSCALER_CAPS.load(Ordering::Relaxed) as *const u8).read_volatile() };
     let answered = if picked == 6 && caps & 0x40 != 0 && larp_hle::dlss::answers() { 7 } else { picked };
     larp_hle::dlss::mode_picked(picked, answered);
+    if !larp_hle::rrtitle::route_picked(answered) {
+        tracing::error!(answered, "Beer RR raw lost the FidelityFX route and requires a restart");
+        std::process::exit(1);
+    }
     answered
 }
 
@@ -2384,6 +2388,33 @@ pub fn settings(blake3_hex: &str, base: usize) {
         }
     }
     larp_hle::settings::hooked(m, live);
+}
+
+/// Installs RT Ultra's always-on Q3 guards/hooks and arms the raw-reflection title mode when
+/// requested (ported from LMB v0.8.1): `LARP_RR_RAW`/`LARP_RR_RAW_TITLE` or DLSS Ray
+/// Reconstruction, with the settings in place to hold the reflection level.
+pub fn rt_ultra(blake3_hex: &str, base: usize) -> anyhow::Result<()> {
+    if larp_game::hooks::hooks(blake3_hex).is_none() {
+        tracing::warn!("RT Ultra: skipped (not the retail build)");
+        larp_hle::rrtitle::refuse_at_boot("not_retail_build");
+        return Ok(());
+    }
+    let reset_hooked = larp_hle::rtultra::install(base);
+    larp_hle::rrtitle::arm_at_boot(base, reset_hooked).map_err(anyhow::Error::msg)?;
+    if larp_hle::settings::live() {
+        return Ok(());
+    }
+    larp_hle::rrtitle::probe_unavailable("no_frame_hook");
+    let started = std::thread::Builder::new()
+        .name("causeway-rt-ultra".to_owned())
+        .spawn(|| loop {
+            larp_hle::rtultra::frame();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        });
+    if let Err(error) = started {
+        tracing::warn!("RT Ultra: fallback thread did not start: {error}");
+    }
+    Ok(())
 }
 
 /// Mip streaming's decisions as they were, for the diagnostics counts

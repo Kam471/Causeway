@@ -30,6 +30,11 @@
 //! Containers that differ only around the code share either of the first two keys, so such a
 //! rule holds for each of them; a rule of the third kind is for the one container.
 
+#[path = "by_hash/rr_raw.rs"]
+pub(super) mod raw_sites;
+pub use raw_sites::{RR_RAW, RrRaw, rr_raw};
+pub(super) use raw_sites::with_rr_raw;
+
 use crate::dxbc::{Container, FourCC};
 use crate::ir::Reg;
 
@@ -99,6 +104,48 @@ pub fn code_key(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// What `LARP_RR_RT_BLEND` asks while DLSS-RR denoises: stock only, the resolve's history weight
+/// capped (spatial filters stripped at full resolution), or all three stripped. Ported from LMB
+/// v0.8.1; this fork's lowering does not yet strip the reflection denoiser programs, but the raw
+/// reflection state machine reads the setting to report the override.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RrRtBlend {
+    Off,
+    Strip(f32),
+    Raw,
+}
+
+pub fn parse_rr_rt_blend(value: Option<&str>) -> RrRtBlend {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return RrRtBlend::Off;
+    };
+    if raw.eq_ignore_ascii_case("default")
+        || raw.eq_ignore_ascii_case("auto")
+        || raw.eq_ignore_ascii_case("off")
+        || raw.eq_ignore_ascii_case("stock")
+    {
+        return RrRtBlend::Off;
+    }
+    if raw.eq_ignore_ascii_case("on") || raw.eq_ignore_ascii_case("strip") {
+        return RrRtBlend::Strip(0.0);
+    }
+    if raw.eq_ignore_ascii_case("raw") || raw.eq_ignore_ascii_case("bypass") {
+        return RrRtBlend::Raw;
+    }
+    match raw.parse::<f32>() {
+        Ok(c) if c.is_finite() && c >= 0.999 => RrRtBlend::Off,
+        Ok(c) if c.is_finite() && c <= 0.0 => RrRtBlend::Raw,
+        Ok(c) if c.is_finite() => RrRtBlend::Strip(c.min(0.99)),
+        _ => RrRtBlend::Off,
+    }
+}
+
+/// `LARP_RR_RT_BLEND` as the process started with it (ported from LMB v0.8.1).
+pub fn rr_rt_blend() -> RrRtBlend {
+    static BLEND: std::sync::OnceLock<RrRtBlend> = std::sync::OnceLock::new();
+    *BLEND.get_or_init(|| parse_rr_rt_blend(std::env::var("LARP_RR_RT_BLEND").ok().as_deref()))
 }
 
 /// What is overridden for one program. The default overrides nothing.
@@ -348,6 +395,11 @@ const BOUNDED_SCALAR_READS: &[u64] = &[];
 /// name (`local`) holds entries; see there.
 const ROUNDED_POINT_SAMPLES: &[u64] = &[];
 
+/// Programs whose HDR passes keep the full `v_mul_legacy_f32` zero-guards even when an
+/// operand is provably finite (`bitcode::opt::passes::simplify_finite_legacy_muls`).
+/// Only the local list of that name (`local`) holds entries; see there.
+const SOUND_LEGACY_MULS: &[u64] = &[];
+
 /// Rule lists whose entries are kept on the owner's PC, not in git (the program hashes are game
 /// data): `$LARP_BY_HASH_DIR/<name>.txt`, one 16-digit hex hash per line, `#` starts a comment.
 /// Without the variable, or without the file, a list is empty and the program translates as it
@@ -363,6 +415,8 @@ mod local {
         BoundedScalar,
         RoundedPoints,
         LanePairsNvidia,
+        RoadNormals,
+        SoundLegacyMuls,
     }
 
     impl Kind {
@@ -372,6 +426,8 @@ mod local {
                 Kind::BoundedScalar => "bounded_scalar_reads.txt",
                 Kind::RoundedPoints => "rounded_point_samples.txt",
                 Kind::LanePairsNvidia => "lane_pairs_nvidia.txt",
+                Kind::RoadNormals => "road_normal_gradients.txt",
+                Kind::SoundLegacyMuls => "sound_legacy_muls.txt",
             }
         }
 
@@ -381,13 +437,22 @@ mod local {
                 Kind::BoundedScalar => "LARP_BOUNDED_SCALAR_READS",
                 Kind::RoundedPoints => "LARP_ROUNDED_POINT_SAMPLES",
                 Kind::LanePairsNvidia => "LARP_LANE_PAIRS_NVIDIA",
+                Kind::RoadNormals => "LARP_ROAD_NORMAL_GRADIENTS",
+                Kind::SoundLegacyMuls => "LARP_SOUND_LEGACY_MULS",
             }
         }
     }
 
     /// Whether the list's switch is on: unset, or anything but `0` / `off`.
     pub(super) fn on(kind: Kind) -> bool {
-        static CELLS: [OnceLock<bool>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static CELLS: [OnceLock<bool>; 6] = [
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+        ];
         *CELLS[kind as usize].get_or_init(|| {
             let v = std::env::var(kind.switch()).ok();
             !matches!(v.as_deref().map(str::trim), Some("0") | Some("off") | Some("OFF"))
@@ -396,8 +461,14 @@ mod local {
 
     /// The hashes of a list's file (empty when there is none).
     pub(super) fn list(kind: Kind) -> &'static [u64] {
-        static CELLS: [OnceLock<Vec<u64>>; 4] =
-            [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static CELLS: [OnceLock<Vec<u64>>; 6] = [
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+        ];
         CELLS[kind as usize].get_or_init(|| {
             let Some(dir) = std::env::var_os("LARP_BY_HASH_DIR") else {
                 return Vec::new();
@@ -428,6 +499,57 @@ mod local {
 /// switch is on.
 fn listed(table: &[u64], kind: local::Kind, h: u64) -> bool {
     table.contains(&h) || (local::on(kind) && local::list(kind).contains(&h))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: the hashes the road-normal rule treats as listed, as if
+    /// `$LARP_BY_HASH_DIR/road_normal_gradients.txt` named them.
+    static TEST_ROAD_NORMALS: std::cell::RefCell<Option<Vec<u64>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) struct EnteredRoadNormals(Option<Vec<u64>>);
+
+#[cfg(test)]
+impl Drop for EnteredRoadNormals {
+    fn drop(&mut self) {
+        TEST_ROAD_NORMALS.set(self.0.take());
+    }
+}
+
+/// For tests on this thread: makes `hashes` the listed road-normal programs until the result is
+/// dropped (`None` restores the local file lookup).
+#[cfg(test)]
+pub(super) fn enter_road_normals(hashes: Option<Vec<u64>>) -> EnteredRoadNormals {
+    EnteredRoadNormals(TEST_ROAD_NORMALS.replace(hashes))
+}
+
+/// The road material's normal-gradient rule
+/// ([`super::bitcode::opt::Module::road_normal_gradients`]): the program's hash comes from
+/// `$LARP_BY_HASH_DIR/road_normal_gradients.txt`, because a title shader's hash is not kept in
+/// git. `LARP_ROAD_NORMAL_GRADIENTS` (default on) turns the list on; `rules_for` digests it.
+pub(super) fn road_normals_of(h: u64) -> bool {
+    #[cfg(test)]
+    if let Some(list) = TEST_ROAD_NORMALS.with(|c| c.borrow().clone()) {
+        return list.contains(&h);
+    }
+    listed(&[], local::Kind::RoadNormals, h)
+}
+
+/// Whether the program being emitted on this thread is on the road-normal list.
+pub(super) fn road_normals_current() -> bool {
+    road_normals_of(current_hash())
+}
+
+/// Whether the program being emitted is on [`SOUND_LEGACY_MULS`].
+pub(crate) fn current_sound_legacy_mul() -> bool {
+    sound_legacy_mul_of(current_hash())
+}
+
+fn sound_legacy_mul_of(h: u64) -> bool {
+    h != 0 && listed(SOUND_LEGACY_MULS, local::Kind::SoundLegacyMuls, h)
 }
 
 /// The lowering details switched on for one program. The default switches nothing on.
@@ -690,8 +812,17 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(6);
         any = true;
     }
+    if sound_legacy_mul_of(h) {
+        f.u64(26);
+        any = true;
+    }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
+    if road_normals_of(h) {
+        f.u64(8);
+        any = true;
+    }
+    any |= raw_sites::feed_rr_raw(h, &mut f);
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 
@@ -760,7 +891,12 @@ mod tests {
     /// The compiled lists hold no entries: the programs' hashes live in the owner's local files.
     #[test]
     fn local_only_lists_are_empty_in_the_source() {
-        assert!(BOUNDED_SCALAR_READS.is_empty() && ROUNDED_POINT_SAMPLES.is_empty());
+        assert!(
+            BOUNDED_SCALAR_READS.is_empty()
+                && ROUNDED_POINT_SAMPLES.is_empty()
+                && SOUND_LEGACY_MULS.is_empty()
+        );
+        assert!(!sound_legacy_mul_of(0));
     }
 
     #[cfg(larp_title_data)]
@@ -816,5 +952,54 @@ mod tests {
                 .collect();
             assert!(twice.is_empty(), "{name} names {twice:?} more than once");
         }
+    }
+
+    #[test]
+    fn rr_raw_is_scoped_and_only_cull_keys_the_mask() {
+        let raw_digest = |h| {
+            let mut f = Feed(blake3::Hasher::new());
+            if raw_sites::feed_rr_raw(h, &mut f) {
+                *f.0.finalize().as_bytes()
+            } else {
+                NO_RULES
+            }
+        };
+        assert_eq!(RrRaw::default().keep, 0x444);
+        assert_eq!(RR_RAW, [
+            0xfd8393c7f4e0e3da, 0x049459e0c78e0d50, 0x11276d0c8bbe180a,
+            0x03e3e26783a5799b, 0xf0c91b4d2578f5bf,
+        ]);
+        for h in RR_RAW {
+            assert!(rr_raw(h));
+            assert_eq!(raw_digest(h), NO_RULES, "raw tag on stock {h:016x}");
+            let keyed = |keep| with_rr_raw(RrRaw { keep }, || raw_digest(h));
+            let keys = [0x444, 0x244, 0x144, 0x744, 0x440].map(keyed);
+            assert!(!keys.contains(&NO_RULES));
+            assert_eq!(keyed(0xf444), keys[0]);
+            assert_eq!(keys.into_iter().collect::<std::collections::BTreeSet<_>>().len(),
+                       if h == raw_sites::CULL { 5 } else { 1 });
+            assert_eq!(raw_digest(h), NO_RULES);
+        }
+        with_rr_raw(RrRaw::default(), || {
+            #[cfg(larp_title_data)]
+            assert!(stripped_gone_of(raw_sites::CULL));
+            for h in [0x4031_c6c0_5fa7_ec48] {
+                assert!(!rr_raw(h));
+                assert_eq!(raw_digest(h), NO_RULES);
+            }
+        });
+    }
+
+    #[test]
+    fn rr_raw_scope_restores_after_a_nested_failure() {
+        use raw_sites::{CULL, scoped_rr_raw};
+        with_rr_raw(RrRaw::default(), || {
+            assert!(std::panic::catch_unwind(|| with_rr_raw(RrRaw { keep: 0x744 }, || {
+                assert_eq!(scoped_rr_raw(CULL).unwrap().keep, 0x744);
+                panic!("translation failed");
+            })).is_err());
+            assert_eq!(scoped_rr_raw(CULL), Some(RrRaw::default()));
+        });
+        assert_eq!(scoped_rr_raw(CULL), None);
     }
 }

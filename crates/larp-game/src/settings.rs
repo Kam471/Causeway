@@ -70,7 +70,12 @@ pub enum Target {
     /// GIMZZY: every quality setting of the title at its highest: 0 default, 1 ultra.
     Graphics,
     /// GIMZZY: the picture's window, borderless over its monitor (`larp_gpu::ask_fullscreen`): 0 off, 1 on.
+    /// The old row, kept for `LARP_DISPLAY_MODE_ROW=0`.
     Fullscreen,
+    /// One row for the window's display mode (`larp_gpu::set_borderless`):
+    /// 0 windowed, 1 borderless, 2 full screen (both a borderless window over
+    /// the monitor). Stored as `display_mode` in settings.ini.
+    DisplayMode,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
@@ -82,6 +87,8 @@ pub enum Target {
     Rumble,
     /// Layer-only scale on top of the player's mouse bindings.
     MouseSpeed { aiming: bool },
+    /// Host virtual key for cycling the performance overlay. Zero disables it.
+    PanelKey,
     /// The first-person camera's horizontal field of view at 16:9
     /// (`larp_hle::firstperson::set_fov`): 70 to 120 degrees, 0 the title's
     /// own.
@@ -125,6 +132,7 @@ impl Target {
             Target::Exposure => Some("0.0 EV"),
             Target::Reflex => Some("on"),
             Target::Fullscreen => Some("off"),
+            Target::DisplayMode => Some("windowed"),
             Target::MfgUnlocker => Some("on"),
             Target::VehicleCamera => Some("auto"),
             Target::KeyPrompts => Some("off"),
@@ -141,6 +149,7 @@ impl Target {
             Target::FirstPerson => Some("off"),
             Target::Rumble => Some("on"),
             Target::MouseSpeed { .. } => Some("100%"),
+            Target::PanelKey => Some("f9"),
             Target::FirstPersonFov => Some("the game's own"),
             Target::Launch => Some("off"),
         }
@@ -161,6 +170,7 @@ impl Target {
             | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
+            | Target::DisplayMode
             | Target::RayTracing
             | Target::Graphics
             | Target::VehicleCamera
@@ -174,6 +184,7 @@ impl Target {
             | Target::FirstPersonFov
             | Target::Launch
             | Target::MouseSpeed { .. }
+            | Target::PanelKey
             | Target::Rumble => false,
         }
     }
@@ -255,6 +266,28 @@ pub struct Setting {
 }
 
 impl Setting {
+    /// Shared by settings.ini readers in the menu and runtime. Aliases
+    /// resolve only to declared choices, never an arbitrary virtual key.
+    pub fn choice_index(&self, value: &str) -> Option<usize> {
+        let value = if self.target == Target::PanelKey {
+            match value.to_ascii_lowercase().as_str() {
+                "none" | "disabled" => "off",
+                "ins" => "insert",
+                "pgup" | "page up" => "pageup",
+                "pgdn" | "page down" => "pagedown",
+                "scrlk" | "scroll lock" => "scrolllock",
+                "prtsc" | "print screen" => "printscreen",
+                _ => value,
+            }
+        } else {
+            value
+        };
+        self.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)).or_else(|| {
+            let number = value.parse::<f64>().ok()?;
+            self.choices.iter().position(|c| (c.value - number).abs() < 1e-4)
+        })
+    }
+
     /// Whether the option is given at the launch alone, by its environment
     /// variable: one the title takes only at its start ([`When::Start`]).
     /// It is in neither the file nor the menu, where a choice would do
@@ -274,6 +307,33 @@ impl Setting {
     /// yet.
     pub fn works(&self) -> bool {
         !NOT_WORKING.contains(&self.key)
+    }
+}
+
+/// Whether the one display-mode row replaces the old Fullscreen option
+/// (`LARP_DISPLAY_MODE_ROW`, on unless `0`/`off`; read once). Off restores the
+/// old row, its setting and its window switching.
+pub fn display_mode_row() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| display_mode_row_of(std::env::var("LARP_DISPLAY_MODE_ROW").ok().as_deref()))
+}
+
+/// [`display_mode_row`] for a value of `LARP_DISPLAY_MODE_ROW`: off only for
+/// `0` or `off` (trimmed, any case), as `larp_core::switch_on`.
+pub fn display_mode_row_of(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        let v = v.trim();
+        v == "0" || v.eq_ignore_ascii_case("off")
+    })
+}
+
+/// Whether `def` is an option this build shows: `display_mode` with the new
+/// row, `fullscreen` with the old behaviour. Other options always are.
+pub fn active(def: &Setting) -> bool {
+    match def.key {
+        "display_mode" => display_mode_row(),
+        "fullscreen" => !display_mode_row(),
+        _ => true,
     }
 }
 
@@ -307,6 +367,30 @@ const RESOLUTIONS: [Choice; larp_core::display::OUTPUTS.len()] = {
 };
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+
+// Virtual keys in menu order. F10 belongs to the settings menu.
+const PANEL_KEYS: &[Choice] = &[
+    c("f1", 0x70 as f64),
+    c("f2", 0x71 as f64),
+    c("f3", 0x72 as f64),
+    c("f4", 0x73 as f64),
+    c("f5", 0x74 as f64),
+    c("f6", 0x75 as f64),
+    c("f7", 0x76 as f64),
+    c("f8", 0x77 as f64),
+    c("f9", 0x78 as f64),
+    c("f11", 0x7A as f64),
+    c("f12", 0x7B as f64),
+    c("insert", 0x2D as f64),
+    c("home", 0x24 as f64),
+    c("end", 0x23 as f64),
+    c("pageup", 0x21 as f64),
+    c("pagedown", 0x22 as f64),
+    c("pause", 0x13 as f64),
+    c("scrolllock", 0x91 as f64),
+    c("printscreen", 0x2C as f64),
+    c("off", 0x00 as f64),
+];
 
 const MOUSE_SPEED: &[Choice] = &[
     c("25%", 0.25), c("40%", 0.4), c("50%", 0.5), c("60%", 0.6), c("70%", 0.7),
@@ -468,6 +552,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("LARP_FULLSCREEN"),
+    },
+    Setting {
+        key: "display_mode",
+        page: Page::Picture,
+        label: "Display mode",
+        about: "Windowed, borderless or full screen (both a borderless window over the whole monitor). Switches the window at once and is kept for the next start; Alt+Enter also switches the window and keeps the mode. At the start, LARP_WINDOW_MODE goes first; an explicit choice here wins over the older LARP_FULLSCREEN.",
+        target: Target::DisplayMode,
+        choices: &[c("windowed", 0.0), c("borderless", 1.0), c("fullscreen", 2.0)],
+        when: When::Now,
+        env: Some("LARP_WINDOW_MODE"),
     },
     Setting {
         key: "mfg_unlocker",
@@ -679,6 +773,16 @@ pub const SETTINGS: &[Setting] = &[
         // `LARP_EXPOSURE` never reached the picture: left out, so that a
         // stale variable does not start to change it now.
         env: None,
+    },
+    Setting {
+        key: "panel_key",
+        page: Page::Picture,
+        label: "Performance overlay key",
+        about: "Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut. F10 stays the settings menu key.",
+        target: Target::PanelKey,
+        choices: PANEL_KEYS,
+        when: When::Now,
+        env: Some("LARP_PANEL_KEY"),
     },
     Setting {
         key: "ultrawide_hud",
@@ -959,5 +1063,71 @@ mod when_tests {
         assert_eq!(last.value, 2.0);
         assert!(s.choices.iter().all(|c| c.value <= 2.0), "4.0 exhausted the culling-record pool");
         assert!(s.about.contains("capped at 2"), "{}", s.about);
+    }
+
+    /// The display-mode row replaces the old Fullscreen row, unless
+    /// `LARP_DISPLAY_MODE_ROW` is `0`/`off`, which restores it.
+    #[test]
+    fn the_display_mode_row_has_a_rollback_switch() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("yes")] {
+            assert!(super::display_mode_row_of(on), "{on:?}");
+        }
+        for off in [Some("0"), Some(" 0 "), Some("off"), Some("OFF")] {
+            assert!(!super::display_mode_row_of(off), "{off:?}");
+        }
+        let display = SETTINGS.iter().find(|s| s.key == "display_mode").expect("display_mode row");
+        let fullscreen = SETTINGS.iter().find(|s| s.key == "fullscreen").expect("old fullscreen row");
+        assert_eq!(super::active(display), super::display_mode_row());
+        assert_eq!(super::active(fullscreen), !super::display_mode_row());
+    }
+}
+
+#[cfg(test)]
+mod panel_key_tests {
+    use super::{SETTINGS, Target};
+
+    fn def() -> &'static super::Setting {
+        SETTINGS.iter().find(|s| s.key == "panel_key").expect("panel_key setting")
+    }
+
+    #[test]
+    fn panel_key_choices_exclude_f10_and_default_to_f9() {
+        let s = def();
+        assert_eq!(s.target, Target::PanelKey);
+        assert_eq!(s.target.layer_default(), Some("f9"));
+        assert_eq!(s.env, Some("LARP_PANEL_KEY"));
+        assert!(!s.target.in_block());
+        assert_eq!(s.choice_index("default"), None);
+        assert_eq!(s.choice_index("f9"), Some(8));
+        assert_eq!(s.choices[8].value, 0x78 as f64);
+        assert!(s.choices.iter().all(|c| c.text != "f10" && c.value != 0x79 as f64));
+    }
+
+    #[test]
+    fn panel_key_aliases_resolve_only_to_declared_choices() {
+        let s = def();
+        for (name, vk) in [
+            ("F9", 0x78),
+            ("f12", 0x7b),
+            ("Ins", 0x2d),
+            ("PGUP", 0x21),
+            ("PgDn", 0x22),
+            ("ScrLk", 0x91),
+            ("PrtSc", 0x2c),
+            ("Off", 0),
+            ("none", 0),
+            ("DISABLED", 0),
+            ("page up", 0x21),
+            ("Page Down", 0x22),
+            ("scroll lock", 0x91),
+            ("print screen", 0x2c),
+            ("120", 0x78),
+        ] {
+            let pick = s.choice_index(name).unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(s.choices[pick].value, vk as f64, "{name}");
+        }
+        for invalid in ["f10", "F10", "121", "0x79", "F13", "Space", ""] {
+            assert_eq!(s.choice_index(invalid), None, "{invalid}");
+        }
     }
 }

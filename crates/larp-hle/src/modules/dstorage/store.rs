@@ -35,7 +35,8 @@
 //! Entries are written by one thread from a queue of at most 256 MiB of
 //! decoded bytes; a result that does not fit is not stored (counted).
 //! Nothing that would grow `data.bin` is written while its drive has under
-//! 20 GB free (the page file's room).
+//! `LARP_STORE_MIN_FREE_GB` free (50 by default, `0` turns the floor off;
+//! Shiraz 2.6's 50 GB floor replaces the fixed 20 GB, the page file's room).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::OpenOptions;
@@ -92,9 +93,28 @@ const RETAIN_CAP: usize = 1 << 20;
 /// DILIH ran 4 GB at ~90 % hits while turning (AO261/AO262); 8 leaves room
 /// for more of the map.
 const DEFAULT_CAP_GB: u64 = 8;
-/// No growing `data.bin` below this much free room on its drive.
-const MIN_FREE: u64 = 20 << 30;
+/// `LARP_STORE_MIN_FREE_GB` (Shiraz 2.6): free space, in GB, the store leaves
+/// on its drive. `0` turns the floor off.
+const DEFAULT_MIN_FREE_GB: u64 = 50;
+const FLOOR_EVERY: Duration = Duration::from_secs(10);
 const ROOM_EVERY: Duration = Duration::from_secs(5);
+
+fn min_free_gb(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(DEFAULT_MIN_FREE_GB)
+}
+
+/// The floor in force for this run (`LARP_STORE_MIN_FREE_GB`, default 50 GB,
+/// `0` off).
+fn min_free_bytes() -> u64 {
+    static FLOOR: OnceLock<u64> = OnceLock::new();
+    *FLOOR.get_or_init(|| min_free_gb(std::env::var("LARP_STORE_MIN_FREE_GB").ok().as_deref()).saturating_mul(1 << 30))
+}
+
+/// Whether `free` bytes on the store's drive clears `floor` bytes (`0`: off,
+/// unknown free space: keep storing).
+fn has_room(free: Option<u64>, floor: u64) -> bool {
+    floor == 0 || free.is_none_or(|free| free >= floor)
+}
 
 const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
@@ -276,11 +296,16 @@ pub(crate) fn release_generation(generation: u64) {
 }
 
 pub(crate) fn release_queued() {
-    let Some(store) = STORE.get() else { return };
-    let shed = release_queue_with(store);
+    let shed = release_queued_bytes();
     if shed > 0 {
         tracing::warn!(shed_bytes = shed, "dstorage store: shed queued decoded results under system-resource pressure");
     }
+}
+
+/// [`release_queued`]'s byte count, for the low RAM guard's log.
+pub(crate) fn release_queued_bytes() -> u64 {
+    let Some(store) = STORE.get() else { return 0 };
+    release_queue_with(store)
 }
 
 /// Marks the store's startup as failed, disables writes, and drains any
@@ -388,12 +413,13 @@ struct Files {
 }
 
 impl Files {
-    /// Whether `data.bin`'s drive has `MIN_FREE` (asked every few seconds).
+    /// Whether `data.bin`'s drive clears the `LARP_STORE_MIN_FREE_GB` floor
+    /// (asked every few seconds).
     fn room(&mut self) -> bool {
         match self.room {
             Some((at, room)) if at.elapsed() < ROOM_EVERY => room,
             _ => {
-                let room = free_bytes(&self.dir).is_none_or(|free| free >= MIN_FREE);
+                let room = has_room(free_bytes(&self.dir), min_free_bytes());
                 self.room = Some((Instant::now(), room));
                 room
             }
@@ -664,6 +690,8 @@ fn rewrite_index(store: &Store, files: &mut Files) -> std::io::Result<()> {
 fn write(store: &Store, mut files: Files) {
     let grouped = group_writes_on();
     let mut scratch: Vec<u8> = Vec::new();
+    let floor = min_free_bytes();
+    let mut looked_at: Option<Instant> = None;
     loop {
         let mut batch: Vec<Entry> = Vec::new();
         {
@@ -681,6 +709,24 @@ fn write(store: &Store, mut files: Files) {
                         None => break,
                     }
                 }
+            }
+        }
+        // Shiraz 2.6: the store's drive (the cache, usually C:) keeps at least
+        // `LARP_STORE_MIN_FREE_GB` free; below it nothing more is stored this
+        // run, and what is stored is still served. Looked at every 10 s.
+        if floor > 0 && looked_at.is_none_or(|at| at.elapsed() >= FLOOR_EVERY) {
+            looked_at = Some(Instant::now());
+            let free = free_bytes(&files.dir);
+            if !has_room(free, floor) {
+                tracing::info!(
+                    free_gb = free.unwrap_or(0) >> 30,
+                    floor_gb = floor >> 30,
+                    data_mb = files.data_len >> 20,
+                    "dstorage store: the cache's drive is low on free space; nothing more is stored this run \
+                     (what is stored is still used; LARP_STORE_MIN_FREE_GB sets the floor, 0 turns it off)"
+                );
+                stop_writing_with(store, &WRITING);
+                return;
             }
         }
         let result = if grouped {
@@ -1310,8 +1356,8 @@ mod tests {
     fn reopen(dir: &Path, cap: u64) -> (Store, Files) {
         let store = store_in(dir, cap);
         let mut files = load(&store, dir).unwrap();
-        // tests must not depend on the host's free disk space: the real MIN_FREE floor is
-        // for the player's cache, and this rig can be below 20 GB while many builds exist
+        // tests must not depend on the host's free disk space: the real
+        // LARP_STORE_MIN_FREE_GB floor is for the player's cache, and this rig can be below it
         files.room = Some((Instant::now(), true));
         (store, files)
     }
@@ -1570,6 +1616,19 @@ mod tests {
         assert!(!writing.load(Relaxed));
         assert!(store.queue.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_floor_defaults_to_50_gb_and_0_turns_it_off() {
+        assert_eq!(min_free_gb(None), 50);
+        assert_eq!(min_free_gb(Some(" 20 ")), 20);
+        assert_eq!(min_free_gb(Some("0")), 0);
+        assert_eq!(min_free_gb(Some("x")), 50);
+        let floor = 50 << 30;
+        assert!(!has_room(Some(49 << 30), floor));
+        assert!(has_room(Some(50 << 30), floor));
+        assert!(has_room(None, floor));
+        assert!(has_room(Some(0), 0), "0 turns the floor off");
     }
 
     #[test]

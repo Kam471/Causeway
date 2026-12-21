@@ -104,6 +104,10 @@ export interface Snapshot {
   seriesS: boolean
   intro: boolean
   profiles: ProfileView[]
+  /** One-click hardware presets with their active state (absent on older backends). */
+  hardwarePresets?: HardwarePresetView[]
+  /** Preset label whose previous launcher choices and settings.ini can be restored. */
+  presetRestore?: string | null
   frameRate: string
   rollbacks: Rollback[]
   shaderPacks: ShaderPack[]
@@ -125,6 +129,8 @@ export interface Snapshot {
   payloadStatus?: string | null
   /** a bundled layer update waiting for a Yes/No choice (pipelines) or a manual click */
   layerPending?: { version: number | null; build: string | null; rebuild: boolean } | null
+  /** external MFG Unlocker DLL names present in play\bin\mfg */
+  mfgUnlocker?: { installed: string[]; downloadLabel?: string }
 }
 
 export interface Status {
@@ -161,6 +167,47 @@ export interface ProfileView {
   intro: boolean
   active: boolean
   names: string[]
+}
+
+export interface HardwarePresetView {
+  id: string
+  label: string
+  tag: string
+  summary: string
+  active: boolean
+}
+
+export interface HardwarePresetSwitchChange {
+  name: string
+  before: SwitchValue | null
+  after: SwitchValue | null
+  pinned: boolean
+}
+
+export interface HardwarePresetSettingChange {
+  key: string
+  label: string
+  before: string | null
+  after: string | null
+}
+
+export interface HardwarePresetPreview {
+  id: string
+  label: string
+  tag: string
+  summary: string
+  switches: HardwarePresetSwitchChange[]
+  settings: HardwarePresetSettingChange[]
+  skipped: number
+  seriesSBefore: boolean
+  seriesSAfter: boolean
+  capBefore: string
+  capAfter: string
+  settingsAvailable: boolean
+  settingsNote: string | null
+  iniStamp: string
+  blocked: string | null
+  active: boolean
 }
 
 export interface DiffLine {

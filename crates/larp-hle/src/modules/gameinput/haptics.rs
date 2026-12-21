@@ -21,11 +21,14 @@
 //! shared mode. Channels 1 and 2 (the pad's speaker) stay silent.
 //!
 //! Gain: the default is +8 dB (in play the group peaks around -5 dBFS, so
-//! the title's +14 would clip the loudest events). `LARP_HAPTICS_GAIN_DB`
-//! overrides it. `LARP_HAPTICS_LOG=1` logs the group's state once and the
-//! levels and frame counts every few seconds. If the USB endpoint goes
-//! away, the existing output thread can stream the same ring to a wireless
-//! DualSense. Only one transport consumes frames at any time.
+//! the title's +14 would clip the loudest events). With the PS5 feel
+//! (`super::feel`) the title mixes at the PS5's gain and ours defaults to
+//! 0 dB. `LARP_HAPTICS_GAIN_DB` overrides either. `LARP_HAPTICS_LOG=1` logs
+//! the group's state once and the levels and frame counts every few seconds.
+//! If the USB endpoint goes away, the existing output thread can stream the
+//! same ring to a wireless DualSense. Only one transport consumes frames at
+//! any time. See `super::feel` for the PS5 feel (`LARP_DS_PS5_FEEL`,
+//! auto with a PlayStation pad attached at startup).
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -54,6 +57,10 @@ const RING: usize = 4096;
 const BACKLOG: usize = 2048;
 const DEFAULT_GAIN_DB: f32 = 8.0;
 
+fn default_gain_db(ps5_gain: bool) -> f32 {
+    if ps5_gain { 0.0 } else { DEFAULT_GAIN_DB }
+}
+
 static IMAGE: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static LOG: AtomicBool = AtomicBool::new(false);
@@ -80,6 +87,12 @@ static CAPTURE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static LIVE_DISABLED: AtomicBool = AtomicBool::new(false);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
+/// The title's haptics gain was patched by the PS5 feel (it mixes at the
+/// PS5's gain), so our default gain is unity instead of +8 dB.
+static FEEL_GAIN: AtomicBool = AtomicBool::new(false);
+/// The gain was set explicitly (settings file, F10 row or environment), not
+/// left at the layer default.
+static GAIN_EXPLICIT: AtomicBool = AtomicBool::new(false);
 /// The player should stop: the game is ending, or the endpoint was absent
 /// and it disabled itself.
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -355,7 +368,7 @@ fn gain_from_env() -> Option<f32> {
         .trim()
         .parse::<f32>()
         .ok()?;
-    db.is_finite().then(|| 10f32.powf(db / 20.0))
+    (db.is_finite() && (-24.0..=24.0).contains(&db)).then(|| 10f32.powf(db / 20.0))
 }
 
 /// The `PadHaptics` group, once the title has made it.
@@ -619,9 +632,19 @@ fn stop_haptics() {
     STOP.store(true, Ordering::Release);
 }
 
-/// Puts the hook in front of the mixer's output step and starts the player.
-/// The caller ([`install`]) asked for it: the F10 row says so, or
-/// `LARP_DS_HAPTICS=1`.
+#[cfg(windows)]
+fn ps5_feel_enabled(
+    mode: super::playstation::Mode,
+    setting: Option<&str>,
+    sony_present: impl FnOnce() -> bool,
+) -> bool {
+    mode != super::playstation::Mode::Off && super::feel::wanted(setting, sony_present)
+}
+
+/// Puts the PS5 feel in the title when a PlayStation pad is present at startup
+/// (`LARP_DS_PS5_FEEL`, default auto; `0`/`off` disables), then hooks the
+/// mixer when the haptics are wanted this run (the F10 "Pad haptics" row, or
+/// `LARP_DS_HAPTICS=1`).
 ///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and nothing of it runs yet.
@@ -630,6 +653,35 @@ unsafe fn apply_asked(base: usize, size: usize) {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualProtect,
     };
+    let pad_mode = super::playstation::mode();
+    let ps5_feel = ps5_feel_enabled(
+        pad_mode,
+        std::env::var("LARP_DS_PS5_FEEL").ok().as_deref(),
+        super::playstation::present,
+    );
+    let feel = if ps5_feel {
+        // SAFETY: the title is mapped and has yet to start.
+        unsafe { super::feel::install(base, size) }
+    } else {
+        super::feel::Placed::default()
+    };
+    tracing::info!(
+        ps5_gain = feel.gain,
+        engine_haptics = feel.engine,
+        shake_levels = feel.shake,
+        "haptics: DualSense PS5 feel"
+    );
+    FEEL_GAIN.store(feel.gain, Ordering::Relaxed);
+    if !crate::settings::haptics_wanted() {
+        if !GAIN_EXPLICIT.load(Ordering::Relaxed) {
+            GAIN.store(10f32.powf(default_gain_db(feel.gain) / 20.0).to_bits(), Ordering::Relaxed);
+        }
+        return;
+    }
+    MIXER_GUARD.store(larp_core::switch_on("LARP_PAD_MIXER_GUARD"), Ordering::Relaxed);
+    // Rumble has to leave SDL for the pad's motors to stay compatible with
+    // the haptics channel; this link only writes, SDL keeps the reads.
+    super::playstation::start_native_rumble();
     let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
     LOG.store(on("LARP_HAPTICS_LOG"), Ordering::Relaxed);
     if OUTPUT_STEP + OUTPUT_PROLOGUE.len() > size {
@@ -674,11 +726,16 @@ unsafe fn apply_asked(base: usize, size: usize) {
     }
     *lock() = Some(Ring::new(RING));
     // The F10 row's gain came with the settings; the environment's wins over
-    // it, and +8 dB is where they sit with neither.
+    // it, and the default is unity with the PS5 gain in the title, else +8 dB.
     match gain_from_env() {
-        Some(gain) => GAIN.store(gain.to_bits(), Ordering::Relaxed),
-        None if f32::from_bits(GAIN.load(Ordering::Relaxed)) <= 0.0 => {
-            GAIN.store(10f32.powf(DEFAULT_GAIN_DB / 20.0).to_bits(), Ordering::Relaxed);
+        Some(gain) => {
+            GAIN.store(gain.to_bits(), Ordering::Relaxed);
+            GAIN_EXPLICIT.store(true, Ordering::Relaxed);
+        }
+        None if !GAIN_EXPLICIT.load(Ordering::Relaxed)
+            || f32::from_bits(GAIN.load(Ordering::Relaxed)) <= 0.0 =>
+        {
+            GAIN.store(10f32.powf(default_gain_db(feel.gain) / 20.0).to_bits(), Ordering::Relaxed);
         }
         None => {}
     }
@@ -983,18 +1040,14 @@ mod player {
     }
 }
 
-/// Hooks the mixer when the haptics are wanted this run (the F10 "Pad
-/// haptics" row, or `LARP_DS_HAPTICS=1`), once, in the main image.
+/// Hooks the PS5 feel and the mixer when wanted this run, once, in the main
+/// image.
 #[cfg(windows)]
 pub(super) fn install() {
     static INSTALLED: AtomicBool = AtomicBool::new(false);
-    if INSTALLED.swap(true, Ordering::AcqRel) || !crate::settings::haptics_wanted() {
+    if INSTALLED.swap(true, Ordering::AcqRel) {
         return;
     }
-    MIXER_GUARD.store(larp_core::switch_on("LARP_PAD_MIXER_GUARD"), Ordering::Relaxed);
-    // Rumble has to leave SDL for the pad's motors to stay compatible with
-    // the haptics channel; this link only writes, SDL keeps the reads.
-    super::playstation::start_native_rumble();
     let Some(base) = crate::runtime::main_image() else {
         return;
     };
@@ -1085,6 +1138,8 @@ pub(super) fn reset_for_test() {
     PLAYER_RUNNING.store(false, Ordering::Release);
     LOG.store(false, Ordering::Release);
     DESCRIBED.store(false, Ordering::Release);
+    FEEL_GAIN.store(false, Ordering::Release);
+    GAIN_EXPLICIT.store(false, Ordering::Release);
     let mut ring = lock();
     *ring = None;
     CAPTURE_GENERATION.store(0, Ordering::Relaxed);
@@ -1096,7 +1151,85 @@ pub(super) fn set_gain_db(db: f32) {
     if !db.is_finite() {
         return;
     }
+    GAIN_EXPLICIT.store(true, Ordering::Relaxed);
     GAIN.store(10f32.powf(db.clamp(-24.0, 24.0) / 20.0).to_bits(), Ordering::Relaxed);
+}
+
+/// Puts the gain back at its default while the game runs: unity with the PS5
+/// feel's gain patch, else +8 dB.
+pub(super) fn reset_gain_db() {
+    GAIN_EXPLICIT.store(false, Ordering::Relaxed);
+    GAIN.store(
+        10f32.powf(default_gain_db(FEEL_GAIN.load(Ordering::Relaxed)) / 20.0).to_bits(),
+        Ordering::Relaxed,
+    );
+}
+
+/// A fresh executable page within reach of a 32-bit jump from `base`, for the
+/// PS5 feel's relays and stock trampolines.
+///
+/// # Safety
+/// The caller owns the page (`VirtualAlloc` of our own) and writes only its
+/// slots.
+#[cfg(windows)]
+pub(super) unsafe fn alloc_near(base: usize) -> *mut u8 {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
+    };
+    const GRANULE: usize = 0x1_0000;
+    const REACH: usize = 0x6000_0000;
+    let mut at = (base & !(GRANULE - 1)).saturating_sub(GRANULE);
+    let lowest = base.saturating_sub(REACH).max(GRANULE);
+    while at >= lowest {
+        let page = unsafe {
+            VirtualAlloc(
+                at as *const _,
+                0x1000,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_EXECUTE_READWRITE,
+            )
+        };
+        if !page.is_null() {
+            return page.cast();
+        }
+        at -= GRANULE;
+    }
+    std::ptr::null_mut()
+}
+
+/// Rewrites mapped title bytes, making them writable for the copy and putting
+/// the old protection back.
+///
+/// # Safety
+/// `at..at+bytes.len()` is mapped from the title image and no title thread
+/// runs yet.
+#[cfg(windows)]
+pub(super) unsafe fn write_image(at: usize, bytes: &[u8]) -> bool {
+    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+    let mut old = 0;
+    unsafe {
+        if VirtualProtect(
+            at as *const _,
+            bytes.len(),
+            PAGE_EXECUTE_READWRITE,
+            &mut old,
+        ) == 0
+        {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
+        VirtualProtect(at as *const _, bytes.len(), old, &mut old);
+    }
+    true
+}
+
+/// An absolute indirect jump (`jmp [rip+0]; dq to`) as the title-hook
+/// trampoline relays use.
+#[cfg(windows)]
+pub(super) fn absolute_jump(to: usize) -> [u8; 14] {
+    let mut j = [0xff, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    j[6..].copy_from_slice(&(to as u64).to_le_bytes());
+    j
 }
 
 /// The mapped image's `SizeOfImage`, from its PE headers (the loader maps
@@ -1219,6 +1352,25 @@ mod tests {
         assert!(!rearm_enabled_value(Some("0")));
         assert!(!rearm_enabled_value(Some("off")));
         assert!(!rearm_enabled_value(Some(" OFF ")));
+    }
+
+    #[test]
+    fn default_gain_is_unity_with_the_ps5_gain_and_eight_db_without() {
+        assert_eq!(default_gain_db(true), 0.0);
+        assert_eq!(default_gain_db(false), 8.0);
+        assert!((10f32.powf(default_gain_db(true) / 20.0) - 1.0).abs() < 1e-6);
+        assert!((10f32.powf(default_gain_db(false) / 20.0) - 2.511_886).abs() < 1e-5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dualsense_off_disables_even_explicit_ps5_feel() {
+        use super::super::playstation::Mode;
+
+        assert!(!ps5_feel_enabled(Mode::Off, Some("1"), || panic!("no pad probe while disabled")));
+        assert!(ps5_feel_enabled(Mode::Auto, Some("1"), || false));
+        assert!(ps5_feel_enabled(Mode::Auto, None, || true));
+        assert!(!ps5_feel_enabled(Mode::Auto, None, || false));
     }
 
     #[test]

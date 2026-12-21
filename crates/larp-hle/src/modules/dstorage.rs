@@ -35,6 +35,7 @@ use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
 mod destinations;
+mod lowram;
 mod prefetch;
 mod same; // LARP_DSTORAGE_SAME: a repeat into a destination that holds it completes at once
 mod stats;
@@ -336,14 +337,127 @@ fn close_release_on() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_CLOSE_RELEASE"))
 }
 
+// Background streaming I/O priority, from Tequila v0.5.x `dstorage.rs`
+// (ae01ee1, 1ba5369; adapted from larp-more-better v0.6.1, GPL-3.0-or-later):
+// `LARP_DSTORAGE_LOW_IO_PRIO` (default off, `1`/on opts in) and
+// `LARP_DSTORAGE_MIP_NORMAL_PRIO` (default on, `0`/off restores). Causeway's
+// file reader pool keeps two reopened handles per pool instead of per-worker
+// slots: bulk reads go through an `IoPriorityHintLow` handle, texture mip
+// reads (into a mip buffer) and High/Realtime lane reads through one left at
+// normal priority. The title's original handle keeps its default priority for
+// serial reads.
+thread_local! {
+    /// The worker's current read is a texture mip (or a High/Realtime lane):
+    /// it reads through the normal-priority handle pool.
+    static READ_FOREGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `FILE_IO_PRIORITY_HINT_INFO` at an eight-byte-aligned address.
+#[repr(C, align(8))]
+struct AlignedHint(windows_sys::Win32::Storage::FileSystem::FILE_IO_PRIORITY_HINT_INFO);
+
+static LOW_IO_PRIO_ACCEPTED: AtomicUsize = AtomicUsize::new(0);
+static LOW_IO_PRIO_REJECTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Wine maps I/O priority hints to nothing useful and some versions reject
+/// them; keep its handles as they are.
+fn on_wine() -> bool {
+    static WINE: OnceLock<bool> = OnceLock::new();
+    *WINE.get_or_init(|| {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        // SAFETY: plain lookups in ntdll, always loaded.
+        unsafe {
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+            !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+        }
+    })
+}
+
+/// A default-on switch: unset or anything but `0` / `off` is on.
+fn enabled(value: Option<&str>) -> bool {
+    value.map(str::trim).is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+}
+
+fn default_on(flag: &OnceLock<bool>, name: &str) -> bool {
+    *flag.get_or_init(|| enabled(std::env::var(name).ok().as_deref()))
+}
+
+/// `LARP_DSTORAGE_LOW_IO_PRIO`: off unless explicitly set to a value other
+/// than `0`/`off` (off by default since 0.5 test5: bulk reads at low priority
+/// left distant building lights late at speed). Wine keeps normal handles.
+fn low_io_priority_enabled_from(setting: Option<&str>, wine: bool) -> bool {
+    !wine && setting.is_some_and(|v| enabled(Some(v)))
+}
+
+fn low_io_priority_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = low_io_priority_enabled_from(std::env::var("LARP_DSTORAGE_LOW_IO_PRIO").ok().as_deref(), on_wine());
+        if on {
+            tracing::info!("dstorage: bulk reads use low I/O priority handles (LARP_DSTORAGE_LOW_IO_PRIO)");
+        }
+        on
+    })
+}
+
+/// `LARP_DSTORAGE_MIP_NORMAL_PRIO`: default on; `0`/`off` keeps mip reads on
+/// the bulk (low-priority) handle too.
+fn mip_normal_priority_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    default_on(&ON, "LARP_DSTORAGE_MIP_NORMAL_PRIO")
+}
+
+/// Whether a read goes at normal I/O priority: texture mips (into a mip
+/// handle's transient buffer) and High/Realtime lanes.
+fn read_is_foreground(mip_normal: bool, class: usize, into: Option<&Destination>) -> bool {
+    mip_normal && (class >= 2 || matches!(into, Some(Destination::Buffer(_))))
+}
+
+/// Which of a file's two reader pools a read uses: 0 bulk (low priority when
+/// split), 1 normal/foreground; one pool when the split is off.
+fn reader_pool_index(split: bool, foreground: bool) -> usize {
+    usize::from(split && foreground)
+}
+
+/// Hints a reopened bulk reader `IoPriorityHintLow`; a refusal leaves it at
+/// normal priority (counted, said once).
+fn hint_low_io_priority(reader: &std::fs::File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_IO_PRIORITY_HINT_INFO, FileIoPriorityHintInfo, IoPriorityHintLow, SetFileInformationByHandle,
+    };
+    let hint = AlignedHint(FILE_IO_PRIORITY_HINT_INFO { PriorityHint: IoPriorityHintLow });
+    // SAFETY: the reader and the aligned input live through this synchronous call.
+    let accepted = unsafe {
+        SetFileInformationByHandle(
+            reader.as_raw_handle(),
+            FileIoPriorityHintInfo,
+            (&raw const hint.0).cast(),
+            size_of::<FILE_IO_PRIORITY_HINT_INFO>() as u32,
+        )
+    } != 0;
+    let count = if accepted { &LOW_IO_PRIO_ACCEPTED } else { &LOW_IO_PRIO_REJECTED };
+    count.fetch_add(1, Ordering::Relaxed);
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        tracing::info!(
+            accepted,
+            error = (!accepted).then(|| std::io::Error::last_os_error().to_string()),
+            "dstorage: LARP_DSTORAGE_LOW_IO_PRIO first background reader"
+        );
+    });
+}
+
 struct File {
     file: std::fs::File,
     /// The read-ahead's mapping of `file`, made at the first hint (`LARP_DSTORAGE_PREFETCH`).
     mapping: prefetch::Mapping,
     /// Handles the workers read through, reopened from `file` and given
     /// back after each read. A synchronous handle runs one read at a time,
-    /// so workers sharing `file` would wait for each other's reads.
-    readers: Mutex<Vec<std::fs::File>>,
+    /// so workers sharing `file` would wait for each other's reads. Pool 0 is
+    /// bulk (low I/O priority when split), pool 1 foreground; both share pool
+    /// 0 when `LARP_DSTORAGE_LOW_IO_PRIO` is off.
+    readers: Mutex<[Vec<std::fs::File>; 2]>,
     /// No more handles are opened: `file` is on a drive that seeks (or one
     /// the host can't tell), or the host refused to reopen it. Reads that
     /// find `readers` empty go through `file`, one at a time as before.
@@ -365,7 +479,7 @@ impl File {
         File {
             file,
             mapping: prefetch::Mapping::default(),
-            readers: Mutex::new(Vec::new()),
+            readers: Mutex::new([Vec::new(), Vec::new()]),
             no_readers: AtomicBool::new(seeks != Some(false)),
             id,
             len: OnceLock::new(),
@@ -390,8 +504,13 @@ impl File {
 
     /// A handle of its own for one read: a returned one, else `file`
     /// reopened (`None` if the host refuses; read through `file` then).
+    /// A reopened bulk handle is hinted low priority when
+    /// `LARP_DSTORAGE_LOW_IO_PRIO` splits the pool.
     fn reader(&self) -> Option<std::fs::File> {
-        if let Some(reader) = self.readers.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+        let split = low_io_priority_enabled();
+        let foreground = READ_FOREGROUND.get();
+        let pool = reader_pool_index(split, foreground);
+        if let Some(reader) = self.readers.lock().unwrap_or_else(|e| e.into_inner())[pool].pop() {
             return Some(reader);
         }
         if self.no_readers.load(Ordering::Relaxed) {
@@ -409,7 +528,11 @@ impl File {
             return None;
         }
         // SAFETY: a handle we just opened and nobody else owns.
-        Some(unsafe { std::fs::File::from_raw_handle(handle) })
+        let reader = unsafe { std::fs::File::from_raw_handle(handle) };
+        if split && !foreground {
+            hint_low_io_priority(&reader);
+        }
+        Some(reader)
     }
 }
 
@@ -611,6 +734,8 @@ unsafe impl Send for Lane {}
 struct Job {
     lane: u64,
     seq: u64,
+    /// The lane's priority class (low, normal, high, real-time).
+    class: usize,
     request: QueuedRequest,
     /// Its destination ([`Command::Read`]), taken when it has run.
     into: Option<Destination>,
@@ -841,7 +966,9 @@ fn run_job<'a>(
     guard: bool,
 ) -> MutexGuard<'a, Lanes> {
     stats::started(job.queued);
+    READ_FOREGROUND.set(read_is_foreground(mip_normal_priority_enabled(), job.class, job.into.as_ref()));
     let mut result = if guard { execute_guarded(&job, execute) } else { execute(&job.request, job.into.as_ref()) };
+    READ_FOREGROUND.set(false);
     // Release source staging budget before synchronous mip landing so another
     // queued read can enter staging without waiting on GPU upload scheduling.
     if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
@@ -869,6 +996,7 @@ fn run_job<'a>(
         result = Err(WORKER_PANICKED);
     }
     stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+    lowram::check();
     // Release the file handle before taking the scheduler lock and before
     // `Lanes::finish` publishes status completion.
     job.request.release_file();
@@ -1043,6 +1171,7 @@ impl Lanes {
         Some(Job {
             lane: id,
             seq,
+            class,
             request,
             into,
             staging,
@@ -1147,7 +1276,8 @@ impl Lane {
 
 /// Staging bytes a request holds while it runs: what it buffers between
 /// the file and the destination. Plain file reads have a bounce buffer too;
-/// zlib before BCPack also holds the inflated source alongside the input.
+/// zlib before BCPack also holds the inflated source alongside the input,
+/// even when the compressed source is borrowed from memory (Tequila 5f62b8b).
 fn staging_bytes(request: &Request) -> u64 {
     let file = request.options & MEMORY_SOURCE == 0;
     let two_stages = request.options & ZLIB != 0 && request.options & BCPACK != 0;
@@ -1674,7 +1804,9 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
+        let Some(mut packed) = decode_buffer(request.intermediate_size as usize, inflate_reclaim()) else {
+            return Err(fail(request, E_OUTOFMEMORY, "allocating the BCPack intermediate"));
+        };
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
         return Ok(Cow::Owned(packed));
@@ -1909,10 +2041,75 @@ fn check_read_range(request: &Request) -> Result<(), HRESULT> {
     Ok(())
 }
 
+/// `LARP_DSTORAGE_INFLATE_RECLAIM` (default on; `0`/`off`/`false`/`no`
+/// restores): a decode buffer reservation that fails first sheds optional
+/// queued decoded store copies ([`release_caches`]) and retries once.
+/// From Tequila v0.5.2 5f62b8b, adapted: Causeway has no scratch pool or
+/// in-memory inflate cache, so each decode allocation is its own `Vec` and
+/// the store's pending writer queue is the disposable cache.
+fn inflate_reclaim_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn inflate_reclaim() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = inflate_reclaim_from(std::env::var("LARP_DSTORAGE_INFLATE_RECLAIM").ok().as_deref());
+        tracing::info!(
+            "dstorage: decode allocations {} (LARP_DSTORAGE_INFLATE_RECLAIM=0 restores the plain allocation path)",
+            if on {
+                "reclaim queued store copies and retry once on failure: on by default"
+            } else {
+                "reclaim on failure off"
+            }
+        );
+        on
+    })
+}
+
+/// Leave active reads, decoded store entries and the writer's current batch
+/// alone; only optional queued copies are shed.
+#[cold]
+fn release_caches() {
+    store::release_queued();
+}
+
+/// Reserves `len` zeroed bytes. With recovery, a failed reservation releases
+/// optional caches once and retries the reservation from an empty `Vec`.
+fn zeroed_recovering(
+    len: usize,
+    mut reserve: impl FnMut(&mut Vec<u8>, usize) -> Result<(), std::collections::TryReserveError>,
+    release: impl FnOnce(),
+) -> Result<Vec<u8>, std::collections::TryReserveError> {
+    let mut buffer = Vec::new();
+    if reserve(&mut buffer, len).is_err() {
+        drop(buffer);
+        release();
+        let mut retry = Vec::new();
+        reserve(&mut retry, len)?;
+        retry.resize(len, 0);
+        return Ok(retry);
+    }
+    buffer.resize(len, 0);
+    Ok(buffer)
+}
+
+/// A zeroed decode buffer; `None` when memory is still unavailable after one
+/// reclaim retry. With `reclaim` off this is the old infallible allocation.
+fn decode_buffer(len: usize, reclaim: bool) -> Option<Vec<u8>> {
+    if !reclaim {
+        return Some(vec![0; len]);
+    }
+    zeroed_recovering(len, Vec::try_reserve_exact, release_caches).ok()
+}
+
 fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
     let size = request.source_size as usize;
     check_read_range(request)?;
-    let mut bytes = vec![0; size];
+    let mut bytes = decode_buffer(size, inflate_reclaim()).ok_or(E_OUTOFMEMORY)?;
     read_into(request, &mut bytes)?;
     Ok(bytes)
 }
@@ -2156,18 +2353,19 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
             out,
             request.offset,
             |buf, at| file.seek_read(buf, at),
-            pressure_retry().then_some(store::release_queued),
+            pressure_retry().then_some(release_caches),
             std::thread::sleep,
             std::time::Instant::now,
         )
     } else if pressure_retry() {
-        read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), Some(store::release_queued))
+        read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), Some(release_caches))
     } else {
         read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), None::<fn()>)
     }
     .map_err(|(_, error)| error);
     if let Some(reader) = reader {
-        state.readers.lock().unwrap_or_else(|e| e.into_inner()).push(reader);
+        let pool = reader_pool_index(low_io_priority_enabled(), READ_FOREGROUND.get());
+        state.readers.lock().unwrap_or_else(|e| e.into_inner())[pool].push(reader);
     }
     read
 }
@@ -2280,6 +2478,37 @@ mod queue_tests {
         assert_eq!(full, [0xA5; 4]);
         super::zero_rest(&mut full, 9);
         assert_eq!(full, [0xA5; 4]);
+    }
+
+    #[test]
+    fn io_priority_settings_and_foreground_classification() {
+        use super::{
+            Destination, enabled, low_io_priority_enabled_from, read_is_foreground, reader_pool_index,
+        };
+        // Default-on parser (LARP_DSTORAGE_MIP_NORMAL_PRIO): unset/anything but 0/off is on.
+        for on in [None, Some("1"), Some("on"), Some(" yes ")] {
+            assert!(enabled(on), "{on:?}");
+        }
+        for off in [Some("0"), Some("off"), Some(" OFF ")] {
+            assert!(!enabled(off), "{off:?}");
+        }
+        // LARP_DSTORAGE_LOW_IO_PRIO is off unless explicitly set; Wine keeps normal handles.
+        assert!(!low_io_priority_enabled_from(None, false));
+        assert!(!low_io_priority_enabled_from(Some("0"), false));
+        assert!(!low_io_priority_enabled_from(Some("1"), true));
+        assert!(low_io_priority_enabled_from(Some("1"), false));
+        assert!(low_io_priority_enabled_from(Some(" ON "), false));
+        // Mip (transient buffer) and High/Realtime lane reads take the normal-priority handle.
+        assert!(!read_is_foreground(true, 1, None));
+        assert!(!read_is_foreground(true, 0, Some(&Destination::Title)));
+        assert!(read_is_foreground(true, 2, None));
+        assert!(read_is_foreground(true, 3, Some(&Destination::Title)));
+        assert!(!read_is_foreground(false, 3, None));
+        // Split: pool 0 bulk (low), pool 1 foreground (normal); off: one pool.
+        assert_eq!(reader_pool_index(false, false), 0);
+        assert_eq!(reader_pool_index(false, true), 0);
+        assert_eq!(reader_pool_index(true, false), 0);
+        assert_eq!(reader_pool_index(true, true), 1);
     }
 
     enum FakeStep {
@@ -2677,6 +2906,66 @@ mod queue_tests {
         assert_eq!(size(MEMORY_SOURCE | ZLIB | 2), 24 << 20);
     }
 
+    #[test]
+    fn oversized_two_stage_inflates_share_staging_even_for_borrowed_sources() {
+        let request = Request { intermediate_size: 12 << 20, ..test_req(1 << 20, ZLIB | 2) };
+        assert_eq!(staging_bytes(&request), 13 << 20);
+        assert_eq!(staging_bytes(&Request { options: ZLIB, ..request }), 1 << 20);
+        assert_eq!(staging_bytes(&Request { options: 2, ..request }), 1 << 20);
+        let borrowed = Request { options: request.options | MEMORY_SOURCE, ..request };
+        assert_eq!(staging_bytes(&borrowed), 12 << 20);
+        let mut lanes = test_lanes(8 << 20);
+        lanes.lanes.insert(1, Lane::new(0, 8));
+        for req in [borrowed, request] {
+            lanes.lanes.get_mut(&1).unwrap().unsubmitted.push(Command::Read(QueuedRequest::new(req), None));
+        }
+        lanes.submit(1);
+        let first = lanes.start().unwrap();
+        assert_eq!(first.staging, 12 << 20);
+        assert!(lanes.start().is_none());
+        lanes.finish(&first, Err(E_OUTOFMEMORY));
+        let next = lanes.start().unwrap();
+        assert_eq!(next.staging, 13 << 20);
+        lanes.finish(&next, Ok(()));
+        assert_eq!(lanes.staged, 0);
+    }
+
+    #[test]
+    fn inflate_reclaim_defaults_on_and_turns_off_only_explicitly() {
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!inflate_reclaim_from(Some(off)), "{off:?} stays off");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(inflate_reclaim_from(on), "{on:?} is on");
+        }
+    }
+
+    #[test]
+    fn decode_allocation_reclaims_once_and_preserves_live_source() {
+        for succeed in [true, false] {
+            let mut source = vec![42u8; 16];
+            let before = source.clone();
+            let mut attempts = 0;
+            let mut releases = 0;
+            let result = zeroed_recovering(
+                4096,
+                |v, extra| {
+                    attempts += 1;
+                    v.try_reserve_exact(if succeed && attempts == 2 { extra } else { usize::MAX })
+                },
+                || releases += 1,
+            );
+            assert_eq!(result.is_ok(), succeed);
+            assert_eq!((attempts, releases), (2, 1));
+            assert_eq!(source, before);
+            if let Ok(buffer) = result {
+                assert_eq!(buffer.len(), 4096);
+                assert!(buffer.iter().all(|&b| b == 0));
+            }
+            source.fill(7);
+        }
+    }
+
     fn queue_for_test() -> *mut Instance<Queue> {
         let desc = QueueDesc { source_type: 0, capacity: 8, priority: 0, name: std::ptr::null(), unknown: 1 };
         let mut raw = std::ptr::null_mut();
@@ -3046,7 +3335,7 @@ mod queue_tests {
         let state = File {
             file: std::fs::File::open(&path).unwrap(),
             mapping: prefetch::Mapping::default(),
-            readers: Mutex::new(Vec::new()),
+            readers: Mutex::new([Vec::new(), Vec::new()]),
             no_readers: AtomicBool::new(false),
             len: OnceLock::new(),
             id: None,
@@ -3060,7 +3349,7 @@ mod queue_tests {
         use std::io::Seek;
         a.seek(std::io::SeekFrom::Start(9)).unwrap();
         assert_eq!(b.stream_position().unwrap(), 0);
-        state.readers.lock().unwrap().extend([a, b]);
+        state.readers.lock().unwrap()[0].extend([a, b]);
 
         let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
         let request = Request {
@@ -3074,7 +3363,7 @@ mod queue_tests {
         let mut past = [0u8; 32];
         assert_eq!(read_from(&request, &mut past), Err(END_OF_FILE));
         // SAFETY: created above and not shared.
-        assert_eq!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().len(), 2);
+        assert_eq!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap()[0].len(), 2);
         release::<File>(file.cast());
         std::fs::remove_file(&path).unwrap();
     }
@@ -3100,7 +3389,14 @@ mod queue_tests {
             assert_eq!(out[..], bytes[8..24]);
             // A reopened handle is kept for the next read; none is opened otherwise.
             // SAFETY: created above and not shared.
-            let kept = unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().len();
+            let kept: usize = unsafe { &*file.cast::<Instance<File>>() }
+                .state
+                .readers
+                .lock()
+                .unwrap()
+                .iter()
+                .map(Vec::len)
+                .sum();
             assert_eq!(kept, usize::from(side_by_side), "{seeks:?}");
             release::<File>(file.cast());
         }

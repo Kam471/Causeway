@@ -102,7 +102,16 @@ mod bitcode;
 #[cfg(test)]
 mod buffer_tests;
 pub(crate) mod by_hash;
-pub use by_hash::{code_key, rules_for};
+pub use by_hash::{
+    RR_RAW, RrRaw, RrRtBlend, code_key, parse_rr_rt_blend, rr_raw, rr_raw as rr_raw_for, rr_rt_blend,
+    rules_for,
+};
+pub use shader::dropped_wave_pins;
+
+/// Runs `f` with `raw` as the raw-reflection keep mask scoped to the program being translated.
+pub fn with_rr_raw<R>(raw: RrRaw, f: impl FnOnce() -> R) -> R {
+    by_hash::with_rr_raw(raw, f)
+}
 pub mod sites;
 mod container;
 mod f16native;
@@ -137,6 +146,7 @@ mod rect;
 mod sampler;
 mod shader;
 mod threading;
+mod tile_balance;
 // larp-fast-key-begin
 // Offline validation only. Keep the Windows translation key unchanged.
 #[cfg(unix)]
@@ -310,6 +320,11 @@ pub fn set_host_vendor(id: u32) {
 /// Whether the host GPU is NVIDIA (PCI vendor 0x10DE).
 pub(crate) fn host_nvidia() -> bool {
     HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed) == 0x10DE
+}
+
+/// Whether the host GPU is AMD (PCI vendor 0x1002).
+pub(crate) fn host_is_amd() -> bool {
+    HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed) == AMD
 }
 
 /// Whether this host's graphics stages add the host's zero to their user-data rows
@@ -562,12 +577,14 @@ fn host_float_bits_are_nvidias_and_three_at_most() {
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
 ///   over the blocks above it, 128 loop-invariant code out of loops,
-///   2048 a select whose uses need one side gives that side (vodka's
-///   `GUARDS`), 8192 one read of a read-only raw view for one place over
-///   the blocks above it while nothing is stored (vodka's `DOM_LOADS`),
-///   4096 reads of consecutive dwords of a read-only raw view in a block
-///   as one read of up to 4 (vodka's `WIDE`), 16384 integer clamps,
-///   masks and overflow tests that cannot change a value dropped by
+///   256 redundant TGSM-only barriers, 512 provably finite legacy-multiply
+///   zero-guards, 1024 register-pressure relief (input sinking, cb0 remat,
+///   uniform promotion), 2048 a select whose uses need one side gives that
+///   side (vodka's `GUARDS`), 8192 one read of a read-only raw view for one
+///   place over the blocks above it while nothing is stored (vodka's
+///   `DOM_LOADS`), 4096 reads of consecutive dwords of a read-only raw view
+///   in a block as one read of up to 4 (vodka's `WIDE`), 16384 integer
+///   clamps, masks and overflow tests that cannot change a value dropped by
 ///   unsigned bounds (vodka's `INT_RANGE`, its bit 128 being LICM here).
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
@@ -946,6 +963,17 @@ pub fn translate_quad_masked(container: &[u8]) -> Result<HostShader, ShaderError
     lower::with_quad_mask(|| translate(container))
 }
 
+/// [`translate`] of a raw-reflection program with the cull keep mask `raw`; every other program
+/// translates as by [`translate`].
+pub fn translate_rr_raw(container: &[u8], raw: RrRaw) -> Result<HostShader, ShaderError> {
+    by_hash::with_rr_raw(raw, || translate(container))
+}
+
+/// [`rules_for`] of the translation [`translate_rr_raw`] makes.
+pub fn rules_for_rr_raw(container: &[u8], raw: RrRaw) -> [u8; 32] {
+    by_hash::with_rr_raw(raw, || rules_for(container))
+}
+
 /// The pixel stage of the quad mask variant of a pipeline that has none (depth or
 /// stencil only): it reads the position the first stage writes (`first`, its
 /// translation's container, at the same row of its signature), kills the pixels
@@ -966,16 +994,27 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
     s.inputs = vec![position];
     let b = s.entry;
     let h = s.user_data_handle();
-    s.user_data = 1;
+    // The row plus the host's zero, as `lower::Lower::user_at` does (`USER_ZERO`).
+    let zeroed = lower::user_zero_wanted(HwStage::Ps);
+    s.user_data = 1 + u32::from(zeroed);
     let row = s.m.i32(0);
-    let r = s.op(b, "cbufferLoadLegacy.i32", bitcode::Attr::ReadOnly, s.t.cbuf_ret, 59, &[h, row]);
+    let mut r = s.op(b, "cbufferLoadLegacy.i32", bitcode::Attr::ReadOnly, s.t.cbuf_ret, 59, &[h, row]);
+    if zeroed {
+        let zero = s.m.extract(b, r, 1);
+        let row = s.m.bin(b, bitcode::Bin::Add, row, zero);
+        r = s.op(b, "cbufferLoadLegacy.i32", bitcode::Attr::ReadOnly, s.t.cbuf_ret, 59, &[h, row]);
+    }
     let mask = s.m.extract(b, r, 0);
     s.kill_by_quad_mask(b, 0, mask);
     s.m.terminate(b, bitcode::Term::Ret);
+    let mut user_data = vec![UserData { index: 0, slot: 0, root: RootType::Other(USER_QUAD_MASK), dword: 0 }];
+    if zeroed {
+        user_data.push(UserData { index: 1, slot: 0, root: RootType::Other(USER_ZERO), dword: 0 });
+    }
     Ok(HostShader {
         stage: HwStage::Ps,
         dxil: s.finish(),
-        user_data: vec![UserData { index: 0, slot: 0, root: RootType::Other(USER_QUAD_MASK), dword: 0 }],
+        user_data,
         samplers: Vec::new(),
         static_samplers: Vec::new(),
         root_cbvs: Vec::new(),
@@ -996,7 +1035,7 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
     let dxil = c
         .part(FourCC::DXIL)
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    crate::native_programs(dxil.data)?
+    let mut native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {
             matches!(
@@ -1007,7 +1046,9 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
         .ok_or(ShaderError::Unsupported {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
-        })
+        })?;
+    tile_balance::apply(c.raw, &mut native);
+    Ok(native)
 }
 
 /// Whether [`translate`] of `container` can differ between builds with and without the

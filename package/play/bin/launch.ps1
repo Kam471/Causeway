@@ -291,6 +291,74 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_BARRIER_COMPUTE_WRITES = "0"  # v62 On by default. Count the compute queue's unordered-access and copy-destination write layouts as written for barrier ordering; uncomment for the old list without them.
 # $env:LARP_REFLEX_SLEEP_GUARD = "0"  # v62 On by default. Stop asking the driver for the pre-tick Reflex sleep after five 250 ms+ sleeps in a row until the mode or frame generation changes; uncomment for the old unguarded sleeps.
 # $env:LARP_RT_SHORT_SCRATCH = "0"  # v62 On by default. Build a ray-tracing structure in the layer's scratch when the title's scratch range is too small (and keep title-scratch builds when the layer buffer fails); uncomment for the old refusal.
+# $env:LARP_MFG_BUILTIN = "0"  # v64 On by default. Built-in MFG unlocker offers up to 5 generated frames on newer NVIDIA cards; uncomment for the old 4x cap.
+# $env:LARP_D3D12_BG_MODE = "default"  # v64 D3D12 background processing mode after pipelines drain. Unset or no-work disables it; default keeps the driver's mode. Also allowed or no-profiling.
+# $env:LARP_SAVE_RETRY = "0"  # v64 On by default. Retry a busy save read four times over 0.4 s; uncomment for a single try.
+# $env:LARP_STORE_MIN_FREE_GB = "50"  # v64 Free GB the texture cache store leaves on its drive; 0 turns the floor off.
+# $env:LARP_LOW_RAM_GUARD = "0"  # v64 On by default. Give back decoded data and trim the shader cache when RAM is low; uncomment to disable.
+# $env:LARP_FRAME_PACING = "0"  # v64 On by default. Block on picture flips for steady frame pacing; uncomment for the old pacing.
+# $env:LARP_FRAME_WAITABLE_TIMER = "0"  # v64 On by default. Use a reusable high-resolution frame wait timer; uncomment for the old sleep/spin wait.
+# $env:LARP_VSYNC = "1"  # v64 Off by default. Present with VSync and exact refresh divisors; uncomment to enable.
+# $env:LARP_READBACK_BOX = "0"  # v64 On by default. Copy only the requested box and rows in read-backs; uncomment for the old whole-footprint path.
+# $env:LARP_TEX_SHAPE_CACHE = "0"  # v64 On by default. Bound the texture shape cache and release evictions outside the lock; uncomment for the old unbounded map.
+# $env:LARP_DS_PS5_FEEL = "1"  # v64 Auto applies the PS5 haptic feel when a PlayStation pad is connected; 1 forces it, 0 disables.
+# $env:LARP_DSTORAGE_INFLATE_RECLAIM = "0"  # v64 On by default. Shed queued store copies when decode memory runs short and retry once; uncomment to disable.
+# $env:LARP_PANEL_KEY = "f9"  # v64 Key that cycles the performance overlay. F10 stays the settings key; off disables the shortcut.
+# $env:LARP_SWAPCHAIN_BUFFERS = "3"  # v64 Native swap-chain buffer count, 2 to 4; unset uses 3, 2 restores the old count.
+# $env:LARP_PRESENT_MAX_INFLIGHT = "1"  # v64 Presents in flight limit, 0 disables; unset keeps at most buffers minus 2 with frame generation off.
+# $env:LARP_SL_PRELOAD = "1"  # v64 Off by default. Load Streamline at startup even with frame generation off; uncomment to enable.
+# $env:LARP_HAIR_TABLES = "0"  # v64 On by default. Snapshot hair colour uploads at recording time; uncomment for deferred fills.
+# $env:LARP_FED_CBV_SNAPSHOT = "0"  # v64 On by default. Snapshot fed frame-heap CBVs when lists record; uncomment for deferred fills.
+# $env:LARP_PROMOTED_CBV_BOUNDS = "0"  # v64 On by default. Bind table constant views to their real descriptor size; uncomment for the old window.
+# $env:LARP_DRIVER_CACHE_PRESSURE_TRIM = "0"  # v64 On by default. Take mapped driver-cache views out when RAM pressure starts; uncomment to disable.
+# $env:LARP_FINITE_BLOOM = "1"  # v64 Off by default. Clamp float image reads in the bloom and composite programs; known dark rectangle artifact on one program.
+# $env:LARP_DECAL_FINITE_MATH = "0"  # v64 On by default. Guard decal roots and reciprocals against zero or non-finite input; uncomment for unguarded math.
+# $env:LARP_ROAD_NORMAL_GRADIENTS = "0"  # v64 On by default. Rewrite road material normal gradients with the local by-hash list; uncomment to disable. Rebuilds the shader cache.
+# $env:LARP_HEAP_PASS_PARALLEL = "0"  # v64 On by default. Build the per-frame GPU heap view pass with a work-stealing pool; uncomment for the serial pass.
+# $env:LARP_COPY_MEMO = "0"  # v64 On by default. Remember shadow-copy lookups within a command list; uncomment for uncached lookups.
+# $env:LARP_HEAP_PASS_TRACE_MS = "0"  # v64 Log heap passes slower than this many milliseconds with counts; 0 = off.
+# $env:LARP_WAVEC_BARRIERS = "0"  # v64 On by default. Remove redundant thread-group shared-memory barriers in translated compute; uncomment to keep every barrier. Rebuilds the shader cache.
+# $env:LARP_FINITE_LEGACY_MUL = "0"  # v64 On by default (off on AMD). Prune legacy multiply sequences proven not to affect finite output; uncomment to keep them. Rebuilds the shader cache.
+# $env:LARP_REG_OPT = "0"  # v64 On by default. Sink inputs, rematerialize cb0 loads and promote uniform registers to lower shader register pressure; uncomment to disable. Rebuilds the shader cache.
+# $env:LARP_EXCHANGE_BANKS = "0"  # v64 On by default. Alternate two exchange banks in Wave64 compute split across Wave32 halves; uncomment for the old single exchange. Rebuilds the shader cache.
+# $env:LARP_TILE_BALANCE_CLAMP = "0"  # v64 On by default. Clamp the ray-traced shadow tile balance cost to its valid range; uncomment to disable. Rebuilds the shader cache.
+# $env:LARP_SOUND_LEGACY_MULS = "0"  # v64 On by default. Rewrite legacy sound multiply sequences for programs in the local by-hash list; uncomment to disable. Rebuilds the shader cache.
+# $env:LARP_COLD_PSO_EVICT = "1"  # v64 Off by default. Let cold host pipelines go and make them again from their blob; uncomment to enable.
+# $env:LARP_COLD_PSO_AFTER_S = "120"  # v64 Seconds a cold host pipeline is kept before eviction; unset 120, floor 30.
+# $env:LARP_DSTORAGE_LOW_IO_PRIO = "1"  # v64 Off by default. Hint bulk DirectStorage reader handles as low I/O priority; uncomment to enable.
+# $env:LARP_DSTORAGE_MIP_NORMAL_PRIO = "0"  # v64 On by default. Keep foreground mip reads on a normal priority handle; uncomment to use the bulk handle.
+# $env:LARP_LOG_HITCH_DETAIL = "1"  # v64 Off by default. Log the lock, prep, submit and wait breakdown on long hitch reports; needs a hitch threshold.
+# $env:LARP_FG_F9_ACCEPTED_PRESENT = "0"  # v64 On by default. Count generated frames in F9 only after the preceding Present was accepted; uncomment for unconditional counting.
+# $env:LARP_CARD_CBV_ZERO_PAD = "0"  # v64 On by default. Zero-pad short card constant-buffer copies to the full 256-byte slot; uncomment for the old copy.
+# $env:LARP_DISPLAY_MODE_ROW = "0"  # v64 On by default. F10 offers one display mode row and migrates the old fullscreen option; uncomment for the old row and switching.
+# $env:LARP_WINDOW_MODE = "borderless"  # v64 Windowed, borderless or fullscreen; unset uses the F10 display mode row or the old fullscreen setting.
+# $env:LARP_GEOMETRY_CHUNK_MB = "1"  # v64 1 or 2 MiB chunks for streamed geometry large buffers; unset keeps 4 MiB.
+# $env:LARP_SHADER_CACHE_FAST_WRITE = "1"  # v64 Off by default. Checksummed shader cache writes without a flush per entry; uncomment to enable.
+# $env:LARP_REFLEX_CPU_SLEEP = "always"  # v64 Auto adapts Reflex sleep to CPU load; always restores sleep every tick, never skips sleep unless frame generation or a limit holds.
+# $env:LARP_CS_SPIN_FLOOR = "0"  # v64 Critical-section spin floor in cycles, 1 to 16384; 0 = off.
+# $env:LARP_SHARPEN_IDLE_TRIM = "0"  # v64 On by default. Free sharpen scratch and copy after 240 idle frames or when sharpening is disabled; uncomment to keep them.
+# $env:LARP_WARP_IDLE_TRIM = "0"  # v64 On by default. Free Frame Warp margin targets and output when it is idle or disabled; uncomment to keep them.
+# $env:LARP_RR_IDLE_GUIDES = "0"  # v64 On by default. Free decoded RR guide targets when RR is refused or inactive; uncomment to keep them cached.
+# $env:LARP_CREATED_HINTS_SPLIT = "0"  # v64 On by default. Draw hints use their own lock instead of sharing the creation record lock; uncomment for the old shared lock.
+# $env:LARP_PIPELINE_LOOKUP_FAST = "0"  # v64 On by default. Reuse root-signature lookup buffers and format shader names once; uncomment for fresh allocations.
+# $env:LARP_RESIDENCY_FAST_SETTLE = "0"  # v64 On by default. Residency settlement queries only the matching paging fence; uncomment to prune every pending fence.
+# $env:LARP_CORES = "split"  # v64 Auto splits AMD CCDs (title on its preferred L3 domain, layer workers on the other); fast restores core binding; title/free also available.
+# $env:LARP_RR_RAW = "1"  # v64 Off by default. Beer RR raw reflections with DLSS Ray Reconstruction; needs NVIDIA RTX and DLSS RR.
+# $env:LARP_RR_RAW_TITLE = "beer"  # v64 Beer RR title mode: beer, hooks or full. Beer needs LARP_RR_RAW=1 and DLSS Ray Reconstruction.
+# $env:LARP_RR_RAW_KEEP = "0x444"  # v64 Beer RR cull keep mask in hex; default 0x444, other masks need diagnostics.
+# $env:LARP_RR_RAW_GUIDES = "off"  # v64 On by default. Restore water and glass reflection guide layers; uncomment for off.
+# $env:LARP_RR_RAW_SPECMV = "1"  # v64 Off by default. Experimental specular motion vectors for diagnostics builds.
+# $env:LARP_RR_RAW_PROBE = "1"  # v64 Off by default. Log reflection probe frames: sparse or 1 (dense).
+# $env:LARP_RR_HIT_DISTANCE = "0"  # v64 On by default. Supply the reflection hit-distance guide to DLSS Ray Reconstruction; uncomment to omit.
+# $env:LARP_RR_HIT_SOURCE = "prespatial"  # v64 Hit-distance guide source: postspatial (default) or prespatial.
+# $env:LARP_RR_HIT_FILTER = "nearest"  # v64 Hit-distance decode filter: bilateral3 (default), nearest or legacy.
+# $env:LARP_RR_DENOISER = "light"  # v64 RT reflection denoiser: stock (default), light or raw.
+# $env:LARP_RR_RT_BLEND = "on"  # v64 Off by default. Opaque RT denoiser blend: off/stock, strip/on, raw/bypass or 0 to 1.
+# $env:LARP_RT_ULTRA = "crisp"  # v64 Off by default. RT Ultra live denoiser preset: auto, crisp, max or raw.
+# $env:LARP_RT_EXPERIMENTAL = "1"  # v64 Off by default. Enable Q2+ experimental ray tracing.
+# $env:LARP_RT_GI_ULTRA = "1"  # v64 Off by default. Allow Ultra global illumination above High when Q3 is ready.
+# $env:LARP_RT_Q3_PROBES = "16"  # v64 Ray-tracing Q3 probe count: 32 (default), 16 or 8.
+# $env:LARP_RT_PROBE_ATLAS_32 = "1"  # v64 Off by default. Raise the radiance probe atlas from 16 to 32; breaks interior mirrors.
 # $env:LARP_MENU_SHORTCUT = "f6"  # v56 Use F6 to keep F10 free, or legacy for the earlier shortcut behavior.
 # $env:LARP_MENU_KEYS = "0"  # v52 Disable reset, undo and device-aware prompts in F10.
 # $env:LARP_MENU_PAD = "1"  # v52 Optional, View + Menu on one controller opens F10. The game may see the first press.
@@ -518,7 +586,7 @@ if ($env:LARP_LAUNCHER_WINS -ne '1') {
     mfg_unlocker='LARP_MFG_UNLOCKER_SETTING'; keyboard_prompts='LARP_KEY_PROMPTS'; ds_haptics='LARP_DS_HAPTICS'; haptics_gain='LARP_HAPTICS_GAIN_DB';
     ds_trigger_rumble='LARP_DS_TRIGGER_RUMBLE'; pad_rumble='LARP_RUMBLE'; vehicle_camera='LARP_VEHICLE_AUTO_CENTER'; ray_tracing='LARP_RAY_TRACING';
     graphics='LARP_GRAPHICS'; reflex='LARP_REFLEX'; texture_detail='LARP_TEXTURE_DETAIL'; first_person='LARP_FIRST_PERSON';
-    first_person_fov='LARP_FIRST_PERSON_FOV'; ultrawide_hud='LARP_ULTRAWIDE_HUD'; exit_game='LARP_EXIT_GAME'; pad_hides_cursor='LARP_PAD_HIDES_CURSOR' }
+    first_person_fov='LARP_FIRST_PERSON_FOV'; ultrawide_hud='LARP_ULTRAWIDE_HUD'; exit_game='LARP_EXIT_GAME'; pad_hides_cursor='LARP_PAD_HIDES_CURSOR'; display_mode='LARP_WINDOW_MODE'; panel_key='LARP_PANEL_KEY' }
   $dataDir = if ($env:LARP_DATA_DIR) { $env:LARP_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'larp\data' }
   if ($env:LARP_F10_ORDER -notin '0', 'off') {
     # Same one-folder layout and link rules as the editor. A top-level

@@ -87,6 +87,26 @@ pub(crate) fn carded_first() -> bool {
     env_bool(&ON, "LARP_CARDED_FIRST", "a copy with a card side is listed before it is published")
 }
 
+/// Table constant views are read through raw views bounded by the view's
+/// actual descriptor size, and a program that reads one at an offset it
+/// computes or past its size keeps it out of the title-memory heap view
+/// (`LARP_PROMOTED_CBV_BOUNDS`, default on; `0` or `off` restores the old
+/// 256-byte-rounded raw view and in-place heap read; default-on helper
+/// `env_bool`). Ported concept from Tequila v0.5.0 (abfdbaa/a777eb6/
+/// 24d0938), adapted to this tree's table lists instead of promoted root
+/// CBVs: the console range-checks a table CBV against its view's size and
+/// reads zeros past it, whereas the old raw view rounded up to 256 bytes
+/// and the title heap view had no end, returning neighbouring constants.
+#[inline]
+pub(crate) fn promoted_cbv_bounds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_PROMOTED_CBV_BOUNDS",
+        "table constant views bounded by their descriptor size; unbounded reads stay out of the heap view",
+    )
+}
+
 /// `LARP_SMALL_CARD_HEAPS` (default on; `0` or `off` disables; from the Des and Shy research
 /// pack v5, MEM-SPEC rung 1 item 1.1, measured -2.97 ms on their 8 GB laptop): the card heaps of
 /// placed buffers cut at 32 MiB instead of 128 MiB, streamed geometry's sparse chunks go in a
@@ -466,6 +486,29 @@ pub(crate) fn srv_refusal_fix() -> bool {
     env_bool(&ON, "LARP_SRV_REFUSAL_FIX", "refused buffer SRVs clear their slot; refused constants read zeros")
 }
 
+/// Hair colour-table uploads are snapshotted at recording instead of read at
+/// submission (LARP_HAIR_TABLES, default on; `0` or `off` restores the old
+/// deferred fill; from VODKA 31c12b6f and 2d2073ba, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn hair_tables() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_HAIR_TABLES", "snapshot hair colour-table uploads at recording")
+}
+
+/// Unaligned fed frame-heap CBVs copy from the fed card buffer in the list's
+/// prelude (or inline for GPU-written ranges) instead of deferring a title
+/// read (LARP_FED_CBV_SNAPSHOT, default on; `0` or `off` restores the old
+/// deferred fill; from VODKA c29e1426 and 85f93228, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn fed_cbv_snapshot() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_FED_CBV_SNAPSHOT",
+        "snapshot fed frame-heap CBVs on the card instead of deferring title reads",
+    )
+}
+
 /// When a recording thread exits, its mine's unused staging slots return
 /// to the heap's free list and the sweep prunes its registry entry,
 /// instead of the registry holding a strong reference (and up to a
@@ -670,6 +713,36 @@ pub(crate) fn async_resident() -> bool {
     env_bool(&ON, "LARP_ASYNC_RESIDENT", "asynchronous residency of new read-only textures")
 }
 
+/// Texture read-backs honor the destination corner and the source box or
+/// selected mip footprint, and land only the copied rows so untouched
+/// destination bytes survive (`LARP_READBACK_BOX`, default on; `0`/`off`
+/// restores the old whole-footprint read-back that refused a destination
+/// corner and overwrote the full rows). From recompdev/tequila 702ab48 and
+/// 4c2fc50, GPL-3.0-or-later.
+#[inline]
+pub(crate) fn readback_box() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_READBACK_BOX",
+        "texture read-backs honor destination corner and source box",
+    )
+}
+
+/// Cached texture shapes are bounded with FIFO eviction and evicted
+/// footprints release outside the lock (`LARP_TEX_SHAPE_CACHE`, default on;
+/// `0`/`off` restores the unbounded shape map). From recompdev/tequila
+/// 0f20cf2, GPL-3.0-or-later.
+#[inline]
+pub(crate) fn texture_shape_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_TEX_SHAPE_CACHE",
+        "bounded cached texture shapes, released outside the lock",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{flag_on, opt_in_on};
@@ -686,6 +759,16 @@ mod tests {
         let due = std::time::Instant::now() + ms(3);
         super::wait_until(due);
         assert!(std::time::Instant::now() >= due);
+    }
+
+    #[test]
+    fn promoted_cbv_bounds_stays_on_unless_explicitly_off() {
+        for off in ["0", "off", "OFF", " 0 ", "off\r\n"] {
+            assert!(!flag_on(Some(OsStr::new(off))), "{off:?}");
+        }
+        for on in ["1", "on", "", "auto"] {
+            assert!(flag_on(Some(OsStr::new(on))), "{on:?}");
+        }
     }
 
     #[test]

@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn only_picture_and_input_choices_exposed_by_the_layer() {
-        assert_eq!(MENU.len(), 35);
+        assert_eq!(MENU.len(), 37);
         let mut keys = std::collections::BTreeSet::new();
         for def in MENU {
             assert!(keys.insert(def.key));

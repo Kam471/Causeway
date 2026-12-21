@@ -49,6 +49,9 @@ mod meshcounts;
 /// `v_dot4_i32_i8` and `v_dot4c_i32_i8` (`LARP_DOT4_I8`), a child module likewise.
 #[path = "dot4.rs"]
 mod dot4;
+/// Raw-reflection lowering (`by_hash::raw_sites`), a child module likewise.
+#[path = "lower/rr_raw.rs"]
+mod rr_raw;
 use super::meshexact::{MeshExact, Plan};
 
 type Why = &'static str;
@@ -326,6 +329,129 @@ impl Readers {
     }
 }
 
+/// An on-by-default switch: off for `0`, `off` or `false`.
+fn env_switch_on(name: &str) -> bool {
+    env_switch_value(std::env::var(name).ok().as_deref())
+}
+
+/// [`env_switch_on`] of a variable's value (`None`: not set).
+fn env_switch_value(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        Some(s) => !(s == "0" || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("false")),
+        None => true,
+    }
+}
+
+/// `LARP_FINITE_BLOOM` (opt-in, default off; `1`, `on`, `true` or `yes` enables):
+/// wraps every float image read of [`FINITE_BLOOM`] (`7c649c422f6208e4`, `6318f669e4f17d65`)
+/// in [`finite_texel`]. Kept off by default because clamping every texture sample in the
+/// native translation of `7c649c422f6208e4` (used when screen effects such as heat haze are
+/// stripped) produces visible translucent dark rectangles across bright horizon and door-frame
+/// boundaries; `DECAL_FINITE_MATH` and targeted guards in replacement shaders handle NaN/Inf
+/// safely without clamping non-bloom reads.
+fn finite_bloom_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FINITE_BLOOM.with(|v| v.get()) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| finite_bloom_switch(std::env::var("LARP_FINITE_BLOOM").ok().as_deref()))
+}
+
+fn finite_bloom_switch(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+/// `LARP_DECAL_FINITE_MATH` (on unless `0`, `off` or `false`): the programs of
+/// [`DECAL_FINITE_MATH`] guard their roots and reciprocals against non-finite results
+/// (larp-more-better v0.6.3 `by_hash::DECAL_FINITE_MATH`, GPL-3.0-or-later).
+fn decal_finite_math_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_DECAL_FINITE_MATH.with(|v| v.get()) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_switch_on("LARP_DECAL_FINITE_MATH"))
+}
+
+/// Bloom passes whose image reads are made finite ([`finite_texel`]): a `NaN` read becomes 0
+/// and `±Inf` the largest half (±65504), before the blur and the legacy multiplies spread
+/// one bad texel over the screen (the blue-night and golden-interior blowouts of Tequila
+/// 0.3.0). Their targets are half-float or R11G11B10, so a finite texel is never clamped.
+pub(crate) const FINITE_BLOOM: &[u64] = &[0x7c64_9c42_2f62_08e4, 0x6318_f669_e4f1_7d65];
+
+/// Decal passes that guard transcendental reciprocals and square roots against non-finite
+/// results (larp-more-better v0.6.1 `by_hash::DECAL_FINITE_MATH`): `1` guards
+/// `v_rsq_f32`/`v_sqrt_f32`, `2` also `v_rcp_f32`.
+pub(crate) const DECAL_FINITE_MATH: &[(u64, u8)] = &[
+    (0xb968_8048_2a17_f632, 1),
+    (0xc418_3d3c_bee2_8e8e, 2),
+];
+
+/// Whether program `hash` reads its images finite ([`FINITE_BLOOM`]), with
+/// `LARP_FINITE_BLOOM` `on`.
+pub(crate) fn finite_bloom_of(hash: u64, on: bool) -> bool {
+    on && hash != 0 && FINITE_BLOOM.contains(&hash)
+}
+
+/// The decal guard level of program `hash` ([`DECAL_FINITE_MATH`]), with
+/// `LARP_DECAL_FINITE_MATH` `on`: 0 none.
+pub(crate) fn decal_finite_math_of(hash: u64, on: bool) -> u8 {
+    if !on || hash == 0 {
+        return 0;
+    }
+    DECAL_FINITE_MATH.iter().find(|e| e.0 == hash).map_or(0, |e| e.1)
+}
+
+/// The largest finite half: what [`finite_texel`] makes of `+Inf`.
+const FINITE_TEXEL_MAX: f32 = 65504.0;
+
+/// `x` made finite: `NaN` gives 0, and the rest is clamped to ±[`FINITE_TEXEL_MAX`]
+/// (`select(x == x, min(max(x, -M), M), 0)`; `max` and `min` give their other operand for a
+/// NaN, so the clamp alone is finite as well).
+pub(crate) fn finite_texel(s: &mut Shader, c: usize, x: V) -> V {
+    let f32t = s.t.f32;
+    let (lo, hi) = (
+        s.m.f32((-FINITE_TEXEL_MAX).to_bits()),
+        s.m.f32(FINITE_TEXEL_MAX.to_bits()),
+    );
+    // (`Shader::op` puts the opcode first itself.)
+    let up = s.op(c, "binary.f32", Attr::ReadNone, f32t, 35, &[x, lo]);
+    let clamped = s.op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[up, hi]);
+    let ordered = s.m.cmp(c, pred::ORD, x, x);
+    let zero = s.m.f32(0);
+    s.m.select(c, ordered, clamped, zero)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: the finite-math switches forced to these values (`None`:
+    /// read the environment, as a run does).
+    static TEST_FINITE_BLOOM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_DECAL_FINITE_MATH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with the finite-math switches forced on this thread (`None`: the environment).
+#[cfg(test)]
+fn with_test_finite_math<R>(bloom: Option<bool>, decal: Option<bool>, f: impl FnOnce() -> R) -> R {
+    struct Restore((Option<bool>, Option<bool>));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_FINITE_BLOOM.set(self.0.0);
+            TEST_DECAL_FINITE_MATH.set(self.0.1);
+        }
+    }
+    let old = (
+        TEST_FINITE_BLOOM.replace(bloom),
+        TEST_DECAL_FINITE_MATH.replace(decal),
+    );
+    let _restore = Restore(old);
+    f()
+}
+
 struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
@@ -431,9 +557,17 @@ struct Lower<'a> {
     /// drops writes ([`Self::ds`]). 0: no bound, or no shared memory.
     lds_limit: u32,
     /// A console wave64 program run as two host waves of 32 that exchange through LDS: the first
-    /// of two exchange dwords, whether the group has no upper half (32 threads or fewer), and per
-    /// IR block whether every lane runs it (exchanges need both halves there).
+    /// exchange dword (four when `LARP_EXCHANGE_BANKS` is on), whether the group has no upper
+    /// half (32 threads or fewer), and per IR block whether every lane runs it (exchanges need
+    /// both halves there).
     exchange: Option<(u32, bool, Vec<bool>)>,
+    /// Double-buffered exchange bank liveness (`LARP_EXCHANGE_BANKS`): bit 0 = bank 0 loaded
+    /// since the last barrier, bit 1 = bank 1 loaded since the last barrier.
+    xpending: u8,
+    /// Union of pending exchange-bank masks arriving along forward edges into each IR block.
+    xentry: Vec<u8>,
+    /// Whether each IR block has already begun lowering (detects loop backedges).
+    xlowered: Vec<bool>,
     /// With `exchange`: nothing is exchanged, each host wave acts as a wave
     /// of its own ([`with_local_waves`]).
     local: bool,
@@ -538,8 +672,16 @@ struct Lower<'a> {
     latch_next: HashMap<usize, V>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// [`FINITE_BLOOM`] for this program.
+    finite_bloom: bool,
+    /// [`DECAL_FINITE_MATH`] for this program.
+    decal_finite_math: u8,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
+    /// Raw-reflection sites for this one program ([`super::by_hash::raw_sites`]).
+    raw: rr_raw::Sites,
+    /// Writes captured instead of stored, for a raw-reflection constant read.
+    capture: Option<Vec<V>>,
     /// IR blocks in which the lowering put a group barrier.
     meets: Vec<usize>,
     /// The branches a stripped form left out ([`crate::ir::left`]): where the console's
@@ -1210,11 +1352,23 @@ pub fn set_host_max_wave(lanes: u32) {
     HOST_MAX_WAVE.store(lanes, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`user_zero_wanted`] as if the switch were on or off,
+    /// whatever the host and the stage.
+    static TEST_USER_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// Whether a program of `stage` adds the host's zero to its user-data rows: with
 /// [`super::nv_user_zero`] (NVIDIA, `LARP_NV_USER_ZERO=1`), in the stages of a graphics
 /// pipeline (`super::shader::USER_ZERO`); compute programs and other hosts read their rows
-/// as before.
-fn user_zero_wanted(stage: HwStage) -> bool {
+/// as before. The generated quad-mask pixel stage ([`super::quad_mask_ps`]) is a graphics
+/// stage and adds it too.
+pub(super) fn user_zero_wanted(stage: HwStage) -> bool {
+    #[cfg(test)]
+    if let Some(wanted) = TEST_USER_ZERO.with(|c| c.get()) {
+        return wanted;
+    }
     user_zero_for(super::nv_user_zero(), stage)
 }
 
@@ -1709,7 +1863,17 @@ pub fn host_uses_wave32() -> bool {
     if LANE_PAIRS.get() {
         return false;
     }
+    #[cfg(test)]
+    if let Some(lanes) = TEST_HOST_WAVE.get() {
+        return lanes == 32;
+    }
     HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 32
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's host wave size, for its thread only ([`set_host_max_wave`] is the process's).
+    pub(crate) static TEST_HOST_WAVE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
@@ -2297,6 +2461,22 @@ fn is_type_neutral_passthrough(u: &Inst, regs: &[Reg]) -> bool {
     }
 }
 
+/// Whether double-buffered wave64->wave32 exchange banks are active
+/// (`LARP_EXCHANGE_BANKS`, default ON; `0`/`off`/`false`/`no` disables).
+fn exchange_banks_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        exchange_banks_switch(std::env::var("LARP_EXCHANGE_BANKS").ok().as_deref())
+    })
+}
+
+fn exchange_banks_switch(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
 /// Whether the console's immediate sampler with words 0 and 2 (`SQ_IMG_SAMP_WORD0-3`) takes a
 /// point sample by rounding its scaled coordinate, from one level: its truncation bit (word 0,
 /// bit 27) clear, point magnification and minification (word 2, bits 20-23), and a point mip
@@ -2308,7 +2488,17 @@ fn point_rounds(word0: u32, word2: u32) -> bool {
 
 #[cfg(test)]
 mod point_round_tests {
-    use super::point_rounds;
+    use super::{exchange_banks_switch, point_rounds};
+
+    #[test]
+    fn exchange_banks_default_on_and_can_roll_back() {
+        assert!(exchange_banks_switch(None));
+        assert!(exchange_banks_switch(Some("1")));
+        assert!(!exchange_banks_switch(Some("0")));
+        assert!(!exchange_banks_switch(Some("off")));
+        assert!(!exchange_banks_switch(Some("false")));
+        assert!(!exchange_banks_switch(Some("no")));
+    }
 
     #[test]
     fn only_rounding_point_samplers_move() {
@@ -2502,6 +2692,11 @@ impl<'a> Lower<'a> {
             }) || lane_constant_masks(x.st)
                 // (a branch the wave takes together asks the wave)
                 || !x.st.wide.is_empty();
+            // `v_readfirstlane_b32` takes its value from the first live lane of the console's
+            // wave: pin the console's wave width where the host supports it without forcing
+            // `console_lanes` (Mothercore `6a585cff`, GPL-3.0-or-later; fixes
+            // `CS_ShadowTileBalanceRTCost`).
+            let first_lane_reads = insts().any(|i| i.name() == "v_readfirstlane_b32");
             let mut wave = if x.native.wave64 { 64 } else { 32 };
             let group = cs.threads.iter().product::<u32>();
             let one_wave = group <= wave;
@@ -2609,11 +2804,13 @@ impl<'a> Lower<'a> {
                             }
                             if crosses {
                                 // lanes 32..63 are the other host wave: masks, lane reads and lane
-                                // numbers go through two exchange dwords past the program's LDS
-                                // (none for host waves on their own, which exchange nothing)
+                                // numbers go through exchange dwords past the program's LDS
+                                // (4 dwords = 2 alternating banks with `LARP_EXCHANGE_BANKS`,
+                                // else 2; none for host waves on their own, which exchange nothing)
                                 exchange = Some((s.lds_dwords, group <= 32, all));
                                 if !own_barriers {
-                                    s.lds_dwords += 2 * group.div_ceil(64);
+                                    let per_wave = if exchange_banks_on() { 4 } else { 2 };
+                                    s.lds_dwords += per_wave * group.div_ceil(64);
                                 }
                                 // by hash: a dword for each lane read of the block that has
                                 // the most, per console wave
@@ -2645,7 +2842,10 @@ impl<'a> Lower<'a> {
                 gone_slot = Some(s.lds_dwords);
                 s.lds_dwords += group.div_ceil(32);
             }
-            if console_lanes || one_wave && s.lds_dwords > 0 {
+            if console_lanes
+                || one_wave && s.lds_dwords > 0
+                || first_lane_reads && !(wave == 64 && host_uses_wave32())
+            {
                 s.wave_size = Some(wave);
             }
         }
@@ -2809,6 +3009,9 @@ impl<'a> Lower<'a> {
             lane_batch: HashMap::new(),
             own_bits,
             exchange,
+            xpending: 0,
+            xentry: vec![0u8; p.blocks.len()],
+            xlowered: vec![false; p.blocks.len()],
             clane: None,
             pair: None,
             halves,
@@ -2847,6 +3050,7 @@ impl<'a> Lower<'a> {
             scalars,
             free: HashMap::new(),
             free_on: false,
+            capture: None,
             free_phis: Vec::new(),
             free_bits: HashSet::new(),
             sections: HashMap::new(),
@@ -2855,7 +3059,10 @@ impl<'a> Lower<'a> {
             counters: HashMap::new(),
             latch_next: HashMap::new(),
             abort: None,
+            finite_bloom: finite_bloom_of(super::by_hash::current_hash(), finite_bloom_enabled()),
+            decal_finite_math: decal_finite_math_of(super::by_hash::current_hash(), decal_finite_math_enabled()),
             rules: super::by_hash::current(),
+            raw: rr_raw::Sites::current(),
             meets: Vec::new(),
             every: if crate::ir::left(p).is_empty() { None } else { all_lane_blocks(x.st) },
             quad_live: HashMap::new(),
@@ -3513,6 +3720,8 @@ impl<'a> Lower<'a> {
         for &b in &order {
             self.cur = self.block[b].expect("reachable");
             self.cur_ir = b;
+            self.xpending = self.xentry[b];
+            self.xlowered[b] = true;
             let preds: Vec<usize> = p.blocks[b]
                 .preds
                 .iter()
@@ -3601,6 +3810,7 @@ impl<'a> Lower<'a> {
         {
             return Err(unsupported(0, "a join made after the joins were filled"));
         }
+        self.raw.verify()?;
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
@@ -5169,13 +5379,17 @@ impl<'a> Lower<'a> {
         };
         // Below the smallest normal half: |x| * 2^24 (exact: the exponent field moved up by
         // 24), rounded to an integer, is the half's bits; an f32 denormal gives 0.
+        // Mask `safe_a` to 0 for normal/Inf/NaN inputs before adding the exponent bias so
+        // `fptoui` never receives Inf/NaN (zero LLVM poison).
+        let min_normal = k(self, 0x3880_0000);
+        let small = self.s.m.cmp(c, pred::IULT, a, min_normal);
+        let zero = k(self, 0);
+        let safe_a = self.s.m.select(c, small, a, zero);
         let scale = k(self, 0x0C00_0000);
-        let scaled = self.s.m.bin(c, Bin::Add, a, scale);
+        let scaled = self.s.m.bin(c, Bin::Add, safe_a, scale);
         let scaled = self.as_float(scaled);
         let scaled = if exact { scaled } else { self.unary(if rtz { 29 } else { 26 }, scaled) };
         let den = self.s.m.cast(c, Cast::FpToUi, scaled, self.s.t.i32);
-        let min_normal = k(self, 0x3880_0000);
-        let small = self.s.m.cmp(c, pred::IULT, a, min_normal);
         let r = self.s.m.select(c, small, den, normal);
         // NaN: the top of its payload, quieted (as the emulation, as RDNA2 converts).
         let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
@@ -5188,8 +5402,8 @@ impl<'a> Lower<'a> {
     }
 
     /// `f` as an f16 in the low bits: the emulation ([`Self::f16_emulated`]) unless
-    /// `LARP_F16_NATIVE=1`, which emits the short form ([`Self::f16_short`]): the same
-    /// bits for every input, fewer operations.
+    /// `LARP_F16_NATIVE` selects the short form ([`Self::f16_short`], default ON;
+    /// `0`/`off`/`false`/`no` disables): the same bits for every input, fewer operations.
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         if super::f16native::f16_native_live() {
             self.f16_short(f, rtz, false)
@@ -5450,6 +5664,18 @@ impl<'a> Lower<'a> {
         self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32)
     }
 
+    /// `dx.op.isSpecialFloat.f32` IsFinite (10) of `x`.
+    fn is_finite(&mut self, c: usize, x: V) -> V {
+        self.s.op(c, "isSpecialFloat.f32", Attr::ReadNone, self.s.t.i1, 10, &[x])
+    }
+
+    /// `x` where it is finite, else 0.
+    fn finite_or_zero(&mut self, c: usize, x: V) -> V {
+        let fin = self.is_finite(c, x);
+        let zero = self.s.m.f32(0);
+        self.s.m.select(c, fin, x, zero)
+    }
+
     /// `0 × anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
     /// and `b` as [`Self::fsrc`] reads them.
     ///
@@ -5679,6 +5905,9 @@ impl<'a> Lower<'a> {
         let mode = self.s.m.i32(MEETING_MODE);
         let void = self.s.t.void;
         self.s.op(block, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+        if block == self.cur {
+            self.xpending = 0;
+        }
     }
 
     /// The IR block whose lowering made DXIL block `block`: the block being lowered, or an
@@ -5712,17 +5941,48 @@ impl<'a> Lower<'a> {
             let hi = self.s.m.select(at, upper, mine, z);
             return (lo, hi);
         }
-        // the pair of dwords of this thread's console wave: its half's, then both
+        // the pair of exchange dwords of this thread's console wave (two alternating
+        // banks of 2 dwords with `LARP_EXCHANGE_BANKS`)
         let pair = self.exchange_pair(slot);
         let cl = self.console_lane();
         let five = self.s.m.i32(5);
         let half = self.s.m.bin(at, Bin::LShr, cl, five);
-        let index = self.s.m.bin(at, Bin::Add, pair, half);
         let lds = self.s.lds();
+        let one = self.s.m.i32(1);
+
+        if exchange_banks_on() && at == self.cur {
+            let bank: u32 = if self.xpending & 1 == 0 {
+                0
+            } else if self.xpending & 2 == 0 {
+                1
+            } else {
+                self.group_sync(at);
+                0
+            };
+            let bank_pair = if bank == 0 {
+                pair
+            } else {
+                let two = self.s.m.i32(2);
+                self.s.m.bin(at, Bin::Add, pair, two)
+            };
+            let index = self.s.m.bin(at, Bin::Add, bank_pair, half);
+            let ptr = self.s.m.element(at, lds, index);
+            self.s.m.store(at, ptr, mine);
+            self.group_sync(at);
+            let k1 = self.s.m.bin(at, Bin::Add, bank_pair, one);
+            let p0 = self.s.m.element(at, lds, bank_pair);
+            let p1 = self.s.m.element(at, lds, k1);
+            let lo = self.s.m.load(at, p0);
+            let hi = self.s.m.load(at, p1);
+            self.xpending = 1 << bank;
+            return (lo, hi);
+        }
+
+        // Conservative 2-barrier fallback (out-of-block emission or `LARP_EXCHANGE_BANKS=0`).
+        let index = self.s.m.bin(at, Bin::Add, pair, half);
         let ptr = self.s.m.element(at, lds, index);
         self.s.m.store(at, ptr, mine);
         self.group_sync(at);
-        let one = self.s.m.i32(1);
         let k1 = self.s.m.bin(at, Bin::Add, pair, one);
         let p0 = self.s.m.element(at, lds, pair);
         let p1 = self.s.m.element(at, lds, k1);
@@ -5733,8 +5993,38 @@ impl<'a> Lower<'a> {
         (lo, hi)
     }
 
-    /// The first of the two exchange dwords of this thread's console wave (made in the entry
-    /// block): a group of several console waves has a pair for each.
+    /// Flush or propagate pending double-buffered exchange banks before exiting IR block `b`.
+    fn flush_exchange_exit(&mut self, b: usize) {
+        if !exchange_banks_on() || self.xpending == 0 {
+            return;
+        }
+        let Some((_, false, all)) = self.exchange.as_ref() else {
+            return;
+        };
+        if !all.get(b).copied().unwrap_or(false) {
+            return;
+        }
+        let succs: [Option<usize>; 2] = match self.x.st.exits[b] {
+            LaneExit::Jump(t) => [Some(t), None],
+            LaneExit::Branch { taken, not_taken, .. } => [Some(taken), Some(not_taken)],
+            LaneExit::End | LaneExit::Indirect => [None, None],
+        };
+        let must_sync = succs.into_iter().flatten().any(|s| {
+            !all.get(s).copied().unwrap_or(false)
+                || (self.xlowered[s] && (self.xpending & !self.xentry[s]) != 0)
+        });
+        if must_sync {
+            let cur = self.cur;
+            self.group_sync(cur);
+        } else {
+            for s in succs.into_iter().flatten() {
+                self.xentry[s] |= self.xpending;
+            }
+        }
+    }
+
+    /// The first of the exchange dwords of this thread's console wave (made in the entry
+    /// block): 4 dwords per wave with double-buffered banks, else 2.
     fn exchange_pair(&mut self, slot: u32) -> V {
         if let Some(v) = self.pair {
             return v;
@@ -5743,10 +6033,10 @@ impl<'a> Lower<'a> {
         let thread = self.console_thread();
         let six = self.s.m.i32(6);
         let wave = self.s.m.bin(e, Bin::LShr, thread, six);
-        let one = self.s.m.i32(1);
-        let twice = self.s.m.bin(e, Bin::Shl, wave, one);
+        let shift = self.s.m.i32(if exchange_banks_on() { 2 } else { 1 });
+        let stride = self.s.m.bin(e, Bin::Shl, wave, shift);
         let base = self.s.m.i32(slot);
-        let v = self.s.m.bin(e, Bin::Add, base, twice);
+        let v = self.s.m.bin(e, Bin::Add, base, stride);
         self.pair = Some(v);
         v
     }
@@ -6268,6 +6558,10 @@ impl<'a> Lower<'a> {
 
     /// [`Self::write`] of a dword already placed (SDWA applied).
     fn write_placed(&mut self, inst: &Inst, reg: Reg, x: V, guard: Option<V>) {
+        if let Some(values) = &mut self.capture {
+            values.push(x);
+            return;
+        }
         let Some(new) = inst.write(reg) else { return };
         // (the register's old value is the register's, not what the scalars made)
         let free = std::mem::replace(&mut self.free_on, false);
@@ -11104,6 +11398,17 @@ impl<'a> Lower<'a> {
                 } else {
                     r
                 };
+                let r = if self.decal_finite_math >= 2 {
+                    // [`DECAL_FINITE_MATH`]: 0 unless `a` is finite and not 0.
+                    let zero = self.s.m.f32(0);
+                    let fin = self.is_finite(c, a);
+                    let r = self.s.m.select(c, fin, r, zero);
+                    let z = self.s.m.cmp(c, pred::OEQ, a, zero);
+                    let r = self.s.m.select(c, z, zero, r);
+                    self.finite_or_zero(c, r)
+                } else {
+                    r
+                };
                 float(self, r)
             }
             "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
@@ -11123,11 +11428,22 @@ impl<'a> Lower<'a> {
                     "v_sin_f32" => 13,
                     _ => 12,
                 };
-                let r = match op {
+                let mut r = match op {
                     12 | 13 => self.trig_turns(a, op == 12),
                     22 => self.fract(a, 1.0, f32::from_bits(0x3F7F_FFFF)),
                     _ => self.unary(op, a),
                 };
+                if self.decal_finite_math >= 1 && matches!(op, 24 | 25) {
+                    // [`DECAL_FINITE_MATH`]: 0 unless `a` is finite and above 0.
+                    let zero = self.s.m.f32(0);
+                    let pos = self.s.m.cmp(c, pred::OGT, a, zero);
+                    let fin = self.is_finite(c, a);
+                    let ok = self.s.m.bin(c, Bin::And, pos, fin);
+                    r = self.s.m.select(c, ok, r, zero);
+                    if op == 25 {
+                        r = self.finite_or_zero(c, r);
+                    }
+                }
                 float(self, r)
             }
             "v_cvt_i32_f32" | "v_cvt_u32_f32" | "v_cvt_flr_i32_f32" | "v_cvt_rpi_i32_f32" => {
@@ -11221,6 +11537,7 @@ impl<'a> Lower<'a> {
                     Cast::UiToFp
                 };
                 let r = self.s.m.cast(c, op, a, self.s.t.f32);
+                let r = self.raw_ray(inst, r)?;
                 float(self, r)
             }
             "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16" => {
@@ -11386,6 +11703,7 @@ impl<'a> Lower<'a> {
                     // or `fneg` may flush a denormal or quiet a signalling NaN).
                     let (a, bb) = (self.modified_src_bits(inst, 0)?, self.modified_src_bits(inst, 1)?);
                     let r = self.s.m.select(c, cond, bb, a);
+                    let r = self.raw_tag(inst, r)?;
                     return int(self, r);
                 }
                 if v.abs != 0 || v.neg != 0 {
@@ -11395,6 +11713,7 @@ impl<'a> Lower<'a> {
                 }
                 let (a, bb) = (s(self, 0)?, s(self, 1)?);
                 let r = self.s.m.select(c, cond, bb, a);
+                let r = self.raw_tag(inst, r)?;
                 int(self, r)
             }
             "v_add_co_u32" | "v_sub_co_u32" | "v_subrev_co_u32" | "v_add_co_ci_u32"
@@ -11612,6 +11931,7 @@ impl<'a> Lower<'a> {
             }
             _ => {
                 let r = self.integer(inst, name)?;
+                let r = self.raw_cycle(inst, r)?;
                 int(self, r)
             }
         }
@@ -12973,6 +13293,7 @@ impl<'a> Lower<'a> {
             }
             _ => return Err(inst.name()),
         };
+        let r = self.raw_compare(inst, r)?;
         self.lane_bits_for(inst, r);
         Ok(())
     }
@@ -14251,6 +14572,8 @@ impl<'a> Lower<'a> {
                     x
                 }
             };
+            // [`FINITE_BLOOM`]: a texel read as NaN or ±Inf is made finite before the blur.
+            let x = if self.finite_bloom { finite_texel(&mut self.s, c, x) } else { x };
             xs.push(if *d16 {
                 // shortcut: d16 results are taken as floats, rounded to nearest even by
                 // the memory unit (not by MODE, untested); integer formats would keep 16 bits.
@@ -15467,6 +15790,7 @@ impl<'a> Lower<'a> {
             // (a back edge with the loop report ends in a later block: `count_iteration`)
             self.tail[b] = Some(self.cur);
         }
+        self.flush_exchange_exit(b);
         self.s.m.terminate(self.cur, term);
         Ok(())
     }
@@ -16233,6 +16557,212 @@ mod rne_tests {
 }
 
 #[cfg(test)]
+mod quad_mask_row_tests {
+    use super::TEST_USER_ZERO;
+    use crate::native::RootType;
+    use std::collections::HashMap;
+
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_USER_ZERO.set(self.0);
+        }
+    }
+
+    fn with_user_zero<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
+        let _restore = Restore(TEST_USER_ZERO.replace(Some(enabled)));
+        f()
+    }
+
+    /// The literal row of each `dx.op.cbufferLoadLegacy.i32` call in `dxil`, or `None` for a
+    /// computed row. A small bitcode reader for the record kinds `Module::write` emits.
+    fn cbuffer_rows(dxil: &[u8]) -> Vec<Option<i64>> {
+        let start = dxil
+            .windows(4)
+            .position(|w| w == b"BC\xc0\xde")
+            .expect("BC magic in DXIL");
+        let bc = &dxil[start + 4..];
+        struct Bits<'a> {
+            data: &'a [u8],
+            pos: usize,
+        }
+        impl Bits<'_> {
+            fn read(&mut self, n: usize) -> u64 {
+                let mut v = 0u64;
+                for i in 0..n {
+                    let byte = self.data[self.pos / 8];
+                    let bit = (byte >> (self.pos % 8)) & 1;
+                    v |= u64::from(bit) << i;
+                    self.pos += 1;
+                }
+                v
+            }
+            fn vbr(&mut self, width: usize) -> u64 {
+                let mask = (1u64 << (width - 1)) - 1;
+                let mut v = 0u64;
+                let mut shift = 0;
+                loop {
+                    let chunk = self.read(width);
+                    v |= (chunk & mask) << shift;
+                    if chunk >> (width - 1) == 0 {
+                        return v;
+                    }
+                    shift += width - 1;
+                }
+            }
+            fn align32(&mut self) {
+                let rem = self.pos % 32;
+                if rem != 0 {
+                    self.pos += 32 - rem;
+                }
+            }
+        }
+        fn unsign(v: u64) -> i64 {
+            let mag = (v >> 1) as i64;
+            if v & 1 != 0 { -mag } else { mag }
+        }
+
+        let mut b = Bits { data: bc, pos: 0 };
+        let mut stack: Vec<(u64, usize)> = Vec::new();
+        let mut void_ty: Option<u64> = None;
+        let mut type_count = 0u64;
+        let mut func_ret_ty: HashMap<u64, u64> = HashMap::new();
+        let mut val_count = 0u32;
+        let mut func_void: HashMap<u32, bool> = HashMap::new();
+        let mut const_int: HashMap<u32, i64> = HashMap::new();
+        let mut symtab: HashMap<u32, String> = HashMap::new();
+        let mut rows: Vec<u32> = Vec::new();
+        let mut inst_id = 0u32;
+
+        while b.pos + 2 <= bc.len() * 8 {
+            let width = stack.last().map_or(2, |s| s.1);
+            let abbrev = b.read(width);
+            match abbrev {
+                0 => {
+                    b.align32();
+                    if stack.pop().is_none() {
+                        break;
+                    }
+                }
+                1 => {
+                    let id = b.vbr(8);
+                    let w = b.vbr(4) as usize;
+                    b.align32();
+                    let _len = b.read(32);
+                    if id == 12 {
+                        inst_id = val_count;
+                    }
+                    stack.push((id, w));
+                }
+                3 => {
+                    let code = b.vbr(6);
+                    let n = b.vbr(6) as usize;
+                    let mut ops = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        ops.push(b.vbr(6));
+                    }
+                    match stack.last().map(|s| s.0) {
+                        Some(17) => match code {
+                            2 => {
+                                void_ty = Some(type_count);
+                                type_count += 1;
+                            }
+                            21 => {
+                                func_ret_ty.insert(type_count, ops[1]);
+                                type_count += 1;
+                            }
+                            3 | 4 | 7 | 8 | 11 | 18 | 20 => type_count += 1,
+                            _ => {}
+                        },
+                        Some(8) => match code {
+                            7 => val_count += 1,
+                            8 => {
+                                let is_void = func_ret_ty.get(&ops[0]).copied() == void_ty;
+                                func_void.insert(val_count, is_void);
+                                val_count += 1;
+                            }
+                            _ => {}
+                        },
+                        Some(11) => match code {
+                            3 | 6 | 7 => val_count += 1,
+                            4 => {
+                                const_int.insert(val_count, unsign(ops[0]));
+                                val_count += 1;
+                            }
+                            _ => {}
+                        },
+                        Some(14) if code == 1 && ops.len() > 1 => {
+                            let s: String = ops[1..].iter().map(|&c| c as u8 as char).collect();
+                            symtab.insert(ops[0] as u32, s);
+                        }
+                        Some(12) => match code {
+                            1 | 10 | 11 | 44 => {}
+                            2 | 3 | 16 | 20 | 26 | 28 | 29 | 38 | 43 | 46 => inst_id += 1,
+                            34 => {
+                                let callee = inst_id - ops[3] as u32;
+                                let args: Vec<u32> =
+                                    ops[4..].iter().map(|&r| inst_id - r as u32).collect();
+                                let name = symtab.get(&callee).cloned().unwrap_or_default();
+                                if name == "dx.op.cbufferLoadLegacy.i32" {
+                                    rows.push(args[2]);
+                                }
+                                if !func_void.get(&callee).copied().unwrap_or(false) {
+                                    inst_id += 1;
+                                }
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                _ => break,
+            }
+        }
+        rows.iter().map(|id| const_int.get(id).copied()).collect()
+    }
+
+    /// A container whose one part, `OSG1`, writes `SV_Position` (float4) at row 0.
+    fn first_stage() -> Vec<u8> {
+        let mut part: Vec<u8> = [1u32, 8, 0, 40, 0, 1, 3, 0, 0xf, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        part.extend(b"SV_Position\0");
+        let mut first = b"DXBC".to_vec();
+        first.extend([0; 16]);
+        for v in [1, 44 + part.len() as u32, 1, 36] {
+            first.extend(v.to_le_bytes());
+        }
+        first.extend(b"OSG1");
+        first.extend((part.len() as u32).to_le_bytes());
+        first.extend(part);
+        first
+    }
+
+    #[test]
+    fn the_quad_mask_row_is_unknown_to_the_driver_where_the_host_zero_is_wanted() {
+        let first = first_stage();
+        let emit = |zero| with_user_zero(zero, || crate::emit::quad_mask_ps(&first).unwrap());
+        let (plain, zeroed) = (emit(false), emit(true));
+        assert_eq!(cbuffer_rows(&plain.dxil), [Some(0)]);
+        assert_eq!(cbuffer_rows(&zeroed.dxil), [Some(0), None]);
+        let dwords = |h: &crate::emit::HostShader| h.user_data.iter().map(|u| (u.index, u.root)).collect::<Vec<_>>();
+        let (mask, zero) = (
+            RootType::Other(super::super::shader::USER_QUAD_MASK),
+            RootType::Other(super::super::shader::USER_ZERO),
+        );
+        assert_eq!(dwords(&plain), [(0, mask)]);
+        assert_eq!(dwords(&zeroed), [(0, mask), (1, zero)]);
+        if let Ok(mut v) = crate::emit::validator::Validator::load(
+            crate::emit::validator::Validator::default_path().as_deref(),
+        ) {
+            v.validate(&mut zeroed.dxil.clone()).expect("DXIL validation failed");
+            v.validate(&mut plain.dxil.clone()).expect("DXIL validation failed");
+        }
+    }
+}
+
+#[cfg(test)]
 mod int_median_tests {
     /// The rule `integer_median_bounds` applies, on plain integers: a known extreme leaves the
     /// nearer of the other two, two known bounds clamp the third.
@@ -16258,5 +16788,409 @@ mod int_median_tests {
                 assert_eq!(median(signed, [x, lo, hi]), key(x).clamp(key(l), key(h)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod finite_math_tests {
+    use super::*;
+    use crate::native::{
+        ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
+    };
+    use crate::{io, ir, resource, structure};
+
+    const S_ENDPGM: u32 = 0xBF81_0000;
+    const BLOOM_A: u64 = 0x7c64_9c42_2f62_08e4; // PS_Composite
+    const BLOOM_B: u64 = 0x6318_f669_e4f1_7d65; // PS_CompositeNMB
+    const DECAL_1: u64 = 0xb968_8048_2a17_f632; // CS_ProjDecalReduceClassification_Vectorized
+    const DECAL_2: u64 = 0xc418_3d3c_bee2_8e8e; // CS_ProjDecalResolve_Vectorized
+
+    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+        0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
+        [
+            0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1),
+            125 << 25,
+        ]
+    }
+
+    const fn s_load_dwordx8(dst: u8, base: u8) -> [u32; 2] {
+        [
+            0x3D << 26 | 0x03 << 18 | (dst as u32) << 6 | (base as u32 >> 1),
+            125 << 25,
+        ]
+    }
+
+    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+        0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn image_load_2d(vdata: u8, vaddr: u8, srsrc: u8, dmask: u8) -> [u32; 2] {
+        [
+            0x3C << 26 | (dmask as u32 & 0xF) << 8 | 1 << 3,
+            ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8 | vaddr as u32,
+        ]
+    }
+
+    const fn buffer_store_dword(vdata: u8, srsrc: u8, byte_off: u16) -> [u32; 2] {
+        [
+            0x38 << 26 | 0x1C << 18 | (byte_off as u32 & 0xFFF),
+            0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8,
+        ]
+    }
+
+    fn image_program(body: &[u32]) -> NativeProgram {
+        // s0..s3: root constants -> v1..v4 (v1,v2 = 2D coords, v3 = mip/aux, v4 = aux2)
+        // s4: UAV output table -> s[8:11]
+        // s6: SRV image table  -> s[16:23]
+        let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(&s_load_dwordx8(16, 6));
+        for i in 0..4u8 {
+            words.push(vop1(0x001, i + 1, i as u16));
+        }
+        words.extend_from_slice(body);
+        words.extend_from_slice(&buffer_store_dword(0, 8, 0));
+        words.push(S_ENDPGM);
+
+        NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![
+                RootParam {
+                    root: RootType::Constants,
+                    table_offset_dwords: 0,
+                    sgprs: 4,
+                    base_register: 0,
+                    user_data: 0,
+                    slot: 0,
+                },
+                RootParam {
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    sgprs: 1,
+                    base_register: 0,
+                    user_data: 4,
+                    slot: 1,
+                },
+                RootParam {
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    sgprs: 1,
+                    base_register: 0,
+                    user_data: 6,
+                    slot: 2,
+                },
+            ],
+            used: vec![
+                UsedResource {
+                    kind: ResourceType::Uav,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 4,
+                    user_data: 4,
+                    slot: 1,
+                },
+                UsedResource {
+                    kind: ResourceType::Srv,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 8,
+                    user_data: 6,
+                    slot: 2,
+                },
+            ],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 7 << 1,
+                threads: [1, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }
+    }
+
+    fn emit_program(native: &NativeProgram, p: &ir::Program) -> Vec<u8> {
+        let st = structure::structure(p).expect("structure");
+        let res = resource::track(p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(p, native).expect("io::raise");
+        super::lower(&super::Parts {
+            native,
+            p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+        .expect("lower")
+        .dxil
+    }
+
+    fn emit_image_load_cs(body: &[u32]) -> Vec<u8> {
+        let load = image_load_2d(5, 1, 16, 1);
+        let native = image_program(&[&load[..], body].concat());
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        emit_program(&native, &p)
+    }
+
+    /// Visit the unabbreviated LLVM 3.7 records produced by emit::bitcode::Module.
+    fn dxil_records(dxil: &[u8], mut visit: impl FnMut(u64, u64, &[u64])) {
+        // Bitcode begins at the `BC\xc0\xde` magic inside the DXIL part.
+        let start = dxil
+            .windows(4)
+            .position(|w| w == b"BC\xc0\xde")
+            .expect("BC magic in DXIL");
+        let bc = &dxil[start + 4..];
+        struct Bits<'a> {
+            data: &'a [u8],
+            pos: usize,
+        }
+        impl Bits<'_> {
+            fn read(&mut self, n: usize) -> u64 {
+                let mut v = 0u64;
+                for i in 0..n {
+                    let byte = self.data[self.pos / 8];
+                    let bit = (byte >> (self.pos % 8)) & 1;
+                    v |= u64::from(bit) << i;
+                    self.pos += 1;
+                }
+                v
+            }
+            fn vbr(&mut self, width: usize) -> u64 {
+                let mask = (1u64 << (width - 1)) - 1;
+                let mut v = 0u64;
+                let mut shift = 0;
+                loop {
+                    let chunk = self.read(width);
+                    v |= (chunk & mask) << shift;
+                    if chunk >> (width - 1) == 0 {
+                        return v;
+                    }
+                    shift += width - 1;
+                }
+            }
+            fn align32(&mut self) {
+                let rem = self.pos % 32;
+                if rem != 0 {
+                    self.pos += 32 - rem;
+                }
+            }
+        }
+        let mut b = Bits { data: bc, pos: 0 };
+        let mut stack: Vec<(u64, usize)> = Vec::new();
+        while b.pos + 2 <= bc.len() * 8 {
+            let width = stack.last().map_or(2, |s| s.1);
+            let abbrev = b.read(width);
+            match abbrev {
+                0 => {
+                    b.align32();
+                    if stack.pop().is_none() {
+                        break;
+                    }
+                }
+                1 => {
+                    let id = b.vbr(8);
+                    let new_width = b.vbr(4) as usize;
+                    b.align32();
+                    let _len_words = b.read(32);
+                    stack.push((id, new_width));
+                }
+                3 => {
+                    let code = b.vbr(6);
+                    let n = b.vbr(6) as usize;
+                    let mut ops = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        ops.push(b.vbr(6));
+                    }
+                    visit(stack.last().unwrap().0, code, &ops);
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn dxil_names(dxil: &[u8]) -> Vec<String> {
+        let mut names = Vec::new();
+        dxil_records(dxil, |block, code, ops| {
+            let chars = match (block, code) {
+                (14, 1) => &ops[1..], // VALUE_SYMTAB entry
+                (17, 19) => ops,      // STRUCT_NAME
+                _ => return,
+            };
+            names.push(chars.iter().map(|&c| c as u8 as char).collect());
+        });
+        names
+    }
+
+    /// The DXIL's names, after DXC's validator (where `dxil.dll` is found) accepts it.
+    fn emitted(hash: u64, body: &[u32]) -> Vec<String> {
+        let _hash = crate::emit::by_hash::enter_hash(hash);
+        let mut dxil = emit_image_load_cs(body);
+        #[cfg(windows)]
+        if let Some(path) = crate::emit::validator::Validator::default_path()
+            && let Ok(mut v) = crate::emit::validator::Validator::load(Some(&path))
+        {
+            v.validate(&mut dxil).unwrap_or_else(|e| panic!("{hash:016x}: {e}"));
+        }
+        dxil_names(&dxil)
+    }
+
+    fn calls(names: &[String], name: &str) -> bool {
+        names.iter().any(|n| n == name)
+    }
+
+    #[test]
+    fn finite_bloom_switch_is_opt_in_default_off() {
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("off"),
+            Some("OFF"),
+            Some("false"),
+            Some("False"),
+            Some("2"),
+            Some("no"),
+        ] {
+            assert!(!finite_bloom_switch(off), "{off:?}");
+        }
+        for on in ["1", "on", "ON", "true", "TRUE", "yes", " YES ", " yes "] {
+            assert!(finite_bloom_switch(Some(on)), "{on}");
+        }
+    }
+
+    #[test]
+    fn decal_finite_math_switch_defaults_on_and_reads_off_values() {
+        assert!(env_switch_value(None));
+        assert!(env_switch_value(Some("1")));
+        assert!(env_switch_value(Some("on")));
+        assert!(env_switch_value(Some("")));
+        for off in ["0", "off", "OFF", "false", "FALSE", " false "] {
+            assert!(!env_switch_value(Some(off)), "{off}");
+        }
+        let bloom_env = std::env::var("LARP_FINITE_BLOOM").ok();
+        assert_eq!(
+            finite_bloom_enabled(),
+            finite_bloom_switch(bloom_env.as_deref())
+        );
+        let decal_env = std::env::var("LARP_DECAL_FINITE_MATH").ok();
+        assert_eq!(
+            decal_finite_math_enabled(),
+            env_switch_value(decal_env.as_deref())
+        );
+        assert!(crate::SWITCHES.contains(&"LARP_FINITE_BLOOM"));
+        assert!(crate::SWITCHES.contains(&"LARP_DECAL_FINITE_MATH"));
+    }
+
+    #[test]
+    fn finite_bloom_and_decal_tables() {
+        for h in [BLOOM_A, BLOOM_B] {
+            assert!(finite_bloom_of(h, true), "{h:016x}");
+            assert!(!finite_bloom_of(h, false), "{h:016x} with the switch off");
+            assert_eq!(decal_finite_math_of(h, true), 0);
+        }
+        for h in [DECAL_1, DECAL_2] {
+            assert!(!finite_bloom_of(h, true), "{h:016x}");
+            assert!(!finite_bloom_of(h, false), "{h:016x}");
+        }
+        assert!(!finite_bloom_of(0, true));
+        assert_eq!(decal_finite_math_of(DECAL_1, true), 1);
+        assert_eq!(decal_finite_math_of(DECAL_1, false), 0);
+        assert_eq!(decal_finite_math_of(DECAL_2, true), 2);
+        assert_eq!(decal_finite_math_of(DECAL_2, false), 0);
+        assert_eq!(decal_finite_math_of(BLOOM_A, true), 0);
+        assert_eq!(decal_finite_math_of(0, true), 0);
+        // The largest half: a finite half-float or R11G11B10 texel is never clamped.
+        assert_eq!(FINITE_TEXEL_MAX, 65504.0);
+        assert_eq!(FINITE_TEXEL_MAX.to_bits(), 0x477f_e000);
+    }
+
+    #[test]
+    fn finite_texel_clamps_and_zeroes_non_finite_texels() {
+        let model = |x: f32| {
+            if x == x {
+                x.clamp(-FINITE_TEXEL_MAX, FINITE_TEXEL_MAX)
+            } else {
+                0.0
+            }
+        };
+        assert_eq!(model(f32::NAN), 0.0);
+        assert_eq!(model(f32::INFINITY), 65504.0);
+        assert_eq!(model(f32::NEG_INFINITY), -65504.0);
+        assert_eq!(model(1.5), 1.5);
+        for x in [0.0f32, -0.0, 1.0, -2.5, 65024.0, 65504.0, -65504.0] {
+            assert_eq!(model(x), x, "{x}");
+        }
+        // The emitted form is a select over an ordered compare and the two FMax/FMin clamps.
+        let mut s = Shader::new(false);
+        let e = s.entry;
+        let x = s.m.undef(s.t.f32);
+        let finite = finite_texel(&mut s, e, x);
+        assert_ne!(finite, x);
+    }
+
+    #[test]
+    fn finite_bloom_is_opt_in_by_default_while_table_matches_6318f669_and_7c649c42() {
+        // v_mov_b32 v0, v5: the image load's texel goes to the store as it was read.
+        let body = [vop1(0x001, 0, 256 + 5)];
+        let plain = emitted(0, &body);
+        assert!(!calls(&plain, "dx.op.binary.f32"), "{plain:?}");
+        // Default off: native translation leaves image reads untouched so non-bloom
+        // textures in 7c649c42 are never clamped.
+        for h in [BLOOM_A, BLOOM_B] {
+            let names = with_test_finite_math(Some(false), Some(true), || emitted(h, &body));
+            assert!(
+                !calls(&names, "dx.op.binary.f32"),
+                "{h:016x}: default off must not clamp every texel: {names:?}"
+            );
+        }
+        // Opt-in on: every float image read of the two bloom programs is clamped.
+        for h in [BLOOM_A, BLOOM_B] {
+            let names = with_test_finite_math(Some(true), Some(true), || emitted(h, &body));
+            assert!(
+                calls(&names, "dx.op.binary.f32"),
+                "{h:016x}: LARP_FINITE_BLOOM=1 must clamp the texel: {names:?}"
+            );
+        }
+        // Another program reads its texels as they are, even with the switch on.
+        for h in [DECAL_1, DECAL_2, 0] {
+            let names = with_test_finite_math(Some(true), Some(false), || emitted(h, &body));
+            assert!(!calls(&names, "dx.op.binary.f32"), "{h:016x}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn decal_finite_math_guards_roots_and_reciprocals() {
+        // v_rsq_f32 v2, v5; v_sqrt_f32 v4, v2; v_rcp_f32 v0, v4
+        let body = [vop1(0x2e, 2, 256 + 5), vop1(0x33, 4, 256 + 2), vop1(0x2a, 0, 256 + 4)];
+        let special = |names: &[String]| calls(names, "dx.op.isSpecialFloat.f32");
+        assert!(!special(&emitted(0, &body)), "default lowering emits no decal guard");
+        // LARP_DECAL_FINITE_MATH=0 disables the guards on both decal programs.
+        for h in [DECAL_1, DECAL_2] {
+            let names = with_test_finite_math(Some(false), Some(false), || emitted(h, &body));
+            assert!(!special(&names), "{h:016x}: switch off: {names:?}");
+        }
+        // Default on: level 1 guards rsq and sqrt, level 2 also rcp.
+        for (h, want) in [(DECAL_1, true), (DECAL_2, true), (BLOOM_A, false)] {
+            let names = with_test_finite_math(Some(false), Some(true), || emitted(h, &body));
+            assert_eq!(special(&names), want, "{h:016x}: {names:?}");
+        }
+        // Only rcp: level 1 leaves it alone, level 2 guards it.
+        let rcp = [vop1(0x2a, 0, 256 + 5)];
+        let names = |h, body: &[u32]| {
+            with_test_finite_math(Some(false), Some(true), || emitted(h, body))
+        };
+        assert!(!special(&names(DECAL_1, &rcp)));
+        assert!(special(&names(DECAL_2, &rcp)));
+        assert!(!special(&names(0, &rcp)));
     }
 }

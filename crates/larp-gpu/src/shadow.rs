@@ -2674,14 +2674,18 @@ impl Shadow {
     #[track_caller]
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         let _zone = larp_tracy::zone_fine!("mirror: shader writes declared");
+        let len = len.min(self.left(address));
         // The fed heap: what shaders write stays in its card buffer, and
         // nothing comes back (the title's CPU reads none of it). The list
-        // holds it, as any copy it uses.
+        // holds it, as any copy it uses; later binds see the write so a fed
+        // CBV snapshot cannot read bytes from before it (`LARP_FED_CBV_SNAPSHOT`).
         if self.fed {
             list.hold_copy(self);
+            if crate::perf_flags::fed_cbv_snapshot() {
+                list.note_gpu_write(address as usize, len as usize);
+            }
             return;
         }
-        let len = len.min(self.left(address));
         // A buffer object's copy: shaders writing it is a fault of the
         // class's rule. The object leaves the class (mirrored from its next
         // lookup); what these shaders write stays in this copy.
@@ -4837,6 +4841,28 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
     copy
 }
 
+/// The copy of the innermost title buffer holding `[address, address + max(len, 1))`, made on
+/// first use without the diagnostics of a demand ask (ported from LMB v0.8.1 `shadow::find_ahead`
+/// for the raw-reflection guide reads).
+pub(crate) fn find_ahead(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    find(address, len)
+}
+
+/// Observe an existing bound copy without creating or promoting title memory (ported from LMB
+/// v0.8.1 `shadow::peek_existing`; this fork has no gut-UMA copy).
+pub(crate) fn peek_existing(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    let end = address.checked_add(len.max(1))?;
+    if crate::pieces::holds(address, len) {
+        return crate::pieces::answer(address);
+    }
+    if let Some(copy) = kept(address, end, |copy| Arc::clone(copy.as_ref())) {
+        return Some(copy);
+    }
+    let map = buffers();
+    let key = holding(&map, address, end)?;
+    map.get(&key).and_then(|entry| entry.shadow.clone())
+}
+
 /// [`find`], with the span of asks the same copy answers while the table
 /// is as it is: `(copy, from, until, end)`, any ask `[a, a + l)` with
 /// `from <= a < until` and `a + l <= end` (`LARP_CPU_WAVE1`, vodka 8d16ed3:
@@ -4945,10 +4971,9 @@ pub(crate) fn in_null_page(address: u64) -> bool {
     address < NULL_PAGE
 }
 
-/// A buffer of zeros of 64 KiB, made once, that nothing writes: what a
-/// root view at a null address reads ([`NULL_PAGE`]). Its GPU address,
-/// or `None` if it could not be made.
-pub(crate) fn zeros() -> Option<u64> {
+/// The zero buffer and its GPU address, made once: a buffer of zeros of
+/// 64 KiB, that nothing writes.
+fn zeros_pair() -> Option<&'static (ID3D12Resource, u64)> {
     static ZEROS: std::sync::OnceLock<Option<(ID3D12Resource, u64)>> = std::sync::OnceLock::new();
     ZEROS
         .get_or_init(|| {
@@ -4960,7 +4985,18 @@ pub(crate) fn zeros() -> Option<u64> {
             Some((buffer, gpu))
         })
         .as_ref()
-        .map(|z| z.1)
+}
+
+/// A buffer of zeros of 64 KiB, made once, that nothing writes: what a
+/// root view at a null address reads ([`NULL_PAGE`]). Its GPU address,
+/// or `None` if it could not be made.
+pub(crate) fn zeros() -> Option<u64> {
+    zeros_pair().map(|z| z.1)
+}
+
+/// The zero buffer itself, for card-side zero padding copies.
+pub(crate) fn zeros_buffer() -> Option<&'static ID3D12Resource> {
+    zeros_pair().map(|z| &z.0)
 }
 
 /// Diagnostics: asks in the first 64 KiB outside any buffer, by where in

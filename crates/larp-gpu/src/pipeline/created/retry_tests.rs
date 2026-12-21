@@ -64,13 +64,14 @@ fn retry_replaces_a_partial_shader_write_before_publishing_recipes() {
     let first = super::super::shader("compute", &vec![0x31; 256 * 1024]);
     let second = super::super::shader("compute", &vec![0x72; 256 * 1024]);
     let noted = Mutex::new(Some(Noted::default()));
+    let hints = Mutex::new(Hints::default());
     let mut disk = None;
     let shaders_path = dir.join(SHADERS_FILE);
     let recipes_path = dir.join(FILE);
 
     note_shader(&noted, &existing);
     assert_eq!(
-        save_to(dir, &mut disk, &noted, append_shaders)
+        save_to(dir, &mut disk, &noted, &hints, append_shaders)
             .unwrap()
             .unwrap(),
         (1, 1)
@@ -82,7 +83,7 @@ fn retry_replaces_a_partial_shader_write_before_publishing_recipes() {
     note_shader(&noted, &second);
     let through_first = 4 + first.container.len();
     let fail_after = through_first + 4 + second.container.len() / 2;
-    let failed = save_to(dir, &mut disk, &noted, |path, whole, shaders| {
+    let failed = save_to(dir, &mut disk, &noted, &hints, |path, whole, shaders| {
         assert_eq!(whole, shaders_before.len() as u64);
         let file = FailAfter {
             file: open_at(path, whole)?,
@@ -117,7 +118,7 @@ fn retry_replaces_a_partial_shader_write_before_publishing_recipes() {
     assert_eq!(fs::read(&recipes_path).unwrap(), recipes_before);
 
     assert_eq!(
-        save_to(dir, &mut disk, &noted, append_shaders)
+        save_to(dir, &mut disk, &noted, &hints, append_shaders)
             .unwrap()
             .unwrap(),
         (2, 3)
@@ -143,8 +144,9 @@ fn retry_replaces_a_partial_shader_write_before_publishing_recipes() {
 fn save_draws(dir: &Path, disk: &mut Option<Disk>, keys: &[&str]) {
     let mut fresh_listed: [Vec<String>; 3] = Default::default();
     fresh_listed[DRAWN] = keys.iter().map(|key| key.to_string()).collect();
-    let noted = Mutex::new(Some(Noted { fresh_listed, ..Noted::default() }));
-    save_to(dir, disk, &noted, append_shaders).unwrap().unwrap();
+    let hints = Mutex::new(Hints { fresh_listed, ..Hints::default() });
+    let noted = Mutex::new(Some(Noted::default()));
+    save_to(dir, disk, &noted, &hints, append_shaders).unwrap().unwrap();
 }
 
 #[test]

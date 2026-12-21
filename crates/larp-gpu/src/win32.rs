@@ -70,9 +70,12 @@ pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
 pub mod framewarp;
+pub mod mfg;
 mod fgresume;
 mod gbuffer;
 mod rrdecode;
+pub mod rrhit;
+pub mod rrraw;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
@@ -99,6 +102,7 @@ mod finals;
 pub mod cardzones;
 mod fillclose;
 mod formatviews;
+mod hairtables;
 mod halves;
 pub mod hdr;
 mod detile_gpu;
@@ -114,6 +118,7 @@ pub mod list;
 mod loopreport;
 mod lookedmemo;
 pub mod object;
+mod outputrate;
 pub mod overlay;
 pub mod pipeline;
 pub mod query;
@@ -170,7 +175,11 @@ pub mod wcdemand;
 #[cfg(feature = "diagnostics")]
 mod writers;
 
-pub use host::{alt_enter, ask_cursor_toggle, ask_fullscreen, cursor_free, on_background_thread, on_every_report, on_failure, on_frame_thread, on_report, on_window_input, window_input};
+pub use host::{
+    adapter_info, alt_enter, ask_cursor_toggle, ask_fullscreen, cursor_free, on_alt_enter, on_background_thread,
+    on_every_report, on_failure, on_frame_thread, on_report, on_window_input, set_borderless, shown_borderless,
+    window_input,
+};
 pub use host::on_wine;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

@@ -43,6 +43,9 @@ macro_rules! assert_layout {
 
 mod achievements;
 mod presence;
+pub mod coop;
+pub mod rrtitle;
+pub mod rtultra;
 mod host;
 pub mod firstperson;
 pub mod guest;
@@ -80,6 +83,8 @@ pub mod vise;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;
+pub use larp_gpu::rrraw;
+pub use larp_gpu::rrhit;
 pub use larp_gpu::cardmem;
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;
@@ -151,7 +156,10 @@ impl ImportResolver for HleResolver {
                     provenance: Provenance::Hle,
                 },
                 None => Resolution::Found {
-                    address,
+                    // The floor only swaps the address of an import the host policy
+                    // already allows, so a denied DLL stays denied and the import
+                    // keeps host provenance.
+                    address: modules::waits::spin_floor::enter_override(dll, symbol).unwrap_or(address),
                     provenance: Provenance::Host,
                 },
             },

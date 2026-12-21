@@ -24,6 +24,74 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(64, "LARP_MFG_BUILTIN", r#""0""#),
+    row(64, "LARP_D3D12_BG_MODE", r#""default""#),
+    row(64, "LARP_SAVE_RETRY", r#""0""#),
+    row(64, "LARP_STORE_MIN_FREE_GB", r#""50""#),
+    row(64, "LARP_LOW_RAM_GUARD", r#""0""#),
+    row(64, "LARP_FRAME_PACING", r#""0""#),
+    row(64, "LARP_FRAME_WAITABLE_TIMER", r#""0""#),
+    row(64, "LARP_VSYNC", r#""1""#),
+    row(64, "LARP_READBACK_BOX", r#""0""#),
+    row(64, "LARP_TEX_SHAPE_CACHE", r#""0""#),
+    row(64, "LARP_DS_PS5_FEEL", r#""1""#),
+    row(64, "LARP_DSTORAGE_INFLATE_RECLAIM", r#""0""#),
+    row(64, "LARP_PANEL_KEY", r#""f9""#),
+    row(64, "LARP_SWAPCHAIN_BUFFERS", r#""3""#),
+    row(64, "LARP_PRESENT_MAX_INFLIGHT", r#""1""#),
+    row(64, "LARP_SL_PRELOAD", r#""1""#),
+    row(64, "LARP_HAIR_TABLES", r#""0""#),
+    row(64, "LARP_FED_CBV_SNAPSHOT", r#""0""#),
+    row(64, "LARP_PROMOTED_CBV_BOUNDS", r#""0""#),
+    row(64, "LARP_DRIVER_CACHE_PRESSURE_TRIM", r#""0""#),
+    row(64, "LARP_FINITE_BLOOM", r#""1""#),
+    row(64, "LARP_DECAL_FINITE_MATH", r#""0""#),
+    row(64, "LARP_ROAD_NORMAL_GRADIENTS", r#""0""#),
+    row(64, "LARP_HEAP_PASS_PARALLEL", r#""0""#),
+    row(64, "LARP_COPY_MEMO", r#""0""#),
+    row(64, "LARP_HEAP_PASS_TRACE_MS", r#""0""#),
+    row(64, "LARP_WAVEC_BARRIERS", r#""0""#),
+    row(64, "LARP_FINITE_LEGACY_MUL", r#""0""#),
+    row(64, "LARP_REG_OPT", r#""0""#),
+    row(64, "LARP_EXCHANGE_BANKS", r#""0""#),
+    row(64, "LARP_TILE_BALANCE_CLAMP", r#""0""#),
+    row(64, "LARP_SOUND_LEGACY_MULS", r#""0""#),
+    row(64, "LARP_COLD_PSO_EVICT", r#""1""#),
+    row(64, "LARP_COLD_PSO_AFTER_S", r#""120""#),
+    row(64, "LARP_DSTORAGE_LOW_IO_PRIO", r#""1""#),
+    row(64, "LARP_DSTORAGE_MIP_NORMAL_PRIO", r#""0""#),
+    row(64, "LARP_LOG_HITCH_DETAIL", r#""1""#),
+    row(64, "LARP_FG_F9_ACCEPTED_PRESENT", r#""0""#),
+    row(64, "LARP_CARD_CBV_ZERO_PAD", r#""0""#),
+    row(64, "LARP_DISPLAY_MODE_ROW", r#""0""#),
+    row(64, "LARP_WINDOW_MODE", r#""borderless""#),
+    row(64, "LARP_GEOMETRY_CHUNK_MB", r#""1""#),
+    row(64, "LARP_SHADER_CACHE_FAST_WRITE", r#""1""#),
+    row(64, "LARP_REFLEX_CPU_SLEEP", r#""always""#),
+    row(64, "LARP_CS_SPIN_FLOOR", r#""0""#),
+    row(64, "LARP_SHARPEN_IDLE_TRIM", r#""0""#),
+    row(64, "LARP_WARP_IDLE_TRIM", r#""0""#),
+    row(64, "LARP_RR_IDLE_GUIDES", r#""0""#),
+    row(64, "LARP_CREATED_HINTS_SPLIT", r#""0""#),
+    row(64, "LARP_PIPELINE_LOOKUP_FAST", r#""0""#),
+    row(64, "LARP_RESIDENCY_FAST_SETTLE", r#""0""#),
+    row(64, "LARP_CORES", r#""split""#),
+    row(64, "LARP_RR_RAW", r#""1""#),
+    row(64, "LARP_RR_RAW_TITLE", r#""beer""#),
+    row(64, "LARP_RR_RAW_KEEP", r#""0x444""#),
+    row(64, "LARP_RR_RAW_GUIDES", r#""off""#),
+    row(64, "LARP_RR_RAW_SPECMV", r#""1""#),
+    row(64, "LARP_RR_RAW_PROBE", r#""1""#),
+    row(64, "LARP_RR_HIT_DISTANCE", r#""0""#),
+    row(64, "LARP_RR_HIT_SOURCE", r#""prespatial""#),
+    row(64, "LARP_RR_HIT_FILTER", r#""nearest""#),
+    row(64, "LARP_RR_DENOISER", r#""light""#),
+    row(64, "LARP_RR_RT_BLEND", r#""on""#),
+    row(64, "LARP_RT_ULTRA", r#""crisp""#),
+    row(64, "LARP_RT_EXPERIMENTAL", r#""1""#),
+    row(64, "LARP_RT_GI_ULTRA", r#""1""#),
+    row(64, "LARP_RT_Q3_PROBES", r#""16""#),
+    row(64, "LARP_RT_PROBE_ATLAS_32", r#""1""#),
     row(62, "LARP_BARRIER_COMPUTE_WRITES", r#""0""#),
     row(62, "LARP_REFLEX_SLEEP_GUARD", r#""0""#),
     row(62, "LARP_RT_SHORT_SCRATCH", r#""0""#),
@@ -159,6 +227,23 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
                 .is_ok_and(|n| (low..=high).contains(&n))
     };
     match name {
+        "LARP_D3D12_BG_MODE" => matches!(value, "default" | "allowed" | "no-work" | "no-profiling"),
+        "LARP_STORE_MIN_FREE_GB" => number(0, 1_000_000),
+        "LARP_DS_PS5_FEEL" => matches!(value, "auto" | "0" | "1"),
+        "LARP_PANEL_KEY" => matches!(
+            value,
+            "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f11" | "f12"
+                | "insert" | "home" | "end" | "pageup" | "pagedown" | "pause"
+                | "scrolllock" | "printscreen" | "off"
+        ),
+        "LARP_SWAPCHAIN_BUFFERS" => number(2, 4),
+        "LARP_PRESENT_MAX_INFLIGHT" => number(0, 8),
+        "LARP_HEAP_PASS_TRACE_MS" => number(0, u32::MAX),
+        "LARP_COLD_PSO_AFTER_S" => number(0, u32::MAX),
+        "LARP_WINDOW_MODE" => matches!(value, "windowed" | "window" | "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "full-screen" | "exclusive"),
+        "LARP_GEOMETRY_CHUNK_MB" => matches!(value, "1" | "2"),
+        "LARP_REFLEX_CPU_SLEEP" => matches!(value, "auto" | "always" | "never"),
+        "LARP_CS_SPIN_FLOOR" => number(0, 16384),
         "LARP_WARM" => matches!(value, "auto" | "all" | "used" | "0"),
         "LARP_CONTROLS" => matches!(value, "auto" | "mnk" | "pad"),
         "LARP_REFLEX_SLEEP" => matches!(value, "depth" | "0" | "1"),
@@ -211,6 +296,40 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_WORKER_STACK_MB" => number(0, 128),
         "LARP_RR_HOLD_FRAMES" => number(0, 60),
         "LARP_DROP_HOLD_MS" | "LARP_RR_GBUFFER_LOG_MS" => number(0, u32::MAX),
+        "LARP_CORES" => matches!(value, "split" | "auto" | "fast" | "title" | "free"),
+        "LARP_RR_RAW" => matches!(value, "0" | "1" | "arm"),
+        "LARP_RR_RAW_TITLE" => matches!(value, "beer" | "hooks" | "full" | "0" | "off"),
+        "LARP_RR_RAW_KEEP" => {
+            let digits = value
+                .strip_prefix("0x")
+                .or_else(|| value.strip_prefix("0X"))
+                .unwrap_or(value);
+            !digits.is_empty()
+                && digits.len() <= 3
+                && digits.bytes().all(|b| b.is_ascii_hexdigit())
+                && !digits.bytes().all(|b| b == b'0')
+        }
+        "LARP_RR_RAW_GUIDES" => matches!(value, "surfaces" | "off" | "none" | "0" | "false"),
+        "LARP_RR_RAW_PROBE" => matches!(value, "off" | "0" | "false" | "sparse" | "1"),
+        "LARP_RR_HIT_DISTANCE" => matches!(value, "0" | "1" | "off" | "on" | "false" | "true"),
+        "LARP_RR_HIT_SOURCE" => {
+            matches!(value, "postspatial" | "prespatial" | "post" | "pre" | "spatial")
+        }
+        "LARP_RR_HIT_FILTER" => matches!(value, "bilateral3" | "bilateral" | "nearest" | "legacy"),
+        "LARP_RR_DENOISER" => matches!(value, "stock" | "light" | "raw"),
+        "LARP_RR_RT_BLEND" => {
+            matches!(
+                value,
+                "off" | "default" | "auto" | "stock" | "on" | "strip" | "raw" | "bypass"
+            ) || value
+                .parse::<f32>()
+                .is_ok_and(|n| n.is_finite() && (0.0..=1.0).contains(&n))
+        }
+        "LARP_RT_ULTRA" => matches!(
+            value,
+            "off" | "0" | "false" | "stock" | "keep" | "auto" | "crisp" | "max" | "raw" | "rr"
+        ),
+        "LARP_RT_Q3_PROBES" => matches!(value, "32" | "16" | "8"),
         _ => matches!(value, "0" | "1") && get(name).is_some(),
     }
 }
@@ -325,7 +444,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 119);
+        assert_eq!(names.len(), 187);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

@@ -17,6 +17,16 @@ share, [`console`] which console model the title sees. Planned:
 `present` (swap chain)."#)]
 #![cfg_attr(not(windows), doc = "Other hosts expose [`console`] budgets. On macOS, `metal` runs synthetic graphics checks.")]
 
+/// Low RAM guard (`larp_hle` dstorage `lowram`): takes the NVIDIA driver's
+/// shader cache out of the process's working set now, on an idle thread of
+/// its own. Other hosts have no NVIDIA driver cache to trim.
+#[cfg(windows)]
+pub fn trim_driver_cache_for_low_ram(free_mb: u64) {
+    drivercache::trim_now(free_mb);
+}
+#[cfg(not(windows))]
+pub fn trim_driver_cache_for_low_ram(_free_mb: u64) {}
+
 // Keep the host modules at their original crate paths on Windows.
 #[cfg(windows)]
 include!("win32.rs");

@@ -17,7 +17,7 @@ import { FileCount } from './file-count.ts'
 import { foreignSummary, foreignWarning, type ForeignFile } from './foreign-files.ts'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { open as pickFolder } from '@tauri-apps/plugin-dialog'
+import { open as pickFolder, open as pickFile } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
@@ -62,6 +62,7 @@ import { shoreline } from './shoreline'
 import { deferLayerPrompts } from './update'
 // game files, add-ons and the self-update keep their own state and clicks (src/addons.ts, src/update.ts)
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons } from './addons'
+import { mfgInstalled, mfgLabel, mfgStatus, mfgWarning } from './mfg.ts'
 import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
 import { multiplayerOn } from './varweather-data'
 import { initUpdate, layerBusyNow, onLayerInstalled, onUpdateInfo, promptLayerUpdate, quietUpdates, releaseNotesLine, resumeUpdates, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
@@ -112,6 +113,8 @@ import './run-health.css'
 import { gpuAppsHtml, gpuCheck } from './gpu-apps'
 import { canTry, copyName, isTrial, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
 import './profile-review.css'
+import { presetButtonsHtml, presetHint, presetPreviewHtml, presetRestoreButtonHtml, presetReviewButtonHtml, previewPickerHtml } from './hardware-presets.ts'
+import type { HardwarePresetPreview } from './types.ts'
 import { fileCurrent, freshName, graphicsHtml, MAX_FILE_BYTES, type FilePanel, type GraphicsFile, type GraphicsReview } from './graphics-file.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
@@ -417,6 +420,12 @@ let historyLoading = false
 let logSearch = ''
 let profileDraft = ''
 let rememberCap = true
+/** hardware preset review and one-click apply state */
+let hwPreviewOpen = false
+let hwPreviewId = ''
+let hwPreview: HardwarePresetPreview | undefined
+let hwPreviewError = ''
+let hwBusyId = ''
 /** share setup: the pasted code and what it would change, until confirmed or cancelled */
 let setupDraft = ''
 let setupPreview: SetupRead | null = null
@@ -2143,6 +2152,108 @@ function profileRow(plain: boolean): string {
   )
 }
 
+function hardwareLock(): boolean {
+  return running() || starting || busy || !!hwBusyId || !!prep || preparing || layerBusyNow()
+}
+
+function hardwarePayload() {
+  return {
+    expected: snap?.reviewKey ?? '',
+    expectedFrameRate: snap?.frameRate ?? '',
+    expectedIniStamp: snap?.iniShadows?.stamp ?? '',
+  }
+}
+
+function hardwarePresetRow(): string {
+  const presets = snap?.hardwarePresets ?? []
+  if (!presets.length) return ''
+  const lock = hardwareLock()
+  const controls = `<div class="hw-preset-controls">${presetButtonsHtml(presets, esc, lock, hwBusyId)}${presetReviewButtonHtml(hwPreviewOpen, lock)}${snap?.presetRestore ? presetRestoreButtonHtml(snap.presetRestore, esc, lock) : ''}</div>`
+  return quickRow('Hardware presets', presetHint(snap!), controls)
+}
+
+function hardwarePreviewPanel(): string {
+  if (!hwPreviewOpen || !snap) return ''
+  const presets = snap.hardwarePresets ?? []
+  if (!presets.length) return ''
+  const lock = hardwareLock()
+  const body = hwPreviewError
+    ? `<p class="profile-warn" role="alert">${esc(hwPreviewError)}</p>`
+    : hwPreview
+      ? presetPreviewHtml(snap, hwPreview, esc, lock, !!hwBusyId)
+      : '<p role="status">Comparing with your current choices…</p>'
+  return `<div class="hw-preview-wrap">${previewPickerHtml(presets, hwPreviewId, esc, lock)}${hwPreviewError ? `<section class="profile-review hw-review" id="hw-preview" aria-label="Hardware preset review">${body}<div class="profile-actions"><button type="button" class="btn sm ghost" data-action="hw-review">Close</button></div></section>` : body}</div>`
+}
+
+async function reviewHardwarePreset(id: string): Promise<void> {
+  if (!snap || hardwareLock() || !snap.hardwarePresets?.some(p => p.id === id)) return
+  hwPreviewOpen = true
+  hwPreviewId = id
+  hwPreview = undefined
+  hwPreviewError = ''
+  redrawPreservingFocus()
+  try {
+    hwPreview = await invoke<HardwarePresetPreview>('hardware_preset_preview', { id, ...hardwarePayload() })
+  } catch (error) {
+    hwPreviewError = String(error)
+  }
+  if (!snap || hwPreviewId !== id) return
+  redrawPreservingFocus()
+  if (hwPreview && !hwPreviewError) document.querySelector<HTMLElement>('#hw-preview [data-hw-apply]:not(:disabled), #hw-preview')?.focus({ preventScroll: true })
+}
+
+function toggleHardwareReview(): void {
+  if (!snap) return
+  if (hwPreviewOpen) {
+    hwPreviewOpen = false
+    hwPreview = undefined
+    hwPreviewError = ''
+    redrawPreservingFocus()
+    return
+  }
+  const presets = snap.hardwarePresets ?? []
+  const pick = presets.find(p => p.active) ?? presets[0]
+  if (pick) void reviewHardwarePreset(pick.id)
+}
+
+async function applyHardwarePreset(id: string): Promise<void> {
+  if (!snap || hardwareLock()) return
+  const preset = snap.hardwarePresets?.find(p => p.id === id)
+  if (!preset) return
+  hwBusyId = id
+  redrawPreservingFocus()
+  try {
+    await apply('apply_hardware_preset', { id, ...hardwarePayload() }, () => {
+      hwPreviewOpen = false
+      hwPreview = undefined
+      hwPreviewError = ''
+      hwPreviewId = ''
+      setNotice(`${preset.label} preset applied. Restore previous puts your launcher choices and settings.ini back.`)
+    })
+  } finally {
+    hwBusyId = ''
+  }
+  redrawPreservingFocus()
+}
+
+async function restoreHardwarePreset(): Promise<void> {
+  if (!snap || hardwareLock() || !snap.presetRestore) return
+  const label = snap.presetRestore
+  hwBusyId = 'restore'
+  redrawPreservingFocus()
+  try {
+    await apply('restore_hardware_preset', { ...hardwarePayload() }, () => {
+      hwPreviewOpen = false
+      hwPreview = undefined
+      hwPreviewError = ''
+      setNotice(`Previous settings restored (before ${label}).`)
+    })
+  } finally {
+    hwBusyId = ''
+  }
+  redrawPreservingFocus()
+}
+
 function extrasRow(): string {
   const have = EXTRAS.filter(n => sw(n))
   const on = have.length > 0 && have.every(isOn)
@@ -3533,7 +3644,7 @@ function renderPlay(): string {
       </div>`
   }
   const plain = mode === 'easy'
-  const everyday = [profileRow(plain), capRow()].join('')
+  const everyday = [profileRow(plain), hardwarePresetRow(), capRow()].join('')
   const adjustments = homeMore ? renderAdjustments(plain) : ''
   const shortcuts = !homeMore && look !== 'classic'
     ? `<nav class="play-shortcuts" aria-label="Open game settings">
@@ -3561,6 +3672,7 @@ function renderPlay(): string {
       ${coopWarnHtml()}
       ${iniShadowHtml()}
       <div class="quick-grid play-basics">${everyday}</div>
+      ${hardwarePreviewPanel()}
       <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Game settings">
         ${shortcuts ? `<div class="play-jump">${adjust}${shortcuts}</div>` : adjust}
         ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body">${adjustments}</div>` : '<div id="cw-adjust-body" hidden></div>'}
@@ -6283,6 +6395,70 @@ function syncPlayMenu(): void {
 }
 
 let settingsSection: SettingsSection = 'appearance'
+let mfgBusy: '' | 'download' | 'pick' | 'remove' = ''
+
+function mfgSectionHtml(): string {
+  if (!snap) return ''
+  const info = snap.mfgUnlocker
+  const installed = mfgInstalled(info)
+  const warning = mfgWarning(installed)
+  const lock = running() || !!prep || preparing || starting || busy || mfgBusy !== '' || layerBusyNow()
+  const buttons = installed.length
+    ? `<button type="button" class="btn sm cw-del" data-action="mfg-remove"${lock ? ' disabled' : ''}>${mfgBusy === 'remove' ? 'Removing...' : 'Remove'}</button>
+       <button type="button" class="btn sm" data-action="mfg-pick"${lock ? ' disabled' : ''}>${mfgBusy === 'pick' ? 'Installing...' : 'Locate DLL or ZIP...'}</button>`
+    : `<button type="button" class="btn sm primary" data-action="mfg-download"${lock ? ' disabled' : ''}>${mfgBusy === 'download' ? 'Downloading...' : esc(mfgLabel(info))}</button>
+       <button type="button" class="btn sm" data-action="mfg-pick"${lock ? ' disabled' : ''}>${mfgBusy === 'pick' ? 'Installing...' : 'Locate DLL or ZIP...'}</button>`
+  return `
+    <div class="adv-section" id="cw-mfg-section">
+      <h3 class="adv-section-title">MFG Unlocker DLL</h3>
+      <div class="flat-rows">
+        ${settingRow(
+          'External MFG Unlocker',
+          `Optional third-party DLL for multi-frame generation on supported RTX cards. Not bundled. The F10 MFG Unlocker setting still controls whether the layer allows it.${warning ? ` <strong class="cw-warn">${esc(warning)}</strong>` : ''}<br><code class="cw-ro">${esc(mfgStatus(installed))}</code>`,
+          buttons,
+        )}
+      </div>
+    </div>`
+}
+
+async function mfgAction(kind: 'download' | 'pick' | 'remove'): Promise<void> {
+  if (!snap || mfgBusy || running() || starting || busy || prep || preparing || layerBusyNow()) return
+  let args: Record<string, unknown> = {}
+  if (kind === 'pick') {
+    let picked: string | string[] | null
+    try {
+      picked = await pickFile({
+        multiple: false,
+        directory: false,
+        title: 'Select MFG Unlocker DLL or ZIP',
+        filters: [
+          { name: 'MFG Unlocker DLL or ZIP', extensions: ['dll', 'zip'] },
+          { name: 'DLL files', extensions: ['dll'] },
+          { name: 'ZIP archives', extensions: ['zip'] },
+        ],
+      })
+    } catch (error) {
+      setNotice(`Could not open the file picker: ${friendly(error)}`, true)
+      return
+    }
+    if (typeof picked !== 'string') return
+    args = { path: picked }
+  }
+  mfgBusy = kind
+  redrawPreservingFocus()
+  try {
+    const call = kind === 'download' ? 'mfg_download' : kind === 'pick' ? 'mfg_install' : 'mfg_remove'
+    const res = await invoke<{ snapshot: Snapshot; message: string }>(call, args)
+    snap = res.snapshot
+    tidySnap()
+    setNotice(res.message)
+  } catch (error) {
+    setNotice(`MFG Unlocker: ${friendly(error)}`, true)
+  } finally {
+    mfgBusy = ''
+  }
+  redrawPreservingFocus()
+}
 
 function showSettings(section: SettingsSection): void {
   if (!Object.hasOwn(settingsSections, section)) return
@@ -6412,7 +6588,8 @@ function renderSettings(): string {
         </div>
       </div>`,
     addons: () => `
-      ${addonsSectionHtml()}`,
+      ${addonsSectionHtml()}
+      ${mfgSectionHtml()}`,
     storage: () => `
       <div class="adv-section">
         <h3 class="adv-section-title">Saves</h3>
@@ -7157,6 +7334,12 @@ function renderPane(): void {
     profileReview = null
     filesPanel = null
   }
+  if (tab !== 'play') {
+    hwPreviewOpen = false
+    hwPreview = undefined
+    hwPreviewError = ''
+    hwPreviewId = ''
+  }
   if (needsInstall()) {
     pane.innerHTML = renderInstallPicker()
     updateChrome()
@@ -7537,6 +7720,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'reset-all':
       await apply('reset_all', {})
+      break
+    case 'hw-review':
+      toggleHardwareReview()
+      break
+    case 'hw-restore':
+      await restoreHardwarePreset()
       break
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')
@@ -8042,6 +8231,15 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'open-addons':
       openAddonsSection()
       break
+    case 'mfg-download':
+      await mfgAction('download')
+      break
+    case 'mfg-pick':
+      await mfgAction('pick')
+      break
+    case 'mfg-remove':
+      await mfgAction('remove')
+      break
     case 'folders':
       foldersOpen = !foldersOpen
       drawFolders()
@@ -8444,6 +8642,12 @@ function wireEvents(): void {
         const want = button.getAttribute('aria-pressed') !== 'true'
         if (ctl?.kind === 'bool') await setSwitches([boolOp(d.pill, ctl, want)])
         else await setSwitches([{ name: d.pill, on: want }])
+      } else if (d.hwPreset) {
+        await applyHardwarePreset(d.hwPreset)
+      } else if (d.hwPick) {
+        await reviewHardwarePreset(d.hwPick)
+      } else if (d.hwApply) {
+        await applyHardwarePreset(d.hwApply)
       } else if (d.profileApply) {
         await useProfile(d.profileApply)
       } else if (d.profileOnce) {

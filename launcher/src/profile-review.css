@@ -111,3 +111,10 @@
 }
 .gfx-more > summary:hover, .gfx-more[open] > summary { color: var(--accent) }
 .cw-saved-profiles { padding-bottom: 18px }
+
+/* Hardware presets: Play row controls and its inline review. */
+.hw-preset-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0 }
+.hw-preview-wrap { margin: 0 0 14px; min-width: 0 }
+.hw-preview-wrap > .segmented { margin: 0 0 8px }
+.hw-review-lead { color: var(--fg) !important }
+.hw-review-lead strong { font-weight: 670 }

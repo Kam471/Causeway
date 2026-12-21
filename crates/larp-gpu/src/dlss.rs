@@ -139,6 +139,11 @@ fn asked_upscaler() -> u32 {
     pick(ASKED_UPSCALER.load(Relaxed), ready)
 }
 
+/// The upscaler asked for this run (ported from LMB v0.8.1 for the raw-reflection title checks).
+pub fn effective_upscaler() -> u32 {
+    asked_upscaler()
+}
+
 fn pick(asked: u32, ready: impl Fn(u32) -> bool) -> u32 {
     match asked {
         u if u != DEFAULT && ready(u) => u,
@@ -174,6 +179,10 @@ const NATIVE: f32 = 0.98;
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
     let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DLSS_RR)).unwrap_or(DEFAULT);
+    if crate::rrraw::state::boot_mode() && which != DLSS_RR {
+        tracing::warn!("changing the upscaler while Beer RR raw is armed requires a restart");
+        return;
+    }
     ASKED_UPSCALER.store(which, Relaxed);
 }
 
@@ -268,7 +277,10 @@ fn taken() -> u64 {
 /// raised, here and on this thread so that the frame's end finds it at its
 /// first test (module comment), and at every frame until the reset has
 /// taken it.
-pub fn render_frame_begins() {
+pub fn render_frame_begins(token: u64) {
+    if token == 0 {
+        crate::rrraw::guides::surfaces::render_frame_begins();
+    }
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
     if request != 0 && taken != NOT_TAKEN && taken != asked_for() {
@@ -303,11 +315,36 @@ pub fn external_active() -> bool {
     NOT_USED.get().is_none() && upscaler_of(asked_for()) != OWN
 }
 
+/// Drops everything the guide/raw chain holds of the title's resources once
+/// ray reconstruction is no longer the upscaler (ported from LMB v0.8.1).
+fn teardown_rr_globals() {
+    crate::gbuffer::watch(false);
+    crate::rrhit::clear();
+    crate::rrhit::clear_camera();
+    crate::rrdecode::clear();
+    crate::rrraw::clear();
+    *RR_FELL_BACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The title's frame reset is about to set its output and render size, the
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
     crate::slotfree::frame_reset();
+    crate::rrhit::invalidate();
+    crate::rrhit::clear_camera();
     let asked = asked_for();
+    let next_upscaler = upscaler_of(asked);
+    if crate::rrraw::state::boot_mode() && next_upscaler != DLSS_RR {
+        crate::host::fail(format_args!("Beer RR raw lost its DLSS RR backend at frame reset"));
+    }
+    if next_upscaler == DLSS_RR {
+        RR_BROKEN.store(false, Relaxed);
+        crate::rrraw::state::reset_boot_generation();
+        crate::gbuffer::watch(true);
+        crate::rrdecode::prepare();
+    } else {
+        teardown_rr_globals();
+    }
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
         tracing::info!(
@@ -651,16 +688,38 @@ pub fn allow_mfg_unlocker(on: bool) {
     MFG_ALLOWED.store(on, std::sync::atomic::Ordering::Release);
 }
 
+/// Whether the `mfg_unlocker` setting allows the built-in and external unlockers.
+pub(crate) fn mfg_allowed() -> bool {
+    MFG_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn mfg_path_set() -> bool {
+    std::env::var_os("LARP_MFG_UNLOCKER").is_some_and(|p| !p.is_empty())
+}
+
 pub fn mfg_unlocker_status() -> String {
     use std::sync::atomic::Ordering::Acquire;
     if MFG_LOADED.load(Acquire) {
-        if MFG_ALLOWED.load(Acquire) { "loaded".to_owned() } else { "loaded; off after a restart".to_owned() }
-    } else if std::env::var_os("LARP_MFG_UNLOCKER").is_none_or(|p| p.is_empty()) {
+        return if MFG_ALLOWED.load(Acquire) { "loaded".to_owned() } else { "loaded; off after a restart".to_owned() };
+    }
+    let allowed = MFG_ALLOWED.load(Acquire);
+    if !allowed {
+        return if crate::mfg::gate_patched() {
+            "Built-in MFG Unlocker patched; off after a restart".to_owned()
+        } else {
+            "off".to_owned()
+        };
+    }
+    let external = mfg_path_set();
+    if let Some(note) = crate::mfg::status_note() {
+        // The built-in unlocker answers; an external DLL that is configured but
+        // not loaded still needs a restart to load.
+        return if external { format!("{note} External DLL not loaded: restart.") } else { note };
+    }
+    if !external {
         "not installed: put MFGUnlocker.dll in bin\\mfg".to_owned()
-    } else if MFG_ALLOWED.load(Acquire) {
-        "not loaded: restart".to_owned()
     } else {
-        "off".to_owned()
+        "not loaded: restart".to_owned()
     }
 }
 
@@ -683,6 +742,7 @@ pub(crate) fn load_mfg_unlocker() {
             tracing::warn!(path = %std::path::Path::new(&path).display(), error = %std::io::Error::last_os_error(), "MFG unlocker: not loaded");
         } else {
             MFG_LOADED.store(true, std::sync::atomic::Ordering::Release);
+            crate::mfg::set_external_loaded(true);
             tracing::info!(path = %std::path::Path::new(&path).display(), "MFG unlocker: loaded (a mod; NVIDIA does not support it)");
         }
     });
@@ -1278,9 +1338,8 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         last_rr_out: AtomicUsize::new(0),
         hold_reset: AtomicBool::new(false),
     };
-    // The G-buffer is watched, and the guide decode pass made, only for ray
-    // reconstruction.
-    crate::gbuffer::watch(ctx.rr);
+    // The guide decode pass is made only for ray reconstruction; the G-buffer
+    // watch follows the live contexts in `register_live_context`.
     if ctx.rr {
         crate::rrdecode::prepare();
     }
@@ -1294,8 +1353,11 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         max_upscale = format_args!("{}x{}", ctx.max_upscale[0], ctx.max_upscale[1]),
         "upscaler: the title made its FidelityFX context"
     );
+    let (max_render, max_upscale, rr) = (ctx.max_render, ctx.max_upscale, ctx.rr);
+    let raw = Box::into_raw(Box::new(ctx));
+    register_live_context(raw as usize, max_render, max_upscale, rr);
     // SAFETY: the title's slot for the context.
-    unsafe { context.write(Box::into_raw(Box::new(ctx)).cast()) };
+    unsafe { context.write(raw.cast()) };
     code
 }
 
@@ -1309,8 +1371,13 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
     if ctx.is_null() {
         return FFX_PARAMETER;
     }
+    unregister_live_context(ctx as usize);
     // SAFETY: made by `create_context`; the title destroys it once.
-    drop(unsafe { Box::from_raw(ctx.cast::<Context>()) });
+    let ctx = unsafe { Box::from_raw(ctx.cast::<Context>()) };
+    if ctx.rr {
+        crate::rrdecode::release_unused_targets();
+    }
+    drop(ctx);
     // SAFETY: the title's slot.
     unsafe { context.write(std::ptr::null_mut()) };
     tracing::debug!("upscaler: the title destroyed its FidelityFX context");
@@ -1625,7 +1692,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
-    let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
+    let mut title_jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
+    for j in &mut title_jitter {
+        if !j.is_finite() {
+            *j = 0.0;
+        }
+    }
+    let mut jitter = title_jitter;
     if ctx.fsr.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
     }
@@ -1634,7 +1707,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let upscale: [u32; 2] = [read(desc, 0x180), read(desc, 0x184)];
     let frame_ms: f32 = read(desc, 0x190);
     let pre_exposure: f32 = read(desc, 0x194);
-    let reset = read::<u8>(desc, 0x198) != 0;
+    let title_reset = read::<u8>(desc, 0x198) != 0;
     let dispatch_flags: u32 = read(desc, 0x1AC);
     if dispatch_flags != 0 && ctx.fsr.is_none() {
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -1642,9 +1715,30 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             tracing::warn!(flags = format_args!("{dispatch_flags:#x}"), "DLSS: a dispatch has FidelityFX flags DLSS has no input for (said once)");
         }
     }
+    // The raw-reflection chain's frame decision (ported from LMB v0.8.1): `raw_exit`
+    // reports the evaluate's outcome exactly once on any path out of this dispatch.
+    let boot_raw = if ctx.rr && ctx.fsr.is_none() {
+        crate::rrraw::state::boot_frame()
+    } else {
+        None
+    };
+    let raw_eval = if boot_raw.is_some() {
+        crate::rrraw::state::Eval::STOCK
+    } else {
+        crate::rrraw::begin_eval(ctx.fsr.is_none())
+    };
+    let surface_key = boot_raw
+        .filter(|frame| frame.token.knobs.guides)
+        .and_then(|_| crate::rrraw::guides::surfaces::capture_key());
+    let raw_route = boot_raw.is_some() || raw_eval.raw;
+    let mut raw_exit = RawExit::new(raw_eval != crate::rrraw::state::Eval::STOCK, crate::rrraw::evaluated);
+    raw_exit.boot = boot_raw;
+    let raw_reset = boot_raw.is_some() && crate::rrraw::state::boot_eval_reset();
+    let reset = title_reset || raw_eval.reset || raw_reset;
     for (i, v) in render.iter().chain(&upscale).enumerate() {
         SIZES[i].store(*v, Relaxed);
     }
+    record_dispatched_sizes(render, upscale);
     {
         let mut j = JITTER.lock().unwrap_or_else(|e| e.into_inner());
         let j = j.get_or_insert([f32::MAX, f32::MIN, f32::MAX, f32::MIN]);
@@ -1712,6 +1806,31 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
+        list.mark_work();
+        if reset {
+            crate::rrhit::clear_camera();
+            // Drop any stale hit-distance snapshot across a scene cut if not captured this frame.
+            if !crate::rrhit::has_fresh() {
+                crate::rrhit::invalidate();
+            }
+        }
+        let raw_depth = boot_raw.and_then(|_| input_resource(list, title_depth));
+        let trace_camera = boot_raw.zip(raw_depth).and_then(|(frame, depth)| {
+            crate::rrraw::boot_trace_camera(frame, depth, render, title_jitter)
+        });
+        let raw_matrices = boot_raw.map(|_| {
+            let mut hint = None;
+            let mut viewport_matrices = || {
+                *hint.get_or_insert_with(|| crate::dlssfg::camera_matrices(planes, fov, depth_inverted))
+            };
+            trace_camera
+                .and_then(|camera| {
+                    note_raw_camera_origin(&camera, || viewport_matrices().map(|matrices| matrices[0]));
+                    raw_trace_camera_matrices(camera, render, planes, fov, depth_inverted)
+                })
+                .or_else(viewport_matrices)
+                .ok_or(RR_NO_CAMERA)
+        });
         let raw = list.list.as_raw();
         let wanted_render = feature_render(ctx.max_render, render, upscale, dlss_input_guards());
         // Ray reconstruction where its guides and the title's camera are
@@ -1719,7 +1838,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // anew: its history starts over (the camera came or went). A short
         // miss while the RR feature still answers holds the last RR picture
         // instead of making Super Resolution (`LARP_RR_HOLD_FRAMES`).
-        let rr_inputs = ctx.rr.then(|| rr_inputs(render, planes, fov, depth_inverted));
+        let rr_inputs = ctx.rr.then(|| rr_inputs(render, planes, fov, depth_inverted, raw_matrices));
         if ctx.rr && rr_inputs.as_ref().is_some_and(|r| r.is_err()) {
             let feature_is_rr = ctx
                 .feature
@@ -1807,8 +1926,17 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
         let Some(feature) = feature else {
             if rr {
-                // Super Resolution from the next frame on, not no picture.
-                rr_broke("its feature could not be made");
+                if raw_route {
+                    raw_rr_failed("its feature could not be made", None);
+                } else {
+                    // Super Resolution from the next frame on, not no picture.
+                    rr_broke("its feature could not be made");
+                }
+            }
+            // Tequila v0.5.0: a refused or failed RR feature leaves no guide
+            // targets resident; lists that decoded them keep their own share.
+            if ctx.rr {
+                crate::rrdecode::release_unused_targets();
             }
             if made_here {
                 // A failed creation may have set heaps, a root signature or
@@ -1817,24 +1945,59 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             return;
         };
+        if !feature.rr {
+            crate::rrdecode::release_unused_targets();
+        }
         // A held miss leaves the picture untouched, and a freshly made RR
         // feature starts with no history of its own (`LARP_RR_FEATURE_RESET`,
         // Vertex 3.1.2 G3): both ask this evaluation to reset RR history.
         let held_reset = rr && ctx.hold_reset.swap(false, Relaxed);
         let eval_reset = eval_reset_for(reset, rr, held_reset, made_here, rr_feature_reset_on());
         // The guides, decoded on this list right before the evaluation.
+        let mut raw_hit_recorded = false;
         let guides = match &rr_inputs {
-            Some((guides, camera)) => match rr_guides(list, guides, camera, input_resource(list, title_color), render) {
-                Ok(outputs) => Some(outputs),
-                Err(why) => {
-                    // An RR feature without guides is not evaluated: this
-                    // frame keeps the last picture, the next ones go to
-                    // Super Resolution.
-                    rr_broke(why);
-                    state.after_foreign(list);
-                    return;
+            Some((guides, camera)) => {
+                let call = GuideCall {
+                    camera,
+                    color: input_resource(list, title_color),
+                    render,
+                    depth: input_resource(list, title_depth),
+                    planes,
+                    depth_inverted,
+                    title_depth,
+                    title_jitter,
+                    raw_route,
+                    boot_raw,
+                    raw_depth,
+                    trace_camera,
+                    surface_key,
+                };
+                match rr_guides(list, guides, &call) {
+                    Ok((outputs, has_hit)) => {
+                        if raw_route {
+                            raw_hit_recorded = has_hit;
+                        }
+                        Some((outputs, has_hit))
+                    }
+                    Err(why) => {
+                        // A raw evaluate that fails leaves stock Ray Reconstruction
+                        // alone; a boot raw failure also taints its boot frame.
+                        if let Some(frame) = boot_raw {
+                            crate::rrraw::state::boot_refused(frame, why);
+                            raw_rr_failed(why, None);
+                        } else if raw_route {
+                            raw_rr_failed(why, None);
+                        } else {
+                            // An RR feature without guides is not evaluated: this
+                            // frame keeps the last picture, the next ones go to
+                            // Super Resolution.
+                            rr_broke(why);
+                        }
+                        state.after_foreign(list);
+                        return;
+                    }
                 }
-            },
+            }
             None => None,
         };
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
@@ -1842,22 +2005,24 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         crate::cardzones::own(list, "layer: upscaler (DLSS)");
         let result = {
             let _held = lock();
-            if let (Some(outputs), Some((_, camera))) = (&guides, &rr_inputs) {
-                map.set_resource(c"DLSS.Input.DiffuseAlbedo", outputs.albedo.as_raw());
-                map.set_resource(c"DLSS.Input.SpecularAlbedo", outputs.specular.as_raw());
-                // Normals with roughness in their alpha (made packed).
-                map.set_resource(c"GBuffer.Normals", outputs.normal_roughness.as_raw());
-                // The reactive mask, only when the decode wrote one
-                // (LARP_RR_REACTIVE_MASK=1); unset otherwise, as before.
-                if let Some(reactive) = &outputs.reactive {
-                    map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive.as_raw());
-                }
+            if let (Some((outputs, has_hit)), Some((_, camera))) = (&guides, &rr_inputs) {
+                let reactive = outputs.reactive.as_ref().map(ID3D12Resource::as_raw);
                 let mut kept = feature.camera.lock().unwrap_or_else(|e| e.into_inner());
                 *kept = *camera;
                 // The feature's own copy: it lives as long as the map.
-                let [to_view, to_clip] = &mut *kept;
-                map.set_pointer(c"WorldToViewMatrix", to_view.as_mut_ptr().cast());
-                map.set_pointer(c"ViewToClipMatrix", to_clip.as_mut_ptr().cast());
+                bind_rr_guide_params(
+                    &map,
+                    [outputs.albedo.as_raw(), outputs.specular.as_raw(), outputs.normal_roughness.as_raw()],
+                    outputs.hit_distance.as_raw(),
+                    raw_route || crate::rrhit::wanted(),
+                    *has_hit,
+                    &mut *kept,
+                );
+                // The reactive mask, only when the decode wrote one
+                // (LARP_RR_REACTIVE_MASK=1); unset otherwise, as before.
+                if let Some(reactive) = reactive {
+                    map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive);
+                }
             }
             map.set_resource(c"Color", color);
             map.set_resource(c"Output", out);
@@ -1885,6 +2050,21 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         state.after_foreign(list);
         // The list's run needs the feature: released only after it.
         list.hold(Box::new(feature));
+        let reconstructed = succeeded(result).then_some(rr);
+        if let Some(frame) = raw_exit.boot.take() {
+            list.after_signal(move |fence| {
+                let submitted = fence.queue == crate::queues::GRAPHICS && fence.value != u64::MAX;
+                crate::rrraw::state::boot_evaluated(
+                    frame,
+                    raw_hit_recorded && submitted,
+                    reconstructed == Some(true) && submitted,
+                    submitted,
+                );
+            });
+        }
+        let raw_result = if raw_eval.raw { reconstructed.map(|r| r && raw_hit_recorded) } else { reconstructed };
+        let counts_as_fallback = raw_exit.report(raw_result);
+        let _ = counts_as_fallback;
         pause_history_noted(succeeded(result));
         if succeeded(result) {
             EVALUATED.fetch_add(1, Relaxed);
@@ -1917,7 +2097,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 },
             );
         } else if rr {
-            rr_broke("an evaluation failed");
+            if raw_route {
+                raw_rr_failed("an evaluation failed", Some(result));
+            } else {
+                rr_broke("an evaluation failed");
+            }
         } else {
             once_failed("evaluating", result);
         }
@@ -1988,9 +2172,162 @@ fn rr_fell_back(why: Option<&'static str>, render: [u32; 2], seen: Option<([u32;
 }
 
 fn rr_broke(why: &'static str) {
+    crate::rrdecode::release_unused_targets();
     if !RR_BROKEN.swap(true, Relaxed) {
         tracing::warn!("DLSS Ray Reconstruction failed ({why}); DLSS Super Resolution does the upscaling from now on");
     }
+}
+
+/// Whether DLSS Ray Reconstruction is actively denoising this run (ported from LMB v0.8.1).
+pub fn rr_active() -> bool {
+    crate::gbuffer::watching() && !RR_BROKEN.load(Relaxed)
+}
+
+/// Whether a Ray Reconstruction call has failed at any point in this boot (ported from LMB
+/// v0.8.1; this fork latches `RR_BROKEN` for the run).
+pub(crate) fn rr_broken() -> bool {
+    RR_BROKEN.load(Relaxed)
+}
+
+/// Whether Ray Reconstruction is denoising the frames right now (ported from LMB v0.8.1). This
+/// fork has no sustained-fallback state, so an active, unbroken RR is denoising.
+pub fn rr_denoising() -> bool {
+    rr_active()
+}
+
+static LIVE_CONTEXTS: Mutex<Vec<(usize, [u32; 2], [u32; 2], bool)>> = Mutex::new(Vec::new());
+static LIVE_MAX_RENDER_DIMS: AtomicU64 = AtomicU64::new(0);
+static LIVE_MAX_OUTPUT_DIMS: AtomicU64 = AtomicU64::new(0);
+static LAST_DISPATCH_RENDER_DIMS: AtomicU64 = AtomicU64::new(0);
+static LAST_DISPATCH_OUTPUT_DIMS: AtomicU64 = AtomicU64::new(0);
+
+fn pack_dims(dims: [u32; 2]) -> u64 {
+    (u64::from(dims[0]) << 32) | u64::from(dims[1])
+}
+
+fn unpack_dims(packed: u64) -> [u32; 2] {
+    [(packed >> 32) as u32, packed as u32]
+}
+
+/// Recomputes the live contexts' largest render and output sizes (ported from LMB v0.8.1).
+fn sync_live_max_sizes(contexts: &[(usize, [u32; 2], [u32; 2], bool)]) {
+    let mut mr = [0u32; 2];
+    let mut mo = [0u32; 2];
+    for &(_, r, o, _) in contexts {
+        mr[0] = mr[0].max(r[0]);
+        mr[1] = mr[1].max(r[1]);
+        mo[0] = mo[0].max(o[0]);
+        mo[1] = mo[1].max(o[1]);
+    }
+    if crate::rrraw::state::boot_mode() {
+        let old = LIVE_MAX_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+        if old != 0 && old != pack_dims(mr) {
+            crate::rrraw::state::reset_boot_generation();
+        }
+    }
+    LIVE_MAX_RENDER_DIMS.store(pack_dims(mr), std::sync::atomic::Ordering::Release);
+    LIVE_MAX_OUTPUT_DIMS.store(pack_dims(mo), std::sync::atomic::Ordering::Release);
+    if contexts.is_empty() {
+        LAST_DISPATCH_OUTPUT_DIMS.store(0, std::sync::atomic::Ordering::Release);
+        LAST_DISPATCH_RENDER_DIMS.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn record_dispatched_sizes(render: [u32; 2], upscale: [u32; 2]) {
+    if render[0] == 0 || render[1] == 0 || upscale[0] == 0 || upscale[1] == 0 {
+        return;
+    }
+    LAST_DISPATCH_OUTPUT_DIMS.store(pack_dims(upscale), std::sync::atomic::Ordering::Release);
+    LAST_DISPATCH_RENDER_DIMS.store(pack_dims(render), std::sync::atomic::Ordering::Release);
+}
+
+fn register_live_context(ptr: usize, render: [u32; 2], output: [u32; 2], rr: bool) {
+    let (had_rr, watching) = {
+        let mut guard = LIVE_CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+        let had_rr = guard.iter().any(|&(_, _, _, live_rr)| live_rr);
+        guard.retain(|&(p, _, _, _)| p != ptr);
+        guard.push((ptr, render, output, rr));
+        sync_live_max_sizes(&guard);
+        (had_rr, guard.iter().any(|&(_, _, _, live_rr)| live_rr))
+    };
+    crate::gbuffer::watch(watching);
+    if rr {
+        crate::rrdecode::prepare();
+    }
+    if had_rr && !watching {
+        teardown_rr_globals();
+    }
+}
+
+fn unregister_live_context(ptr: usize) {
+    let (any_rr, was_rr) = {
+        let mut guard = LIVE_CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+        let was_rr = guard.iter().any(|&(p, _, _, rr)| p == ptr && rr);
+        guard.retain(|&(p, _, _, _)| p != ptr);
+        sync_live_max_sizes(&guard);
+        (guard.iter().any(|&(_, _, _, rr)| rr), was_rr)
+    };
+    if was_rr && !any_rr {
+        teardown_rr_globals();
+    }
+}
+
+/// Returns the actively dispatched `(render, upscale)` dimensions (clamped up to live context
+/// maxima) only when a live upscaler context has dispatched (ported from LMB v0.8.1).
+pub(crate) fn live_sizes() -> Option<([u32; 2], [u32; 2])> {
+    let lr = LIVE_MAX_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    let lo = LIVE_MAX_OUTPUT_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    let dr = LAST_DISPATCH_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    let do_ = LAST_DISPATCH_OUTPUT_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    if lr == 0 || lo == 0 || dr == 0 || do_ == 0 {
+        return None;
+    }
+    let l_render = unpack_dims(lr);
+    let d_render = unpack_dims(dr);
+    let output = unpack_dims(do_);
+    let render = [l_render[0].max(d_render[0]), l_render[1].max(d_render[1])];
+    (render[0] > 0 && render[1] > 0 && output[0] > 0 && output[1] > 0).then_some((render, output))
+}
+
+/// The last dispatched render size, else the live contexts' largest render size (ported from LMB
+/// v0.8.1).
+pub(crate) fn raw_render() -> Option<[u32; 2]> {
+    let dispatched = LAST_DISPATCH_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    let live = LIVE_MAX_RENDER_DIMS.load(std::sync::atomic::Ordering::Acquire);
+    if dispatched != 0 {
+        Some(unpack_dims(dispatched))
+    } else {
+        (live != 0).then(|| unpack_dims(live))
+    }
+}
+
+/// Converts the trace pose through the same handedness and translation path as the stock resolve
+/// camera (ported from LMB v0.8.1).
+pub(crate) fn raw_trace_camera_matrices(
+    camera: crate::rrraw::hit::Camera,
+    render: [u32; 2],
+    planes: [f32; 2],
+    fov: f32,
+    depth_inverted: bool,
+) -> Option<[[[f32; 4]; 4]; 2]> {
+    if (camera.projection[3][2] > 0.0) != depth_inverted {
+        return None;
+    }
+    let scale = [camera.projection[0][0], camera.projection[1][1]];
+    let camera = crate::rrhit::GpuCamera::from_rh_pose(camera.world_to_view, camera.position, scale)?;
+    if planes.iter().any(|p| p.is_nan()) || render[0] == 0 || render[1] == 0 {
+        return None;
+    }
+    let near = f64::from(planes[0].min(planes[1]));
+    let far = f64::from(planes[0].max(planes[1]));
+    let aspect = if camera.scale[0] > 0.0 && camera.scale[1] > 0.0 {
+        f64::from(camera.scale[1] / camera.scale[0])
+    } else {
+        f64::from(render[0]) / f64::from(render[1])
+    };
+    let (to_clip_f64, _, _) = crate::dlssfg::perspective_lh(near, far, f64::from(fov), aspect, depth_inverted)?;
+    let to_clip = to_clip_f64.map(|row| row.map(|v| v as f32));
+    Some([camera.world_to_view_lh, to_clip])
 }
 
 /// `LARP_RR_HOLD_FRAMES`: while the RR feature still answers (Super
@@ -2065,6 +2402,99 @@ fn hold_rr_miss(
         && dispatch.saturating_sub(last_rr) <= hold
 }
 
+const RR_NO_CAMERA: &str = "no matching camera record (camera hook)";
+
+/// Logs the raw chain's first Ray Reconstruction failure without latching stock
+/// RR broken (ported from LMB v0.8.1).
+fn raw_rr_failed(why: &'static str, result: Option<u32>) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    COUNT.fetch_add(1, Relaxed);
+    if !SAID.swap(true, Relaxed) {
+        tracing::warn!(
+            ngx = ?result.map(|r| format!("{r:#x}")),
+            fails = COUNT.load(Relaxed),
+            "LARP_RR_RAW_RR_FAILED why=\"{why}\" (said once; the raw chain stands down, stock Ray Reconstruction is left as it was)"
+        );
+    }
+}
+
+/// Reports a raw-chain evaluate's outcome exactly once on every exit out of
+/// the dispatch (ported from LMB v0.8.1).
+struct RawExit {
+    owed: bool,
+    boot: Option<crate::rrraw::state::BootFrame>,
+    report: fn(Option<bool>) -> bool,
+}
+
+impl RawExit {
+    fn new(owed: bool, report: fn(Option<bool>) -> bool) -> Self {
+        Self { owed, report, boot: None }
+    }
+
+    fn report(&mut self, reconstructed: Option<bool>) -> bool {
+        self.owed = false;
+        (self.report)(reconstructed)
+    }
+}
+
+impl Drop for RawExit {
+    fn drop(&mut self) {
+        if let Some(frame) = self.boot.take() {
+            crate::rrraw::state::boot_evaluated(frame, false, false, false);
+        }
+        if self.owed {
+            (self.report)(None);
+        }
+    }
+}
+
+/// One-shot diagnostic of the raw trace camera's eye origin against the title's
+/// viewport camera (`LARP_RR_RAW_CAMERA_ORIGIN`, ported from LMB v0.8.1).
+fn note_raw_camera_origin(
+    camera: &crate::rrraw::hit::Camera,
+    hint: impl FnOnce() -> Option<[[f32; 4]; 4]>,
+) {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    static PREVIOUS_POSITION: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+    if REPORTED.load(Relaxed) {
+        return;
+    }
+    let previous = PREVIOUS_POSITION.lock().unwrap_or_else(|e| e.into_inner()).replace(camera.position);
+    if previous.is_some_and(|prior| camera.position.iter().zip(prior).any(|(at, prior)| (at - prior).abs() > 0.01))
+        && let Some(hint) = hint()
+        && let Some(origin) = crate::rrraw::guides::surfaces::eye_origin_from_hint(camera, &hint)
+        && !REPORTED.swap(true, Relaxed)
+    {
+        tracing::info!("LARP_RR_RAW_CAMERA_ORIGIN origin={origin:?}");
+    }
+}
+
+/// Unconditionally writes `DLSSD.SpecularHitDistance` (to null when the
+/// hit-distance guide is disabled or unavailable this frame) so stale bindings
+/// never persist across frames or resizes (ported from LMB v0.8.1).
+fn bind_rr_guide_params(
+    map: &Map,
+    guides: [*mut std::ffi::c_void; 3],
+    hit_distance_raw: *mut std::ffi::c_void,
+    wanted: bool,
+    has_hit: bool,
+    camera: &mut [[[f32; 4]; 4]; 2],
+) {
+    map.set_resource(c"DLSS.Input.DiffuseAlbedo", guides[0]);
+    map.set_resource(c"DLSS.Input.SpecularAlbedo", guides[1]);
+    map.set_resource(c"GBuffer.Normals", guides[2]);
+    let hit = if wanted && has_hit {
+        hit_distance_raw
+    } else {
+        std::ptr::null_mut()
+    };
+    map.set_resource(c"DLSSD.SpecularHitDistance", hit);
+    let [to_view, to_clip] = camera;
+    map.set_pointer(c"WorldToViewMatrix", to_view.as_mut_ptr().cast());
+    map.set_pointer(c"ViewToClipMatrix", to_clip.as_mut_ptr().cast());
+}
+
 /// The G-buffer's guide targets and the title's camera (world to view, view
 /// to clip) for a `render`-sized dispatch, or why ray reconstruction cannot
 /// do it.
@@ -2073,6 +2503,7 @@ fn rr_inputs(
     planes: [f32; 2],
     fov: f32,
     depth_inverted: bool,
+    raw_matrices: Option<Result<[[[f32; 4]; 4]; 2], &'static str>>,
 ) -> Result<(crate::gbuffer::Guides, [[[f32; 4]; 4]; 2]), &'static str> {
     if RR_BROKEN.load(Relaxed) {
         return Err("a ray reconstruction call failed earlier in the run");
@@ -2081,24 +2512,91 @@ fn rr_inputs(
         return Err("the guide decode pass is not made (yet)");
     }
     let guides = crate::gbuffer::guides(render)?;
-    let camera = crate::dlssfg::camera_matrices(planes, fov, depth_inverted)
-        .ok_or("no title camera that fits the dispatch (the camera hook)")?;
+    let camera = match raw_matrices {
+        Some(result) => result?,
+        None => crate::dlssfg::camera_matrices(planes, fov, depth_inverted).ok_or(RR_NO_CAMERA)?,
+    };
     Ok((guides, camera))
 }
 
-/// The guides decoded on `list` from the G-buffer's targets.
+/// Everything the guide decode and the raw guide chain need for one evaluate.
+struct GuideCall<'a> {
+    camera: &'a [[[f32; 4]; 4]; 2],
+    color: Option<&'a ID3D12Resource>,
+    render: [u32; 2],
+    depth: Option<&'a ID3D12Resource>,
+    planes: [f32; 2],
+    depth_inverted: bool,
+    title_depth: This,
+    title_jitter: [f32; 2],
+    raw_route: bool,
+    boot_raw: Option<crate::rrraw::state::BootFrame>,
+    raw_depth: Option<&'a ID3D12Resource>,
+    trace_camera: Option<crate::rrraw::hit::Camera>,
+    surface_key: Option<crate::rrraw::guides::surfaces::FrameKey>,
+}
+
+/// The guides decoded on `list` from the G-buffer's targets, plus the raw
+/// hit-distance/surface chain when the raw route runs; returns the outputs and
+/// whether the hit-distance guide is bound this frame.
 fn rr_guides(
     list: &crate::host::HostList,
     guides: &crate::gbuffer::Guides,
-    camera: &[[[f32; 4]; 4]; 2],
-    color: Option<&ID3D12Resource>,
-    render: [u32; 2],
-) -> Result<Arc<crate::rrdecode::Outputs>, &'static str> {
+    call: &GuideCall<'_>,
+) -> Result<(Arc<crate::rrdecode::Outputs>, bool), &'static str> {
     let [albedo, normals, specular] = guides.targets.map(|t| input_resource(list, t));
     let (Some(albedo), Some(normals), Some(specular)) = (albedo, normals, specular) else {
         return Err("a G-buffer target has no host copy");
     };
-    crate::rrdecode::record(list, [albedo, normals, specular], guides.albedo_srgb, color, camera, render)
+    let (outputs, decoded_hit) = crate::rrdecode::record(
+        list,
+        [albedo, normals, specular],
+        guides.albedo_srgb,
+        call.color,
+        call.camera,
+        call.render,
+        call.depth,
+        call.planes,
+        call.depth_inverted,
+    )?;
+    if !call.raw_route {
+        return Ok((outputs, decoded_hit));
+    }
+    let targets = crate::rrraw::guides::Targets {
+        specular: &outputs.specular,
+        normals: &outputs.normal_roughness,
+        hit: &outputs.hit_distance,
+    };
+    let has_hit = if let Some(frame) = call.boot_raw {
+        let depth = call.raw_depth.ok_or("the raw evaluate has no scene depth")?;
+        let trace = crate::rrraw::boot_hit_trace(
+            frame,
+            depth,
+            call.render,
+            call.trace_camera.unwrap_or_else(|| crate::rrraw::hit::Camera::from_lh(*call.camera)),
+        )?;
+        crate::rrraw::record_surface_chain(
+            list,
+            &trace,
+            depth,
+            &outputs.albedo,
+            targets,
+            call.title_jitter,
+            frame.token,
+            call.surface_key,
+        )?;
+        true
+    } else {
+        crate::rrraw::guide_hit(
+            list,
+            input_resource(list, call.title_depth),
+            &outputs.albedo,
+            targets,
+            call.render,
+            call.title_jitter,
+        )
+    };
+    Ok((outputs, has_hit))
 }
 
 // SAFETY: two integers that name NGX objects; they are used under `LOCK`.
@@ -2399,6 +2897,118 @@ mod tests {
             let got = hold_rr_miss(hold, last, at, same, ready, resident);
             assert_eq!(got, held, "{hold} {last} {at} {same} {ready} {resident}");
         }
+    }
+}
+
+#[cfg(test)]
+mod rr_raw_tests {
+    use super::*;
+
+    thread_local! {
+        static RAW_REPORTS: std::cell::RefCell<Vec<Option<bool>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn record_raw_report(reconstructed: Option<bool>) -> bool {
+        RAW_REPORTS.with(|reports| reports.borrow_mut().push(reconstructed));
+        reconstructed == Some(true)
+    }
+
+    fn raw_reports() -> Vec<Option<bool>> {
+        RAW_REPORTS.with(|reports| std::mem::take(&mut *reports.borrow_mut()))
+    }
+
+    #[test]
+    fn rr_raw_evaluate_that_leaves_by_any_exit_reports_exactly_once() {
+        let early_return = || {
+            let _exit = RawExit::new(true, record_raw_report);
+        };
+        early_return();
+        assert_eq!(raw_reports(), [None], "an exit that never reached the evaluate reports that nothing ran");
+
+        let mut exit = RawExit::new(true, record_raw_report);
+        assert!(exit.report(Some(true)));
+        drop(exit);
+        assert_eq!(raw_reports(), [Some(true)], "a reported evaluate is not reported again on the way out");
+
+        let mut refused = RawExit::new(true, record_raw_report);
+        assert!(!refused.report(Some(false)));
+        drop(refused);
+        assert_eq!(raw_reports(), [Some(false)]);
+
+        drop(RawExit::new(false, record_raw_report));
+        assert_eq!(raw_reports(), [], "the control: an evaluate that owes no report sends none");
+        let mut stock = RawExit::new(false, record_raw_report);
+        stock.report(Some(true));
+        drop(stock);
+        assert_eq!(raw_reports(), [Some(true)], "its own result still goes through the one report call");
+    }
+
+    #[test]
+    fn rr_hit_distance_param_explicitly_clears_persistent_ngx_map_when_missing_or_unwanted() {
+        use std::collections::HashMap;
+        use std::ffi::{CStr, c_void};
+
+        #[repr(C)]
+        struct FakeParams {
+            head: Params,
+            entries: HashMap<String, usize>,
+        }
+
+        unsafe extern "C" fn fake_set_d3d12(params: *mut Params, name: *const u8, value: *mut c_void) {
+            let fake = unsafe { &mut *(params as *mut FakeParams) };
+            let key = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy().into_owned();
+            fake.entries.insert(key, value as usize);
+        }
+
+        unsafe extern "C" fn fake_set_ptr(params: *mut Params, name: *const u8, value: *mut c_void) {
+            let fake = unsafe { &mut *(params as *mut FakeParams) };
+            let key = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy().into_owned();
+            fake.entries.insert(key, value as usize);
+        }
+
+        let mut vtable = [0usize; 17];
+        let layout = LAYOUTS[0];
+        vtable[layout.set_d3d12] = fake_set_d3d12 as *const () as usize;
+        vtable[layout.set_pointer] = fake_set_ptr as *const () as usize;
+        let mut fake = FakeParams {
+            head: Params { vtable: vtable.as_ptr() },
+            entries: HashMap::new(),
+        };
+        let map = Map { params: (&raw mut fake.head), layout };
+
+        let guides = [0xA100usize as *mut c_void, 0xA200usize as *mut c_void, 0xA300usize as *mut c_void];
+        let mut camera = [[[0.0f32; 4]; 4]; 2];
+        let tex_a = 0x1000_1000usize as *mut c_void;
+        let tex_b = 0x2000_2000usize as *mut c_void;
+        let tex_c = 0x3000_3000usize as *mut c_void;
+
+        // Frame 1: valid guide -> binds guides, camera matrices, and tex_a.
+        bind_rr_guide_params(&map, guides, tex_a, true, true, &mut camera);
+        assert_eq!(fake.entries.get("DLSS.Input.DiffuseAlbedo").copied(), Some(guides[0] as usize));
+        assert_eq!(fake.entries.get("DLSS.Input.SpecularAlbedo").copied(), Some(guides[1] as usize));
+        assert_eq!(fake.entries.get("GBuffer.Normals").copied(), Some(guides[2] as usize));
+        assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_a as usize));
+        assert_eq!(fake.entries.get("WorldToViewMatrix").copied(), Some(camera[0].as_ptr() as usize));
+        assert_eq!(fake.entries.get("ViewToClipMatrix").copied(), Some(camera[1].as_ptr() as usize));
+
+        // Frame 2: failed snapshot -> MUST explicitly clear persistent map entry to null (not retain tex_a).
+        bind_rr_guide_params(&map, guides, tex_a, true, false, &mut camera);
+        assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
+
+        // Frame 3: valid guide after recovery -> binds tex_b.
+        bind_rr_guide_params(&map, guides, tex_b, true, true, &mut camera);
+        assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_b as usize));
+
+        // Frame 4: resize allocates new output tex_c, followed by failed snapshot -> clears to null.
+        bind_rr_guide_params(&map, guides, tex_c, true, true, &mut camera);
+        assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_c as usize));
+        bind_rr_guide_params(&map, guides, tex_c, true, false, &mut camera);
+        assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
+
+        // Frame 5: wanted=false even with has_hit=true -> explicitly null.
+        bind_rr_guide_params(&map, guides, tex_c, true, true, &mut camera);
+        bind_rr_guide_params(&map, guides, tex_c, false, true, &mut camera);
+        assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
     }
 }
 
