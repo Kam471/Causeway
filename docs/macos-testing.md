@@ -272,6 +272,114 @@ value, struct field or worker-thread state; offline `XUser`/`XNetworking`, strea
 title-data patch) and optionally add an opt-in net diagnostic/debug build to confirm
 `WinHttpConnect` denial. Keep PR #19 draft.
 
+**MacBook Pro M2 Pro (16 GB) LAN validation (PR #19 head `72b90bc1`, D3DMetal 4.0b4 overlay):**
+
+**Machine and setup:** MacBook Pro `Mac14,9`, Apple M2 Pro 10-core, 16 GB unified,
+macOS 27.2 (26B123) arm64; battery began at 8% discharging and ended on AC at 19%; free disk
+135 -> 129 GiB; swap 7168M total / 5429.88M used -> 4096M total / 3078.44M used;
+`ALL_WINE_STOPPED` before and after; `/Volumes/GTA6` mounted read-only then unmounted cleanly.
+The test ran against a read-only detached checkout of `72b90bc1` from 20:33:57Z preflight to
+21:08:36Z Play crash. A fresh kit built with `make-kit.sh --test` in 9m51s (exit 0; asset
+policy pass; 67 offline synthetic shaders; launcher Node 362/366 passed with 4 skipped;
+src-tauri 191/196 passed with 5 ignored; Chromium UI passed); `verify.mjs --kit --rosetta`
+passed 21/21 (transfer p50 172-199 us, p95 230-563 us, max 2.95-3.24 ms). The private guest
+zip and `play/bin/larp.exe` SHA-256 matched the staged fixed-head artifacts, its
+`layer-version.txt` is 62, and the 2.11.0 `Causeway.app --dry-run` printed valid layer/play
+paths without a layer 62 vs 63 error.
+
+**D3DMetal 4.0b4 overlay and LAN:** the runtime came from Apple's official GPTK 4.0 beta 4
+evaluation DMG (`D3DMetal.framework` 4.0b4). Editing a copy of `/Applications/CrossOver.app`
+invalidated CodeWeavers' stapled notarization ticket (`Contents/CodeResources`) and left
+quarantined symlinks (`xattr -dr` without `-s` skips symlinks), which caused macOS 27 to
+report the copy as damaged and `SIGKILL` `cxgettext`/`wine`/`wineloader`. The clean method
+used a non-`.app` overlay directory (`~/Causeway-cx/cx-gptk4-root`) symlinked into the
+untouched notarized `/Applications/CrossOver.app` 26.3.0.39832 for `wineloader`,
+`wineserver` and `cxgettext`, overriding only `lib64/apple_gptk/` with GPTK 4.0b4 and
+pointing `D3DMETAL_FRAMEWORK_PATH` at GPTK 4.0b4. It produced zero popups; the installed app
+and old bottle were untouched. The dedicated `CausewayGPTK4` bottle used `win10_64`,
+`CX_GRAPHICS_BACKEND=d3dmetal`, `Z:` -> `/` and `Y:` -> home. Loaded in-process modules
+were `d3d12`, `d3d12core`, `d3dmetal`, `libd3dshared.dylib`, `libmetalirconverter.dylib`,
+`libmetalmetricsinterpose.dylib` and `agxmetalg14x`. `/Volumes/GTA6` came from a read-only SMB
+share over Tailscale direct LAN (~10 ms); sequential 16 MiB reads (1 MiB reads, while kit
+build/download ran) measured 2.00 MiB/s (16.8 Mbps) then 2.81 MiB/s (23.6 Mbps), with an
+earlier 32 MiB sample at 4.45 MiB/s.
+
+**Synthetic gate PASS (14 s, exit 0):** `guest-check --graphics --present` reported feature
+level 12.0, SM 6.8, enhanced barriers true, binding tier 3, typed UAV, wave ops 32-32, int64,
+mesh, DXR 1.1 false (software ray mode), barycentrics, stencil ref, GPU upload true, local
+budget 12,124 MiB and four shared budget cases. Draws/Present were 33,153 / 83,635 / 83,635 /
+33,153 px across four frames and two resizes; simulated direct/compute queue recovery and
+swap-chain recreation were true with 0 PageFaults and 0 fence timeouts. D32 6/6 and D24 6/6
+passed. UI composition passed downsampled, fractional, centred and HDR10 cases; four-part
+indirect clamp matched 1,280 words / 259,200 groups (serial fallback); mesh linked/replay/
+indirect matched 288 words/weights; 64-bit atomics returned 24 texels / 512 returns with
+`lockRecovery` true; packed lighting 24,192/24,192; sample offsets 416 in 13 programs;
+gradients 384 in 12; gather 512 in 4; RGB32 4,992 in 13; 3D volume 16,384 in 4 split cases;
+software ray 64 rays / 768 results.
+
+**Prepare shaders PASS:** `--translate-only --jobs 2` finished in 495 s wall (491 s reported,
+416 s translation) with 25,753 of 25,985 containers ready (exact expected), no pipelines,
+1.1 GiB cache after prep (1.0 GiB shaders, 0 B pipelines) and 130 GiB free.
+
+**Bounded real Play (cold pipeline cache, Air Play #4 parity settings, 20:57:47-21:08:36Z):**
+the run lasted 649.0 s (10m49s) and exited `rc=5` on the crash. Settings included
+`LARP_RESOLUTION=1920x1080`, `LARP_METAL_PRESENT_MAX=720` (output 1280x720 in a 1504x816
+client), windowed 30 FPS, RT off, `--card-budget 3072 --stream-budget 2400`,
+`LARP_APPLE_BUDGET=1`, `LARP_PIPELINE_WORKERS=2`, `LARP_METAL_PIPELINE_LIBRARY=1`,
+`LARP_SHADER_REPLACE=0`, mods/vise off, `ROSETTA_ADVERTISE_AVX=1`, `-- -skipToIIS`, and
+upper/lowercase loopback Breakpad proxy variables `http://127.0.0.1:1` with
+`NO_PROXY=localhost,127.0.0.1`. Five modules and 924 imports resolved with 0 missing; Rosetta
+translated 1,161 incompatible instructions (1,147 vector stores, 6 clear loops, 8 write-back
+loops, 0 skipped). Cold pipeline cache: 0 prior entries (58 warm-listed); runtime queued about
+50,247 graphics/compute pipelines then about 10,123 compute pipelines on screen. At exit,
+51,849 pipelines were created without a blob (50,469 graphics in 73.96 s, max 214.3 ms;
+1,380 compute in 1,036.5 s cumulative worker time, max 42.2 s; 0 mesh), 67 reloaded with a
+blob (55 compute in 4.8 ms; 12 graphics in 25.4 ms), and 51,839 blob entries were written
+(12.7 MiB compressed payload; 0 write failures/refused/damaged). Final cache was 1.4 GiB:
+1.0 GiB shaders and 328 MiB pipelines (including `created-pipelines.bin` 36M,
+`created-shaders.bin` 87M, `warm-manifest-v1.bin` 1,660,968 B, `drawn-pipelines.txt` 15
+entries, `used-pipelines.txt` 18 entries, dstorage 8 KiB). There were 0
+`MTLCompilerService` crashes and 1 `cpu_resource.diag`. The 1,827-line log had 0 errors and
+135 warnings (123 `larp_gpu::hitch`, 5 `larp_gpu::pipeline`, 2 host-DLL refused, 1 each
+hostcaps/gameinput/descriptor::host/pipeline::make/sparse); D3DMetal Unsupported was 2
+(`ShaderCacheControl`, `ID3D12Device3::EnqueueMakeResident`). UI locked at 30.0 fps on steady
+screens and hitched to 5.5-28.4 fps during heavy compute compiles/transitions (not gameplay
+FPS). Peak VRAM was 1,610/12,124 MiB (card target 2,816/3,072 MiB), RSS 802-1,523 MiB, swap
+3,147.56M -> 3,078.44M, and free disk dipped 1.3 GiB (130.26 -> 128.77-129.42 GiB). The Wine
+crash thread list showed 100+ `audio_client_timer` threads; this is noted separately and was
+not established as a crash cause.
+
+**Progression and crash:** window up at 20:59:00 at 30 fps / 1 draw while compiling; at
+21:03:25 `ACCOUNT PICKER` (`PLAYER (A)`) at 30.0 fps / 19 draws (overlay 993/10112 at
+21:06:10); a 0 ms `osascript` key-code-36 tap at 21:04:34 did not advance, while a 350 ms
+CGEvent Return at 21:06:20 advanced to `NAVIGATION EXPERIENCE` (Minimap (Dynamic), CONTINUE
+(A)) at 28-30 fps / 20 draws; another 350 ms Return at 21:06:44 advanced to `LEGAL NOTICES`
+(photosensitivity countdown 2) at 19->30 fps / 25 draws; 21:07:03-21:07:33 loading spinner
+at 25-31.8 fps / 2-3 draws (overlay 1084/10123, LAN RX 1.70 -> 1.84 GB, VRAM 1,497 -> 1,610
+MiB); first `0xc0000005` logged at 21:07:49; fatal dialog and process exit `rc=5` at
+21:08:34-36 (last 28.4 fps). Main menu/world was not reached. Sanitized crash summary: an
+unhandled `0xc0000005` page fault on read at offset `0x38` with `rax=0` on a title worker
+thread; `crashes.log` had 4 consecutive unhandled read-0x38 entries (later entries noted a
+dump attempt already in progress); the 7-frame call chain (4 inside the title image, 1 in
+larp, kernel32, ntdll) matches the Air Play #4 second crash signature. At crash free disk was
+129.42 GiB, swap 3,078.44M and VRAM 1,610/12,124 MiB, showing the crash is independent of
+8 GB RAM/swap/memory pressure and shader/pipeline cache.
+
+**Accounting and conclusion:** Tailscale counters ran from baseline 20:33:57Z (Rx 0 / Tx 0)
+through before Prepare 20:48:49Z (Rx 46,739,372 / Tx 1,416,628), after Prepare 20:57:11Z
+(Rx 648,072,440 / Tx 20,444,464; ~601 MB RX during prep), Play start 20:57:47Z (Rx 648,072,796
+/ Tx 20,444,756), Play end 21:08:36Z (Rx 1,906,553,356 / Tx 68,781,940; ~1.258 GB RX during
+Play) to final teardown (Rx 1,906,571,680 / Tx 68,805,584). Total RX delta was 1,906,571,680 B
+= 1.907 GB (1.776 GiB), 38.13% of the 5 GB decimal cap (35.51% of 5 GiB); TX delta was
+68,805,584 B = 68.81 MB (65.62 MiB). This was direct LAN, not metered cellular, but counters
+were recorded. On the 16 GB M2 Pro with LAN, D3DMetal 4.0b4 and a cold cache, all synthetic,
+graphics and Prepare shaders gates pass, cold cache building works (51,839 blobs written,
+0 failures, 0 `MTLCompilerService` crashes, warm manifest saved 1,660,968 B), and UI reaches
+`ACCOUNT PICKER` -> `NAVIGATION EXPERIENCE` -> `LEGAL NOTICES` -> loading spinner before the
+same deterministic title-module worker-thread `0xc0000005` reproduces. This is not a
+RAM/swap/GPU/shader-cache issue; private PC-side inspection of the faulting function remains
+the next step. Keep PR #19 draft.
+
 ```sh
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
 ```
@@ -327,7 +435,7 @@ live output.
 | [Sparse geometry](macos.md#sparse-geometry) | Optional after a successful baseline. Expect `tileTier` 2 or higher and `tileWords` 262144. Turn it off after any fault or missing geometry. Keep the Wine sparse guard at its default. |
 | [Wide tile passes](macos.md#wide-tile-passes) | With the D3DMetal switch on, expect 259,200 groups across four parts and a reset to group zero. Check `indirectGroups` and `groupParts` in the report. |
 | Depth | Look for six true results each on D32 and D24. D3DMetal 3.0 fails D24 copy/upload/clone; D3DMetal 4.0 beta 4 initially showed 4/6 exact because Apple Silicon f32-backed D24 rounds copies by +1 LSB in the upper range (206/1,152 texels on the Air). The guest now accepts only exact or +/-1 LSB D24 copies on the D3DMetal backend; D32 stays exact and zero/unwritten/stale/byte-shift/dense-row/other failures still fail. Set `CAUSEWAY_DEPTH_DIAG=1` to print `matched` (exact), `rounded`, structural counts and the first mismatched word/state. |
-| Graphics runtime | Compare `profile` with `d3d12Provider`, `d3d12CoreProvider` and `dxgiProvider`. Check [library hints](macos.md#d3dmetal-compatibility) before comparing graphics results. D3DMetal 3.0 can pass most synthetic checks but reports enhanced barriers false and cannot create a host device for shader preparation or Play. D3DMetal 4.0 beta 4 sets enhanced barriers true; grafted GPTK DLLs report hints as `unknown` because they carry no VERSIONINFO resource. |
+| Graphics runtime | Compare `profile` with `d3d12Provider`, `d3d12CoreProvider` and `dxgiProvider`. Check [library hints](macos.md#d3dmetal-compatibility) before comparing graphics results. D3DMetal 3.0 can pass most synthetic checks but reports enhanced barriers false and cannot create a host device for shader preparation or Play. D3DMetal 4.0 beta 4 sets enhanced barriers true; GPTK 4.0 forwarder DLLs report hints as `unknown` because they carry no VERSIONINFO resource. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), [416 offset sample values in 13 programs](macos.md#texture-sample-offsets) on D3DMetal, four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features still block this stage; D3DMetal 3.0 lacks enhanced barriers and D24 copies. D3DMetal 4.0 beta 4 enables enhanced barriers and passes after the guest's D24 +/-1 LSB rounding allowance and post-Present queue fence wait; all four `D3DM_MTL4`/queue-recovery combinations passed four frames across two resizes on the M2 Air. |
 
 If you also have a trusted game installation, the separate [**Check imports…**](macos.md#check-game-imports)
