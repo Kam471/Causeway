@@ -44,6 +44,9 @@ pub(super) const CONTROLS: &[Control] = &[
     row(64, "LARP_FED_CBV_SNAPSHOT", r#""0""#),
     row(64, "LARP_PROMOTED_CBV_BOUNDS", r#""0""#),
     row(64, "LARP_DRIVER_CACHE_PRESSURE_TRIM", r#""0""#),
+    row(64, "LARP_FINITE_BLOOM", r#""1""#),
+    row(64, "LARP_DECAL_FINITE_MATH", r#""0""#),
+    row(64, "LARP_ROAD_NORMAL_GRADIENTS", r#""0""#),
     row(62, "LARP_BARRIER_COMPUTE_WRITES", r#""0""#),
     row(62, "LARP_REFLEX_SLEEP_GUARD", r#""0""#),
     row(62, "LARP_RT_SHORT_SCRATCH", r#""0""#),
@@ -356,7 +359,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 139);
+        assert_eq!(names.len(), 142);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
