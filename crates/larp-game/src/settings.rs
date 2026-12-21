@@ -70,7 +70,12 @@ pub enum Target {
     /// GIMZZY: every quality setting of the title at its highest: 0 default, 1 ultra.
     Graphics,
     /// GIMZZY: the picture's window, borderless over its monitor (`larp_gpu::ask_fullscreen`): 0 off, 1 on.
+    /// The old row, kept for `LARP_DISPLAY_MODE_ROW=0`.
     Fullscreen,
+    /// One row for the window's display mode (`larp_gpu::set_borderless`):
+    /// 0 windowed, 1 borderless, 2 full screen (both a borderless window over
+    /// the monitor). Stored as `display_mode` in settings.ini.
+    DisplayMode,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
@@ -127,6 +132,7 @@ impl Target {
             Target::Exposure => Some("0.0 EV"),
             Target::Reflex => Some("on"),
             Target::Fullscreen => Some("off"),
+            Target::DisplayMode => Some("windowed"),
             Target::MfgUnlocker => Some("on"),
             Target::VehicleCamera => Some("auto"),
             Target::KeyPrompts => Some("off"),
@@ -164,6 +170,7 @@ impl Target {
             | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
+            | Target::DisplayMode
             | Target::RayTracing
             | Target::Graphics
             | Target::VehicleCamera
@@ -300,6 +307,33 @@ impl Setting {
     /// yet.
     pub fn works(&self) -> bool {
         !NOT_WORKING.contains(&self.key)
+    }
+}
+
+/// Whether the one display-mode row replaces the old Fullscreen option
+/// (`LARP_DISPLAY_MODE_ROW`, on unless `0`/`off`; read once). Off restores the
+/// old row, its setting and its window switching.
+pub fn display_mode_row() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| display_mode_row_of(std::env::var("LARP_DISPLAY_MODE_ROW").ok().as_deref()))
+}
+
+/// [`display_mode_row`] for a value of `LARP_DISPLAY_MODE_ROW`: off only for
+/// `0` or `off` (trimmed, any case), as `larp_core::switch_on`.
+pub fn display_mode_row_of(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        let v = v.trim();
+        v == "0" || v.eq_ignore_ascii_case("off")
+    })
+}
+
+/// Whether `def` is an option this build shows: `display_mode` with the new
+/// row, `fullscreen` with the old behaviour. Other options always are.
+pub fn active(def: &Setting) -> bool {
+    match def.key {
+        "display_mode" => display_mode_row(),
+        "fullscreen" => !display_mode_row(),
+        _ => true,
     }
 }
 
@@ -521,6 +555,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("LARP_FULLSCREEN"),
+    },
+    Setting {
+        key: "display_mode",
+        page: Page::Picture,
+        label: "Display mode",
+        about: "Windowed, borderless or full screen (both a borderless window over the whole monitor). Switches the window at once and is kept for the next start; Alt+Enter also switches the window and keeps the mode. At the start, LARP_WINDOW_MODE goes first; an explicit choice here wins over the older LARP_FULLSCREEN.",
+        target: Target::DisplayMode,
+        choices: &[c("windowed", 0.0), c("borderless", 1.0), c("fullscreen", 2.0)],
+        when: When::Now,
+        env: Some("LARP_WINDOW_MODE"),
     },
     Setting {
         key: "mfg_unlocker",
@@ -1011,6 +1055,22 @@ mod when_tests {
         assert_eq!(last.value, 2.0);
         assert!(s.choices.iter().all(|c| c.value <= 2.0), "4.0 exhausted the culling-record pool");
         assert!(s.about.contains("capped at 2"), "{}", s.about);
+    }
+
+    /// The display-mode row replaces the old Fullscreen row, unless
+    /// `LARP_DISPLAY_MODE_ROW` is `0`/`off`, which restores it.
+    #[test]
+    fn the_display_mode_row_has_a_rollback_switch() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("yes")] {
+            assert!(super::display_mode_row_of(on), "{on:?}");
+        }
+        for off in [Some("0"), Some(" 0 "), Some("off"), Some("OFF")] {
+            assert!(!super::display_mode_row_of(off), "{off:?}");
+        }
+        let display = SETTINGS.iter().find(|s| s.key == "display_mode").expect("display_mode row");
+        let fullscreen = SETTINGS.iter().find(|s| s.key == "fullscreen").expect("old fullscreen row");
+        assert_eq!(super::active(display), super::display_mode_row());
+        assert_eq!(super::active(fullscreen), !super::display_mode_row());
     }
 }
 

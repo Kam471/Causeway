@@ -15242,7 +15242,7 @@ impl Host {
                 );
             }
             if FULLSCREEN.load(Ordering::Acquire) {
-                send_fullscreen();
+                let _ = send_fullscreen();
             }
             let copy = self.new_list()?;
             copy.close();
@@ -16251,9 +16251,19 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     }
     // GIMZZY: the menu's fullscreen setting, handed to the window's own thread.
     if message == fullscreen_message() && hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
-        let is = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|w| w.hwnd == hwnd as usize);
-        if is != (wparam != 0) {
-            switch_borderless(HWND(hwnd));
+        if display_mode_row() {
+            // One decision: the shown window switches only when it is not
+            // the mode asked for. Reading the latest ask (not the message's
+            // stale wparam) keeps queued posts from switching it back and
+            // forth.
+            if should_switch(borderless_now(hwnd as usize), FULLSCREEN.load(Ordering::Acquire)) {
+                switch_borderless(HWND(hwnd));
+            }
+        } else {
+            let is = borderless_now(hwnd as usize);
+            if is != (wparam != 0) {
+                switch_borderless(HWND(hwnd));
+            }
         }
         return true;
     }
@@ -16274,12 +16284,71 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     }
     if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
         switch_borderless(HWND(hwnd));
+        if display_mode_row() {
+            // The key's switch is the one place it is decided; keep the
+            // setting and the row it reports to in step with the window.
+            let now = borderless_now(hwnd as usize);
+            FULLSCREEN.store(now, Ordering::Release);
+            if let Some(switched) = ON_ALT_ENTER.get() {
+                switched(now);
+            }
+        }
     }
     true
 }
 
 // GIMZZY: fullscreen from the settings menu.
 static FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the one display-mode row replaces the old Fullscreen option
+/// (`LARP_DISPLAY_MODE_ROW`, on unless `0`/`off`; read once here).
+fn display_mode_row() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch_on("LARP_DISPLAY_MODE_ROW"))
+}
+
+/// Whether a window borderless now (`current`) should switch for the mode
+/// asked (`desired`): only where they differ, so repeated messages of the
+/// window never switch it back and forth.
+fn should_switch(current: bool, desired: bool) -> bool {
+    current != desired
+}
+
+/// Whether `hwnd` is borderless over its monitor now: [`WINDOWED`] keeps how
+/// it was before for that window alone, and nothing else says it.
+fn borderless_now(hwnd: usize) -> bool {
+    WINDOWED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|w| w.hwnd == hwnd)
+}
+
+/// What the layer does after Alt+Enter switched the shown window, given
+/// whether it is now borderless (`larp-hle`'s settings keep the mode, so the
+/// menu's row shows it and the next start opens in it). Only the key calls
+/// it: the menu's own switch ([`set_borderless`]) and the start's do not.
+static ON_ALT_ENTER: OnceLock<fn(bool)> = OnceLock::new();
+
+/// Sets what Alt+Enter's switch is followed by.
+pub fn on_alt_enter(switched: fn(bool)) {
+    let _ = ON_ALT_ENTER.set(switched);
+}
+
+/// Makes the shown window borderless over its monitor (`on`) or puts it
+/// back as it was, as Alt+Enter does, on the window's own thread. False if
+/// no window is shown yet (the wish is kept for when one is).
+pub fn set_borderless(on: bool) -> bool {
+    FULLSCREEN.store(on, Ordering::Release);
+    send_fullscreen()
+}
+
+/// Whether the window the picture is shown in is borderless over its monitor
+/// now, as [`borderless_now`] reads it; none while no window is shown.
+pub fn shown_borderless() -> Option<bool> {
+    let shown = SHOWN_IN.load(Ordering::Acquire);
+    (shown != 0).then(|| borderless_now(shown))
+}
 
 fn fullscreen_message() -> u32 {
     static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -16291,19 +16360,23 @@ fn fullscreen_message() -> u32 {
 /// is a window the wish is kept and sent once there is one.
 pub fn ask_fullscreen(on: bool) {
     FULLSCREEN.store(on, Ordering::Release);
-    send_fullscreen();
+    let _ = send_fullscreen();
 }
 
-fn send_fullscreen() {
+fn send_fullscreen() -> bool {
     let hwnd = SHOWN_IN.load(Ordering::Acquire);
     if hwnd == 0 {
-        return;
+        return false;
     }
     let on = FULLSCREEN.load(Ordering::Acquire);
     tracing::info!(on, "fullscreen: asked of the window");
     // SAFETY: posts a number to the picture's window; no pointers.
-    if let Err(e) = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), fullscreen_message(), WPARAM(usize::from(on)), LPARAM(0)) } {
-        tracing::warn!("fullscreen: the window was not told: {e}");
+    match unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), fullscreen_message(), WPARAM(usize::from(on)), LPARAM(0)) } {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("fullscreen: the window was not told: {e}");
+            false
+        }
     }
 }
 
@@ -16788,7 +16861,40 @@ mod lately_filter_tests {
 
 #[cfg(test)]
 mod borderless_tests {
-    use super::Borderless;
+    use super::{Borderless, should_switch};
+
+    /// The window's switches decided in one place: only when the window is
+    /// not the mode asked for. A menu option left asking for the other mode
+    /// switches once and never again, even with queued asks.
+    #[test]
+    fn the_window_never_switches_back_and_forth() {
+        let run = |mut borderless: bool, desired: &[bool]| {
+            let mut switches = 0;
+            for &want in desired {
+                if should_switch(borderless, want) {
+                    borderless = !borderless;
+                    switches += 1;
+                }
+            }
+            (switches, borderless)
+        };
+        // The reported case: the old option saved off with the start in
+        // borderless: the start wins once, the off ask switches back once,
+        // and the rest of the messages leave it alone.
+        assert_eq!(run(false, &[true, true, true]), (1, true));
+        assert_eq!(run(true, &[false, false, false, false]), (1, false));
+        // Desired off with the window already framed: nothing switches.
+        assert_eq!(run(false, &[false; 200]), (0, false));
+        // Desired on with the window borderless: nothing switches.
+        assert_eq!(run(true, &[true; 200]), (0, true));
+        // Alternating asks settle at the latest mode, one switch each.
+        assert_eq!(run(false, &[true, false, true, false]), (4, false));
+        // A stale ask equal to the window's mode switches nothing.
+        assert!(!should_switch(false, false));
+        assert!(!should_switch(true, true));
+        assert!(should_switch(false, true));
+        assert!(should_switch(true, false));
+    }
 
     fn short(exact: bool, composed: bool, wine: bool) -> bool {
         Borderless {

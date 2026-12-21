@@ -564,6 +564,17 @@ const RUNTIME_ONLY: &[&str] = &[
     // aligned slot (LARP_CARD_CBV_ZERO_PAD, VODKA fed3bf99): copy
     // bookkeeping only; no pipeline description follows.
     "LARP_CARD_CBV_ZERO_PAD",
+    // Streamed geometry's buffers get their card memory in chunks of 1 or 2
+    // MB instead of 4 (LARP_GEOMETRY_CHUNK_MB, clancy-larp v1.11.0 0e62956):
+    // where resources lie in card memory, not how a pipeline is described.
+    "LARP_GEOMETRY_CHUNK_MB",
+    // The F10 display-mode row and its switch (LARP_DISPLAY_MODE_ROW), the
+    // window mode variable it reads (LARP_WINDOW_MODE) and the shader cache's
+    // optional checksummed fast write (LARP_SHADER_CACHE_FAST_WRITE): host
+    // settings and cache durability only; no pipeline description follows.
+    "LARP_DISPLAY_MODE_ROW",
+    "LARP_WINDOW_MODE",
+    "LARP_SHADER_CACHE_FAST_WRITE",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1472,6 +1483,21 @@ mod tests {
         // Raising the title's static samplers changes the root signatures and blobs.
         assert!(affects_blobs(OsStr::new("LARP_ANISOTROPY")));
         assert!(!RUNTIME_ONLY.contains(&"LARP_ANISOTROPY"));
+    }
+
+    /// The display-mode row, geometry chunk size and shader-cache durability
+    /// are runtime-only: changing them keeps the warm manifest.
+    #[test]
+    fn display_geometry_and_cache_switches_keep_the_warm_manifest() {
+        for key in [
+            "LARP_DISPLAY_MODE_ROW",
+            "LARP_WINDOW_MODE",
+            "LARP_GEOMETRY_CHUNK_MB",
+            "LARP_SHADER_CACHE_FAST_WRITE",
+        ] {
+            assert!(RUNTIME_ONLY.contains(&key), "{key} is not runtime-only");
+            assert!(!affects_blobs(OsStr::new(key)), "{key} changed the identity");
+        }
     }
 
     #[test]

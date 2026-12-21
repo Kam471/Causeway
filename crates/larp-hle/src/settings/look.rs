@@ -84,7 +84,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
         &[
-            ("look.section.output", &["resolution", "frame_rate", "sync_interval", "fullscreen"]),
+            ("look.section.output", &["resolution", "frame_rate", "sync_interval", "display_mode", "fullscreen"]),
             (
                 "look.section.image",
                 &["gamma", "taa", "motion_blur", "motion_blur_limit", "motion_blur_scale", "ray_tracing", "graphics"],
@@ -757,12 +757,20 @@ fn view(s: &State) -> View {
                         // not a dead row.
                         Some((text, _)) => {
                             let shown = super::choice_display(opt.def, text);
-                            let value = larp_core::i18n::format("look.env.value", &[&shown.as_str()]);
+                            let value = if opt.def.target == larp_game::settings::Target::DisplayMode {
+                                opt.shown()
+                            } else {
+                                larp_core::i18n::format("look.env.value", &[&shown.as_str()])
+                            };
                             Line::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
                         }
                         None => {
                             let values = option_order(opt.def).into_iter().map(|i| opt.text(menu::pick(i))).collect();
-                            let value = opt.text(menu::pick(option_index(opt.def, menu::index(opt.wanted))));
+                            let value = if opt.def.target == larp_game::settings::Target::DisplayMode {
+                                opt.shown()
+                            } else {
+                                opt.text(menu::pick(option_index(opt.def, menu::index(opt.wanted))))
+                            };
                             let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
                             let control = match opt.wanted {
                                 Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
