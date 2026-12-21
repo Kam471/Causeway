@@ -322,6 +322,8 @@ pub const PRESETS: &[Preset] = &[
             sw("LARP_RR_RAW_TITLE", "\"beer\""),
             sw("LARP_RR_RT_BLEND", "\"off\""),
             sw("LARP_RT_ULTRA", "\"crisp\""),
+            // Raw reflections refuse to arm while the alias pool is shared.
+            sw("LARP_ALIAS_SHARE", "\"0\""),
         ],
         settings: &[
             ("upscaler", "dlss-rr"),
@@ -1238,13 +1240,14 @@ mod tests {
         assert_eq!(switch("LARP_RR_RAW_TITLE"), (true, Some("beer")));
         assert_eq!(switch("LARP_RR_RT_BLEND"), (true, Some("off")));
         assert_eq!(switch("LARP_RT_ULTRA"), (true, Some("crisp")));
+        assert_eq!(switch("LARP_ALIAS_SHARE"), (true, Some("0")));
         for target in ps5.switches {
             assert_eq!(
                 switch(target.name),
                 (target.on, target.val.map(|v| v.trim_matches('"')))
             );
         }
-        assert_eq!(beer.switches.len(), ps5.switches.len() + 4);
+        assert_eq!(beer.switches.len(), ps5.switches.len() + 5);
     }
 
     #[test]
