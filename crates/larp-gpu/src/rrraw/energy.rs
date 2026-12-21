@@ -1321,7 +1321,11 @@ pub(super) mod tests {
     pub(in super::super) const READ: D3D12_RESOURCE_STATES =
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
+    /// One GPU test at a time: WARP crashes when several compute fixtures execute in parallel.
+    static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     pub(in super::super) struct Fixture {
+        _gpu: std::sync::MutexGuard<'static, ()>,
         pub device: ID3D12Device,
         pub list: ID3D12GraphicsCommandList,
         queue: ID3D12CommandQueue,
@@ -1360,6 +1364,7 @@ pub(super) mod tests {
         }
 
         pub fn on_device(device: ID3D12Device) -> Self {
+            let gpu = GPU_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let desc = D3D12_COMMAND_QUEUE_DESC {
                 Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
                 ..Default::default()
@@ -1377,6 +1382,7 @@ pub(super) mod tests {
             };
             let ring = DescriptorRing::new(&device).unwrap();
             Self {
+                _gpu: gpu,
                 device,
                 list,
                 queue,
