@@ -1200,7 +1200,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
     larp_hle::reflex::frame_posted(token);
-    larp_hle::dlss::render_frame_begins();
+    larp_hle::dlss::render_frame_begins(token);
     original(token)
 }
 
@@ -2390,13 +2390,10 @@ pub fn settings(blake3_hex: &str, base: usize) {
     larp_hle::settings::hooked(m, live);
 }
 
-/// Installs RT Ultra's guards/hooks and arms the raw-reflection title mode when asked for
-/// (ported from LMB v0.8.1). Inert unless `LARP_RR_RAW` or `LARP_RR_RAW_TITLE` asks for it or
-/// the upscaler is DLSS Ray Reconstruction with raw reflections requested.
+/// Installs RT Ultra's always-on Q3 guards/hooks and arms the raw-reflection title mode when
+/// requested (ported from LMB v0.8.1): `LARP_RR_RAW`/`LARP_RR_RAW_TITLE` or DLSS Ray
+/// Reconstruction, with the settings in place to hold the reflection level.
 pub fn rt_ultra(blake3_hex: &str, base: usize) -> anyhow::Result<()> {
-    if !larp_hle::rrraw::requested() && larp_hle::rrtitle::title_mode() == larp_hle::rrtitle::TitleMode::Off {
-        return Ok(());
-    }
     if larp_game::hooks::hooks(blake3_hex).is_none() {
         tracing::warn!("RT Ultra: skipped (not the retail build)");
         larp_hle::rrtitle::refuse_at_boot("not_retail_build");

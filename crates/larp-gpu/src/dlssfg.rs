@@ -1126,7 +1126,7 @@ fn framewarp_with_fg_off() {
 /// camera hook or a camera that fits the dispatch's planes and field of view.
 pub(crate) fn camera_matrices(planes: [f32; 2], fov: f32, depth_inverted: bool) -> Option<[[[f32; 4]; 4]; 2]> {
     let camera = CAMERA_SOURCE.get().and_then(|read| read())?;
-    let view = View::of(&camera, planes, fov, depth_inverted)?;
+    let view = View::of_parts(&camera, planes, fov, depth_inverted)?;
     Some([single(&view.from_world), single(&view.to_clip)])
 }
 
