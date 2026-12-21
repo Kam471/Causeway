@@ -1149,7 +1149,8 @@ impl Lane {
 
 /// Staging bytes a request holds while it runs: what it buffers between
 /// the file and the destination. Plain file reads have a bounce buffer too;
-/// zlib before BCPack also holds the inflated source alongside the input.
+/// zlib before BCPack also holds the inflated source alongside the input,
+/// even when the compressed source is borrowed from memory (Tequila 5f62b8b).
 fn staging_bytes(request: &Request) -> u64 {
     let file = request.options & MEMORY_SOURCE == 0;
     let two_stages = request.options & ZLIB != 0 && request.options & BCPACK != 0;
@@ -1676,7 +1677,9 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
+        let Some(mut packed) = decode_buffer(request.intermediate_size as usize, inflate_reclaim()) else {
+            return Err(fail(request, E_OUTOFMEMORY, "allocating the BCPack intermediate"));
+        };
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
         return Ok(Cow::Owned(packed));
@@ -1911,10 +1914,75 @@ fn check_read_range(request: &Request) -> Result<(), HRESULT> {
     Ok(())
 }
 
+/// `LARP_DSTORAGE_INFLATE_RECLAIM` (default on; `0`/`off`/`false`/`no`
+/// restores): a decode buffer reservation that fails first sheds optional
+/// queued decoded store copies ([`release_caches`]) and retries once.
+/// From Tequila v0.5.2 5f62b8b, adapted: Causeway has no scratch pool or
+/// in-memory inflate cache, so each decode allocation is its own `Vec` and
+/// the store's pending writer queue is the disposable cache.
+fn inflate_reclaim_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn inflate_reclaim() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = inflate_reclaim_from(std::env::var("LARP_DSTORAGE_INFLATE_RECLAIM").ok().as_deref());
+        tracing::info!(
+            "dstorage: decode allocations {} (LARP_DSTORAGE_INFLATE_RECLAIM=0 restores the plain allocation path)",
+            if on {
+                "reclaim queued store copies and retry once on failure: on by default"
+            } else {
+                "reclaim on failure off"
+            }
+        );
+        on
+    })
+}
+
+/// Leave active reads, decoded store entries and the writer's current batch
+/// alone; only optional queued copies are shed.
+#[cold]
+fn release_caches() {
+    store::release_queued();
+}
+
+/// Reserves `len` zeroed bytes. With recovery, a failed reservation releases
+/// optional caches once and retries the reservation from an empty `Vec`.
+fn zeroed_recovering(
+    len: usize,
+    mut reserve: impl FnMut(&mut Vec<u8>, usize) -> Result<(), std::collections::TryReserveError>,
+    release: impl FnOnce(),
+) -> Result<Vec<u8>, std::collections::TryReserveError> {
+    let mut buffer = Vec::new();
+    if reserve(&mut buffer, len).is_err() {
+        drop(buffer);
+        release();
+        let mut retry = Vec::new();
+        reserve(&mut retry, len)?;
+        retry.resize(len, 0);
+        return Ok(retry);
+    }
+    buffer.resize(len, 0);
+    Ok(buffer)
+}
+
+/// A zeroed decode buffer; `None` when memory is still unavailable after one
+/// reclaim retry. With `reclaim` off this is the old infallible allocation.
+fn decode_buffer(len: usize, reclaim: bool) -> Option<Vec<u8>> {
+    if !reclaim {
+        return Some(vec![0; len]);
+    }
+    zeroed_recovering(len, Vec::try_reserve_exact, release_caches).ok()
+}
+
 fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
     let size = request.source_size as usize;
     check_read_range(request)?;
-    let mut bytes = vec![0; size];
+    let mut bytes = decode_buffer(size, inflate_reclaim()).ok_or(E_OUTOFMEMORY)?;
     read_into(request, &mut bytes)?;
     Ok(bytes)
 }
@@ -2158,12 +2226,12 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
             out,
             request.offset,
             |buf, at| file.seek_read(buf, at),
-            pressure_retry().then_some(store::release_queued),
+            pressure_retry().then_some(release_caches),
             std::thread::sleep,
             std::time::Instant::now,
         )
     } else if pressure_retry() {
-        read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), Some(store::release_queued))
+        read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), Some(release_caches))
     } else {
         read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), None::<fn()>)
     }
@@ -2677,6 +2745,66 @@ mod queue_tests {
         assert_eq!(size(ZLIB), 8 << 20);
         assert_eq!(size(ZLIB | 2), STAGING);
         assert_eq!(size(MEMORY_SOURCE | ZLIB | 2), 24 << 20);
+    }
+
+    #[test]
+    fn oversized_two_stage_inflates_share_staging_even_for_borrowed_sources() {
+        let request = Request { intermediate_size: 12 << 20, ..test_req(1 << 20, ZLIB | 2) };
+        assert_eq!(staging_bytes(&request), 13 << 20);
+        assert_eq!(staging_bytes(&Request { options: ZLIB, ..request }), 1 << 20);
+        assert_eq!(staging_bytes(&Request { options: 2, ..request }), 1 << 20);
+        let borrowed = Request { options: request.options | MEMORY_SOURCE, ..request };
+        assert_eq!(staging_bytes(&borrowed), 12 << 20);
+        let mut lanes = test_lanes(8 << 20);
+        lanes.lanes.insert(1, Lane::new(0, 8));
+        for req in [borrowed, request] {
+            lanes.lanes.get_mut(&1).unwrap().unsubmitted.push(Command::Read(QueuedRequest::new(req), None));
+        }
+        lanes.submit(1);
+        let first = lanes.start().unwrap();
+        assert_eq!(first.staging, 12 << 20);
+        assert!(lanes.start().is_none());
+        lanes.finish(&first, Err(E_OUTOFMEMORY));
+        let next = lanes.start().unwrap();
+        assert_eq!(next.staging, 13 << 20);
+        lanes.finish(&next, Ok(()));
+        assert_eq!(lanes.staged, 0);
+    }
+
+    #[test]
+    fn inflate_reclaim_defaults_on_and_turns_off_only_explicitly() {
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!inflate_reclaim_from(Some(off)), "{off:?} stays off");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(inflate_reclaim_from(on), "{on:?} is on");
+        }
+    }
+
+    #[test]
+    fn decode_allocation_reclaims_once_and_preserves_live_source() {
+        for succeed in [true, false] {
+            let mut source = vec![42u8; 16];
+            let before = source.clone();
+            let mut attempts = 0;
+            let mut releases = 0;
+            let result = zeroed_recovering(
+                4096,
+                |v, extra| {
+                    attempts += 1;
+                    v.try_reserve_exact(if succeed && attempts == 2 { extra } else { usize::MAX })
+                },
+                || releases += 1,
+            );
+            assert_eq!(result.is_ok(), succeed);
+            assert_eq!((attempts, releases), (2, 1));
+            assert_eq!(source, before);
+            if let Ok(buffer) = result {
+                assert_eq!(buffer.len(), 4096);
+                assert!(buffer.iter().all(|&b| b == 0));
+            }
+            source.fill(7);
+        }
     }
 
     fn queue_for_test() -> *mut Instance<Queue> {

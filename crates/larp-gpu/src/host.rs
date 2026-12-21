@@ -2817,6 +2817,7 @@ fn plane_pass() -> Option<&'static PlanePass> {
                     NodeMask: 0,
                 })
                 .ok()?;
+            crate::hostmem::descriptor_heap(&host.device, &views);
             Some(PlanePass {
                 cpu: views.GetCPUDescriptorHandleForHeapStart().ptr,
                 gpu: views.GetGPUDescriptorHandleForHeapStart().ptr,
@@ -11680,6 +11681,7 @@ impl HostList {
                         .ok()?;
                 }
                 crate::hostmem::committed(Pool::Diagnostics, &readback, back.as_ref()?);
+                crate::hostmem::query_heap(heap.as_ref()?, STAMPS);
                 Some((heap?, back?))
             })
             .as_ref()

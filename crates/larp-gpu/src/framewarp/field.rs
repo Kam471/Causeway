@@ -242,6 +242,7 @@ impl Field {
                     NodeMask: 0,
                 })
                 .map_err(|e| format!("field descriptor heap: {e}"))?;
+            crate::hostmem::descriptor_heap(device, &heap);
             let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                 Format: FORMAT,
                 ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
