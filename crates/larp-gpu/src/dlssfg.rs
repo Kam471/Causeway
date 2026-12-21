@@ -491,6 +491,19 @@ pub fn running() -> Option<Generator> {
     Generator::BOTH.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
 }
 
+/// Whether a layer-managed generator (DLSS or FSR) is currently running or
+/// actually available to run (including across temporary pauses). Blocked or
+/// restart-pending requests, or requests while the layer upscaler is off,
+/// return `false` so native pacing stays eligible.
+#[allow(dead_code)]
+pub(crate) fn generator_effective() -> bool {
+    generator_effective_for(running().is_some(), wanted().1, crate::dlss::on())
+}
+
+fn generator_effective_for(running: bool, wanted: u32, upscaler_on: bool) -> bool {
+    running || (wanted != 0 && upscaler_on)
+}
+
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -3115,6 +3128,32 @@ fn use_warped_picture(path: Option<crate::framewarp::WarpPath>, warped: bool, re
     }
 }
 
+/// The panel's extra generated frames for the last DLSS-G present: only
+/// when the preceding swap-chain Present plainly succeeded (`S_OK`), so an
+/// occluded or failed base Present never fabricates generated frames on F9.
+fn shown_extra(accepted: bool, status: u32, presented: u32) -> u32 {
+    if accepted && status == 0 { presented.saturating_sub(1) } else { 0 }
+}
+
+/// `LARP_FG_F9_ACCEPTED_PRESENT` (default on; `0` or `off` restores the old
+/// unconditional F9 accounting from the reported present count).
+fn f9_accepted_from(value: Option<&str>) -> bool {
+    crate::portswitch::on(value)
+}
+
+fn f9_accepted_present() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = f9_accepted_from(std::env::var("LARP_FG_F9_ACCEPTED_PRESENT").ok().as_deref());
+        crate::said_switch(
+            "LARP_FG_F9_ACCEPTED_PRESENT",
+            on,
+            "DLSS frame generation: F9 counts generated frames only after an accepted Present",
+        );
+        on
+    })
+}
+
 /// The title presents a frame with DLSS chosen, `count` frames to be
 /// generated to each (0: off): its camera and inputs are given to Streamline
 /// for the present the caller then makes as it always does (false: the
@@ -3545,9 +3584,14 @@ fn streamline_frame(
     }
     if let Some((status, presented, most, est_vram_bytes, min_width_or_height)) = state {
         // The panel's shown rate (F9) counts the frames Streamline added to the last present.
-        if status == 0 {
-            crate::overlay::perf::presented_more(u64::from(presented.saturating_sub(1)));
-        }
+        let extra = if f9_accepted_present() {
+            shown_extra(crate::host::last_present_accepted(), status, presented)
+        } else if status == 0 {
+            presented.saturating_sub(1)
+        } else {
+            0
+        };
+        crate::overlay::perf::presented_more(u64::from(extra));
         // What the menu offers and a count asked for is held to.
         DLSS_MOST.store(most, Relaxed);
         static STATUS: AtomicU32 = AtomicU32::new(0);
@@ -4642,5 +4686,42 @@ mod midframe_wait_tests {
         };
         assert!(shown == Shown::Generated(2));
         assert_eq!(skipped, 5);
+    }
+}
+
+#[cfg(test)]
+mod f9_accounting_tests {
+    use super::{f9_accepted_from, generator_effective_for, shown_extra};
+
+    #[test]
+    fn shown_extra_requires_an_accepted_base_present() {
+        assert_eq!(shown_extra(true, 0, 2), 1);
+        assert_eq!(shown_extra(true, 0, 1), 0);
+        assert_eq!(shown_extra(true, 0, 4), 3);
+        // A non-zero DLSS-G status or an occluded/failed base Present must
+        // never fabricate generated frames on F9.
+        assert_eq!(shown_extra(false, 0, 2), 0);
+        assert_eq!(shown_extra(false, 0, 4), 0);
+        assert_eq!(shown_extra(true, 1, 4), 0);
+    }
+
+    #[test]
+    fn f9_accepted_switch_defaults_on_and_turns_off_only_explicitly() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("junk")] {
+            assert!(f9_accepted_from(on), "{on:?}");
+        }
+        for off in ["0", "off", " OFF ", " 0 "] {
+            assert!(!f9_accepted_from(Some(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn generator_effective_follows_running_or_available_with_upscaler() {
+        assert!(!generator_effective_for(false, 0, false));
+        assert!(!generator_effective_for(false, 0, true));
+        assert!(!generator_effective_for(false, 2, false));
+        assert!(generator_effective_for(false, 2, true));
+        assert!(generator_effective_for(true, 0, false));
+        assert!(generator_effective_for(true, 0, true));
     }
 }

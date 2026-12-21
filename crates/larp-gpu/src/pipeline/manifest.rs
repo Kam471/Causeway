@@ -553,6 +553,17 @@ const RUNTIME_ONLY: &[&str] = &[
     // reopened reader handle a request uses; no pipeline description follows.
     "LARP_DSTORAGE_LOW_IO_PRIO",
     "LARP_DSTORAGE_MIP_NORMAL_PRIO",
+    // Long-frame submission detail diagnostics (LARP_LOG_HITCH_DETAIL,
+    // VODKA f7c3f471): logging only; no pipeline description follows.
+    "LARP_LOG_HITCH_DETAIL",
+    // DLSS-G F9 accounting only counts generated frames after an accepted
+    // Present (LARP_FG_F9_ACCEPTED_PRESENT, VODKA 5808e5b9): panel
+    // bookkeeping only; no pipeline description follows.
+    "LARP_FG_F9_ACCEPTED_PRESENT",
+    // Zero-padding short card constant-buffer copies to their 256-byte
+    // aligned slot (LARP_CARD_CBV_ZERO_PAD, VODKA fed3bf99): copy
+    // bookkeeping only; no pipeline description follows.
+    "LARP_CARD_CBV_ZERO_PAD",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1373,6 +1384,7 @@ mod tests {
             "LARP_FRAME_PACING", "LARP_FRAME_WAITABLE_TIMER", "LARP_VSYNC", "LARP_DS_PS5_FEEL", "LARP_DSTORAGE_INFLATE_RECLAIM",
             "LARP_COLD_PSO_EVICT", "LARP_COLD_PSO_AFTER_S",
             "LARP_DSTORAGE_LOW_IO_PRIO", "LARP_DSTORAGE_MIP_NORMAL_PRIO",
+            "LARP_LOG_HITCH_DETAIL", "LARP_FG_F9_ACCEPTED_PRESENT", "LARP_CARD_CBV_ZERO_PAD",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
