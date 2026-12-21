@@ -1046,10 +1046,12 @@ static KEPT_COMPUTE: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 
 /// Host pipelines retained for use: graphics kept for draws and compute kept
-/// (`super::host_counts` counts every one made or loaded since the start,
-/// including those released unasked). From Tequila v0.5.2 8dc4600.
+/// less those let go as cold (`super::host_counts` counts every one made or
+/// loaded since the start, including those released unasked). From Tequila
+/// v0.5.2 8dc4600.
 pub(crate) fn live_count() -> u64 {
-    KEPT_FOR_DRAWS.load(Ordering::Relaxed) + KEPT_COMPUTE.load(Ordering::Relaxed)
+    let kept = KEPT_FOR_DRAWS.load(Ordering::Relaxed) + KEPT_COMPUTE.load(Ordering::Relaxed);
+    kept.saturating_sub(EVICTED.load(Ordering::Relaxed))
 }
 
 /// Signalled whenever a worker has made a pipeline.
@@ -3668,14 +3670,6 @@ fn unpin_preloads(book: &mut ColdBook, made: impl Fn(&Pending) -> bool) -> usize
 
 /// Pipelines let go as cold ([`evict`]), and those made again since.
 static EVICTED: AtomicU64 = AtomicU64::new(0);
-
-/// Host pipelines held now: kept for draws, preloads and compute, less those
-/// let go as cold. (`super::host_counts` counts every one made or loaded
-/// since the start, those released at once and let go among them.)
-fn live_count() -> u64 {
-    let kept = KEPT_FOR_DRAWS.load(Ordering::Relaxed) + KEPT_COMPUTE.load(Ordering::Relaxed);
-    kept.saturating_sub(EVICTED.load(Ordering::Relaxed))
-}
 
 /// How long and how many title frames a let-go host pipeline stays in
 /// [`LIMBO`] before `crate::host::retire` (which then waits for the
