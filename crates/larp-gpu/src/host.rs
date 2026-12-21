@@ -35,6 +35,14 @@ mod removal_diag;
 mod retirement;
 mod title_window;
 mod vblanks;
+mod bgmode;
+mod fed;
+mod present_policy;
+use fed::PreludeSnapshots;
+use present_policy::{oldest_excess_flight, present_max_inflight};
+pub(crate) use bgmode::apply_background_mode;
+pub(crate) use fed::fill_at_recording;
+pub(crate) use present_policy::{buffers, present_params, present_vblanks};
 
 pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
 pub(crate) use removal_diag::dred_name;
@@ -1985,66 +1993,6 @@ pub(crate) fn host() -> Option<&'static Host> {
         }
     })
     .as_ref()
-}
-
-/// The D3D12 background processing mode asked for (`LARP_D3D12_BG_MODE`):
-/// VODKA's values, `default` leaving the driver's own. Shiraz 2.7: unset is
-/// `no-work`, where VODKA leaves the driver's (in a 2.6 session on a GTX
-/// 1650 the runtime's six "D3D Background Thread"s used 70 to 85% of a core
-/// each for minutes in the world, after every pipeline was made).
-fn parse_bg_mode(value: Option<&str>) -> Option<D3D12_BACKGROUND_PROCESSING_MODE> {
-    match value.map(str::trim) {
-        None | Some("") | Some("no-work") => Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK),
-        Some("default") => None,
-        Some("allowed") => Some(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED),
-        Some("no-profiling") => Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_PROFILING_BY_SYSTEM),
-        Some(value) => {
-            tracing::warn!(value, "Invalid LARP_D3D12_BG_MODE, keeping the D3D12 default");
-            None
-        }
-    }
-}
-
-/// Apply the background processing mode only after the title's pipeline
-/// jobs drain (`crate::pipeline::make::wait_until_all_made`), so preparation
-/// and warmup keep the driver's defaults. Ported from VODKA 0.9.0-rc.4
-/// (skuza-oss/vodka, GPL-3.0; first in its v0.7.8, 15449c1f3); the same
-/// switch is in Bandaid, funk-larp and larp-more-better. Windows takes
-/// `no-work` and `no-profiling` only with Developer Mode on; otherwise the
-/// call is refused and nothing changes, which the log says.
-pub(crate) fn apply_background_mode(host: &Host) {
-    static APPLY: std::sync::Once = std::sync::Once::new();
-    APPLY.call_once(|| {
-        let asked = std::env::var("LARP_D3D12_BG_MODE").ok();
-        let Some(mode) = parse_bg_mode(asked.as_deref()) else { return };
-        let value = asked.unwrap_or_else(|| "no-work".to_owned());
-        let result = host.device.cast::<ID3D12Device6>().and_then(|device| {
-            // SAFETY: a live device, no completion event or output pointer.
-            unsafe { device.SetBackgroundProcessingMode(mode, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, None, None) }
-        });
-        match result {
-            Ok(()) => tracing::info!(mode = %value, "D3D12 background processing mode applied"),
-            Err(error) => tracing::info!(
-                mode = %value,
-                hresult = ?error.code(),
-                %error,
-                "D3D12 background processing mode unchanged. no-work and no-profiling require Developer Mode"
-            ),
-        }
-    });
-}
-
-#[test]
-fn bg_mode_only_overrides_the_driver_for_explicit_modes() {
-    // Shiraz 2.7: unset is no-work; `default` and an invalid value leave the driver's.
-    for value in ["default", "invalid"] {
-        assert_eq!(parse_bg_mode(Some(value)), None);
-    }
-    for value in [None, Some(""), Some("no-work")] {
-        assert_eq!(parse_bg_mode(value), Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK));
-    }
-    assert_eq!(parse_bg_mode(Some("allowed")), Some(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED));
-    assert_eq!(parse_bg_mode(Some("no-profiling")), Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_PROFILING_BY_SYSTEM));
 }
 
 /// Native driver blob compatibility for the adapter selected by D3D12.
@@ -5086,38 +5034,6 @@ struct PreludeNotes {
     /// Exact fed-heap source ranges (shadow pointer, from, to) the first
     /// submission's prelude snapshots read (`LARP_FED_CBV_SNAPSHOT`).
     snapshots: Vec<(usize, usize, usize)>,
-}
-
-/// Fed frame-heap CBV snapshots for a list's prelude: private device-local
-/// slabs, slots deduplicated per list, and the copies pending for the first
-/// submission.
-#[derive(Default)]
-struct PreludeSnapshots {
-    slabs: Vec<(ID3D12Resource, u64)>,
-    used: u64,
-    /// Key: (shadow pointer, title address, copy bytes, zero-pad bytes).
-    slots: FastMap<(usize, u64, u32, u32), (u32, u32)>,
-    pending: FedSnapshots,
-}
-
-/// The copies one prelude records: from fed-heap card buffers into the
-/// list's private snapshot slabs, zero-padding each slot's tail.
-#[derive(Default)]
-struct FedSnapshots {
-    sources: Vec<std::sync::Arc<crate::shadow::Shadow>>,
-    copies: Vec<FedSnapshot>,
-    zeros: Option<&'static ID3D12Resource>,
-    destinations: Vec<ID3D12Resource>,
-}
-
-#[derive(Clone, Copy)]
-struct FedSnapshot {
-    src_offset: u64,
-    slab_idx: u32,
-    dst_offset: u32,
-    src_idx: u32,
-    copy_len: u32,
-    pad_len: u32,
 }
 
 /// A texture as a submission uses it ([`Touch`]).
@@ -12552,103 +12468,7 @@ impl HostList {
         self.refresh_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Drain once. Repeated submissions keep the captured bytes in the
-    /// same private slabs and no longer read these sources in the prelude.
-    fn take_fed_snapshots(&self, noted: &mut PreludeNotes) -> Option<FedSnapshots> {
-        let (batch, slots) = {
-            let mut c = self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner());
-            if c.pending.copies.is_empty() {
-                return None;
-            }
-            let mut batch = std::mem::take(&mut c.pending);
-            batch.destinations = c.slabs.iter().map(|(buffer, _)| buffer.clone()).collect();
-            let slots = std::mem::take(&mut c.slots);
-            (batch, slots)
-        };
-        // Hold even non-static sources past the recording of the prelude.
-        // Do this outside the session because hold_copy can take its lock.
-        for source in &batch.sources {
-            self.hold_copy(source);
-        }
-        for (&(shadow, address, len, _), _) in slots.iter() {
-            if len != 0 {
-                let from = address as usize;
-                noted.snapshots.push((shadow, from, from.saturating_add(len as usize)));
-            }
-        }
-        Some(batch)
-    }
 
-    /// Reserve a private slot now, then copy from the fed heap after its
-    /// uploads and before this list's first execution. Only CPU-written
-    /// ranges qualify: a same-list GPU producer needs the inline path.
-    pub(crate) fn prelude_card_snapshot(
-        &self,
-        shadow: &std::sync::Arc<crate::shadow::Shadow>,
-        address: u64,
-        copy_len: u64,
-        need: u64,
-    ) -> Option<(ID3D12Resource, u64)> {
-        const SLAB: u64 = 1 << 16;
-        if need == 0 || need > 65536 || copy_len > need || need - copy_len > 0x1_0000 {
-            return None;
-        }
-        let src_offset = shadow.offset_in(address)?;
-        if shadow.left(address) < copy_len {
-            return None;
-        }
-        let pad_len = need - copy_len;
-        let zeros = if pad_len != 0 { Some(crate::shadow::zeros_buffer()?) } else { None };
-        let room = need.next_multiple_of(256);
-        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, copy_len as u32, pad_len as u32);
-        let mut fresh: Option<(ID3D12Resource, u64)> = None;
-        loop {
-            let mut c = self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(&(slab_idx, off)) = c.slots.get(&key) {
-                let buffer = c.slabs.get(slab_idx as usize)?.0.clone();
-                return Some((buffer, u64::from(off)));
-            }
-            if let Some((buffer, size)) = fresh.take() {
-                c.slabs.push((buffer, size));
-                c.used = 0;
-            }
-            let cap = c.slabs.last().map_or(0, |(_, cap)| *cap);
-            if c.slabs.is_empty() || c.used + room > cap {
-                // Leave the lock before taking the host's or device's.
-                drop(c);
-                let host = host()?;
-                let buffer = host.uav_buffer(Pool::Bind, SLAB)?;
-                name(&buffer, || "fed CBV snapshots in a prelude".into());
-                fresh = Some((buffer, SLAB));
-                continue;
-            }
-            let slab_idx = (c.slabs.len() - 1) as u32;
-            let dst_offset = c.used;
-            let src_idx = if copy_len == 0 {
-                0
-            } else if let Some(i) = c.pending.sources.iter().position(|s| std::sync::Arc::ptr_eq(s, shadow)) {
-                i
-            } else {
-                c.pending.sources.push(shadow.clone());
-                c.pending.sources.len() - 1
-            };
-            if zeros.is_some() {
-                c.pending.zeros = zeros;
-            }
-            c.pending.copies.push(FedSnapshot {
-                src_offset,
-                slab_idx,
-                dst_offset: dst_offset as u32,
-                src_idx: src_idx as u32,
-                copy_len: copy_len as u32,
-                pad_len: pad_len as u32,
-            });
-            let buffer = c.slabs[slab_idx as usize].0.clone();
-            c.used += room;
-            c.slots.insert(key, (slab_idx, dst_offset as u32));
-            return Some((buffer, dst_offset));
-        }
-    }
 
     /// `len` bytes of the host copy `shadow` from title
     /// address `address`, copied on the card where the list stands into its
@@ -12810,10 +12630,6 @@ impl HostList {
             .map(|(c, _)| (c.buffer.clone(), (dst - c.data) as u64))
     }
 
-    /// Snapshot an upload whose source the title may reuse before submission.
-    pub(crate) fn fill_now(&self, dst: *mut u8, src: *const u8, len: usize) {
-        fill_at_recording(dst, src, len);
-    }
 
     /// Copies `len` bytes of title memory at `src` into the list's upload
     /// memory at `dst` when the list is submitted.
@@ -12897,43 +12713,7 @@ impl HostList {
             .push(Step::GpuWrite(shadow.clone(), address, len));
     }
 
-    /// Record a GPU producer in the fed heap without scheduling a mirror
-    /// snapshot or copy-back (the fed heap keeps shader writes on the card).
-    pub(crate) fn note_gpu_write(&self, address: usize, len: usize) {
-        if len == 0 {
-            return;
-        }
-        let end = address.saturating_add(len);
-        let mut deferred = self.deferred();
-        let ranges = &mut deferred.gpu_writes;
-        let start = ranges.partition_point(|&(_, b)| b < address);
-        let mut stop = start;
-        let (mut from, mut to) = (address, end);
-        while stop < ranges.len() && ranges[stop].0 <= to {
-            from = from.min(ranges[stop].0);
-            to = to.max(ranges[stop].1);
-            stop += 1;
-        }
-        if start == stop {
-            ranges.insert(start, (from, to));
-        } else {
-            ranges[start] = (from, to);
-            ranges.drain(start + 1..stop);
-        }
-    }
 
-    /// Whether a submission-time fill precedes a GPU write of this list to
-    /// `[address, address + len)`.
-    pub(crate) fn defers_gpu_write(&self, address: usize, len: usize) -> bool {
-        if len == 0 {
-            return false;
-        }
-        let end = address.saturating_add(len);
-        let deferred = self.deferred();
-        let ranges = &deferred.gpu_writes;
-        let i = ranges.partition_point(|&(_, b)| b <= address);
-        ranges.get(i).is_some_and(|&(a, b)| a < end && address < b)
-    }
 
     /// Land only the copied rows after execution. Keep the buffer until reset.
     pub(crate) fn defer_read_back(&self, buffer: ID3D12Resource, dst: *mut u8, rows: crate::resource::ReadbackRows) {
@@ -14161,31 +13941,6 @@ impl Batch {
     }
 }
 
-/// Use the same mapped read and diagnostics as a deferred footprint fill.
-/// The list owns the upload memory, so this stays in the recording phase
-/// and needs no title-memory write notification.
-pub(crate) fn fill_at_recording(dst: *mut u8, src: *const u8, len: usize) {
-    let src = crate::pieces::readable(src as u64, len as u64, crate::pieces::Reader::Fill) as *const u8;
-    // Read as the step at submission reads it (`crate::safecopy::read`).
-    let read = crate::safecopy::step();
-    copy_mapped(dst, src, len, false);
-    #[cfg(feature = "diagnostics")]
-    crate::safecopy::count_step(StepFrom::FillFootprint, read.how(), len);
-    drop(read);
-}
-
-#[test]
-fn fill_at_recording_preserves_recorded_rows_after_source_reuse() {
-    for len in [1, 31, 256, 4096, 8193] {
-        let mut source = vec![0x35u8; len];
-        let mut staging = vec![0xa5u8; len + 2];
-        fill_at_recording(staging[1..].as_mut_ptr(), source.as_ptr(), len);
-        source.fill(0x88);
-        assert_eq!(staging[0], 0xa5);
-        assert_eq!(staging[len + 1], 0xa5);
-        assert!(staging[1..=len].iter().all(|&v| v == 0x35));
-    }
-}
 
 /// Copies title memory at submission. The ranges were checked against their
 /// resources when recorded, but the title may since have unmapped pages of
@@ -14966,141 +14721,6 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 /// The swap chain's buffer count before the three-buffer native policy
 /// and the fallback when `LARP_SWAPCHAIN_BUFFERS` is `2` or `off`.
 pub(crate) const BUFFERS: u32 = 2;
-const NATIVE_BUFFERS_DEFAULT: u32 = 3;
-
-/// `LARP_SWAPCHAIN_BUFFERS`: native (non-Streamline) buffer count, 2 to 4.
-/// Unset defaults to 3 as upstream; `off` or `0` restores the old count of 2.
-fn parse_swapchain_buffers(raw: Option<&str>) -> u32 {
-    match raw.map(str::trim) {
-        None => NATIVE_BUFFERS_DEFAULT,
-        Some(v) if v.eq_ignore_ascii_case("off") || v == "0" => BUFFERS,
-        Some(v) => v.parse::<u32>().ok().map_or(NATIVE_BUFFERS_DEFAULT, |n| n.clamp(2, 4)),
-    }
-}
-
-/// The swap chain's buffers: Streamline's DLSS-G gets the four upstream
-/// gives it (so its pacer has a slot for the real and the generated frame of
-/// one present), `LARP_SL_BUFFERS` asks for another count (2 to 8) on any
-/// path, and the native path defaults to three with `LARP_SWAPCHAIN_BUFFERS`
-/// (2/off restores the old two).
-pub(crate) fn buffers() -> u32 {
-    if let Some(asked) = std::env::var("LARP_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
-        return asked.clamp(2, 8);
-    }
-    if crate::dlssfg::streamline_selected() {
-        return 4;
-    }
-    static NATIVE: OnceLock<u32> = OnceLock::new();
-    *NATIVE.get_or_init(|| parse_swapchain_buffers(std::env::var("LARP_SWAPCHAIN_BUFFERS").ok().as_deref()))
-}
-
-fn frame_generation_off() -> bool {
-    crate::dlssfg::asked() == 0
-}
-
-/// Zero leaves the existing present flight queue unbounded.
-fn parse_present_max_inflight(value: &str) -> usize {
-    match value.trim().parse::<usize>() {
-        Ok(limit @ 0..=8) => limit,
-        _ => {
-            tracing::warn!(value, "LARP_PRESENT_MAX_INFLIGHT expects 0 (disabled) or 1 through 8, disabling the limit");
-            0
-        }
-    }
-}
-
-/// The present flight limit: an explicit `LARP_PRESENT_MAX_INFLIGHT` wins
-/// (zero disables it); otherwise the native path with frame generation off
-/// and no Reflex present frame keeps at most `buffers - 2` presents in the
-/// air (one with the default three buffers).
-fn paced_in_flight(explicit: Option<usize>, streamline: bool, fg_off: bool, reflex_frame: u64, asked: u32) -> usize {
-    explicit.unwrap_or_else(|| {
-        if !streamline && fg_off && reflex_frame == 0 { asked.saturating_sub(2) as usize } else { 0 }
-    })
-}
-
-fn present_max_inflight() -> usize {
-    static LIMIT: OnceLock<Option<usize>> = OnceLock::new();
-    let explicit = *LIMIT.get_or_init(|| {
-        std::env::var_os("LARP_PRESENT_MAX_INFLIGHT")
-            .map(|value| parse_present_max_inflight(&value.to_string_lossy()))
-    });
-    paced_in_flight(
-        explicit,
-        crate::streamline::active(),
-        frame_generation_off(),
-        crate::reflex::presenting_frame(),
-        buffers(),
-    )
-}
-
-/// Slots are reused out of order. Wait only for the oldest outstanding
-/// submission when the next copy would exceed the limit.
-fn oldest_excess_flight<T>(ahead: &[(T, u64)], finished: u64, limit: usize) -> Option<u64> {
-    if limit == 0 {
-        return None;
-    }
-    let mut count = 0;
-    let mut oldest = u64::MAX;
-    for &(_, flown) in ahead {
-        if flown > finished {
-            count += 1;
-            oldest = oldest.min(flown);
-        }
-    }
-    (count >= limit).then_some(oldest)
-}
-
-#[test]
-fn present_native_buffer_count_defaults_to_three_and_clamps() {
-    assert_eq!(parse_swapchain_buffers(None), 3);
-    assert_eq!(parse_swapchain_buffers(Some("invalid")), 3);
-    assert_eq!(parse_swapchain_buffers(Some("1")), 2);
-    assert_eq!(parse_swapchain_buffers(Some(" 3 ")), 3);
-    assert_eq!(parse_swapchain_buffers(Some("8")), 4);
-    // Rollback to the old two-buffer count.
-    assert_eq!(parse_swapchain_buffers(Some("2")), 2);
-    assert_eq!(parse_swapchain_buffers(Some("off")), 2);
-    assert_eq!(parse_swapchain_buffers(Some(" OFF ")), 2);
-    assert_eq!(parse_swapchain_buffers(Some("0")), 2);
-}
-
-#[test]
-fn present_max_inflight_overrides_the_native_pacing_default() {
-    for asked in 2..=4 {
-        assert_eq!(paced_in_flight(None, false, true, 0, asked), (asked - 2) as usize);
-        for (sl, off, frame) in [(true, true, 0), (false, false, 0), (false, true, 42)] {
-            assert_eq!(paced_in_flight(None, sl, off, frame, asked), 0);
-            assert_eq!(paced_in_flight(Some(3), sl, off, frame, asked), 3);
-        }
-        assert_eq!(paced_in_flight(Some(0), false, true, 0, asked), 0);
-        assert_eq!(paced_in_flight(Some(4), false, true, 0, asked), 4);
-    }
-}
-
-#[test]
-fn present_max_inflight_accepts_only_disabled_or_one_through_eight() {
-    for limit in 0..=8 {
-        assert_eq!(parse_present_max_inflight(&format!(" {limit} ")), limit);
-    }
-    for value in ["", "-1", "9", "1.5", "yes", "18446744073709551616"] {
-        assert_eq!(parse_present_max_inflight(value), 0);
-    }
-}
-
-#[test]
-fn present_max_inflight_waits_for_oldest_unfinished_flight_in_reused_slots() {
-    let ahead = [((), 14), ((), 0), ((), 9), ((), 12), ((), 7)];
-    assert_eq!(oldest_excess_flight(&ahead, 0, 0), None);
-    assert_eq!(oldest_excess_flight(&ahead, 7, 4), None);
-    assert_eq!(oldest_excess_flight(&ahead, 7, 3), Some(9));
-    assert_eq!(oldest_excess_flight(&ahead, 7, 2), Some(9));
-    assert_eq!(oldest_excess_flight(&ahead, 9, 2), Some(12));
-    assert_eq!(oldest_excess_flight(&ahead, 12, 2), None);
-    assert_eq!(oldest_excess_flight(&ahead, 12, 1), Some(14));
-    assert_eq!(oldest_excess_flight(&ahead, 14, 1), None);
-}
-
 /// Whether the swap chain was made to present without waiting for the
 /// screen's refresh and with tearing allowed (the system says it can:
 /// `DXGI_FEATURE_PRESENT_ALLOW_TEARING`). A present that names it goes to the
@@ -15256,77 +14876,6 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
     if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
 }
 
-fn parse_vsync_request(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
-}
-
-/// Whether explicit VSync (`LARP_VSYNC=1`) was requested (from VODKA
-/// v0.9.0-rc.4, default off as upstream). Off restores Causeway's interval-0
-/// presents and tearing flags exactly.
-fn vsync_requested() -> bool {
-    static VSYNC: OnceLock<bool> = OnceLock::new();
-    *VSYNC.get_or_init(|| parse_vsync_request(std::env::var("LARP_VSYNC").ok().as_deref()))
-}
-
-/// Resolved `(sync_interval, flags)` for `IDXGISwapChain::Present`.
-/// With `LARP_VSYNC=1`, the base interval is one, extended for native
-/// exact-refresh-divisor caps by [`present_vblanks`]; otherwise interval 0
-/// with the tearing policy as before.
-pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
-    if vsync_requested() {
-        return (1, DXGI_PRESENT(0));
-    }
-    (0, present_flags())
-}
-
-/// Hold a VSync cap to the exact number of refreshes per frame while
-/// adaptive flip pacing is idle (VODKA v0.9.0-rc.4, from larp-more-better
-/// b72e757d06). Returns the refresh count `k` to pass to Present and
-/// publishes the matching flip-clock period to [`crate::frame`].
-fn present_vblanks(hwnd: HWND, sync: u32, flags: DXGI_PRESENT, generating: bool) -> u32 {
-    let presenting = vblanks::Presenting {
-        vsync: sync == 1,
-        // ALLOW_TEARING on the chain is a capability. Only the Present flags enable it.
-        tearing: flags.contains(DXGI_PRESENT_ALLOW_TEARING),
-        generating: generating || crate::dlssfg::generating(),
-        warping: crate::framewarp::active(),
-        cap_pacing: !crate::frame::adaptive_holding(),
-    };
-    let interval = std::time::Duration::from_micros(u64::from(crate::frame::interval_us()));
-    let held = vblanks::held(
-        presenting,
-        || crate::outputrate::exact_refresh(hwnd.0 as usize),
-        || interval,
-    );
-    crate::frame::hold_to_vblanks(held.map(|(k, refresh)| vblanks::hold_period(refresh, k)));
-    let k = held.map_or(1, |(k, _)| k);
-    vblanks::say(k, held.map(|(_, refresh)| refresh), interval);
-    k
-}
-
-/// Bounded drain of older queued presents while a divisor cap holds the
-/// swap chain at more than one vblank per frame.
-fn drain_flips(swap_chain: &IDXGISwapChain3, vblanks: u32) {
-    let mut output = None;
-    // SAFETY: the presenter owns the live swap chain throughout the bounded wait.
-    unsafe {
-        vblanks::drain_flips(
-            vblanks,
-            || {
-                let presents = swap_chain.GetLastPresentCount().ok()?;
-                let mut stats = DXGI_FRAME_STATISTICS::default();
-                swap_chain.GetFrameStatistics(&mut stats).ok()?;
-                Some(presents.wrapping_sub(stats.PresentCount))
-            },
-            || {
-                output
-                    .get_or_insert_with(|| swap_chain.GetContainingOutput().ok())
-                    .as_ref()
-                    .is_some_and(|output: &IDXGIOutput| output.WaitForVBlank().is_ok())
-            },
-        );
-    }
-}
 
 struct Presenter {
     swap_chain: IDXGISwapChain3,
@@ -15716,7 +15265,7 @@ impl Host {
                 presented(hr);
                 crate::hitch::note_us(crate::hitch::PRESENT, called.elapsed().as_micros() as u64);
                 if held > 1 && hr.0 == 0 && !crate::frame::adaptive_holding() {
-                    drain_flips(&p.swap_chain, held);
+                    present_policy::drain_flips(&p.swap_chain, held);
                 }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
@@ -15964,20 +15513,6 @@ fn leave_dxgi_fullscreen(swap_chain: &IDXGISwapChain3) {
     }
 }
 
-#[cfg(test)]
-mod present_policy_tests {
-    use super::parse_vsync_request;
-
-    #[test]
-    fn vsync_request_is_opt_in_with_upstream_spellings() {
-        for value in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("2")] {
-            assert!(!parse_vsync_request(value), "{value:?}");
-        }
-        for value in ["1", " ON ", "True"] {
-            assert!(parse_vsync_request(Some(value)), "{value:?}");
-        }
-    }
-}
 
 #[cfg(test)]
 mod altenter_tests {
