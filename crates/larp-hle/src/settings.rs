@@ -176,15 +176,19 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
+/// Whether the title's settings manager apply hook is installed (set in [`hooked`],
+/// before title code runs; the raw reflection title checks require it). Ported from
+/// LMB v0.8.1.
+static APPLIED: AtomicBool = AtomicBool::new(false);
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether the title's first settings apply was seen (ported from LMB v0.8.1 for the raw
-/// reflection title checks).
+/// Whether the settings apply hook is installed, so the layer's settings floors reach the
+/// title (ported from LMB v0.8.1).
 pub fn applied() -> bool {
-    state().as_ref().is_some_and(|s| s.applied)
+    APPLIED.load(Ordering::Relaxed)
 }
 
 /// Whether the settings update's condition hook is live (ported from LMB v0.8.1).
@@ -200,11 +204,44 @@ pub(crate) fn boot_upscaler() -> Option<u32> {
     opt.written().map(|v| v as u32)
 }
 
+/// Whether `LARP_RT_GI_ULTRA` opts into Ultra RT GI (ported from LMB v0.8.1).
+fn gi_ultra_allowed(opt_in: Option<&str>) -> bool {
+    opt_in.is_some_and(|v| v.trim() == "1")
+}
+
 /// Whether the user enabled Ultra RT GI for this launch (`LARP_RT_GI_ULTRA=1`, ported from LMB
 /// v0.8.1).
 pub(crate) fn gi_ultra_requested() -> bool {
     static REQUESTED: OnceLock<bool> = OnceLock::new();
-    *REQUESTED.get_or_init(|| std::env::var("LARP_RT_GI_ULTRA").ok().is_some_and(|v| v.trim() == "1"))
+    *REQUESTED.get_or_init(|| gi_ultra_allowed(std::env::var("LARP_RT_GI_ULTRA").ok().as_deref()))
+}
+
+/// Holds Ultra GI at High until the user opts in and the Q3 guards are ready (ported from LMB
+/// v0.8.1).
+fn clamp_gi_ultra(
+    written: Option<f64>,
+    title: Option<f64>,
+    gi_ultra_requested: bool,
+    q3_ready: bool,
+) -> Option<f64> {
+    if !(gi_ultra_requested && q3_ready) && written.or(title).is_some_and(|v| v >= 3.0) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            if gi_ultra_requested {
+                println!("settings       Ultra GI held at High because the Q3 safety guards are unavailable");
+            } else {
+                println!("settings       Ultra GI held at High (enable Ultra Ray-Traced GI and restart to use it)");
+            }
+        });
+        return Some(2.0);
+    }
+    written
+}
+
+/// Whether `reflection_quality` is held at Ultra because the raw-reflection title mode is armed
+/// (ported from LMB v0.8.1).
+fn raw_reflections_held(key: &str, armed: bool) -> bool {
+    armed && key == "reflection_quality"
 }
 
 /// The output size this run gives the title (the environment's, else the
@@ -944,6 +981,7 @@ fn alt_enter_switched(borderless: bool) {
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
+    APPLIED.store(true, Ordering::Relaxed);
     if let Some(s) = state().as_mut() {
         s.manager = Some(manager);
         s.live = live;
@@ -1178,6 +1216,7 @@ pub unsafe fn applying(block: *mut u8) {
     let external_upscaler = larp_gpu::dlss::external_active();
     let keep_taa = keep_game_taa();
     let mut ours = Vec::new();
+    let (mut reflection, mut gi) = (None, None);
     for o in &mut s.opts {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
@@ -1190,6 +1229,11 @@ pub unsafe fn applying(block: *mut u8) {
             keep_taa,
         );
         let held = floor(o.def.key, written, was);
+        match o.def.key {
+            "reflection_quality" => reflection = Some(held.unwrap_or(was)),
+            "global_illumination_quality" => gi = Some(held.unwrap_or(was)),
+            _ => {}
+        }
         if o.def.env == Some("LARP_FRAME_RATE") {
             // The cap the title runs at, for the opt-in Reflex frame limiter
             // (LARP_REFLEX_LIMIT; from Delusion, CNF's port).
@@ -1236,6 +1280,7 @@ pub unsafe fn applying(block: *mut u8) {
             }
         );
     }
+    crate::rrtitle::settings_applied(reflection, gi);
 }
 
 /// Ray tracing mode (0 off, 1 reduced, 2 full) and whether graphics are held at ultra: the F10 options.
@@ -1293,6 +1338,11 @@ fn effective_block_value(
 /// run (players' report; LA2..SB2, 2026-12-05); Medium (SB4) and High (SB3) did not.
 fn floor(key: &str, written: Option<f64>, title: f64) -> Option<f64> {
     const RT_SUN_SHADOWS_MIN: f64 = 1.0;
+    if raw_reflections_held(key, crate::rrtitle::armed()) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| println!("settings       reflection_quality held at Ultra: raw reflections run only at that level"));
+        return Some(3.0);
+    }
     // GIMZZY ray tracing (F10, `ray_tracing`, LARP_RAY_TRACING): reduced turns the title's ray-traced
     // shadows off, off turns every one of its ray-traced switches off.
     match RT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1302,6 +1352,10 @@ fn floor(key: &str, written: Option<f64>, title: f64) -> Option<f64> {
     }
     if key == "rt_directional_shadows" && written.unwrap_or(title) < RT_SUN_SHADOWS_MIN {
         return Some(RT_SUN_SHADOWS_MIN);
+    }
+    if key == "global_illumination_quality" {
+        let gi_ultra_free = gi_ultra_requested() || crate::rtultra::experimental();
+        return clamp_gi_ultra(written, Some(title), gi_ultra_free, crate::rtultra::q3_ready());
     }
     written
 }
@@ -1381,6 +1435,33 @@ mod floor_tests {
         assert_eq!(effective_block_value("taa", Some(2.0), true, false), Some(2.0));
         assert_eq!(effective_block_value("taa", None, true, true), None);
         assert_eq!(effective_block_value("sharpen", None, true, false), None);
+    }
+
+    #[test]
+    fn reflection_quality_is_held_only_on_a_raw_armed_boot() {
+        use super::raw_reflections_held;
+        assert!(raw_reflections_held("reflection_quality", true));
+        assert!(!raw_reflections_held("reflection_quality", false));
+        assert!(!raw_reflections_held("mirror_quality", true));
+        assert!(!raw_reflections_held("global_illumination_quality", true));
+    }
+
+    #[test]
+    fn gi_ultra_stays_clamped_at_high_even_when_q3_ready_unless_opted_in() {
+        use super::{clamp_gi_ultra, gi_ultra_allowed};
+        assert!(!gi_ultra_allowed(None));
+        assert!(!gi_ultra_allowed(Some("0")));
+        assert!(!gi_ultra_allowed(Some("false")));
+        assert!(gi_ultra_allowed(Some("1")));
+        assert!(gi_ultra_allowed(Some(" 1 ")));
+        // Default holds Ultra GI at High (2.0) even when rtultra::q3_ready() is true.
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), false, true), Some(2.0));
+        assert_eq!(clamp_gi_ultra(None, Some(3.0), false, true), Some(2.0));
+        assert_eq!(clamp_gi_ultra(Some(2.0), Some(2.0), false, true), Some(2.0));
+        // Opting in permits Ultra GI only after the guards have been installed.
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), true, true), Some(3.0));
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), true, false), Some(2.0));
+        assert_eq!(clamp_gi_ultra(None, Some(3.0), true, false), Some(2.0));
     }
 }
 
@@ -1499,6 +1580,8 @@ pub unsafe fn updating(manager: usize) {
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    crate::rtultra::frame();
+    crate::rrtitle::probe();
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {
