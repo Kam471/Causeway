@@ -131,6 +131,32 @@ local title data, keep the kit's stock `Guest` folder for verification and selec
 separate title-data guest folder as described in
 [Build a guest with real local title data](macos.md#build-a-guest-with-real-local-title-data).
 
+**Fixed-head Air validation (`927e16f2`, D3DMetal 4.0b4 + Rosetta, read-only
+`/Volumes/GTA6`):** the fixed kit built in 6m16s with `verify.mjs --kit --rosetta` 21/21,
+the fixed private guest hash matched the staged zip, and `Causeway.app --dry-run` reported
+valid layer and play paths. Synthetic **D3D12 frame** passed 5/5 (launcher, diagnostic mode
+and all four
+`D3DM_MTL4` x queue-recovery configurations): D32 6/6, D24 6/6 (`matched=946/1152`,
+`rounded=206` +1 LSB, `other=0`, `denseRows=false`), Present 4 frames across 2 resizes with
+0 page faults or fence timeouts. Meter transfer for this run was 1.101 GB RX / 41.97 MB TX
+(22% of the 5 GB budget). A bounded Play #2 on the 8 GB Air reached the real game UI screen
+(`ACCOUNT PICKER`, `SCREEN NARRATION` and `PLAYER (A)` prompts; `Compiling pipelines
+52686 / 60674`; draws/frame 1 -> 19 at ~13.7 min) and was stopped cleanly by the
+disk-reserve watchdog at 2.90 GiB free, not a crash; all Wine stopped, and free disk rose
+to 4.45 GiB after swap unwound (swap peak 9,216 MiB). Targeted Play checks passed 4/4:
+`LARP_METAL_PRESENT_MAX=720` produced a 1280x720 swap chain in a 1702x927 client; FSR4 at
+1920x1080 logged 0 `maxUpscaleSize` errors; the warm manifest saved 1,686,504 B with 0
+`not saved` warnings; and `LARP_METAL_PIPELINE_LIBRARY=1` had `no_blob_from_host=0` (down
+from 51,402), `written=52,607` (12.9 MB raw; 207 MiB on disk across 52,630 tiny files),
+`loaded_with_blob=92`, graphics 50,467 uncached compiles in 8.6 s vs 101.1 s and compute
+2,147 in 1,966.9 s cumulative. There were 0 page faults/fence/D24/D32/device-removed errors;
+warnings included one AGX variant-limit, five compute translation failures, two host DLL
+refusals, one null-slot, one commit-headroom pause and one worker throttle. Menu/in-world
+gameplay, audio and advancing past `PLAYER (A)` remain unverified (Xbox A maps to
+`Enter`/`Return`, not the letter A). Disk/unified-memory pressure is the primary blocker on
+the 8 GB Air: free 5-10 GiB before Play #3 and reuse the warm manifest,
+`blobs-metal-library-v1-*` and the 870 MiB d3dm cache.
+
 ```sh
 bash tools/macos/build-guest.sh "$HOME/Causeway guest"
 ```
