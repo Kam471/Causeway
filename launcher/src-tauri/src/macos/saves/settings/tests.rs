@@ -81,7 +81,7 @@ fn edit_and_undo_preserve_bytes_and_never_send_private_lines_or_paths() {
     let raw = "\u{feff}[picture]\r\nframe_rate=30\r\nFrAme_RATE = '40'  ; keep me\r\n[custom]\r\nother=private text\r\n";
     let path = prepare(&desk, raw);
     let view = open(&desk);
-    assert_eq!(view["rows"].as_array().unwrap().len(), 35);
+    assert_eq!(view["rows"].as_array().unwrap().len(), 37);
     assert_eq!(view["fixed"], json!({}));
     let row = view["rows"]
         .as_array()
