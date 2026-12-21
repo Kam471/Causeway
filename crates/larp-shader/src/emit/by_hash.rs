@@ -30,6 +30,11 @@
 //! Containers that differ only around the code share either of the first two keys, so such a
 //! rule holds for each of them; a rule of the third kind is for the one container.
 
+#[path = "by_hash/rr_raw.rs"]
+pub(super) mod raw_sites;
+pub use raw_sites::{RR_RAW, RrRaw, rr_raw};
+pub(super) use raw_sites::with_rr_raw;
+
 use crate::dxbc::{Container, FourCC};
 use crate::ir::Reg;
 
@@ -99,6 +104,48 @@ pub fn code_key(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// What `LARP_RR_RT_BLEND` asks while DLSS-RR denoises: stock only, the resolve's history weight
+/// capped (spatial filters stripped at full resolution), or all three stripped. Ported from LMB
+/// v0.8.1; this fork's lowering does not yet strip the reflection denoiser programs, but the raw
+/// reflection state machine reads the setting to report the override.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RrRtBlend {
+    Off,
+    Strip(f32),
+    Raw,
+}
+
+pub fn parse_rr_rt_blend(value: Option<&str>) -> RrRtBlend {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return RrRtBlend::Off;
+    };
+    if raw.eq_ignore_ascii_case("default")
+        || raw.eq_ignore_ascii_case("auto")
+        || raw.eq_ignore_ascii_case("off")
+        || raw.eq_ignore_ascii_case("stock")
+    {
+        return RrRtBlend::Off;
+    }
+    if raw.eq_ignore_ascii_case("on") || raw.eq_ignore_ascii_case("strip") {
+        return RrRtBlend::Strip(0.0);
+    }
+    if raw.eq_ignore_ascii_case("raw") || raw.eq_ignore_ascii_case("bypass") {
+        return RrRtBlend::Raw;
+    }
+    match raw.parse::<f32>() {
+        Ok(c) if c.is_finite() && c >= 0.999 => RrRtBlend::Off,
+        Ok(c) if c.is_finite() && c <= 0.0 => RrRtBlend::Raw,
+        Ok(c) if c.is_finite() => RrRtBlend::Strip(c.min(0.99)),
+        _ => RrRtBlend::Off,
+    }
+}
+
+/// `LARP_RR_RT_BLEND` as the process started with it (ported from LMB v0.8.1).
+pub fn rr_rt_blend() -> RrRtBlend {
+    static BLEND: std::sync::OnceLock<RrRtBlend> = std::sync::OnceLock::new();
+    *BLEND.get_or_init(|| parse_rr_rt_blend(std::env::var("LARP_RR_RT_BLEND").ok().as_deref()))
 }
 
 /// What is overridden for one program. The default overrides nothing.
@@ -775,6 +822,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(8);
         any = true;
     }
+    any |= raw_sites::feed_rr_raw(h, &mut f);
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 
@@ -904,5 +952,54 @@ mod tests {
                 .collect();
             assert!(twice.is_empty(), "{name} names {twice:?} more than once");
         }
+    }
+
+    #[test]
+    fn rr_raw_is_scoped_and_only_cull_keys_the_mask() {
+        let raw_digest = |h| {
+            let mut f = Feed(blake3::Hasher::new());
+            if raw_sites::feed_rr_raw(h, &mut f) {
+                *f.0.finalize().as_bytes()
+            } else {
+                NO_RULES
+            }
+        };
+        assert_eq!(RrRaw::default().keep, 0x444);
+        assert_eq!(RR_RAW, [
+            0xfd8393c7f4e0e3da, 0x049459e0c78e0d50, 0x11276d0c8bbe180a,
+            0x03e3e26783a5799b, 0xf0c91b4d2578f5bf,
+        ]);
+        for h in RR_RAW {
+            assert!(rr_raw(h));
+            assert_eq!(raw_digest(h), NO_RULES, "raw tag on stock {h:016x}");
+            let keyed = |keep| with_rr_raw(RrRaw { keep }, || raw_digest(h));
+            let keys = [0x444, 0x244, 0x144, 0x744, 0x440].map(keyed);
+            assert!(!keys.contains(&NO_RULES));
+            assert_eq!(keyed(0xf444), keys[0]);
+            assert_eq!(keys.into_iter().collect::<std::collections::BTreeSet<_>>().len(),
+                       if h == raw_sites::CULL { 5 } else { 1 });
+            assert_eq!(raw_digest(h), NO_RULES);
+        }
+        with_rr_raw(RrRaw::default(), || {
+            #[cfg(larp_title_data)]
+            assert!(stripped_gone_of(raw_sites::CULL));
+            for h in [0x4031_c6c0_5fa7_ec48] {
+                assert!(!rr_raw(h));
+                assert_eq!(raw_digest(h), NO_RULES);
+            }
+        });
+    }
+
+    #[test]
+    fn rr_raw_scope_restores_after_a_nested_failure() {
+        use raw_sites::{CULL, scoped_rr_raw};
+        with_rr_raw(RrRaw::default(), || {
+            assert!(std::panic::catch_unwind(|| with_rr_raw(RrRaw { keep: 0x744 }, || {
+                assert_eq!(scoped_rr_raw(CULL).unwrap().keep, 0x744);
+                panic!("translation failed");
+            })).is_err());
+            assert_eq!(scoped_rr_raw(CULL), Some(RrRaw::default()));
+        });
+        assert_eq!(scoped_rr_raw(CULL), None);
     }
 }
