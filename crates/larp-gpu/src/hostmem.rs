@@ -169,6 +169,159 @@ static IN_HEAPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Objects that took no private data, so are not counted (said once).
 static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 
+/// Categories of card memory that sit outside [`Pool`] (the `NoPool!` gap
+/// reported by the account lines and the performance panel). Kept separate
+/// from [`Pool`] so adding attribution never double-counts or shifts existing
+/// budget/recovery thresholds. From Tequila v0.5.2 (aa28067, e62f0c2).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum NoPoolKind {
+    /// Driver-owned compiled shader code and state for live PSOs.
+    Pipelines = 0,
+    /// Third-party upscaler / denoiser / FG runtimes whose allocations are
+    /// opaque to the layer.
+    ExternalRuntime,
+    /// Shader-visible CBV/SRV/UAV & sampler heaps and CPU shadow heaps.
+    DescriptorHeaps,
+    /// D3D12 command allocator backing slabs.
+    CommandAllocators,
+    /// Timestamp and occlusion query heaps.
+    QueryHeaps,
+    /// DXGI swap chain backbuffers.
+    SwapChain,
+    /// Reserved for overlay allocations outside the diagnostics pool.
+    Overlay,
+    /// Reserved. Published Frame Warp fields are charged to Pool::FrameGen.
+    FrameWarpField,
+    /// Fallback 1x1 neutral texture.
+    NeutralTexture,
+    /// Other untagged runtime / WDDM metadata allocations.
+    Other,
+}
+
+/// Every [`NoPoolKind`], in discriminant order.
+#[allow(dead_code)]
+pub(crate) const NO_POOL_KINDS: [NoPoolKind; 10] = [
+    NoPoolKind::Pipelines,
+    NoPoolKind::ExternalRuntime,
+    NoPoolKind::DescriptorHeaps,
+    NoPoolKind::CommandAllocators,
+    NoPoolKind::QueryHeaps,
+    NoPoolKind::SwapChain,
+    NoPoolKind::Overlay,
+    NoPoolKind::FrameWarpField,
+    NoPoolKind::NeutralTexture,
+    NoPoolKind::Other,
+];
+const NO_POOL_N: usize = NO_POOL_KINDS.len();
+
+impl NoPoolKind {
+    #[allow(dead_code)]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            NoPoolKind::Pipelines => "pipelines/PSO",
+            NoPoolKind::ExternalRuntime => "DLSS/FSR/XeSS",
+            NoPoolKind::DescriptorHeaps => "descriptor heaps",
+            NoPoolKind::CommandAllocators => "cmd allocators",
+            NoPoolKind::QueryHeaps => "query heaps",
+            NoPoolKind::SwapChain => "swap chain",
+            NoPoolKind::Overlay => "overlay VRAM",
+            NoPoolKind::FrameWarpField => "framewarp field",
+            NoPoolKind::NeutralTexture => "neutral texture",
+            NoPoolKind::Other => "other untagged",
+        }
+    }
+}
+
+static NO_POOL_BYTES: [AtomicU64; NO_POOL_N] = [const { AtomicU64::new(0) }; NO_POOL_N];
+static NO_POOL_COUNTS: [AtomicU64; NO_POOL_N] = [const { AtomicU64::new(0) }; NO_POOL_N];
+
+fn sub_sat(counter: &AtomicU64, amount: u64) {
+    let mut cur = counter.load(Ordering::Relaxed);
+    loop {
+        let next = cur.saturating_sub(amount);
+        match counter.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// Records `bytes` (and +1 object) into a [`NoPoolKind`] attribution bucket.
+#[allow(dead_code)]
+pub(crate) fn add_nopool(kind: NoPoolKind, bytes: u64) {
+    NO_POOL_BYTES[kind as usize].fetch_add(bytes, Ordering::Relaxed);
+    NO_POOL_COUNTS[kind as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Removes `bytes` (and -1 object, saturating) from a [`NoPoolKind`] bucket.
+#[allow(dead_code)]
+pub(crate) fn sub_nopool(kind: NoPoolKind, bytes: u64) {
+    sub_sat(&NO_POOL_BYTES[kind as usize], bytes);
+    sub_sat(&NO_POOL_COUNTS[kind as usize], 1);
+}
+
+/// Tags a live D3D12 object in a [`NoPoolKind`] bucket until the host destroys
+/// it (via private-data release, matching [`committed`] and [`heap`]).
+#[allow(dead_code)]
+pub(crate) fn tag_nopool(object: &ID3D12Object, kind: NoPoolKind, bytes: u64) {
+    let tag = Box::into_raw(Box::new(NoPoolTag {
+        methods: &NO_POOL_METHODS,
+        refs: AtomicU32::new(1),
+        kind,
+        bytes,
+    }));
+    // SAFETY: a COM object of ours whose first field is its IUnknown vtable;
+    // `from_raw` takes ownership of the initial refcount of 1.
+    let unknown = unsafe { IUnknown::from_raw(tag.cast()) };
+    add_nopool(kind, bytes);
+    // SAFETY: plain call on a live object; released automatically when destroyed.
+    if let Err(e) = unsafe { object.SetPrivateDataInterface(&NO_POOL_KEY, &unknown) }
+        && UNTAGGED.fetch_add(1, Ordering::Relaxed) == 0
+    {
+        tracing::warn!(
+            error = %e,
+            kind = kind.name(),
+            bytes,
+            "memory account: a no-pool host object takes no private data and is not counted (said once; counted)"
+        );
+    }
+}
+
+fn descriptor_heap_bytes(count: u32, step: u32) -> u64 {
+    u64::from(count) * u64::from(step)
+}
+
+/// Descriptor stride and query payloads are attribution estimates, not
+/// driver allocation sizes. Keep them out of the named card pool totals.
+pub(crate) fn descriptor_heap(device: &ID3D12Device, heap: &ID3D12DescriptorHeap) {
+    // SAFETY: the heap was just created on this device.
+    let desc = unsafe { heap.GetDesc() };
+    if desc.Flags.contains(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) {
+        let step = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) };
+        tag_nopool(heap, NoPoolKind::DescriptorHeaps, descriptor_heap_bytes(desc.NumDescriptors, step));
+    }
+}
+
+fn query_heap_bytes(count: u32) -> u64 {
+    u64::from(count) * 8
+}
+
+/// One u64 per timestamp or occlusion result.
+pub(crate) fn query_heap(heap: &ID3D12QueryHeap, count: u32) {
+    tag_nopool(heap, NoPoolKind::QueryHeaps, query_heap_bytes(count));
+}
+
+#[cfg(test)]
+pub(crate) fn accounting_tags(object: &ID3D12Object) -> [bool; 2] {
+    [KEY, NO_POOL_KEY].map(|key| {
+        let mut size = 0;
+        // SAFETY: query only the size of the object's private interface.
+        unsafe { object.GetPrivateData(&key, &mut size, None) }.is_ok() && size != 0
+    })
+}
+
 fn add(pool: Pool, place: Place, bytes: u64) {
     BYTES[pool as usize][place as usize].fetch_add(bytes, Ordering::Relaxed);
 }
@@ -297,6 +450,176 @@ impl Tag {
             sub(tag.pool as usize, tag.place as usize, tag.bytes);
         }
         left
+    }
+}
+
+#[repr(C)]
+struct NoPoolTag {
+    methods: &'static Methods,
+    refs: AtomicU32,
+    kind: NoPoolKind,
+    bytes: u64,
+}
+
+static NO_POOL_METHODS: Methods = Methods {
+    query: NoPoolTag::query,
+    add_ref: NoPoolTag::add_ref,
+    release: NoPoolTag::release,
+};
+
+/// Distinct GUID for [`NoPoolTag`] private data so it never collides with [`KEY`].
+const NO_POOL_KEY: GUID = GUID::from_u128(0x7d3a_94f1_2c8b_4e17_a506_8f1c_b4e2_6903);
+
+impl NoPoolTag {
+    unsafe extern "system" fn query(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+        if out.is_null() {
+            return windows::Win32::Foundation::E_POINTER;
+        }
+        // SAFETY: caller pointers; `this` is a live `NoPoolTag`.
+        unsafe {
+            if !iid.is_null() && *iid == IUnknown::IID {
+                NoPoolTag::add_ref(this);
+                *out = this;
+                return windows::Win32::Foundation::S_OK;
+            }
+            *out = std::ptr::null_mut();
+        }
+        windows::Win32::Foundation::E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+        // SAFETY: a live `NoPoolTag`.
+        unsafe { &*this.cast::<NoPoolTag>() }.refs.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+        // SAFETY: a live `NoPoolTag`.
+        let left = unsafe { &*this.cast::<NoPoolTag>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
+        if left == 0 {
+            // SAFETY: last reference allocated by `Box::into_raw` in `tag_nopool`.
+            let tag = unsafe { Box::from_raw(this.cast::<NoPoolTag>()) };
+            sub_nopool(tag.kind, tag.bytes);
+        }
+        left
+    }
+}
+
+/// Snapshot of [`NoPoolKind`] attribution counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct NoPoolBreakdown {
+    pub(crate) bytes: [u64; NO_POOL_N],
+    pub(crate) counts: [u64; NO_POOL_N],
+    pub(crate) untagged_objects: u64,
+}
+
+impl NoPoolBreakdown {
+    pub(crate) fn total_attributed(&self) -> u64 {
+        self.bytes.iter().copied().sum()
+    }
+
+    /// Non-zero buckets sorted largest-first by bytes (ties broken by count).
+    pub(crate) fn largest(&self) -> Vec<(NoPoolKind, u64, u64)> {
+        let mut out: Vec<(NoPoolKind, u64, u64)> = NO_POOL_KINDS
+            .iter()
+            .map(|&k| (k, self.bytes[k as usize], self.counts[k as usize]))
+            .filter(|&(_, b, c)| b > 0 || c > 0)
+            .collect();
+        out.sort_by_key(|&(_, b, c)| std::cmp::Reverse((b, c)));
+        out
+    }
+}
+
+/// Reads the current lock-free [`NoPoolKind`] breakdown.
+pub(crate) fn nopool_snapshot() -> NoPoolBreakdown {
+    let mut bytes = [0u64; NO_POOL_N];
+    let mut counts = [0u64; NO_POOL_N];
+    for i in 0..NO_POOL_N {
+        bytes[i] = NO_POOL_BYTES[i].load(Ordering::Relaxed);
+        counts[i] = NO_POOL_COUNTS[i].load(Ordering::Relaxed);
+    }
+    NoPoolBreakdown {
+        bytes,
+        counts,
+        untagged_objects: UNTAGGED.load(Ordering::Relaxed),
+    }
+}
+
+/// Structured explanation of the `NoPool!` gap (`DXGI local used - named card total`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NoPoolHint {
+    /// Signed difference: `own_used - account.total(Place::Card)`.
+    pub(crate) no_pool_bytes: i64,
+    /// `no_pool_bytes` remaining after subtracting explicitly tagged [`NoPoolKind`] bytes.
+    pub(crate) unattributed_bytes: i64,
+    /// Free bytes in `heaps.rs` card heaps (outside D3D12MA).
+    pub(crate) non_texheap_free: u64,
+    pub(crate) streamed_free: u64,
+    pub(crate) pipelines: u64,
+    pub(crate) own_budget: u64,
+    pub(crate) breakdown: NoPoolBreakdown,
+}
+
+fn nopool_hint_with(
+    card_total: u64,
+    card_free: u64,
+    streamed_free: u64,
+    own_used: u64,
+    own_budget: u64,
+    pipelines: u64,
+    breakdown: NoPoolBreakdown,
+) -> NoPoolHint {
+    let no_pool_bytes = (own_used as i128 - card_total as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+    let attributed = breakdown.total_attributed() as i128;
+    let unattributed_bytes = (no_pool_bytes as i128 - attributed).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+    NoPoolHint {
+        no_pool_bytes,
+        unattributed_bytes,
+        non_texheap_free: card_free.saturating_sub(streamed_free),
+        streamed_free,
+        pipelines,
+        own_budget,
+        breakdown,
+    }
+}
+
+/// Computes a [`NoPoolHint`] from an already-read [`Account`] and DXGI local figures.
+pub(crate) fn nopool_hint(account: &Account, own_used: u64, own_budget: u64, pipelines: u64) -> NoPoolHint {
+    nopool_hint_with(
+        account.total(Place::Card),
+        account.free[Place::Card as usize],
+        account.streamed_free,
+        own_used,
+        own_budget,
+        pipelines,
+        nopool_snapshot(),
+    )
+}
+
+impl NoPoolHint {
+    /// Concise diagnostic text explaining what sits in `NoPool!`.
+    pub(crate) fn format_summary(&self) -> String {
+        let mb = |b: u64| b >> 20;
+        let smb = |b: i64| b / (1 << 20);
+        let mut parts: Vec<String> = self
+            .breakdown
+            .largest()
+            .into_iter()
+            .map(|(k, b, c)| format!("{} {} ({c})", k.name(), mb(b)))
+            .collect();
+        if self.pipelines > 0 {
+            parts.push(format!("live pipelines {}", self.pipelines));
+        }
+        parts.push(format!("unattributed {} MB", smb(self.unattributed_bytes)));
+        parts.push(format!(
+            "card heaps free {} (streamed {}, non-texheap/card_pool {})",
+            mb(self.streamed_free + self.non_texheap_free),
+            mb(self.streamed_free),
+            mb(self.non_texheap_free),
+        ));
+        if self.breakdown.untagged_objects > 0 {
+            parts.push(format!("untagged {}", self.breakdown.untagged_objects));
+        }
+        format!(" [no-pool breakdown: {}]", parts.join(", "))
     }
 }
 
@@ -438,13 +761,16 @@ fn card_report(groups: Option<[[u64; 4]; 2]>, passed: bool) {
     let system = groups.map_or_else(
         || "the system reports no figures".to_owned(),
         |[own, shared]| {
+            let hint = nopool_hint(&a, own[1], own[0], crate::pipeline::live_host_count());
             format!(
                 "the system's count: the card's own memory in use {} of a budget of {}, the PC's shared with the card in \
-                 use {} of {}",
+                 use {} of {}; on the card and in no pool {} MB{}",
                 mb(own[1]),
                 mb(own[0]),
                 mb(shared[1]),
                 mb(shared[0]),
+                (own[1] as i64 - card as i64) / (1 << 20),
+                hint.format_summary(),
             )
         },
     );
@@ -485,15 +811,17 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
     let system = groups.map_or_else(
         || "the system reports no figures".to_owned(),
         |[own, shared]| {
+            let hint = nopool_hint(&a, own[1], own[0], crate::pipeline::live_host_count());
             format!(
                 "the system's count: the card's own memory in use {} of a budget of {}, the PC's shared with the card in \
                  use {} of {}; on the card and in no pool (the runtime's and the driver's, DLSS's, the swap chain, \
-                 pipelines, descriptor heaps): {}",
+                 pipelines, descriptor heaps): {} MB{}",
                 mb(own[1]),
                 mb(own[0]),
                 mb(shared[1]),
                 mb(shared[0]),
-                (own[1] as i64 - card as i64) / (1 << 20)
+                (own[1] as i64 - card as i64) / (1 << 20),
+                hint.format_summary(),
             )
         },
     );
@@ -538,7 +866,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::cardmem_report_from;
+    use super::*;
 
     #[test]
     fn cardmem_report_defaults_on_and_turns_off_only_explicitly() {
@@ -548,5 +876,134 @@ mod tests {
         for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
             assert!(cardmem_report_from(on), "{on:?} is on");
         }
+    }
+
+    #[test]
+    fn nopool_breakdown_is_separate_from_named_pools_and_summarizes() {
+        assert_eq!(descriptor_heap_bytes(16, 32), 512);
+        assert_eq!(query_heap_bytes(2), 16);
+        let mut breakdown = NoPoolBreakdown::default();
+        breakdown.bytes[NoPoolKind::DescriptorHeaps as usize] = 3 << 20;
+        breakdown.counts[NoPoolKind::DescriptorHeaps as usize] = 2;
+        breakdown.bytes[NoPoolKind::QueryHeaps as usize] = 1 << 20;
+        breakdown.counts[NoPoolKind::QueryHeaps as usize] = 5;
+        breakdown.untagged_objects = 1;
+        assert_eq!(breakdown.total_attributed(), 4 << 20);
+        let order = breakdown.largest();
+        assert_eq!(
+            (order[0].0, order[0].1, order[0].2),
+            (NoPoolKind::DescriptorHeaps, 3 << 20, 2)
+        );
+        assert_eq!(
+            (order[1].0, order[1].1, order[1].2),
+            (NoPoolKind::QueryHeaps, 1 << 20, 5)
+        );
+        let hint = nopool_hint_with(10 << 20, 1 << 20, 512 << 10, 20 << 20, 32 << 20, 7, breakdown);
+        assert_eq!(hint.no_pool_bytes, 10 << 20);
+        assert_eq!(hint.unattributed_bytes, 6 << 20);
+        assert_eq!(hint.non_texheap_free, 512 << 10);
+        let text = hint.format_summary();
+        assert!(text.contains("descriptor heaps 3 (2)"), "{text}");
+        assert!(text.contains("query heaps 1 (5)"), "{text}");
+        assert!(text.contains("live pipelines 7"), "{text}");
+        assert!(text.contains("unattributed 6 MB"), "{text}");
+        assert!(text.contains("untagged 1"), "{text}");
+        // A negative gap stays signed and subtracts attributed bytes.
+        let negative = nopool_hint_with(30 << 20, 0, 0, 20 << 20, 32 << 20, 0, breakdown);
+        assert_eq!(negative.no_pool_bytes, -(10 << 20));
+        assert_eq!(negative.unattributed_bytes, -(14 << 20));
+    }
+
+    #[test]
+    fn visible_descriptor_and_query_heaps_tag_separately_from_pool_committed_objects() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
+
+        // SAFETY: standalone software device, no game or physical adapter.
+        let Some(device) = (unsafe {
+            let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)) else {
+                return;
+            };
+            let Ok(adapter) = factory.EnumWarpAdapter::<IDXGIAdapter>() else {
+                return;
+            };
+            let mut device: Option<ID3D12Device> = None;
+            if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device).is_err() {
+                return;
+            }
+            device
+        }) else {
+            return;
+        };
+        for visible in [false, true] {
+            let Ok(heap) = (unsafe {
+                device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    NumDescriptors: 16,
+                    Flags: if visible {
+                        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
+                    } else {
+                        D3D12_DESCRIPTOR_HEAP_FLAG_NONE
+                    },
+                    NodeMask: 0,
+                })
+            }) else {
+                return;
+            };
+            descriptor_heap(&device, &heap);
+            assert_eq!(accounting_tags(&heap), [false, visible]);
+        }
+        let mut query: Option<ID3D12QueryHeap> = None;
+        if unsafe {
+            device.CreateQueryHeap(
+                &D3D12_QUERY_HEAP_DESC {
+                    Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                    Count: 2,
+                    NodeMask: 0,
+                },
+                &mut query,
+            )
+        }
+        .is_err()
+        {
+            return;
+        }
+        let Some(query) = query else { return };
+        query_heap(&query, 2);
+        assert_eq!(accounting_tags(&query), [false, true]);
+
+        let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: 65537,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        if unsafe {
+            device.CreateCommittedResource(
+                &props,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut buffer,
+            )
+        }
+        .is_err()
+        {
+            return;
+        }
+        let Some(buffer) = buffer else { return };
+        let before = BYTES[Pool::Diagnostics as usize][Place::Card as usize].load(Ordering::Relaxed);
+        committed(Pool::Diagnostics, &props, &buffer);
+        assert_eq!(accounting_tags(&buffer), [true, false]);
+        let after = BYTES[Pool::Diagnostics as usize][Place::Card as usize].load(Ordering::Relaxed);
+        assert!(after >= before + 65537u64.next_multiple_of(64 << 10));
     }
 }

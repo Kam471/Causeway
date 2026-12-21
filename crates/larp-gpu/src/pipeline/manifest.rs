@@ -517,6 +517,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // outside the lock (LARP_TEX_SHAPE_CACHE, Tequila 0.5.2 0f20cf2): layout
     // cache bookkeeping only; no pipeline description follows.
     "LARP_TEX_SHAPE_CACHE",
+    // Decode-buffer allocation reclaim only changes failure-path retry; no
+    // pipeline description follows from it.
+    "LARP_DSTORAGE_INFLATE_RECLAIM",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1328,7 +1331,7 @@ mod tests {
             "LARP_ALIAS_LET_GO",
             "LARP_REFLEX_FIRST_FLIP", "LARP_XMEM_STALE_RESERVATIONS", "LARP_DESC_READ_YIELD",
             "LARP_BARRIER_COMPUTE_WRITES", "LARP_REFLEX_SLEEP_GUARD", "LARP_RT_SHORT_SCRATCH",
-            "LARP_FRAME_PACING", "LARP_FRAME_WAITABLE_TIMER", "LARP_VSYNC", "LARP_DS_PS5_FEEL",
+            "LARP_FRAME_PACING", "LARP_FRAME_WAITABLE_TIMER", "LARP_VSYNC", "LARP_DS_PS5_FEEL", "LARP_DSTORAGE_INFLATE_RECLAIM",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();

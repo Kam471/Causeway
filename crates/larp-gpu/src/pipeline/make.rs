@@ -1000,9 +1000,9 @@ static KEPT_FOR_DRAWS: AtomicU64 = AtomicU64::new(0);
 static KEPT_COMPUTE: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 
-/// Host pipelines currently retained for use, excluding unasked warmups
-/// released at once. Causeway has no cold eviction; every kept pipeline
-/// stays counted here.
+/// Host pipelines retained for use: graphics kept for draws and compute kept
+/// (`super::host_counts` counts every one made or loaded since the start,
+/// including those released unasked). From Tequila v0.5.2 8dc4600.
 pub(crate) fn live_count() -> u64 {
     KEPT_FOR_DRAWS.load(Ordering::Relaxed) + KEPT_COMPUTE.load(Ordering::Relaxed)
 }

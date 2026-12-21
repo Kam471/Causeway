@@ -470,9 +470,9 @@ pub(crate) fn record(
                     NodeMask: 0,
                 })
             };
-            heaps
-                .0
-                .push(made.map_err(|_| "no descriptor heap for the guide decode")?);
+            let made = made.map_err(|_| "no descriptor heap for the guide decode")?;
+            crate::hostmem::descriptor_heap(device, &made);
+            heaps.0.push(made);
         }
         heaps.0[NEXT_HEAP.fetch_add(1, Ordering::Relaxed) % HEAPS].clone()
     };

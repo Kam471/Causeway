@@ -298,6 +298,7 @@ impl Shared {
                 .map_err(|e| format!("its heap ({e})"))?;
             (root, views)
         };
+        crate::hostmem::descriptor_heap(device, &views);
         let started = std::time::Instant::now();
         let mut pipelines = Vec::with_capacity(PASSES);
         for pass in 0..PASSES {
