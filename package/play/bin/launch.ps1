@@ -261,6 +261,9 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_FINITE_BLOOM = "1"  # v64 Off by default. Clamp float image reads in the bloom and composite programs; known dark rectangle artifact on one program.
 # $env:LARP_DECAL_FINITE_MATH = "0"  # v64 On by default. Guard decal roots and reciprocals against zero or non-finite input; uncomment for unguarded math.
 # $env:LARP_ROAD_NORMAL_GRADIENTS = "0"  # v64 On by default. Rewrite road material normal gradients with the local by-hash list; uncomment to disable. Rebuilds the shader cache.
+# $env:LARP_HEAP_PASS_PARALLEL = "0"  # v64 On by default. Build the per-frame GPU heap view pass with a work-stealing pool; uncomment for the serial pass.
+# $env:LARP_COPY_MEMO = "0"  # v64 On by default. Remember shadow-copy lookups within a command list; uncomment for uncached lookups.
+# $env:LARP_HEAP_PASS_TRACE_MS = "0"  # v64 Log heap passes slower than this many milliseconds with counts; 0 = off.
 # $env:LARP_MENU_SHORTCUT = "f6"  # v56 Use F6 to keep F10 free, or legacy for the earlier shortcut behavior.
 # $env:LARP_MENU_KEYS = "0"  # v52 Disable reset, undo and device-aware prompts in F10.
 # $env:LARP_MENU_PAD = "1"  # v52 Optional, View + Menu on one controller opens F10. The game may see the first press.
