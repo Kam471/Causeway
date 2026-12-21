@@ -526,6 +526,14 @@ fn proxy_check(exists: impl Fn(&str) -> bool) -> Option<Check> {
     ))
 }
 
+fn foreign_check(paths: &Paths) -> Option<Check> {
+    let scan = crate::foreign::scan(&paths.play);
+    if scan.is_empty() {
+        return None;
+    }
+    Some(Check::new("foreign-files", "Files not part of Causeway", Tone::Warn, crate::foreign::describe(&scan)).fix("Move them aside", false, false))
+}
+
 fn check_apps(procs: &[String]) -> Check {
     let title = "Apps that get in the way";
     let mut notes = Vec::new();
@@ -862,6 +870,9 @@ pub fn run_checks(paths: &Paths) -> Vec<Check> {
     if paths.found && let Some(check) = proxy_check(|name| paths.bin.join(name).is_file()) {
         checks.push(check);
     }
+    if paths.found && let Some(check) = foreign_check(paths) {
+        checks.push(check);
+    }
     checks
 }
 
@@ -929,6 +940,7 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             }
             Ok("Friends can join a game you host now.".into())
         }
+        "foreign-files" => return crate::foreign::move_aside(paths),
         other => bail!("Nothing to fix for {other}"),
     }
 }
@@ -1008,6 +1020,15 @@ pub fn apply_all(paths: &Paths, ids: &[String]) -> Result<Vec<FixResult>> {
     let mut steps = Vec::new();
     let mut ran: Vec<(String, String)> = Vec::new();
     for id in ids.iter().take(16) {
+        // Moving foreign files aside is a plain reversible move; never part of
+        // the elevated script.
+        if id == "foreign-files" {
+            out.push(match crate::foreign::move_aside(paths) {
+                Ok(text) => FixResult { id: id.clone(), ok: true, text },
+                Err(e) => FixResult { id: id.clone(), ok: false, text: format!("{e:#}") },
+            });
+            continue;
+        }
         match fix_step(paths, id) {
             Ok((script, done)) => {
                 steps.push(script);
@@ -1038,6 +1059,24 @@ mod tests {
         assert_eq!(check.tone, Tone::Info);
         assert!(check.detail.contains("dxgi.dll, winmm.dll"));
         assert!(check.fix.is_none() && !check.admin && !check.reboot);
+    }
+
+    #[test]
+    fn foreign_files_row_is_a_warning_with_a_reversible_fix() {
+        let root = std::env::temp_dir().join(format!("causeway-foreign-pcsetup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let play = root.join("play");
+        std::fs::create_dir_all(play.join("bin")).unwrap();
+        let paths = Paths::at(root.clone());
+        assert!(foreign_check(&paths).is_none());
+        std::fs::write(play.join("bin").join("OptiScaler.ini"), b"").unwrap();
+        let check = foreign_check(&paths).expect("foreign row");
+        assert_eq!(check.id, "foreign-files");
+        assert_eq!(check.tone, Tone::Warn);
+        assert!(check.detail.contains("OptiScaler") && check.detail.contains("bin\\OptiScaler.ini"), "{}", check.detail);
+        assert_eq!(check.fix, Some("Move them aside"));
+        assert!(!check.admin && !check.reboot);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
