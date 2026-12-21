@@ -1146,6 +1146,11 @@ pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
 }
 
+#[cfg(test)]
+pub(crate) fn record_present_for_test() {
+    FRAMES.fetch_add(1, Ordering::Relaxed);
+}
+
 /// The plane the others are laid over: the first in the HDR10 colour space
 /// that has a resource, else the first plane.
 ///

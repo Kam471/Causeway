@@ -622,7 +622,7 @@ fn placement_allows(snapshot: Snapshot, placed_since: u64, bytes: u64) -> bool {
 /// 8 GB card's waterfall pond corrupted (larp frontier RC11; CNF-Inevitable-
 /// Build v1.0.10). Sharing saves memory and nothing else. `LARP_ALIAS_SHARE=1`
 /// opts in for the run; `0` keeps it off.
-pub(crate) fn share_pool() -> bool {
+pub fn share_pool() -> bool {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| parse_share_pool(std::env::var("LARP_ALIAS_SHARE").ok().as_deref()));
     *ON

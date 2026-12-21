@@ -95,9 +95,13 @@ pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
 const SYNC_DRAW: u32 = 0x2;
 const SYNC_INDEX_INPUT: u32 = 0x4;
+const SYNC_VERTEX_SHADING: u32 = 0x8;
+const SYNC_PIXEL_SHADING: u32 = 0x10;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
+const SYNC_RENDER_TARGET: u32 = 0x40;
 const SYNC_COMPUTE_SHADING: u32 = 0x80;
 const SYNC_RAYTRACING: u32 = 0x100;
+const SYNC_RESOLVE: u32 = 0x400;
 pub(crate) const SYNC_COPY: u32 = 0x200;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
@@ -109,14 +113,19 @@ pub(crate) const ACCESS_COMMON: u32 = 0;
 const ACCESS_VERTEX_BUFFER: u32 = 0x1;
 const ACCESS_CONSTANT_BUFFER: u32 = 0x2;
 const ACCESS_INDEX_BUFFER: u32 = 0x4;
+const ACCESS_RENDER_TARGET: u32 = 0x8;
 pub(crate) const ACCESS_UNORDERED_ACCESS: u32 = 0x10;
 const ACCESS_DEPTH_STENCIL_WRITE: u32 = 0x20;
+const ACCESS_DEPTH_STENCIL_READ: u32 = 0x40;
 pub(crate) const ACCESS_SHADER_RESOURCE: u32 = 0x80;
 pub(crate) const ACCESS_INDIRECT_ARGUMENT: u32 = 0x200;
 pub(crate) const ACCESS_COPY_DEST: u32 = 0x400;
 pub(crate) const ACCESS_COPY_SOURCE: u32 = 0x800;
+const ACCESS_RESOLVE_DEST: u32 = 0x1000;
+const ACCESS_RESOLVE_SOURCE: u32 = 0x2000;
 const ACCESS_RTAS_READ: u32 = 0x4000;
 const ACCESS_RTAS_WRITE: u32 = 0x8000;
+const ACCESS_SHADING_RATE_SOURCE: u32 = 0x1_0000;
 const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
 
 const _: () = {
@@ -148,12 +157,24 @@ pub(crate) const LAYOUT_COPY_DEST: u32 = 8;
 const LAYOUT_RESOLVE_SOURCE: u32 = 9;
 const LAYOUT_RESOLVE_DEST: u32 = 10;
 const LAYOUT_SHADING_RATE_SOURCE: u32 = 11;
+pub(crate) const LAYOUT_KEEP: u32 = u32::MAX - 1;
 const LAYOUT_DIRECT_GENERIC_READ: u32 = 19;
 const LAYOUT_DIRECT_UNORDERED_ACCESS: u32 = 20;
+const LAYOUT_DIRECT_SHADER_RESOURCE: u32 = 21;
+const LAYOUT_DIRECT_COPY_SOURCE: u32 = 22;
 const LAYOUT_DIRECT_COPY_DEST: u32 = 23;
+const LAYOUT_COMPUTE_GENERIC_READ: u32 = 25;
 const LAYOUT_COMPUTE_UNORDERED_ACCESS: u32 = 26;
+const LAYOUT_COMPUTE_SHADER_RESOURCE: u32 = 27;
+const LAYOUT_COMPUTE_COPY_SOURCE: u32 = 28;
 const LAYOUT_COMPUTE_COPY_DEST: u32 = 29;
 const LAYOUT_DISPLAYED: u32 = 31;
+
+/// The layout a texture barrier leaves behind (ported from LMB v0.8.1): `KEEP` for an undefined
+/// before-and-after pair, else the barrier's after layout.
+pub(crate) fn stated_layout(layout: [u32; 2]) -> u32 {
+    if layout == [LAYOUT_UNDEFINED, LAYOUT_UNDEFINED] { LAYOUT_KEEP } else { layout[1] }
+}
 
 /// The sync bits the title's sync mapping gives (`gctx_state_code_to_barrier_sync`;
 /// the title's global barrier ORs pending ones): ALL,
@@ -231,12 +252,21 @@ const _: () = assert!(size_of::<Texture>() == size_of::<TextureRecord>());
 #[repr(C)]
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
-struct Buffer {
+pub(crate) struct Buffer {
     sync: [u32; 2],
     access: [u32; 2],
     resource: *mut core::ffi::c_void,
     offset: u64,
     size: u64,
+}
+
+impl Buffer {
+    /// A whole-resource buffer barrier (ported from LMB v0.8.1, used by the raw-reflection
+    /// indirect gate).
+    pub(crate) fn whole(sync: [u32; 2], access: [u32; 2], resource: &ID3D12Resource) -> Self {
+        use windows::core::Interface;
+        Self { sync, access, resource: resource.as_raw(), offset: 0, size: u64::MAX }
+    }
 }
 
 /// A texture barrier on a host texture (`D3D12_TEXTURE_BARRIER`'s layout):
@@ -253,6 +283,13 @@ pub(crate) struct Texture {
     resource: *mut core::ffi::c_void,
     pub(crate) sub: [u32; 6],
     flags: u32,
+}
+
+impl Texture {
+    /// The raw resource pointer this barrier names.
+    pub(crate) fn resource(&self) -> *mut core::ffi::c_void {
+        self.resource
+    }
 }
 
 /// Every subresource of a texture, as a barrier's range.
@@ -399,13 +436,60 @@ pub(crate) fn state_layout(state: u32) -> u32 {
 /// (one of COPY_SOURCE, COPY_DEST, SHADER_RESOURCE) with no change of
 /// layout, by the specification's table of the accesses each layout is
 /// compatible with.
-fn holds(layout: u32, access: u32) -> bool {
+pub(crate) fn holds(layout: u32, access: u32) -> bool {
     match access {
-        ACCESS_SHADER_RESOURCE => matches!(layout, 0 | 1 | 6 | 18 | 19 | 21),
-        ACCESS_COPY_SOURCE => matches!(layout, 0 | 1 | 7 | 18 | 19 | 22),
-        ACCESS_COPY_DEST => matches!(layout, 0 | 8 | 18 | 23),
+        ACCESS_SHADER_RESOURCE => matches!(layout, 0 | 1 | 6 | 18 | 19 | 21 | 24 | 25 | 27),
+        ACCESS_COPY_SOURCE => matches!(layout, 0 | 1 | 7 | 18 | 19 | 22 | 24 | 25 | 28),
+        ACCESS_COPY_DEST => matches!(layout, 0 | 8 | 18 | 23 | 24 | 29),
+        ACCESS_UNORDERED_ACCESS => matches!(layout, LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS | LAYOUT_COMPUTE_UNORDERED_ACCESS),
         _ => false,
     }
+}
+
+/// Whether `D3D12_BARRIER_SUBRESOURCE_RANGE` `sub` covers flattened `subresource` on a texture
+/// of `shape = [mips, slices, planes]` (ported from LMB v0.8.1).
+pub(crate) fn subresource_in_range(shape: [u32; 3], sub: [u32; 6], subresource: u32) -> bool {
+    let [mips, slices, planes] = shape;
+    let Some(total) = mips.checked_mul(slices).and_then(|n| n.checked_mul(planes)) else {
+        return false;
+    };
+    if subresource >= total {
+        return false;
+    }
+    if sub[1] == 0 {
+        return sub[0] == u32::MAX || sub[0] == subresource;
+    }
+    let mip = subresource % mips;
+    let slice = (subresource / mips) % slices;
+    let plane = subresource / (mips * slices);
+    mip >= sub[0]
+        && mip < sub[0].saturating_add(sub[1])
+        && slice >= sub[2]
+        && slice < sub[2].saturating_add(sub[3])
+        && plane >= sub[4]
+        && plane < sub[4].saturating_add(sub[5])
+}
+
+/// Resolves the current host layout of flattened `subresource` starting from `initial` and
+/// applying barrier `(sub, layout)` entries in recording order (ported from LMB v0.8.1).
+pub(crate) fn resolve_subresource_layout(
+    shape: [u32; 3],
+    initial: u32,
+    entries: impl IntoIterator<Item = ([u32; 6], u32)>,
+    subresource: u32,
+) -> Option<u32> {
+    let [mips, slices, planes] = shape;
+    let total = mips.checked_mul(slices)?.checked_mul(planes)?;
+    if subresource >= total {
+        return None;
+    }
+    let mut layout = initial;
+    for (sub, stated) in entries {
+        if stated != LAYOUT_KEEP && subresource_in_range(shape, sub, subresource) {
+            layout = stated;
+        }
+    }
+    Some(layout)
 }
 
 /// The texture barriers that take host texture `texture` of a title
@@ -433,6 +517,39 @@ pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (V
     (there, back)
 }
 
+/// `(SyncBefore, AccessBefore)` of a layout when a bracket restores it (ported from LMB v0.8.1).
+fn layout_sync_access(layout: u32) -> (u32, u32) {
+    match layout {
+        LAYOUT_UNDEFINED => (SYNC_NONE, ACCESS_NO_ACCESS),
+        LAYOUT_DEPTH_STENCIL_WRITE => (SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_WRITE | ACCESS_DEPTH_STENCIL_READ),
+        LAYOUT_DEPTH_STENCIL_READ => (SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_READ),
+        _ => s3_prior_layout_sync_access(layout).unwrap_or((SYNC_ALL, ACCESS_COMMON)),
+    }
+}
+
+/// Direct-queue-legal `(SyncBefore, AccessBefore)` for a tracked layout (ported from LMB v0.8.1).
+fn s3_prior_layout_sync_access(layout: u32) -> Option<(u32, u32)> {
+    match layout {
+        LAYOUT_COMMON | 18 => Some((SYNC_ALL, ACCESS_COMMON)),
+        LAYOUT_RENDER_TARGET => Some((SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET)),
+        LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS => {
+            Some((SYNC_ALL_SHADING | SYNC_CLEAR_UAV, ACCESS_UNORDERED_ACCESS))
+        }
+        LAYOUT_SHADER_RESOURCE | LAYOUT_DIRECT_SHADER_RESOURCE => Some((SYNC_ALL_SHADING, ACCESS_SHADER_RESOURCE)),
+        LAYOUT_GENERIC_READ => Some((SYNC_ALL_SHADING | SYNC_COPY, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE)),
+        LAYOUT_DIRECT_GENERIC_READ => Some((
+            SYNC_ALL_SHADING | SYNC_COPY | SYNC_RESOLVE,
+            ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE | ACCESS_RESOLVE_SOURCE,
+        )),
+        LAYOUT_COPY_SOURCE | LAYOUT_DIRECT_COPY_SOURCE => Some((SYNC_COPY, ACCESS_COPY_SOURCE)),
+        LAYOUT_COPY_DEST | 23 => Some((SYNC_COPY, ACCESS_COPY_DEST)),
+        LAYOUT_RESOLVE_SOURCE => Some((SYNC_RESOLVE, ACCESS_RESOLVE_SOURCE)),
+        LAYOUT_RESOLVE_DEST => Some((SYNC_RESOLVE, ACCESS_RESOLVE_DEST)),
+        LAYOUT_SHADING_RATE_SOURCE => Some((SYNC_PIXEL_SHADING, ACCESS_SHADING_RATE_SOURCE)),
+        _ => None,
+    }
+}
+
 /// The two barriers that take the subresources `sub` of `texture` from
 /// `layout` to the layout of `access` ([`ACCESS_COPY_SOURCE`],
 /// [`ACCESS_COPY_DEST`] or [`ACCESS_SHADER_RESOURCE`]) and back.
@@ -444,10 +561,31 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
         _ => (LAYOUT_COPY_SOURCE, SYNC_COPY),
     };
     let resource = texture.as_raw();
-    // (UNDEFINED holds no access, and is left and entered with no sync.)
-    let (sync, held) = if layout == LAYOUT_UNDEFINED { (SYNC_NONE, ACCESS_NO_ACCESS) } else { (SYNC_ALL, ACCESS_COMMON) };
+    // (UNDEFINED holds no access, and is left and entered with no sync;
+    // restore barriers use the exact stage/access of the restored layout.)
+    let (sync, held) = layout_sync_access(layout);
+    // These layouts previously entered a bracket with ALL. The caller may
+    // be in a title list with a wider preceding barrier (including an H2
+    // restore), so keep that coverage on entry and scope the restore.
+    let (before_sync, before_access) = match layout {
+        LAYOUT_DIRECT_UNORDERED_ACCESS
+        | LAYOUT_DIRECT_SHADER_RESOURCE
+        | LAYOUT_GENERIC_READ
+        | LAYOUT_DIRECT_GENERIC_READ
+        | LAYOUT_DIRECT_COPY_SOURCE
+        | 23
+        | LAYOUT_SHADING_RATE_SOURCE => (SYNC_ALL, ACCESS_COMMON),
+        _ => (sync, held),
+    };
     [
-        Texture { sync: [sync, used], access: [held, access], layout: [layout, to], resource, sub, flags: 0 },
+        Texture {
+            sync: [before_sync, used],
+            access: [before_access, access],
+            layout: [layout, to],
+            resource,
+            sub,
+            flags: 0,
+        },
         Texture { sync: [used, sync], access: [access, held], layout: [to, layout], resource, sub, flags: 0 },
     ]
 }
@@ -486,6 +624,18 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
         Err(e) => crate::host::fail(format_args!("a host list is no ID3D12GraphicsCommandList7 ({e})")),
     }
 }
+
+/// Like [`record_textures`], using an already-held `ID3D12GraphicsCommandList7` (ported from
+/// LMB v0.8.1; this fork records barriers eagerly, so no flush is needed).
+pub(crate) fn record_textures7(list7: &ID3D12GraphicsCommandList7, barriers: &[Texture]) {
+    if !barriers.is_empty() {
+        record(list7, &[], barriers);
+    }
+}
+
+/// Flushes buffered title barriers (LMB v0.8.1). This fork records every barrier eagerly, so
+/// there is nothing buffered to flush; kept so ported raw-reflection code reads the same.
+pub(crate) fn flush(_list: &HostList) {}
 
 /// The barriers that take the whole of a depth texture from the common
 /// layout to DEPTH_STENCIL_WRITE and back: around the pass that draws a
@@ -1463,7 +1613,7 @@ fn card_copy_barriers_after(
     (barriers, count)
 }
 
-fn record_buffers(list: &HostList, barriers: &[Buffer]) {
+pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_BUFFER,
         NumBarriers: barriers.len() as u32,

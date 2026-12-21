@@ -96,6 +96,8 @@ pub mod mfg;
 mod fgresume;
 mod gbuffer;
 mod rrdecode;
+pub mod rrhit;
+pub mod rrraw;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
@@ -198,8 +200,8 @@ pub mod wcdemand;
 mod writers;
 
 pub use host::{
-    alt_enter, ask_fullscreen, cursor_free, on_alt_enter, on_background_thread, on_every_report, on_failure,
-    on_frame_thread, on_report, on_window_input, set_borderless, shown_borderless, window_input,
+    adapter_info, alt_enter, ask_fullscreen, cursor_free, on_alt_enter, on_background_thread, on_every_report,
+    on_failure, on_frame_thread, on_report, on_window_input, set_borderless, shown_borderless, window_input,
 };
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

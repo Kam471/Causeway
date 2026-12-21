@@ -141,6 +141,13 @@ pub(crate) const SLOT_POOL: u8 = 254;
 pub(crate) const SLOT_INSTANCES: u8 = larp_shader::emit::sites::SLOT_RTAS;
 
 /// The structure view whose instance array root UAV `slot` is.
+/// Whether to compact rehydrated static bottom levels after their build. This fork has no static
+/// BLAS compaction path, so it is off (the raw-reflection host passes read this to note that
+/// their PSOs cannot use it).
+pub(crate) fn own_compaction() -> bool {
+    false
+}
+
 pub(crate) fn instances_view(slot: u8) -> Option<usize> {
     let k = slot.checked_sub(SLOT_INSTANCES)?;
     (k < larp_shader::emit::sites::RTAS_VIEWS).then_some(usize::from(k))

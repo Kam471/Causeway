@@ -299,6 +299,8 @@ pub fn run(
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
+    // RT Ultra guards and the opt-in raw-reflection title mode (`LARP_RR_RAW` / `LARP_RR_RAW_TITLE`).
+    crate::hooks::rt_ultra(&hash, image.base())?;
     // The title's 16-bit range allocator: its slot ensure under the allocator's lock (DelusionFix, from upstream PR #466).
     crate::hooks::range_allocator(&hash, image.base());
     if matches!(console, Console::SeriesX) {

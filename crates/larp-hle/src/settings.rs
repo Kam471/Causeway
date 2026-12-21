@@ -181,6 +181,32 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the title's first settings apply was seen (ported from LMB v0.8.1 for the raw
+/// reflection title checks).
+pub fn applied() -> bool {
+    state().as_ref().is_some_and(|s| s.applied)
+}
+
+/// Whether the settings update's condition hook is live (ported from LMB v0.8.1).
+pub fn live() -> bool {
+    state().as_ref().is_some_and(|s| s.live)
+}
+
+/// The upscaler choice this run writes into the title's settings, if any (ported from LMB
+/// v0.8.1; used by the raw reflection boot check).
+pub(crate) fn boot_upscaler() -> Option<u32> {
+    let state = state();
+    let opt = state.as_ref()?.opts.iter().find(|o| o.def.target == Target::Upscaler)?;
+    opt.written().map(|v| v as u32)
+}
+
+/// Whether the user enabled Ultra RT GI for this launch (`LARP_RT_GI_ULTRA=1`, ported from LMB
+/// v0.8.1).
+pub(crate) fn gi_ultra_requested() -> bool {
+    static REQUESTED: OnceLock<bool> = OnceLock::new();
+    *REQUESTED.get_or_init(|| std::env::var("LARP_RT_GI_ULTRA").ok().is_some_and(|v| v.trim() == "1"))
+}
+
 /// The output size this run gives the title (the environment's, else the
 /// file's), after [`load`]; `None` when the title keeps its saved one.
 pub fn output_size() -> Option<(u32, u32)> {
