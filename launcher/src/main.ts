@@ -14,6 +14,7 @@
 // a nav-only rail with a folders menu, quieter switch rows and pills.
 
 import { FileCount } from './file-count.ts'
+import { foreignSummary, foreignWarning, type ForeignFile } from './foreign-files.ts'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open as pickFolder } from '@tauri-apps/plugin-dialog'
@@ -1138,7 +1139,7 @@ const TRAY_TOLD = 'This window went to the tray: click the Causeway icon by the 
 async function launch(mode: 'normal' | 'safe' | 'rejoin' | 'solo' = 'normal', trial?: Review['request']): Promise<void> {
   const safe = mode === 'safe', rejoin = mode === 'rejoin', solo = mode === 'solo'
   // never closes the game: that is close game in the play menu
-  if (running() || prep || starting || layerBusyNow() || reviewingF10 || testingPad) return
+  if (running() || prep || starting || layerBusyNow() || reviewingF10 || testingPad || sheetAnswer) return
   // Leaving the invite field can queue a write in the same click as Play.
   // A rejected edit must never fall back to the previous server.
   const saving = applyChain
@@ -1149,6 +1150,27 @@ async function launch(mode: 'normal' | 'safe' | 'rejoin' | 'solo' = 'normal', tr
     el('coop-code')?.focus()
     return
   }
+  // Foreign loaders beside the game: name them and ask before starting.
+  // Moving them aside is reversible (play\mods-off); keeping is remembered
+  // for this exact set so the prompt stays off until the files change.
+  let foreign: ForeignPrompt | null = null
+  try {
+    foreign = await invoke<ForeignPrompt | null>('foreign_check')
+  } catch {
+    foreign = null
+  }
+  if (foreign && foreign.files.length) {
+    const choice = await foreignSheet(foreign)
+    if (choice === 'cancel') return
+    try {
+      if (choice === 'move') setNotice(await invoke<string>('foreign_move'))
+      else if (choice === 'keep') await invoke<string>('foreign_keep')
+    } catch (error) {
+      setNotice(`Could not move the files aside: ${friendly(error)}`, true)
+      return
+    }
+  }
+  if (running() || starting || sheetAnswer) return
   const attempt = ++launchAttempt
   starting = true
   updateChrome()
@@ -5030,6 +5052,10 @@ interface PcCheck {
   /** a page to open instead of a fix (the driver row) */
   link?: string | null
 }
+interface ForeignPrompt {
+  files: ForeignFile[]
+  optiscaler: boolean
+}
 let pcChecks: PcCheck[] | undefined
 let pcLoading = false
 let pcFixing = ''
@@ -5942,7 +5968,7 @@ function prepSectionHtml(): string {
  * the sheet: the support report preview and the causeway:// join prompt
  * ============================================================================ */
 
-let sheetAnswer: ((ok: boolean) => void) | null = null
+let sheetAnswer: ((choice: string) => void) | null = null
 let sheetReturn: HTMLElement | null = null
 
 function openSheet(title: string, body: string, foot: string): void {
@@ -5961,7 +5987,7 @@ function openSheet(title: string, body: string, foot: string): void {
   host.querySelector<HTMLButtonElement>('.cw-news-foot .btn.primary, .cw-news-foot .btn')?.focus()
 }
 
-function closeSheet(ok = false): void {
+function closeSheet(choice = 'close'): void {
   const host = el('cw-sheet')
   if (host && !host.hidden) {
     host.hidden = true
@@ -5970,7 +5996,7 @@ function closeSheet(ok = false): void {
   }
   const answer = sheetAnswer
   sheetAnswer = null
-  answer?.(ok)
+  answer?.(choice)
 }
 
 function askSheet(title: string, text: string, okLabel: string): Promise<boolean> {
@@ -5979,7 +6005,22 @@ function askSheet(title: string, text: string, okLabel: string): Promise<boolean
     `<p class="cw-news-sub">${esc(text)}</p>`,
     `<button type="button" class="btn sm" data-action="sheet-close">Not now</button><button type="button" class="btn sm primary" data-action="sheet-ok">${esc(okLabel)}</button>`,
   )
-  return new Promise(resolve => (sheetAnswer = resolve))
+  return new Promise(resolve => (sheetAnswer = choice => resolve(choice === 'ok')))
+}
+
+/** The pre-launch prompt for files beside the game that are not Causeway's. */
+function foreignSheet(prompt: ForeignPrompt): Promise<'move' | 'keep' | 'cancel'> {
+  const body =
+    `<p class="cw-news-sub">These files are not part of Causeway and are loaded into the game:</p>` +
+    `<p class="cw-news-sub cw-foreign-list">${esc(foreignSummary(prompt.files))}</p>` +
+    `<p class="cw-news-sub">${esc(foreignWarning(prompt.optiscaler))}</p>` +
+    `<p class="cw-news-sub">Move them aside to play\\mods-off (recommended; you can move them back). Keep them to play with them: Causeway will not ask again for these exact files.</p>`
+  openSheet(
+    'Files that are not part of Causeway',
+    body,
+    `<button type="button" class="btn sm" data-action="sheet-close">Cancel</button><button type="button" class="btn sm" data-action="foreign-keep">Keep them and play</button><button type="button" class="btn sm primary" data-action="foreign-move">Move aside and play</button>`,
+  )
+  return new Promise(resolve => (sheetAnswer = choice => resolve(choice === 'foreign-move' ? 'move' : choice === 'foreign-keep' ? 'keep' : 'cancel')))
 }
 
 let ramMb: number | null = null
@@ -8170,7 +8211,13 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       closeSheet()
       break
     case 'sheet-ok':
-      closeSheet(true)
+      closeSheet('ok')
+      break
+    case 'foreign-keep':
+      closeSheet('foreign-keep')
+      break
+    case 'foreign-move':
+      closeSheet('foreign-move')
       break
     case 'prep-now':
       if (!running() && !prep && !layerBusyNow()) {
