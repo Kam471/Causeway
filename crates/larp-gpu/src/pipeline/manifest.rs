@@ -291,6 +291,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // release (LARP_DS_HAPTICS_FLAGS, larpcity #3116 / funk-larp 50bc6834):
     // input report bookkeeping only; no pipeline description follows.
     "LARP_DS_HAPTICS_FLAGS",
+    // The PS5 feel patches haptics gain, engine haptics settings and shake
+    // motor levels (LARP_DS_PS5_FEEL, larp-more-better v0.8.1): input/haptics
+    // runtime only; no pipeline description follows.
+    "LARP_DS_PS5_FEEL",
     // Faint quad-mask fades are hidden with empty scissors while their mask
     // variant is made (LARP_QUAD_FAINT_HIDE, Tequila 0.4.2): draw scissors
     // only; no pipeline description follows.
@@ -1310,6 +1314,7 @@ mod tests {
             "LARP_PANEL_SECONDS",
             "LARP_F10_ORDER", "LARP_DS_RELEASE_RETRY", "LARP_PANEL_PACING", "LARP_PANEL_SENSORS", "LARP_MENU_SHORTCUT", "LARP_SHORT_SPIN", "LARP_DS_NOTCH", "LARP_SAMPLER_FILL", "LARP_WHEEL_RELEASE", "LARP_PAD_POLL_MS", "LARP_WARM_SESSION", "LARP_WINDOW_REPORT",
             "LARP_PAD_TUNE", "LARP_PAD_FACE", "LARP_DPAD_KEYS", "LARP_PAD_VIBRATION",
+            "LARP_DS_PS5_FEEL",
             "LARP_BUFFER_GUARD", "LARP_LIVE_MOUSE", "LARP_KEYBOARD", "LARP_BUILTIN_BINDINGS",
             "LARP_MENU", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_NS_XML", "LARP_NS_LIVE",
             "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE",
@@ -1323,7 +1328,7 @@ mod tests {
             "LARP_ALIAS_LET_GO",
             "LARP_REFLEX_FIRST_FLIP", "LARP_XMEM_STALE_RESERVATIONS", "LARP_DESC_READ_YIELD",
             "LARP_BARRIER_COMPUTE_WRITES", "LARP_REFLEX_SLEEP_GUARD", "LARP_RT_SHORT_SCRATCH",
-            "LARP_FRAME_PACING", "LARP_FRAME_WAITABLE_TIMER", "LARP_VSYNC",
+            "LARP_FRAME_PACING", "LARP_FRAME_WAITABLE_TIMER", "LARP_VSYNC", "LARP_DS_PS5_FEEL",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
