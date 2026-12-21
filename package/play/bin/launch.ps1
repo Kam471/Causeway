@@ -264,6 +264,12 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_HEAP_PASS_PARALLEL = "0"  # v64 On by default. Build the per-frame GPU heap view pass with a work-stealing pool; uncomment for the serial pass.
 # $env:LARP_COPY_MEMO = "0"  # v64 On by default. Remember shadow-copy lookups within a command list; uncomment for uncached lookups.
 # $env:LARP_HEAP_PASS_TRACE_MS = "0"  # v64 Log heap passes slower than this many milliseconds with counts; 0 = off.
+# $env:LARP_WAVEC_BARRIERS = "0"  # v64 On by default. Remove redundant thread-group shared-memory barriers in translated compute; uncomment to keep every barrier. Rebuilds the shader cache.
+# $env:LARP_FINITE_LEGACY_MUL = "0"  # v64 On by default (off on AMD). Prune legacy multiply sequences proven not to affect finite output; uncomment to keep them. Rebuilds the shader cache.
+# $env:LARP_REG_OPT = "0"  # v64 On by default. Sink inputs, rematerialize cb0 loads and promote uniform registers to lower shader register pressure; uncomment to disable. Rebuilds the shader cache.
+# $env:LARP_EXCHANGE_BANKS = "0"  # v64 On by default. Alternate two exchange banks in Wave64 compute split across Wave32 halves; uncomment for the old single exchange. Rebuilds the shader cache.
+# $env:LARP_TILE_BALANCE_CLAMP = "0"  # v64 On by default. Clamp the ray-traced shadow tile balance cost to its valid range; uncomment to disable. Rebuilds the shader cache.
+# $env:LARP_SOUND_LEGACY_MULS = "0"  # v64 On by default. Rewrite legacy sound multiply sequences for programs in the local by-hash list; uncomment to disable. Rebuilds the shader cache.
 # $env:LARP_MENU_SHORTCUT = "f6"  # v56 Use F6 to keep F10 free, or legacy for the earlier shortcut behavior.
 # $env:LARP_MENU_KEYS = "0"  # v52 Disable reset, undo and device-aware prompts in F10.
 # $env:LARP_MENU_PAD = "1"  # v52 Optional, View + Menu on one controller opens F10. The game may see the first press.

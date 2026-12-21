@@ -673,6 +673,12 @@ export const META: Record<string, Meta> = {
   LARP_HEAP_PASS_PARALLEL: ['Parallel heap pass', 'performance', 'On by default. Build the per-frame GPU heap view pass with a worker pool.', INV],
   LARP_COPY_MEMO: ['Per-list copy memo', 'performance', 'On by default. Remember shadow-copy lookups within a command list.', INV],
   LARP_HEAP_PASS_TRACE_MS: ['Log slow heap passes', 'diagnostics', 'Log heap passes slower than this many ms. 0 = off', num('ms', { min: 0, step: 1, unset: '' })],
+  LARP_WAVEC_BARRIERS: ['Wave64 barrier merge', 'frames', 'On by default. Remove redundant shared-memory barriers in translated compute.', INV],
+  LARP_FINITE_LEGACY_MUL: ['Finite legacy multiplies', 'frames', 'On by default (off on AMD). Prune legacy multiplies with no finite effect.', INV],
+  LARP_REG_OPT: ['Shader register pressure relief', 'frames', 'On by default. Sink inputs, rematerialize cb0 loads and promote uniform regs.', INV],
+  LARP_EXCHANGE_BANKS: ['Double-buffered wave exchange', 'frames', 'On by default. Alternate exchange banks in Wave64 and Wave32 splits.', INV],
+  LARP_TILE_BALANCE_CLAMP: ['Clamp shadow tile balance cost', 'frames', 'On by default. Clamp the ray-traced shadow tile balance cost.', INV],
+  LARP_SOUND_LEGACY_MULS: ['Shader fix: legacy multiplies', 'frames', 'Fixes legacy sound multiplies. Needs the hash list', INV],
 }
 
 /* ---------------------------------------------------------------------------
