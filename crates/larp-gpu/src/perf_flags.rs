@@ -466,6 +466,29 @@ pub(crate) fn srv_refusal_fix() -> bool {
     env_bool(&ON, "LARP_SRV_REFUSAL_FIX", "refused buffer SRVs clear their slot; refused constants read zeros")
 }
 
+/// Hair colour-table uploads are snapshotted at recording instead of read at
+/// submission (LARP_HAIR_TABLES, default on; `0` or `off` restores the old
+/// deferred fill; from VODKA 31c12b6f and 2d2073ba, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn hair_tables() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_HAIR_TABLES", "snapshot hair colour-table uploads at recording")
+}
+
+/// Unaligned fed frame-heap CBVs copy from the fed card buffer in the list's
+/// prelude (or inline for GPU-written ranges) instead of deferring a title
+/// read (LARP_FED_CBV_SNAPSHOT, default on; `0` or `off` restores the old
+/// deferred fill; from VODKA c29e1426 and 85f93228, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn fed_cbv_snapshot() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_FED_CBV_SNAPSHOT",
+        "snapshot fed frame-heap CBVs on the card instead of deferring title reads",
+    )
+}
+
 /// When a recording thread exits, its mine's unused staging slots return
 /// to the heap's free list and the sweep prunes its registry entry,
 /// instead of the registry holding a strong reference (and up to a

@@ -803,6 +803,18 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
     feed().cards_own = joined;
 }
 
+/// Whether any of the card-owned ranges (`cards_own`) meets
+/// `[address, address + len)`.
+pub(crate) fn touches_cards_own(address: u64, len: u64) -> bool {
+    if len == 0 {
+        return false;
+    }
+    let end = address.saturating_add(len);
+    let own = CARDS_OWN.read().unwrap_or_else(|e| e.into_inner());
+    let i = own.partition_point(|&(_, b)| (b as u64) <= address);
+    own.get(i).is_some_and(|&(a, b)| (a as u64) < end && address < (b as u64))
+}
+
 /// The heap's named parts are now `named` (the title's frame heaps' buffers
 /// and pools, as the hooks know them): the check reports the bytes that
 /// differ by them. The hooks tell it at each frame flip.

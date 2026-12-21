@@ -1943,6 +1943,10 @@ fn piece_constants(list: &HostList, address: u64, size: u32) -> Option<Constants
         count_card_constants(Some(11));
         return None;
     };
+    if crate::perf_flags::fed_cbv_snapshot() {
+        // SAFETY: scratch_view allocated the aligned range (size rounded to 256).
+        unsafe { zero_cbv_tail(to, size as usize, u64::from(size).next_multiple_of(256) as usize) };
+    }
     // SAFETY: `size` bytes of the list's scratch memory, which it holds
     // until its reset.
     let into = unsafe { std::slice::from_raw_parts_mut(to, size as usize) };
@@ -1961,6 +1965,91 @@ enum Constants {
     /// At this byte of a buffer of the host's, on 256 bytes with room for
     /// the view: a raw view is made of them at a slot of the list's own.
     At(ID3D12Resource, u64),
+}
+
+/// Where an unaligned fed-heap CBV's bytes come from: the fed card buffer
+/// inline (a GPU writer owns them or this list writes them), the transient
+/// pool from title memory at submission, or a prelude snapshot from the
+/// fed card buffer for CPU-written frame-heap bytes (`LARP_FED_CBV_SNAPSHOT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FedCbvCopy {
+    GpuWritten,
+    FrameSnapshot,
+    TransientFill,
+}
+
+fn fed_cbv_copy(cards_own: bool, same_list_write: bool, flight_writes: bool, execute_read: bool) -> FedCbvCopy {
+    if cards_own || same_list_write || flight_writes {
+        FedCbvCopy::GpuWritten
+    } else if execute_read {
+        FedCbvCopy::TransientFill
+    } else {
+        FedCbvCopy::FrameSnapshot
+    }
+}
+
+/// SAFETY: `to` must be writable for `need` bytes.
+unsafe fn zero_cbv_tail(to: *mut u8, copy_len: usize, need: usize) {
+    assert!(copy_len <= need);
+    if copy_len < need {
+        // SAFETY: the tail lies within the caller's allocation.
+        unsafe { std::ptr::write_bytes(to.add(copy_len), 0, need - copy_len) };
+    }
+}
+
+/// Whether an upload block can supply the whole aligned root CBV view.
+fn cbv_upload_fits(gpu: u64, block_left: u64, len: u64) -> bool {
+    gpu.is_multiple_of(256) && block_left >= len.next_multiple_of(256)
+}
+
+/// The fed-heap branch of [`table_constants`] for a CBV that is neither in
+/// the heap view nor directly bindable on 256 bytes (`LARP_FED_CBV_SNAPSHOT`):
+/// GPU-written ranges copy from the fed card buffer inline, the transient
+/// pool defers a title fill, and CPU-written frame-heap ranges snapshot from
+/// the fed card buffer in the list's prelude. Never falls back to a
+/// submission-time deferred title read for a frame heap.
+fn fed_table_constants(
+    list: &HostList,
+    shadow: &std::sync::Arc<crate::shadow::Shadow>,
+    address: u64,
+    size: u32,
+) -> Option<Constants> {
+    let len = u64::from(size);
+    let need = len.next_multiple_of(256);
+    let copy = fed_cbv_copy(
+        crate::heapfeed::touches_cards_own(address, len),
+        list.defers_gpu_write(address as usize, size as usize),
+        crate::host::late() && crate::host::flights_write(address as usize, address.saturating_add(len) as usize),
+        crate::regions::in_execute_read(address as usize, size as usize),
+    );
+    shadow.refresh(list, address, len, Ask::sized(Who::TableCbv, len));
+    match copy {
+        FedCbvCopy::GpuWritten => list
+            .card_constants_at(shadow, address, len)
+            .map(|(buffer, at)| Constants::At(buffer, at)),
+        FedCbvCopy::TransientFill => {
+            let (buffer, offset, _, to) = list.scratch_view(len)?;
+            // SAFETY: scratch_view allocated the aligned range (`need`).
+            unsafe { zero_cbv_tail(to, size as usize, need as usize) };
+            list.defer_fill(to, address as *const u8, size as usize, crate::host::StepFrom::FillTable);
+            Some(Constants::At(buffer.to_owned(), offset))
+        }
+        FedCbvCopy::FrameSnapshot => {
+            if let Some((buffer, offset)) = list.prelude_card_snapshot(shadow, address, len, need) {
+                Some(Constants::At(buffer, offset))
+            } else {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::warn!(
+                        address = format_args!("{address:#x}"),
+                        size,
+                        "fed frame-heap CBV snapshot unavailable; binding zeros instead of deferred read"
+                    );
+                });
+                None
+            }
+        }
+    }
 }
 
 /// Where a table's constant view of `size` bytes at `address` reads its
@@ -2006,6 +2095,9 @@ fn table_constants(
         }
         #[cfg(feature = "diagnostics")]
         drawstat::add(drawstat::CONSTANTS_NOT_VIEWED, 1);
+        if crate::perf_flags::fed_cbv_snapshot() {
+            return fed_table_constants(list, &shadow, address, size);
+        }
     }
     // Memory whose bytes are in a buffer on the card (what flights' shaders
     // write, or memory the GPU owns): read there. On 256 bytes with the
@@ -2079,6 +2171,10 @@ fn table_constants(
         crate::regions::refused(crate::regions::Refused::Constants, address as usize, size as usize);
     }
     let (buffer, offset, _, to) = list.scratch_view(u64::from(size))?;
+    if crate::perf_flags::fed_cbv_snapshot() {
+        // SAFETY: scratch_view allocated the aligned range (size rounded to 256).
+        unsafe { zero_cbv_tail(to, size as usize, u64::from(size).next_multiple_of(256) as usize) };
+    }
     list.defer_fill(to, address as *const u8, size as usize, crate::host::StepFrom::FillTable);
     #[cfg(feature = "diagnostics")]
     drawstat::add(drawstat::CONSTANTS_FILLED, 1);
@@ -4079,6 +4175,19 @@ impl State {
             .find(|h| h.index(handle).is_some())
     }
 
+    /// Remember the two colour textures bound by the hair resolve.
+    fn note_hair_tables(&self) {
+        if let Some(&Root::Table(first)) = self.compute.first() {
+            crate::hairtables::note_with(|| {
+                crate::hairtables::VIEWS_AT.map(|at| {
+                    let handle = first.checked_add(at)?;
+                    self.heap_of(handle)?;
+                    crate::descriptor::view(handle)
+                })
+            });
+        }
+    }
+
     /// Brings the host list up to date for a draw; false if the draw cannot
     /// run on the host.
     fn prepare(&mut self, list: &HostList, indexed: bool) -> bool {
@@ -4613,16 +4722,41 @@ impl State {
                     }
                     // A constant buffer view inside a block the list handed
                     // out: the block's bytes (on 256 bytes of it only).
-                    let block = self
-                        .upload_view(list, address)
-                        .map(|(_, _, gpu, _)| gpu)
-                        .filter(|gpu| gpu % 256 == 0);
-                    let gpu = match block {
-                        Some(gpu) => Some(gpu),
-                        None => match root_view(list, &mut self.memo, address, size) {
-                            Ok(view) => view,
-                            Err(_) => return false,
-                        },
+                    let gpu = if crate::perf_flags::fed_cbv_snapshot() && size != 0 && self.in_upload_block(address) {
+                        match self.upload_view(list, address) {
+                            Some((_, _, gpu, block_left)) if cbv_upload_fits(gpu, block_left, size) => Some(gpu),
+                            Some((_, _, _, block_left)) => {
+                                // A short or unaligned block cannot supply the
+                                // whole aligned root view: copy only the block's
+                                // bytes and zero the tail.
+                                let copy_len = block_left.min(size);
+                                let need = size.next_multiple_of(256);
+                                list.scratch_view(need).and_then(|(_, _, gpu, to)| {
+                                    // SAFETY: scratch_view allocated `need` bytes.
+                                    unsafe { zero_cbv_tail(to, copy_len as usize, need as usize) };
+                                    list.defer_fill(
+                                        to,
+                                        address as *const u8,
+                                        copy_len as usize,
+                                        crate::host::StepFrom::FillUpload,
+                                    );
+                                    Some(gpu)
+                                })
+                            }
+                            None => None,
+                        }
+                    } else {
+                        let block = self
+                            .upload_view(list, address)
+                            .map(|(_, _, gpu, _)| gpu)
+                            .filter(|gpu| gpu % 256 == 0);
+                        match block {
+                            Some(gpu) => Some(gpu),
+                            None => match root_view(list, &mut self.memo, address, size) {
+                                Ok(view) => view,
+                                Err(_) => return false,
+                            },
+                        }
                     };
                     let Some(gpu) = gpu else {
                         // `LARP_ROOT_CBV_ZEROS`: one no host copy backs reads zeros.
@@ -5445,6 +5579,9 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             note_dropped();
             return;
+        }
+        if p.hair_resolve {
+            self.note_hair_tables();
         }
         if !self.bind(list, p, true) {
             note_dropped();
@@ -8124,6 +8261,9 @@ impl State {
             ));
             return false;
         }
+        if kind == DISPATCH && p.hair_resolve {
+            self.note_hair_tables();
+        }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
             why("arguments outside title buffers");
@@ -9359,6 +9499,41 @@ mod tests {
         }
         for (from, to) in live.drain(..) { inline.remove(from, to); legacy.remove(from, to); }
         assert_eq!((inline.range(), legacy.range()), (None, None));
+    }
+
+    #[test]
+    fn unaligned_fed_cbvs_only_fill_transient_cpu_ranges() {
+        use super::FedCbvCopy::*;
+        let route = |owned, same_list, flight, transient| fed_cbv_copy(owned, same_list, flight, transient);
+        for transient in [true, false] {
+            assert_eq!(route(true, false, false, transient), GpuWritten);
+            assert_eq!(route(false, true, false, transient), GpuWritten);
+            assert_eq!(route(false, false, true, transient), GpuWritten);
+        }
+        assert_eq!(route(false, false, false, false), FrameSnapshot);
+        assert_eq!(route(false, false, false, true), TransientFill);
+    }
+
+    #[test]
+    fn promoted_cbv_scratch_zeroes_only_the_aligned_tail() {
+        for (len, copied) in [(16usize, 16), (255, 255), (256, 256), (257, 257), (384, 32), (512, 512)] {
+            let mut dirty = [0xa5; 513];
+            let need = len.next_multiple_of(256);
+            // SAFETY: each rounded allocation fits, with a guard byte after it.
+            unsafe { zero_cbv_tail(dirty.as_mut_ptr(), copied, need) };
+            assert!(dirty[..copied].iter().all(|&b| b == 0xa5));
+            assert!(dirty[copied..need].iter().all(|&b| b == 0));
+            assert!(dirty[need..].iter().all(|&b| b == 0xa5));
+        }
+    }
+
+    #[test]
+    fn promoted_cbv_upload_requires_the_whole_aligned_view() {
+        assert!(!cbv_upload_fits(0x1000, 255, 256));
+        assert!(!cbv_upload_fits(0x1000, 257, 257));
+        assert!(!cbv_upload_fits(0x1000, 511, 257));
+        assert!(cbv_upload_fits(0x1000, 512, 257));
+        assert!(!cbv_upload_fits(0x1010, 512, 257));
     }
 }
 

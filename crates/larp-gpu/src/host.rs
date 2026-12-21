@@ -2645,6 +2645,10 @@ pub(crate) struct HostList {
     /// the buffer, the bytes used, and whether it is in the constant buffer
     /// state (it decays to the common state when a submission has run).
     card_constants: Mutex<Option<(ID3D12Resource, u64, bool)>>,
+    /// Fed frame-heap CBV snapshots copied on the card in the list's prelude
+    /// (`LARP_FED_CBV_SNAPSHOT`): private slabs, deduplicated slots and the
+    /// pending copies.
+    prelude_snapshots: Mutex<PreludeSnapshots>,
     /// What those copies read: the host copy (its pointer) and the title
     /// addresses (from, to), for the order between the host queues
     /// ([`Touch`]).
@@ -4249,6 +4253,10 @@ struct Deferred {
     /// Host copies whose card buffer is the layer's that the list's commands
     /// read or write, each once, by pointer ([`HostList::hold_copy`]).
     copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
+    /// GPU writes to the fed heap this list declares: sorted, joined ranges
+    /// (address, end). Later fed CBV binds check these so a prelude snapshot
+    /// never reads bytes from before a same-list shader write.
+    gpu_writes: Vec<(usize, usize)>,
     /// GPU-owned copies acquired while appending this execution's heap reads.
     /// A late submission moves the list, including these holds, into Flight.
     refresh_holds: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
@@ -4333,6 +4341,7 @@ impl Deferred {
             kept,
             kept_ids,
             copies_held,
+            gpu_writes,
             refresh_holds,
             held,
             buffer_reads,
@@ -4363,6 +4372,7 @@ impl Deferred {
         kept.reuse();
         kept_ids.reuse();
         copies_held.reuse();
+        gpu_writes.clear();
         refresh_holds.reuse();
         held.reuse();
         buffer_reads.reuse();
@@ -5073,6 +5083,41 @@ struct Flight {
 struct PreludeNotes {
     moves: Vec<usize>,
     read: Vec<usize>,
+    /// Exact fed-heap source ranges (shadow pointer, from, to) the first
+    /// submission's prelude snapshots read (`LARP_FED_CBV_SNAPSHOT`).
+    snapshots: Vec<(usize, usize, usize)>,
+}
+
+/// Fed frame-heap CBV snapshots for a list's prelude: private device-local
+/// slabs, slots deduplicated per list, and the copies pending for the first
+/// submission.
+#[derive(Default)]
+struct PreludeSnapshots {
+    slabs: Vec<(ID3D12Resource, u64)>,
+    used: u64,
+    /// Key: (shadow pointer, title address, copy bytes, zero-pad bytes).
+    slots: FastMap<(usize, u64, u32, u32), (u32, u32)>,
+    pending: FedSnapshots,
+}
+
+/// The copies one prelude records: from fed-heap card buffers into the
+/// list's private snapshot slabs, zero-padding each slot's tail.
+#[derive(Default)]
+struct FedSnapshots {
+    sources: Vec<std::sync::Arc<crate::shadow::Shadow>>,
+    copies: Vec<FedSnapshot>,
+    zeros: Option<&'static ID3D12Resource>,
+    destinations: Vec<ID3D12Resource>,
+}
+
+#[derive(Clone, Copy)]
+struct FedSnapshot {
+    src_offset: u64,
+    slab_idx: u32,
+    dst_offset: u32,
+    src_idx: u32,
+    copy_len: u32,
+    pad_len: u32,
 }
 
 /// A texture as a submission uses it ([`Touch`]).
@@ -5148,6 +5193,24 @@ impl Touch {
                 for &key in deferred.copies_held.keys().chain(deferred.refresh_holds.keys()) {
                     t.held.insert(key);
                 }
+                // Fed producers have no Step::GpuWrite: recover their ranges
+                // from the recording's sorted write union.
+                if !deferred.gpu_writes.is_empty() {
+                    for (&key, shadow) in &deferred.copies_held {
+                        if !shadow.fed() {
+                            continue;
+                        }
+                        let (start, len) = shadow.span();
+                        let (lo, hi) = (start as usize, start.saturating_add(len) as usize);
+                        let first = deferred.gpu_writes.partition_point(|&(_, end)| end <= lo);
+                        for &(a, b) in &deferred.gpu_writes[first..] {
+                            if a >= hi {
+                                break;
+                            }
+                            add(&mut t.writes, key, a.max(lo), b.min(hi));
+                        }
+                    }
+                }
             }
             for (shadow, address, len) in list.card_declared.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                 add(&mut t.writes, Arc::as_ptr(shadow) as usize, *address, *address + *len);
@@ -5165,6 +5228,9 @@ impl Touch {
             t.textures.entry(key).or_insert(TexUse { write: false, bracket: false }).bracket = true;
         }
         t.fills.extend(noted.read.iter().copied());
+        for &(shadow, from, end) in &noted.snapshots {
+            add(&mut t.steps, shadow, from, end);
+        }
         if let Some(plan) = card {
             t.card.extend(plan.ranges.iter().map(|r| Arc::as_ptr(&r.shadow) as usize));
         }
@@ -7166,6 +7232,7 @@ impl Host {
                 card_budget: OnceLock::new(),
                 indirect_args: Mutex::default(),
                 card_constants: Mutex::default(),
+                prelude_snapshots: Mutex::default(),
                 card_reads: Mutex::default(),
                 repeat: std::sync::atomic::AtomicU8::new(0),
                 card_fills: Mutex::default(),
@@ -11876,6 +11943,7 @@ impl HostList {
             // in the common state again.
             (c.1, c.2) = (0, false);
         }
+        *self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner()) = PreludeSnapshots::default();
         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
         {
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -12249,13 +12317,15 @@ impl HostList {
     }
 
     /// At submission: the list that runs just before this one with the
-    /// fills done on the card ([`fill_late`]), if it has any. What it
-    /// reads goes into `noted`.
+    /// fills done on the card ([`fill_late`]) and the fed frame-heap CBV
+    /// snapshots ([`HostList::prelude_card_snapshot`]), if it has any. What
+    /// it reads goes into `noted`.
     fn prelude(&self, noted: &mut PreludeNotes) -> Option<ID3D12CommandList> {
         let _zone = larp_tracy::zone!("list prelude");
         let fills = std::mem::take(&mut *self.card_fills.lock().unwrap_or_else(|e| e.into_inner()));
         noted.read.extend(fills.iter().map(|(_, _, shadow, _, _)| std::sync::Arc::as_ptr(shadow) as usize));
-        if fills.is_empty() {
+        let snapshots = self.take_fed_snapshots(noted);
+        if fills.is_empty() && snapshots.is_none() {
             return None;
         }
         let Some(list) = self
@@ -12276,7 +12346,12 @@ impl HostList {
                 // common state, taken to the copy state by the copy),
                 // which the list's draws then read.
                 FILL_LATE[5].fetch_add(1, Ordering::Relaxed);
-                let uav_barriers = uav_barriers_for(fills.iter().map(|(_, _, shadow, _, _)| &shadow.buffer));
+                let sources: Vec<&ID3D12Resource> = fills
+                    .iter()
+                    .map(|(_, _, shadow, _, _)| &shadow.buffer)
+                    .chain(snapshots.iter().flat_map(|b| b.sources.iter().map(|s| &s.buffer)))
+                    .collect();
+                let uav_barriers = uav_barriers_for(sources);
                 if !uav_barriers.is_empty() {
                     list.ResourceBarrier(&uav_barriers);
                 }
@@ -12285,6 +12360,31 @@ impl HostList {
                     list.CopyBufferRegion(chunk, *at, &shadow.buffer, *from, *len);
                     if !chunks.iter().any(|c| c.as_raw() == chunk.as_raw()) {
                         chunks.push(chunk);
+                    }
+                }
+                if let Some(batch) = &snapshots {
+                    for copy in &batch.copies {
+                        let Some(dst) = batch.destinations.get(copy.slab_idx as usize) else {
+                            continue;
+                        };
+                        let at = u64::from(copy.dst_offset);
+                        let len = u64::from(copy.copy_len);
+                        if len != 0 {
+                            let Some(src) = batch.sources.get(copy.src_idx as usize) else {
+                                continue;
+                            };
+                            list.CopyBufferRegion(dst, at, &src.buffer, copy.src_offset, len);
+                        }
+                        if copy.pad_len != 0
+                            && let Some(zeros) = batch.zeros
+                        {
+                            list.CopyBufferRegion(dst, at + len, zeros, 0, u64::from(copy.pad_len));
+                        }
+                    }
+                    for dst in &batch.destinations {
+                        if !chunks.iter().any(|c| c.as_raw() == dst.as_raw()) {
+                            chunks.push(dst);
+                        }
                     }
                 }
                 // A compute list (`LARP_ASYNC_COMPUTE=1`) takes no graphics
@@ -12313,6 +12413,7 @@ impl HostList {
         self.closed_side(LEASE_PRELUDE);
         // The copies are held by the list's steps until it is reset.
         drop(fills);
+        drop(snapshots);
         list.cast().ok()
     }
 
@@ -12451,6 +12552,104 @@ impl HostList {
         self.refresh_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Drain once. Repeated submissions keep the captured bytes in the
+    /// same private slabs and no longer read these sources in the prelude.
+    fn take_fed_snapshots(&self, noted: &mut PreludeNotes) -> Option<FedSnapshots> {
+        let (batch, slots) = {
+            let mut c = self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner());
+            if c.pending.copies.is_empty() {
+                return None;
+            }
+            let mut batch = std::mem::take(&mut c.pending);
+            batch.destinations = c.slabs.iter().map(|(buffer, _)| buffer.clone()).collect();
+            let slots = std::mem::take(&mut c.slots);
+            (batch, slots)
+        };
+        // Hold even non-static sources past the recording of the prelude.
+        // Do this outside the session because hold_copy can take its lock.
+        for source in &batch.sources {
+            self.hold_copy(source);
+        }
+        for (&(shadow, address, len, _), _) in slots.iter() {
+            if len != 0 {
+                let from = address as usize;
+                noted.snapshots.push((shadow, from, from.saturating_add(len as usize)));
+            }
+        }
+        Some(batch)
+    }
+
+    /// Reserve a private slot now, then copy from the fed heap after its
+    /// uploads and before this list's first execution. Only CPU-written
+    /// ranges qualify: a same-list GPU producer needs the inline path.
+    pub(crate) fn prelude_card_snapshot(
+        &self,
+        shadow: &std::sync::Arc<crate::shadow::Shadow>,
+        address: u64,
+        copy_len: u64,
+        need: u64,
+    ) -> Option<(ID3D12Resource, u64)> {
+        const SLAB: u64 = 1 << 16;
+        if need == 0 || need > 65536 || copy_len > need || need - copy_len > 0x1_0000 {
+            return None;
+        }
+        let src_offset = shadow.offset_in(address)?;
+        if shadow.left(address) < copy_len {
+            return None;
+        }
+        let pad_len = need - copy_len;
+        let zeros = if pad_len != 0 { Some(crate::shadow::zeros_buffer()?) } else { None };
+        let room = need.next_multiple_of(256);
+        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, copy_len as u32, pad_len as u32);
+        let mut fresh: Option<(ID3D12Resource, u64)> = None;
+        loop {
+            let mut c = self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(&(slab_idx, off)) = c.slots.get(&key) {
+                let buffer = c.slabs.get(slab_idx as usize)?.0.clone();
+                return Some((buffer, u64::from(off)));
+            }
+            if let Some((buffer, size)) = fresh.take() {
+                c.slabs.push((buffer, size));
+                c.used = 0;
+            }
+            let cap = c.slabs.last().map_or(0, |(_, cap)| *cap);
+            if c.slabs.is_empty() || c.used + room > cap {
+                // Leave the lock before taking the host's or device's.
+                drop(c);
+                let host = host()?;
+                let buffer = host.uav_buffer(Pool::Bind, SLAB)?;
+                name(&buffer, || "fed CBV snapshots in a prelude".into());
+                fresh = Some((buffer, SLAB));
+                continue;
+            }
+            let slab_idx = (c.slabs.len() - 1) as u32;
+            let dst_offset = c.used;
+            let src_idx = if copy_len == 0 {
+                0
+            } else if let Some(i) = c.pending.sources.iter().position(|s| std::sync::Arc::ptr_eq(s, shadow)) {
+                i
+            } else {
+                c.pending.sources.push(shadow.clone());
+                c.pending.sources.len() - 1
+            };
+            if zeros.is_some() {
+                c.pending.zeros = zeros;
+            }
+            c.pending.copies.push(FedSnapshot {
+                src_offset,
+                slab_idx,
+                dst_offset: dst_offset as u32,
+                src_idx: src_idx as u32,
+                copy_len: copy_len as u32,
+                pad_len: pad_len as u32,
+            });
+            let buffer = c.slabs[slab_idx as usize].0.clone();
+            c.used += room;
+            c.slots.insert(key, (slab_idx, dst_offset as u32));
+            return Some((buffer, dst_offset));
+        }
+    }
+
     /// `len` bytes of the host copy `shadow` from title
     /// address `address`, copied on the card where the list stands into its
     /// device-local constants buffer: the GPU address of the bytes there (on
@@ -12499,6 +12698,9 @@ impl HostList {
         }
         let at = *used;
         *used += room;
+        // A recycled slab's tail past the payload must read as zero.
+        let pad = if crate::perf_flags::fed_cbv_snapshot() { room - len } else { 0 };
+        let zeros = if pad != 0 { crate::shadow::zeros_buffer() } else { None };
         // Read as a constant buffer (a root view) and through a raw view (a
         // table's constants): every read state a shader's buffer takes.
         // (A compute list, `LARP_ASYNC_COMPUTE=1`, takes no pixel shader
@@ -12522,6 +12724,9 @@ impl HostList {
                 // names it while these are on.
                 crate::barriers::card_copy_before(self, Some(&shadow.buffer), buffer, *readable);
                 self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
+                if let Some(z) = zeros {
+                    self.list.CopyBufferRegion(buffer, at + len, z, 0, pad);
+                }
                 crate::barriers::card_copy_after(self, Some(&shadow.buffer), buffer);
             } else {
                 // `LARP_CARD_BARRIERS=0`: the old legacy path exactly --
@@ -12541,6 +12746,9 @@ impl HostList {
                     self.list.ResourceBarrier(&[uav]);
                 }
                 self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
+                if let Some(z) = zeros {
+                    self.list.CopyBufferRegion(buffer, at + len, z, 0, pad);
+                }
                 self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             }
             *readable = true;
@@ -12600,6 +12808,11 @@ impl HostList {
             .iter()
             .find(|(c, size)| c.card && c.data <= dst && dst + len <= c.data + *size as usize)
             .map(|(c, _)| (c.buffer.clone(), (dst - c.data) as u64))
+    }
+
+    /// Snapshot an upload whose source the title may reuse before submission.
+    pub(crate) fn fill_now(&self, dst: *mut u8, src: *const u8, len: usize) {
+        fill_at_recording(dst, src, len);
     }
 
     /// Copies `len` bytes of title memory at `src` into the list's upload
@@ -12682,6 +12895,44 @@ impl HostList {
         self.deferred()
             .copies
             .push(Step::GpuWrite(shadow.clone(), address, len));
+    }
+
+    /// Record a GPU producer in the fed heap without scheduling a mirror
+    /// snapshot or copy-back (the fed heap keeps shader writes on the card).
+    pub(crate) fn note_gpu_write(&self, address: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let end = address.saturating_add(len);
+        let mut deferred = self.deferred();
+        let ranges = &mut deferred.gpu_writes;
+        let start = ranges.partition_point(|&(_, b)| b < address);
+        let mut stop = start;
+        let (mut from, mut to) = (address, end);
+        while stop < ranges.len() && ranges[stop].0 <= to {
+            from = from.min(ranges[stop].0);
+            to = to.max(ranges[stop].1);
+            stop += 1;
+        }
+        if start == stop {
+            ranges.insert(start, (from, to));
+        } else {
+            ranges[start] = (from, to);
+            ranges.drain(start + 1..stop);
+        }
+    }
+
+    /// Whether a submission-time fill precedes a GPU write of this list to
+    /// `[address, address + len)`.
+    pub(crate) fn defers_gpu_write(&self, address: usize, len: usize) -> bool {
+        if len == 0 {
+            return false;
+        }
+        let end = address.saturating_add(len);
+        let deferred = self.deferred();
+        let ranges = &deferred.gpu_writes;
+        let i = ranges.partition_point(|&(_, b)| b <= address);
+        ranges.get(i).is_some_and(|&(a, b)| a < end && address < b)
     }
 
     /// Land only the copied rows after execution. Keep the buffer until reset.
@@ -13907,6 +14158,32 @@ impl Batch {
         }
         PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         PREPARING[1].fetch_add(bytes, Ordering::Relaxed);
+    }
+}
+
+/// Use the same mapped read and diagnostics as a deferred footprint fill.
+/// The list owns the upload memory, so this stays in the recording phase
+/// and needs no title-memory write notification.
+pub(crate) fn fill_at_recording(dst: *mut u8, src: *const u8, len: usize) {
+    let src = crate::pieces::readable(src as u64, len as u64, crate::pieces::Reader::Fill) as *const u8;
+    // Read as the step at submission reads it (`crate::safecopy::read`).
+    let read = crate::safecopy::step();
+    copy_mapped(dst, src, len, false);
+    #[cfg(feature = "diagnostics")]
+    crate::safecopy::count_step(StepFrom::FillFootprint, read.how(), len);
+    drop(read);
+}
+
+#[test]
+fn fill_at_recording_preserves_recorded_rows_after_source_reuse() {
+    for len in [1, 31, 256, 4096, 8193] {
+        let mut source = vec![0x35u8; len];
+        let mut staging = vec![0xa5u8; len + 2];
+        fill_at_recording(staging[1..].as_mut_ptr(), source.as_ptr(), len);
+        source.fill(0x88);
+        assert_eq!(staging[0], 0xa5);
+        assert_eq!(staging[len + 1], 0xa5);
+        assert!(staging[1..=len].iter().all(|&v| v == 0x35));
     }
 }
 
