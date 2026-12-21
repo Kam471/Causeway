@@ -50,6 +50,12 @@ pub(super) const CONTROLS: &[Control] = &[
     row(64, "LARP_HEAP_PASS_PARALLEL", r#""0""#),
     row(64, "LARP_COPY_MEMO", r#""0""#),
     row(64, "LARP_HEAP_PASS_TRACE_MS", r#""0""#),
+    row(64, "LARP_WAVEC_BARRIERS", r#""0""#),
+    row(64, "LARP_FINITE_LEGACY_MUL", r#""0""#),
+    row(64, "LARP_REG_OPT", r#""0""#),
+    row(64, "LARP_EXCHANGE_BANKS", r#""0""#),
+    row(64, "LARP_TILE_BALANCE_CLAMP", r#""0""#),
+    row(64, "LARP_SOUND_LEGACY_MULS", r#""0""#),
     row(62, "LARP_BARRIER_COMPUTE_WRITES", r#""0""#),
     row(62, "LARP_REFLEX_SLEEP_GUARD", r#""0""#),
     row(62, "LARP_RT_SHORT_SCRATCH", r#""0""#),
@@ -363,7 +369,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 145);
+        assert_eq!(names.len(), 151);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

@@ -652,4 +652,34 @@ export const layerNotes: Record<string, Impact> = {
     "When a heap pass takes at least this many milliseconds, a line records elapsed time, slots, written, released, changed and all and parallel flags. Zero turns the log off.",
     "Diagnostic only; helps find slow recording frames.",
   ),
+  LARP_WAVEC_BARRIERS: note(
+    "Remove redundant shared-memory barriers in shaders.",
+    "On by default. The shader optimizer merges or removes redundant thread-group shared-memory barriers in translated compute shaders. Turn off to keep every barrier. Rebuilds the shader cache.",
+    "Shader optimizer pass; output stays deterministic.",
+  ),
+  LARP_FINITE_LEGACY_MUL: note(
+    "Prune legacy multiplies that cannot affect finite output.",
+    "On by default on NVIDIA and Intel. Legacy multiply sequences proven to produce finite output are shortened; on AMD the pass stays off unless enabled. Turn off to keep the original sequence. Rebuilds the shader cache.",
+    "Smaller shader code; off on AMD for safety.",
+  ),
+  LARP_REG_OPT: note(
+    "Relieve shader register pressure.",
+    "On by default. The optimizer sinks inputs, rematerializes constant-buffer loads and promotes uniform values to uniform registers to lower register pressure. Turn off to disable. Rebuilds the shader cache.",
+    "Shader optimizer pass.",
+  ),
+  LARP_EXCHANGE_BANKS: note(
+    "Double-buffer wave exchange in split compute shaders.",
+    "On by default. Wave64 compute split across two Wave32 halves alternates two exchange banks instead of reusing one. Turn off for the old exchange. Rebuilds the shader cache.",
+    "May reduce exchange stalls in split compute shaders.",
+  ),
+  LARP_TILE_BALANCE_CLAMP: note(
+    "Clamp the shadow tile balance cost.",
+    "On by default. The ray-traced shadow tile balance cost is clamped to its valid range, matching the upstream shader rule. Turn off to disable. Rebuilds the shader cache.",
+    "Shader rule for ray-traced shadow tiles.",
+  ),
+  LARP_SOUND_LEGACY_MULS: note(
+    "Fix legacy sound multiplies in translated shaders.",
+    "A local by-hash list under LARP_BY_HASH_DIR rewrites legacy sound multiply sequences for the listed programs. Turn off to disable. Rebuilds the shader cache.",
+    "Only affects listed sound programs.",
+  ),
 }
