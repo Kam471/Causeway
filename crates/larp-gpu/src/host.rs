@@ -920,6 +920,9 @@ fn sweep() {
     tick();
     // Staged views, every few frames (`crate::descriptor::stage`).
     crate::descriptor::stage::sweep();
+    // Mirrored slots still keeping host copies of a superseded alias-pool layout, once the submissions started
+    // before the reset have finished (`LARP_ALIAS_LET_GO`).
+    crate::descriptor::let_go_superseded();
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);

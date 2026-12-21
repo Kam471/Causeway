@@ -25,6 +25,15 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 59,
+    addedSwitches: ['LARP_ALIAS_LET_GO'],
+    name: 'Old alias pool memory back after a reset',
+    summary: 'After a render-scale reset, old alias pool copies that only the layer\'s mirrored descriptor slots still kept are let go, so the previous layout is freed about a second later instead of lingering beside the new one.',
+    groups: [
+      { title: 'Rendering and memory', items: ['The live render-scale memory spike drops: superseded alias pool heaps are freed about a second after the next reset instead of 15 to 50 seconds later.', 'In the reset stress test the peak fell from 16.8-17.0 GB to 14.9-15.3 GB against a 15.1 GB budget, and the longest frame from about 2.7-2.9 s to about 1.6-2.8 s.'] },
+    ],
+  },
+  {
     version: 58,
     addedSwitches: ['LARP_ALIAS_SYNC', 'LARP_FG_RESET_KEPT', 'LARP_PAGER_SMALL_BUDGETS', 'LARP_MVFG_GRID_SCALE', 'LARP_DEFER_UPSCALER_RESET'],
     name: 'Steadier resets, shared memory and small cards',

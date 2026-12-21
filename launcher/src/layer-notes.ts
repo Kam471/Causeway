@@ -481,4 +481,9 @@ export const layerNotes: Record<string, Impact> = {
     "Turn on to save Upscaler and Upscaler mode changes in F10 without resetting the picture live. Frame generation and other live options still switch at once. Useful if a live upscaler change loses the GPU device or hits the memory spike.",
     "An opt-in workaround, not a default.", 'watch', 'same',
   ),
+  LARP_ALIAS_LET_GO: note(
+    "Let go of old alias pool memory after a reset.",
+    "When the title rebuilds its alias pool on a live render-scale or upscaler change, the mirrored descriptor slots the layer kept alive for old pool textures are made null again once earlier submissions have finished. The old pool layout is freed about a second later instead of lingering beside the new one. Turn off for the old keeping.",
+    "Less video memory and shorter stalls at live render-scale or upscaler resets.", 'safe', 'less VRAM at resets',
+  ),
 }
