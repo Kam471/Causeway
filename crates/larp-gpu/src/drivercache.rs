@@ -103,6 +103,105 @@ pub(crate) fn second() {
             tracing::warn!(error = %e, "driver shader cache: trim thread did not start");
         }
     });
+    pressure_second();
+}
+
+/// Whether the physical RAM pressure onset asks the driver cache to give
+/// its mappings back once (`LARP_DRIVER_CACHE_PRESSURE_TRIM`, default on;
+/// `0` or `off` disables).
+fn parse_pressure_trim(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some(v) if v == "0" || v.eq_ignore_ascii_case("off"))
+}
+
+fn pressure_trim_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_pressure_trim(std::env::var("LARP_DRIVER_CACHE_PRESSURE_TRIM").ok().as_deref());
+        tracing::info!(
+            on,
+            "driver shader cache: trim mappings once at the onset of physical RAM pressure (LARP_DRIVER_CACHE_PRESSURE_TRIM)"
+        );
+        on
+    })
+}
+
+/// Whether RAM pressure holds with `headroom` `(commit, physical)` bytes:
+/// either side under 2 GiB on entry, 3 GiB while it lasts (Tequila 0.5.0
+/// `heaps::ram_pressure`), so one sample near the line does not flap the
+/// onset edge.
+fn ram_pressure(previous: bool, headroom: Option<(u64, u64)>) -> bool {
+    let Some((commit, physical)) = headroom else {
+        return previous;
+    };
+    commit.min(physical) < if previous { 3 << 30 } else { 2 << 30 }
+}
+
+/// Whether entering RAM pressure (`was` to `now`) with physical RAM the
+/// short side asks the driver cache to trim its mappings once: commit
+/// pressure alone is not relieved by unmapping pages (Tequila 0.5.0
+/// `049a896`; one pass at the onset, not every 30 s).
+fn retrims_on_pressure(was: bool, now: bool, headroom: Option<(u64, u64)>) -> bool {
+    now && !was && headroom.is_some_and(|(commit, physical)| physical <= commit)
+}
+
+/// Last [`ram_pressure`] answer, for its hysteresis.
+static LOW_RAM: AtomicBool = AtomicBool::new(false);
+/// A pressure-triggered trim thread is in flight.
+static PRESSURE_TRIM_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Samples physical RAM headroom once a second (the frame line) and asks
+/// the driver cache to trim once on the onset of physical RAM pressure.
+fn pressure_second() {
+    if every() == 0 || !pressure_trim_enabled() {
+        return;
+    }
+    let headroom = crate::pipeline::avail_memory_headroom();
+    let was = LOW_RAM.load(Ordering::Relaxed);
+    let now = ram_pressure(was, headroom);
+    LOW_RAM.store(now, Ordering::Relaxed);
+    if retrims_on_pressure(was, now, headroom) {
+        retrim_under_pressure();
+    }
+}
+
+/// Takes every mapped driver-cache view out of the working set once, on the
+/// onset of physical RAM pressure; one thread at a time.
+fn retrim_under_pressure() {
+    if PRESSURE_TRIM_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("larp driver cache pressure trim".into())
+        .spawn(|| {
+            retrim_all();
+            PRESSURE_TRIM_RUNNING.store(false, Ordering::Release);
+        });
+    if let Err(e) = spawned {
+        PRESSURE_TRIM_RUNNING.store(false, Ordering::Release);
+        tracing::warn!(error = %e, "driver shader cache: pressure trim thread did not start");
+    }
+}
+
+/// Takes all driver-cache views `find` returns out of the working set once.
+fn retrim_all() {
+    let views = find();
+    if views.is_empty() {
+        return;
+    }
+    let before = working_set();
+    let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
+    for view in &views {
+        take_out(view, || {});
+    }
+    let after = working_set();
+    let mb = |b: u64| b >> 20;
+    tracing::info!(
+        "driver shader cache: physical RAM low, {} views of {} MB taken out of the working set once; the working set {} -> {} MB",
+        views.len(),
+        mb(mapped),
+        mb(before),
+        mb(after),
+    );
 }
 
 /// Whether a mapped file is the driver's shader cache, by its path as the
@@ -924,6 +1023,36 @@ mod tests {
         }
         for value in [None, Some("auto"), Some(""), Some("2"), Some("invalid")] {
             assert_eq!(WarmMode::parse(value), WarmMode::Auto);
+        }
+    }
+
+    #[test]
+    fn pressure_trims_only_once_at_the_onset_with_physical_ram_the_short_side() {
+        let gib = 1u64 << 30;
+        // Onset with physical at or below commit: one pass.
+        assert!(retrims_on_pressure(false, true, Some((8 * gib, gib))));
+        assert!(retrims_on_pressure(false, true, Some((gib, gib))));
+        // Commit-only pressure, staying under pressure, no pressure, or no sample: no pass.
+        assert!(!retrims_on_pressure(false, true, Some((gib, 8 * gib))));
+        assert!(!retrims_on_pressure(true, true, Some((8 * gib, gib))), "once at the onset, not every second");
+        assert!(!retrims_on_pressure(false, false, Some((8 * gib, gib))));
+        assert!(!retrims_on_pressure(false, true, None));
+        // Hysteresis: 2 GiB to enter, 3 GiB while it lasts, unknown keeps the last answer.
+        assert!(ram_pressure(false, Some((2 * gib - 1, 16 * gib))));
+        assert!(!ram_pressure(false, Some((2 * gib, 16 * gib))));
+        assert!(ram_pressure(true, Some((3 * gib - 1, 16 * gib))));
+        assert!(!ram_pressure(true, Some((3 * gib, 16 * gib))));
+        assert!(ram_pressure(true, None));
+        assert!(!ram_pressure(false, None));
+    }
+
+    #[test]
+    fn pressure_trim_is_on_unless_explicitly_off() {
+        for off in ["0", "off", "OFF", " Off "] {
+            assert!(!parse_pressure_trim(Some(off)), "{off:?}");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true")] {
+            assert!(parse_pressure_trim(on), "{on:?}");
         }
     }
 

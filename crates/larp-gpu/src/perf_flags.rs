@@ -87,6 +87,26 @@ pub(crate) fn carded_first() -> bool {
     env_bool(&ON, "LARP_CARDED_FIRST", "a copy with a card side is listed before it is published")
 }
 
+/// Table constant views are read through raw views bounded by the view's
+/// actual descriptor size, and a program that reads one at an offset it
+/// computes or past its size keeps it out of the title-memory heap view
+/// (`LARP_PROMOTED_CBV_BOUNDS`, default on; `0` or `off` restores the old
+/// 256-byte-rounded raw view and in-place heap read; default-on helper
+/// `env_bool`). Ported concept from Tequila v0.5.0 (abfdbaa/a777eb6/
+/// 24d0938), adapted to this tree's table lists instead of promoted root
+/// CBVs: the console range-checks a table CBV against its view's size and
+/// reads zeros past it, whereas the old raw view rounded up to 256 bytes
+/// and the title heap view had no end, returning neighbouring constants.
+#[inline]
+pub(crate) fn promoted_cbv_bounds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_PROMOTED_CBV_BOUNDS",
+        "table constant views bounded by their descriptor size; unbounded reads stay out of the heap view",
+    )
+}
+
 /// `LARP_SMALL_CARD_HEAPS` (default on; `0` or `off` disables; from the Des and Shy research
 /// pack v5, MEM-SPEC rung 1 item 1.1, measured -2.97 ms on their 8 GB laptop): the card heaps of
 /// placed buffers cut at 32 MiB instead of 128 MiB, streamed geometry's sparse chunks go in a
@@ -739,6 +759,16 @@ mod tests {
         let due = std::time::Instant::now() + ms(3);
         super::wait_until(due);
         assert!(std::time::Instant::now() >= due);
+    }
+
+    #[test]
+    fn promoted_cbv_bounds_stays_on_unless_explicitly_off() {
+        for off in ["0", "off", "OFF", " 0 ", "off\r\n"] {
+            assert!(!flag_on(Some(OsStr::new(off))), "{off:?}");
+        }
+        for on in ["1", "on", "", "auto"] {
+            assert!(flag_on(Some(OsStr::new(on))), "{on:?}");
+        }
     }
 
     #[test]
