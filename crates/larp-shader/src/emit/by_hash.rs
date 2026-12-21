@@ -363,6 +363,7 @@ mod local {
         BoundedScalar,
         RoundedPoints,
         LanePairsNvidia,
+        RoadNormals,
     }
 
     impl Kind {
@@ -372,6 +373,7 @@ mod local {
                 Kind::BoundedScalar => "bounded_scalar_reads.txt",
                 Kind::RoundedPoints => "rounded_point_samples.txt",
                 Kind::LanePairsNvidia => "lane_pairs_nvidia.txt",
+                Kind::RoadNormals => "road_normal_gradients.txt",
             }
         }
 
@@ -381,13 +383,20 @@ mod local {
                 Kind::BoundedScalar => "LARP_BOUNDED_SCALAR_READS",
                 Kind::RoundedPoints => "LARP_ROUNDED_POINT_SAMPLES",
                 Kind::LanePairsNvidia => "LARP_LANE_PAIRS_NVIDIA",
+                Kind::RoadNormals => "LARP_ROAD_NORMAL_GRADIENTS",
             }
         }
     }
 
     /// Whether the list's switch is on: unset, or anything but `0` / `off`.
     pub(super) fn on(kind: Kind) -> bool {
-        static CELLS: [OnceLock<bool>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static CELLS: [OnceLock<bool>; 5] = [
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+        ];
         *CELLS[kind as usize].get_or_init(|| {
             let v = std::env::var(kind.switch()).ok();
             !matches!(v.as_deref().map(str::trim), Some("0") | Some("off") | Some("OFF"))
@@ -396,8 +405,13 @@ mod local {
 
     /// The hashes of a list's file (empty when there is none).
     pub(super) fn list(kind: Kind) -> &'static [u64] {
-        static CELLS: [OnceLock<Vec<u64>>; 4] =
-            [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static CELLS: [OnceLock<Vec<u64>>; 5] = [
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+        ];
         CELLS[kind as usize].get_or_init(|| {
             let Some(dir) = std::env::var_os("LARP_BY_HASH_DIR") else {
                 return Vec::new();
@@ -428,6 +442,48 @@ mod local {
 /// switch is on.
 fn listed(table: &[u64], kind: local::Kind, h: u64) -> bool {
     table.contains(&h) || (local::on(kind) && local::list(kind).contains(&h))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: the hashes the road-normal rule treats as listed, as if
+    /// `$LARP_BY_HASH_DIR/road_normal_gradients.txt` named them.
+    static TEST_ROAD_NORMALS: std::cell::RefCell<Option<Vec<u64>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) struct EnteredRoadNormals(Option<Vec<u64>>);
+
+#[cfg(test)]
+impl Drop for EnteredRoadNormals {
+    fn drop(&mut self) {
+        TEST_ROAD_NORMALS.set(self.0.take());
+    }
+}
+
+/// For tests on this thread: makes `hashes` the listed road-normal programs until the result is
+/// dropped (`None` restores the local file lookup).
+#[cfg(test)]
+pub(super) fn enter_road_normals(hashes: Option<Vec<u64>>) -> EnteredRoadNormals {
+    EnteredRoadNormals(TEST_ROAD_NORMALS.replace(hashes))
+}
+
+/// The road material's normal-gradient rule
+/// ([`super::bitcode::opt::Module::road_normal_gradients`]): the program's hash comes from
+/// `$LARP_BY_HASH_DIR/road_normal_gradients.txt`, because a title shader's hash is not kept in
+/// git. `LARP_ROAD_NORMAL_GRADIENTS` (default on) turns the list on; `rules_for` digests it.
+pub(super) fn road_normals_of(h: u64) -> bool {
+    #[cfg(test)]
+    if let Some(list) = TEST_ROAD_NORMALS.with(|c| c.borrow().clone()) {
+        return list.contains(&h);
+    }
+    listed(&[], local::Kind::RoadNormals, h)
+}
+
+/// Whether the program being emitted on this thread is on the road-normal list.
+pub(super) fn road_normals_current() -> bool {
+    road_normals_of(current_hash())
 }
 
 /// The lowering details switched on for one program. The default switches nothing on.
@@ -692,6 +748,10 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
+    if road_normals_of(h) {
+        f.u64(8);
+        any = true;
+    }
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 
