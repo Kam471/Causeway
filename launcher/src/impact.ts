@@ -844,10 +844,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: 'Set a whole number from 2 to 8. Auto gives Streamline 4 and other paths 2. The included script uses 2. The original test measured 35.3 vs 33.2 base FPS and 44 vs 49 ms with the earlier setting.',
   },
   LARP_CORES: {
-    fps: 'no gain', risk: 'safe', why: 'Off: no gain.',
+    fps: 'no gain', risk: 'safe', why: 'Auto splits AMD CCDs; fast restores core binding. Free measured no gain.',
     speed: 'meh', ...SAME,
-    simple: 'Frees up CPU cores for the game. No gain here.',
-    detail: 'With free on 12-10: 37.8 vs 37.7 base FPS. Off.',
+    simple: 'Choose which CPU cores run the game and the layer workers.',
+    detail: 'Auto keeps the game on its preferred AMD L3 domain and runs layer workers on the other CCD; fast restores core binding, title passes the console masks through and free binds nothing. With free on 12-10: 37.8 vs 37.7 base FPS.',
   },
   LARP_SHADER_FAST: {
     fps: 'not measured', risk: 'watch', why: 'Off: rebuilds the shader cache.',

@@ -777,6 +777,11 @@ export const layerNotes: Record<string, Impact> = {
     "On by default. During normal publication, residency settlement checks only the fence that matches the request instead of pruning every pending fence first. Turn off for the old prune-all path.",
     "Reduces bookkeeping on texture residency.",
   ),
+  LARP_CORES: note(
+    "Choose which CPU cores run the game and the layer workers.",
+    "Auto keeps the game on its preferred AMD L3 domain and runs layer workers on the other CCD when at least eight fastest-class processors remain; fast restores the earlier core binding, title passes the console masks through and free binds nothing.",
+    "Split CCDs is the default on multi-CCD AMD hosts; fast restores the old placement.",
+  ),
   LARP_RR_RAW: note(
     "Use Beer RR raw reflections with DLSS Ray Reconstruction.",
     "Off by default. Needs an NVIDIA RTX card and DLSS Ray Reconstruction, plus LARP_RR_RAW_TITLE set to beer for the title hooks. Raw reflections override LARP_RR_RT_BLEND while enabled.",
