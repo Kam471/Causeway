@@ -289,6 +289,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_CREATED_HINTS_SPLIT = "0"  # v64 On by default. Draw hints use their own lock instead of sharing the creation record lock; uncomment for the old shared lock.
 # $env:LARP_PIPELINE_LOOKUP_FAST = "0"  # v64 On by default. Reuse root-signature lookup buffers and format shader names once; uncomment for fresh allocations.
 # $env:LARP_RESIDENCY_FAST_SETTLE = "0"  # v64 On by default. Residency settlement queries only the matching paging fence; uncomment to prune every pending fence.
+# $env:LARP_CORES = "split"  # v64 Auto splits AMD CCDs (title on its preferred L3 domain, layer workers on the other); fast restores core binding; title/free also available.
 # $env:LARP_RR_RAW = "1"  # v64 Off by default. Beer RR raw reflections with DLSS Ray Reconstruction; needs NVIDIA RTX and DLSS RR.
 # $env:LARP_RR_RAW_TITLE = "beer"  # v64 Beer RR title mode: beer, hooks or full. Beer needs LARP_RR_RAW=1 and DLSS Ray Reconstruction.
 # $env:LARP_RR_RAW_KEEP = "0x444"  # v64 Beer RR cull keep mask in hex; default 0x444, other masks need diagnostics.

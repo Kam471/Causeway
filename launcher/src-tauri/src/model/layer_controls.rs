@@ -75,6 +75,7 @@ pub(super) const CONTROLS: &[Control] = &[
     row(64, "LARP_CREATED_HINTS_SPLIT", r#""0""#),
     row(64, "LARP_PIPELINE_LOOKUP_FAST", r#""0""#),
     row(64, "LARP_RESIDENCY_FAST_SETTLE", r#""0""#),
+    row(64, "LARP_CORES", r#""split""#),
     row(64, "LARP_RR_RAW", r#""1""#),
     row(64, "LARP_RR_RAW_TITLE", r#""beer""#),
     row(64, "LARP_RR_RAW_KEEP", r#""0x444""#),
@@ -295,6 +296,7 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_WORKER_STACK_MB" => number(0, 128),
         "LARP_RR_HOLD_FRAMES" => number(0, 60),
         "LARP_DROP_HOLD_MS" | "LARP_RR_GBUFFER_LOG_MS" => number(0, u32::MAX),
+        "LARP_CORES" => matches!(value, "split" | "auto" | "fast" | "title" | "free"),
         "LARP_RR_RAW" => matches!(value, "0" | "1" | "arm"),
         "LARP_RR_RAW_TITLE" => matches!(value, "beer" | "hooks" | "full" | "0" | "off"),
         "LARP_RR_RAW_KEEP" => {
@@ -442,7 +444,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 186);
+        assert_eq!(names.len(), 187);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
