@@ -56,6 +56,25 @@ pub(super) const CONTROLS: &[Control] = &[
     row(64, "LARP_EXCHANGE_BANKS", r#""0""#),
     row(64, "LARP_TILE_BALANCE_CLAMP", r#""0""#),
     row(64, "LARP_SOUND_LEGACY_MULS", r#""0""#),
+    row(64, "LARP_COLD_PSO_EVICT", r#""1""#),
+    row(64, "LARP_COLD_PSO_AFTER_S", r#""120""#),
+    row(64, "LARP_DSTORAGE_LOW_IO_PRIO", r#""1""#),
+    row(64, "LARP_DSTORAGE_MIP_NORMAL_PRIO", r#""0""#),
+    row(64, "LARP_LOG_HITCH_DETAIL", r#""1""#),
+    row(64, "LARP_FG_F9_ACCEPTED_PRESENT", r#""0""#),
+    row(64, "LARP_CARD_CBV_ZERO_PAD", r#""0""#),
+    row(64, "LARP_DISPLAY_MODE_ROW", r#""0""#),
+    row(64, "LARP_WINDOW_MODE", r#""borderless""#),
+    row(64, "LARP_GEOMETRY_CHUNK_MB", r#""1""#),
+    row(64, "LARP_SHADER_CACHE_FAST_WRITE", r#""1""#),
+    row(64, "LARP_REFLEX_CPU_SLEEP", r#""always""#),
+    row(64, "LARP_CS_SPIN_FLOOR", r#""0""#),
+    row(64, "LARP_SHARPEN_IDLE_TRIM", r#""0""#),
+    row(64, "LARP_WARP_IDLE_TRIM", r#""0""#),
+    row(64, "LARP_RR_IDLE_GUIDES", r#""0""#),
+    row(64, "LARP_CREATED_HINTS_SPLIT", r#""0""#),
+    row(64, "LARP_PIPELINE_LOOKUP_FAST", r#""0""#),
+    row(64, "LARP_RESIDENCY_FAST_SETTLE", r#""0""#),
     row(62, "LARP_BARRIER_COMPUTE_WRITES", r#""0""#),
     row(62, "LARP_REFLEX_SLEEP_GUARD", r#""0""#),
     row(62, "LARP_RT_SHORT_SCRATCH", r#""0""#),
@@ -203,6 +222,11 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_SWAPCHAIN_BUFFERS" => number(2, 4),
         "LARP_PRESENT_MAX_INFLIGHT" => number(0, 8),
         "LARP_HEAP_PASS_TRACE_MS" => number(0, u32::MAX),
+        "LARP_COLD_PSO_AFTER_S" => number(0, u32::MAX),
+        "LARP_WINDOW_MODE" => matches!(value, "windowed" | "window" | "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "full-screen" | "exclusive"),
+        "LARP_GEOMETRY_CHUNK_MB" => matches!(value, "1" | "2"),
+        "LARP_REFLEX_CPU_SLEEP" => matches!(value, "auto" | "always" | "never"),
+        "LARP_CS_SPIN_FLOOR" => number(0, 16384),
         "LARP_WARM" => matches!(value, "auto" | "all" | "used" | "0"),
         "LARP_CONTROLS" => matches!(value, "auto" | "mnk" | "pad"),
         "LARP_REFLEX_SLEEP" => matches!(value, "depth" | "0" | "1"),
@@ -369,7 +393,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 151);
+        assert_eq!(names.len(), 170);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
