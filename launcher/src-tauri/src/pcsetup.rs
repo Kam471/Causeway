@@ -445,6 +445,88 @@ enum Pagefile {
     None,
 }
 
+/// Commit limit recommended for shader compilation (RAM plus pagefile), in MiB.
+pub const MIN_PAGEFILE_MIB: u64 = 24_576;
+const PAGEFILE_SMALLEST_MIB: u64 = 16_384;
+const PAGEFILE_LARGEST_MIB: u64 = 32_768;
+const PAGEFILE_FREE_MARGIN_MIB: u64 = 8_192;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagefilePlan {
+    pub drive: char,
+    pub initial_mib: u64,
+    pub max_mib: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagefileLowDisk {
+    pub drive: char,
+    pub free_mib: u64,
+    pub needed_mib: u64,
+}
+
+fn pagefile_gb(mib: u64) -> String {
+    if mib % 1024 == 0 {
+        (mib / 1024).to_string()
+    } else {
+        format!("{:.1}", mib as f64 / 1024.0)
+    }
+}
+
+/// Initial and maximum size of a fixed paging file, in MiB: RAM plus the initial
+/// size reaches 32 GB, never below 16 GB, and the maximum stays at least 32 GB.
+pub fn pagefile_size_for(ram_mib: u64) -> (u64, u64) {
+    let initial_mib = PAGEFILE_LARGEST_MIB
+        .saturating_sub(ram_mib)
+        .clamp(PAGEFILE_SMALLEST_MIB, PAGEFILE_LARGEST_MIB);
+    (initial_mib, initial_mib.max(PAGEFILE_LARGEST_MIB))
+}
+
+/// Plans a fixed-size pagefile for `drive`, refusing when it would leave under 8 GB free.
+pub fn pagefile_plan(
+    drive: char,
+    ram_mib: u64,
+    free_mib: u64,
+) -> std::result::Result<PagefilePlan, PagefileLowDisk> {
+    let (initial_mib, max_mib) = pagefile_size_for(ram_mib);
+    let drive = drive.to_ascii_uppercase();
+    let needed_mib = max_mib + PAGEFILE_FREE_MARGIN_MIB;
+    if free_mib < needed_mib {
+        return Err(PagefileLowDisk {
+            drive,
+            free_mib,
+            needed_mib,
+        });
+    }
+    Ok(PagefilePlan {
+        drive,
+        initial_mib,
+        max_mib,
+    })
+}
+
+impl PagefilePlan {
+    pub fn summary(&self) -> String {
+        format!(
+            "Pagefile set to {}-{} GB on {}: - reboot Windows once to apply",
+            pagefile_gb(self.initial_mib),
+            pagefile_gb(self.max_mib),
+            self.drive
+        )
+    }
+}
+
+impl PagefileLowDisk {
+    pub fn summary(&self) -> String {
+        format!(
+            "Pagefile not changed: {}: has {} GB free and the fix needs {} GB. Free up space, or set the pagefile yourself in Windows.",
+            self.drive,
+            pagefile_gb(self.free_mib),
+            pagefile_gb(self.needed_mib)
+        )
+    }
+}
+
 /// `PagingFiles` as REG_MULTI_SZ: "?:\pagefile.sys" or "C:\pagefile.sys 0 0" is system managed,
 /// "C:\pagefile.sys 4096 8192" is a custom size in MB, nothing is none.
 fn parse_pagefile(data: &str) -> Pagefile {
@@ -463,19 +545,142 @@ fn parse_pagefile(data: &str) -> Pagefile {
     Pagefile::Custom(largest)
 }
 
+/// A fixed-size entry already written for `drive`, if `PagingFiles` holds one.
+fn parse_fixed_pagefile(data: &str, drive: char) -> Option<PagefilePlan> {
+    let want = drive.to_ascii_uppercase();
+    for entry in data
+        .split("\\0")
+        .flat_map(|part| part.split('\0'))
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let path = entry.strip_prefix(r"\??\").unwrap_or(entry);
+        let mut chars = path.chars();
+        let Some(d) = chars.next() else { continue };
+        if chars.next() != Some(':') || !d.eq_ignore_ascii_case(&want) {
+            continue;
+        }
+        let fields: Vec<&str> = path.split_whitespace().collect();
+        if fields.len() < 3 {
+            continue;
+        }
+        let Ok(initial_mib) = fields[fields.len() - 2].parse::<u64>() else { continue };
+        let Ok(max_mib) = fields[fields.len() - 1].parse::<u64>() else { continue };
+        if initial_mib > 0 && max_mib >= initial_mib {
+            return Some(PagefilePlan {
+                drive: d.to_ascii_uppercase(),
+                initial_mib,
+                max_mib,
+            });
+        }
+    }
+    None
+}
+
+fn pagefile_entry(plan: PagefilePlan) -> String {
+    format!("{}:\\pagefile.sys {} {}", plan.drive, plan.initial_mib, plan.max_mib)
+}
+
+fn pagefile_script(plan: PagefilePlan) -> String {
+    format!(
+        "Set-ItemProperty -Path 'Registry::{MEMORY_KEY}' -Name PagingFiles -Type MultiString -Value '{}' -ErrorAction Stop",
+        pagefile_entry(plan)
+    )
+}
+
+fn system_drive() -> char {
+    std::env::var("SystemDrive")
+        .ok()
+        .and_then(|s| s.trim().chars().next())
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_uppercase())
+        .unwrap_or('C')
+}
+
+fn memory_status_mib() -> Option<(u64, u64)> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some((status.ullTotalPageFile >> 20, status.ullTotalPhys >> 20))
+}
+
+fn disk_free_mib(drive: char) -> Option<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let root = HSTRING::from(format!("{drive}:\\"));
+    let mut free = 0u64;
+    unsafe { GetDiskFreeSpaceExW(&root, None, None, Some(&mut free)) }.ok()?;
+    Some(free >> 20)
+}
+
+fn pagefile_plan_now() -> Result<PagefilePlan> {
+    let (_, ram_mib) = memory_status_mib().context("Could not read this PC's memory size")?;
+    let drive = system_drive();
+    let free_mib = disk_free_mib(drive).context("Could not read free space on the system drive")?;
+    pagefile_plan(drive, ram_mib, free_mib).map_err(|low| anyhow::anyhow!(low.summary()))
+}
+
+/// Rates the Windows commit limit (RAM plus pagefile) against the 24 GB shader
+/// compilation need. A fixed pagefile already written for the system drive turns
+/// the warning into a reboot reminder.
+pub fn pagefile_check(commit_mib: u64, ram_mib: u64, configured: Option<PagefilePlan>) -> Check {
+    let title = "Windows pagefile";
+    let gb = |mib: u64| format!("{:.1}", mib as f64 / 1024.0);
+    if commit_mib >= MIN_PAGEFILE_MIB {
+        return Check::new(
+            "pagefile",
+            title,
+            Tone::Ok,
+            format!("Total commit limit ({commit_mib} MiB) meets the 24 GB recommendation for shader compilation."),
+        );
+    }
+    if let Some(plan) = configured.filter(|plan| ram_mib + plan.initial_mib >= MIN_PAGEFILE_MIB) {
+        return Check::new(
+            "pagefile",
+            title,
+            Tone::Info,
+            format!(
+                "{} The commit limit is still {} GB. After the restart it is at least {} GB, enough for shader compilation. Reboot Windows once to apply.",
+                plan.summary(),
+                gb(commit_mib),
+                gb(ram_mib + plan.initial_mib)
+            ),
+        );
+    }
+    Check::new(
+        "pagefile",
+        title,
+        Tone::Warn,
+        format!(
+            "Low commit limit ({} GB): Windows can hand out only RAM + pagefile ({commit_mib} MiB here, the commit limit). Compiling the game's shaders needs about 24 GB; below that the game can crash with out-of-memory. Set pagefile sets a 16-32 GB pagefile on the system drive and keeps 8 GB of disk free; reboot once afterwards.",
+            gb(commit_mib)
+        ),
+    )
+    .fix("Set pagefile (16-32 GB)", true, true)
+}
+
 fn check_pagefile() -> Check {
     let title = "Windows pagefile";
-    match reg_value(MEMORY_KEY, "PagingFiles").map(|d| parse_pagefile(&d)) {
-        Some(Pagefile::Managed) => Check::new("pagefile", title, Tone::Ok, "System managed: Windows grows it when the game needs more."),
-        Some(Pagefile::Custom(mb)) if mb >= 16384 => Check::new("pagefile", title, Tone::Ok, format!("Custom, up to {} GB.", mb / 1024)),
+    let data = reg_value(MEMORY_KEY, "PagingFiles");
+    if let Some((commit_mib, ram_mib)) = memory_status_mib() {
+        let drive = system_drive();
+        let configured = data.as_deref().and_then(|d| parse_fixed_pagefile(d, drive));
+        return pagefile_check(commit_mib, ram_mib, configured);
+    }
+    match data.map(|d| parse_pagefile(&d)) {
+        Some(Pagefile::Managed) => Check::new("pagefile", title, Tone::Info, "System managed, but the Windows commit limit could not be read."),
+        Some(Pagefile::Custom(mb)) if mb >= 16384 => Check::new("pagefile", title, Tone::Info, format!("Custom, up to {} GB; the Windows commit limit could not be read.", mb / 1024)),
         Some(Pagefile::Custom(mb)) => Check::new(
             "pagefile",
             title,
             Tone::Bad,
             format!("Custom and small (up to {} GB). Shader builds and the game can crash when it runs out.", mb / 1024),
         )
-        .fix("Make it system managed", true, true),
-        Some(Pagefile::None) => Check::new("pagefile", title, Tone::Bad, "Off. The game needs one: crashes are likely.").fix("Make it system managed", true, true),
+        .fix("Set pagefile (16-32 GB)", true, true),
+        Some(Pagefile::None) => Check::new("pagefile", title, Tone::Bad, "Off. The game needs one: crashes are likely.").fix("Set pagefile (16-32 GB)", true, true),
         None => Check::new("pagefile", title, Tone::Info, "Could not be read."),
     }
 }
@@ -917,14 +1122,12 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             Ok("Hardware GPU scheduling is on. Restart Windows to use it.".into())
         }
         "pagefile" => {
-            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-            let code = elevated(&format!(
-                "Set-ItemProperty -Path 'Registry::{MEMORY_KEY}' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0'"
-            ))?;
+            let plan = pagefile_plan_now()?;
+            let code = elevated(&pagefile_script(plan))?;
             if code != 0 {
                 bail!("Windows refused the change (exit {code})");
             }
-            Ok("The pagefile is system managed. Restart Windows to use it.".into())
+            Ok(format!("{} Restart Windows to use it.", plan.summary()))
         }
         "tdr" => {
             let code = elevated(&tdr_fix())?;
@@ -982,12 +1185,15 @@ fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
             "Hardware GPU scheduling is on.".into(),
         ),
         "pagefile" => {
-            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+            let plan = pagefile_plan_now()?;
             (
+                pagefile_script(plan),
                 format!(
-                    "Set-ItemProperty -Path 'Registry::{MEMORY_KEY}' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0' -ErrorAction Stop"
+                    "Pagefile set to {}-{} GB on {}:.",
+                    pagefile_gb(plan.initial_mib),
+                    pagefile_gb(plan.max_mib),
+                    plan.drive
                 ),
-                "The pagefile is system managed.".into(),
             )
         }
         "tdr" => (tdr_fix(), format!("The GPU timeout is {TDR_SET} s.")),
@@ -1093,6 +1299,115 @@ mod tests {
         assert_eq!(parse_pagefile(r"C:\pagefile.sys 0 0"), Pagefile::Managed);
         assert_eq!(parse_pagefile(r"C:\pagefile.sys 4096 8192"), Pagefile::Custom(8192));
         assert_eq!(parse_pagefile(""), Pagefile::None);
+        let fixed = parse_fixed_pagefile(r"C:\pagefile.sys 24576 32768", 'c').unwrap();
+        assert_eq!(fixed, PagefilePlan { drive: 'C', initial_mib: 24_576, max_mib: 32_768 });
+        assert_eq!(parse_fixed_pagefile(r"?:\pagefile.sys", 'C'), None);
+        assert_eq!(parse_fixed_pagefile(r"C:\pagefile.sys 0 0", 'C'), None);
+        assert_eq!(parse_fixed_pagefile(r"\??\C:\pagefile.sys 2048 4096", 'C').unwrap().initial_mib, 2048);
+        assert_eq!(parse_fixed_pagefile(r"D:\pagefile.sys 16384 32768", 'C'), None);
+        let multi = parse_fixed_pagefile(r"D:\pagefile.sys 0 0\0C:\pagefile.sys 16384 32768", 'C').unwrap();
+        assert_eq!(multi, PagefilePlan { drive: 'C', initial_mib: 16_384, max_mib: 32_768 });
+    }
+
+    #[test]
+    fn pagefile_sizes_top_ram_up_to_32_gb_and_never_go_below_16_gb() {
+        for (ram_mib, initial_mib) in [
+            (0, 32_768),
+            (3_950, 28_818),
+            (8_192, 24_576),
+            (7_990, 24_778),
+            (16_384, 16_384),
+            (16_300, 16_468),
+            (16_385, 16_384),
+            (32_768, 16_384),
+            (65_536, 16_384),
+            (u64::MAX, 16_384),
+        ] {
+            assert_eq!(
+                pagefile_size_for(ram_mib),
+                (initial_mib, 32_768),
+                "{ram_mib}"
+            );
+        }
+        for ram_mib in (0..=70_000).step_by(37) {
+            let (initial, max) = pagefile_size_for(ram_mib);
+            assert!((16_384..=32_768).contains(&initial), "{ram_mib}");
+            assert_eq!(max, 32_768, "{ram_mib}");
+            assert!(ram_mib.saturating_add(initial) >= 32_768, "{ram_mib}");
+        }
+    }
+
+    #[test]
+    fn pagefile_plan_refuses_when_the_drive_would_keep_less_than_8_gb_free() {
+        let needed_mib = 32_768 + 8_192;
+        for free_mib in [0, 1, 20_000, 32_768, needed_mib - 1] {
+            assert_eq!(
+                pagefile_plan('c', 16_384, free_mib),
+                Err(PagefileLowDisk { drive: 'C', free_mib, needed_mib }),
+                "{free_mib}"
+            );
+        }
+        for free_mib in [needed_mib, needed_mib + 1, 500_000] {
+            assert_eq!(
+                pagefile_plan('c', 16_384, free_mib),
+                Ok(PagefilePlan { drive: 'C', initial_mib: 16_384, max_mib: 32_768 }),
+                "{free_mib}"
+            );
+        }
+        assert_eq!(
+            pagefile_plan('D', 8_192, needed_mib),
+            Ok(PagefilePlan { drive: 'D', initial_mib: 24_576, max_mib: 32_768 })
+        );
+        assert_eq!(
+            PagefileLowDisk { drive: 'C', free_mib: 21_504, needed_mib }.summary(),
+            "Pagefile not changed: C: has 21 GB free and the fix needs 40 GB. Free up space, or set the pagefile yourself in Windows."
+        );
+        assert_eq!(
+            PagefilePlan { drive: 'C', initial_mib: 16_384, max_mib: 32_768 }.summary(),
+            "Pagefile set to 16-32 GB on C: - reboot Windows once to apply"
+        );
+    }
+
+    #[test]
+    fn pagefile_check_warns_explains_and_turns_into_a_reboot_reminder_once_fixed() {
+        let low = pagefile_check(18_432, 16_384, None);
+        assert_eq!(low.id, "pagefile");
+        assert_eq!(low.title, "Windows pagefile");
+        assert_eq!(low.tone, Tone::Warn);
+        assert_eq!(low.fix, Some("Set pagefile (16-32 GB)"));
+        assert!(low.admin && low.reboot);
+        for part in [
+            "Low commit limit (18.0 GB)",
+            "RAM + pagefile (18432 MiB here, the commit limit)",
+            "shaders needs about 24 GB",
+            "crash with out-of-memory",
+            "16-32 GB pagefile on the system drive",
+            "keeps 8 GB of disk free",
+            "reboot once",
+        ] {
+            assert!(low.detail.contains(part), "{}", low.detail);
+        }
+
+        let planned = pagefile_plan('C', 16_384, 500_000).ok();
+        let pending = pagefile_check(18_432, 16_384, planned);
+        assert_eq!(pending.id, "pagefile");
+        assert_eq!(pending.tone, Tone::Info);
+        assert!(pending.fix.is_none());
+        assert!(pending.detail.contains("Pagefile set to 16-32 GB on C:"), "{}", pending.detail);
+        assert!(pending.detail.contains("still 18.0 GB"), "{}", pending.detail);
+        assert!(pending.detail.contains("at least 32.0 GB"), "{}", pending.detail);
+        assert!(pending.detail.contains("Reboot Windows once to apply"), "{}", pending.detail);
+
+        let too_small = Some(PagefilePlan { drive: 'C', initial_mib: 2048, max_mib: 4096 });
+        assert_eq!(pagefile_check(18_432, 16_384, too_small).tone, Tone::Warn);
+        assert_eq!(pagefile_check(18_432, 0, planned).tone, Tone::Warn);
+
+        let fine = pagefile_check(24_576, 16_384, planned);
+        assert_eq!(fine.tone, Tone::Ok);
+        assert!(fine.detail.contains("Total commit limit (24576 MiB) meets the 24 GB"), "{}", fine.detail);
+        assert!(pagefile_check(32_768, 16_384, None).tone == Tone::Ok);
+        assert!(pagefile_script(PagefilePlan { drive: 'C', initial_mib: 16_384, max_mib: 32_768 })
+            .contains("Value 'C:\\pagefile.sys 16384 32768'"));
     }
 
     #[test]

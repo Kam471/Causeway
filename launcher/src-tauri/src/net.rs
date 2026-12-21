@@ -38,6 +38,31 @@ pub fn get_json(url: &str) -> Result<serde_json::Value> {
     serde_json::from_slice(&body).context("The answer is not JSON")
 }
 
+/// A bounded https GET held in memory (the MFG Unlocker ZIP, at most 64 MiB). No
+/// cookies, query strings or user data; same fixed agent as the other downloads.
+pub fn get_bytes(url: &str, max: usize) -> Result<Vec<u8>> {
+    let resp = agent().get(url).call().map_err(|e| match e {
+        ureq::Error::Status(403 | 429, _) => anyhow::anyhow!("GitHub says too many checks, try again in an hour"),
+        ureq::Error::Status(404, _) => anyhow::anyhow!("No file found at that address"),
+        ureq::Error::Status(code, _) => anyhow::anyhow!("The download server answered {code}"),
+        ureq::Error::Transport(t) => anyhow::anyhow!("No connection: {t}"),
+    })?;
+    if let Some(total) = resp.header("Content-Length").and_then(|v| v.parse::<u64>().ok())
+        && total > max as u64
+    {
+        bail!("The download is bigger than expected ({total} bytes)");
+    }
+    let mut body = Vec::new();
+    resp.into_reader()
+        .take(max as u64 + 1)
+        .read_to_end(&mut body)
+        .context("Reading the download")?;
+    if body.len() > max {
+        bail!("The download is bigger than expected");
+    }
+    Ok(body)
+}
+
 /// Downloads `url` to `dest` through `dest.part`, calling `progress(done, total)` now and then.
 /// `max` caps the size; `cancel` is asked between chunks. Returns the sha256 (hex, lowercase).
 pub fn download(

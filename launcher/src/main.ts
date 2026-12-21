@@ -17,7 +17,7 @@ import { FileCount } from './file-count.ts'
 import { foreignSummary, foreignWarning, type ForeignFile } from './foreign-files.ts'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { open as pickFolder } from '@tauri-apps/plugin-dialog'
+import { open as pickFolder, open as pickFile } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
@@ -62,6 +62,7 @@ import { shoreline } from './shoreline'
 import { deferLayerPrompts } from './update'
 // game files, add-ons and the self-update keep their own state and clicks (src/addons.ts, src/update.ts)
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons } from './addons'
+import { mfgInstalled, mfgLabel, mfgStatus, mfgWarning } from './mfg.ts'
 import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
 import { multiplayerOn } from './varweather-data'
 import { initUpdate, layerBusyNow, onLayerInstalled, onUpdateInfo, promptLayerUpdate, quietUpdates, releaseNotesLine, resumeUpdates, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
@@ -6387,6 +6388,70 @@ function syncPlayMenu(): void {
 }
 
 let settingsSection: SettingsSection = 'appearance'
+let mfgBusy: '' | 'download' | 'pick' | 'remove' = ''
+
+function mfgSectionHtml(): string {
+  if (!snap) return ''
+  const info = snap.mfgUnlocker
+  const installed = mfgInstalled(info)
+  const warning = mfgWarning(installed)
+  const lock = running() || !!prep || preparing || starting || busy || mfgBusy !== '' || layerBusyNow()
+  const buttons = installed.length
+    ? `<button type="button" class="btn sm cw-del" data-action="mfg-remove"${lock ? ' disabled' : ''}>${mfgBusy === 'remove' ? 'Removing...' : 'Remove'}</button>
+       <button type="button" class="btn sm" data-action="mfg-pick"${lock ? ' disabled' : ''}>${mfgBusy === 'pick' ? 'Installing...' : 'Locate DLL or ZIP...'}</button>`
+    : `<button type="button" class="btn sm primary" data-action="mfg-download"${lock ? ' disabled' : ''}>${mfgBusy === 'download' ? 'Downloading...' : esc(mfgLabel(info))}</button>
+       <button type="button" class="btn sm" data-action="mfg-pick"${lock ? ' disabled' : ''}>${mfgBusy === 'pick' ? 'Installing...' : 'Locate DLL or ZIP...'}</button>`
+  return `
+    <div class="adv-section" id="cw-mfg-section">
+      <h3 class="adv-section-title">MFG Unlocker DLL</h3>
+      <div class="flat-rows">
+        ${settingRow(
+          'External MFG Unlocker',
+          `Optional third-party DLL for multi-frame generation on supported RTX cards. Not bundled. The F10 MFG Unlocker setting still controls whether the layer allows it.${warning ? ` <strong class="cw-warn">${esc(warning)}</strong>` : ''}<br><code class="cw-ro">${esc(mfgStatus(installed))}</code>`,
+          buttons,
+        )}
+      </div>
+    </div>`
+}
+
+async function mfgAction(kind: 'download' | 'pick' | 'remove'): Promise<void> {
+  if (!snap || mfgBusy || running() || starting || busy || prep || preparing || layerBusyNow()) return
+  let args: Record<string, unknown> = {}
+  if (kind === 'pick') {
+    let picked: string | string[] | null
+    try {
+      picked = await pickFile({
+        multiple: false,
+        directory: false,
+        title: 'Select MFG Unlocker DLL or ZIP',
+        filters: [
+          { name: 'MFG Unlocker DLL or ZIP', extensions: ['dll', 'zip'] },
+          { name: 'DLL files', extensions: ['dll'] },
+          { name: 'ZIP archives', extensions: ['zip'] },
+        ],
+      })
+    } catch (error) {
+      setNotice(`Could not open the file picker: ${friendly(error)}`, true)
+      return
+    }
+    if (typeof picked !== 'string') return
+    args = { path: picked }
+  }
+  mfgBusy = kind
+  redrawPreservingFocus()
+  try {
+    const call = kind === 'download' ? 'mfg_download' : kind === 'pick' ? 'mfg_install' : 'mfg_remove'
+    const res = await invoke<{ snapshot: Snapshot; message: string }>(call, args)
+    snap = res.snapshot
+    tidySnap()
+    setNotice(res.message)
+  } catch (error) {
+    setNotice(`MFG Unlocker: ${friendly(error)}`, true)
+  } finally {
+    mfgBusy = ''
+  }
+  redrawPreservingFocus()
+}
 
 function showSettings(section: SettingsSection): void {
   if (!Object.hasOwn(settingsSections, section)) return
@@ -6516,7 +6581,8 @@ function renderSettings(): string {
         </div>
       </div>`,
     addons: () => `
-      ${addonsSectionHtml()}`,
+      ${addonsSectionHtml()}
+      ${mfgSectionHtml()}`,
     storage: () => `
       <div class="adv-section">
         <h3 class="adv-section-title">Saves</h3>
@@ -8157,6 +8223,15 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'open-addons':
       openAddonsSection()
+      break
+    case 'mfg-download':
+      await mfgAction('download')
+      break
+    case 'mfg-pick':
+      await mfgAction('pick')
+      break
+    case 'mfg-remove':
+      await mfgAction('remove')
       break
     case 'folders':
       foldersOpen = !foldersOpen

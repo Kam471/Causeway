@@ -166,7 +166,9 @@ impl Start {
                 (daily, state)
             }
         };
-        Ok(crate::f10::prepare_choices(&daily, &state))
+        let mut lines = crate::f10::prepare_choices(&daily, &state);
+        crate::mfg_unlocker::inject_launch_env(&paths.play, &mut lines);
+        Ok(lines)
     }
 }
 

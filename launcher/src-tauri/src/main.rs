@@ -14,6 +14,7 @@ mod gamefiles;
 mod ini_edit;
 mod foreign;
 mod f10;
+mod mfg_unlocker;
 mod model;
 mod net;
 mod online;
@@ -255,6 +256,14 @@ struct Snapshot {
     layer_pending: Option<PendingLayer>,
     /// A custom script and executable are managed outside the release zip.
     manual_layer: bool,
+    mfg_unlocker: MfgUnlockerView,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MfgUnlockerView {
+    installed: Vec<&'static str>,
+    download_label: &'static str,
 }
 
 fn snapshot(app: &App) -> Snapshot {
@@ -349,6 +358,10 @@ fn snapshot(app: &App) -> Snapshot {
         payload_status: app.payload_status.lock().unwrap().clone(),
         layer_pending: app.payload_pending.lock().unwrap().clone(),
         manual_layer: !update::layer_updates_supported(p),
+        mfg_unlocker: MfgUnlockerView {
+            installed: mfg_unlocker::installed_mfg_unlockers(&p.play).collect(),
+            download_label: mfg_unlocker::DOWNLOAD_LABEL,
+        },
     }
 }
 
@@ -1620,6 +1633,66 @@ fn weather_setting(app: State<'_, App>, key: String, value: String) -> Reply<var
     Ok(varweather::view(&app.paths))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MfgResult {
+    snapshot: Snapshot,
+    message: String,
+}
+
+fn mfg_busy() -> bool {
+    rig::game_running() || precompile::active()
+}
+
+/// Downloads the pinned MFG Unlocker release in memory, checks both SHA-256 pins,
+/// validates the x64 DLL and installs it into play\bin\mfg. Only runs when clicked.
+#[tauri::command(async)]
+fn mfg_download(app: State<'_, App>) -> Reply<MfgResult> {
+    if mfg_busy() {
+        return Err("Close the game or finish shader preparation before installing MFG Unlocker.".into());
+    }
+    let dll = reply(mfg_unlocker::RELEASE.download(&mfg_unlocker::NetClient))?;
+    let _lock = app.io.lock().unwrap();
+    if mfg_busy() {
+        return Err("Close the game or finish shader preparation before installing MFG Unlocker.".into());
+    }
+    let name = reply(dll.install(&app.paths.play))?;
+    let message = format!(
+        "Installed MFG Unlocker: bin\\mfg\\{name}. The F10 MFG Unlocker setting still controls whether the layer allows it."
+    );
+    Ok(MfgResult { snapshot: snapshot(&app), message })
+}
+
+/// Installs a user-picked MFGUnlocker.dll, winmm.dll or ZIP after the same validation.
+#[tauri::command(async)]
+fn mfg_install(app: State<'_, App>, path: String) -> Reply<MfgResult> {
+    let _lock = app.io.lock().unwrap();
+    if mfg_busy() {
+        return Err("Close the game or finish shader preparation before installing MFG Unlocker.".into());
+    }
+    let name = reply(mfg_unlocker::install_mfg_unlocker(&app.paths.play, &PathBuf::from(path)))?;
+    let message = format!(
+        "Installed MFG Unlocker: bin\\mfg\\{name}. The F10 MFG Unlocker setting still controls whether the layer allows it."
+    );
+    Ok(MfgResult { snapshot: snapshot(&app), message })
+}
+
+/// Removes only the managed DLL names (MFGUnlocker.dll and winmm.dll) from play\bin\mfg.
+#[tauri::command(async)]
+fn mfg_remove(app: State<'_, App>) -> Reply<MfgResult> {
+    let _lock = app.io.lock().unwrap();
+    if mfg_busy() {
+        return Err("Close the game or finish shader preparation before removing MFG Unlocker.".into());
+    }
+    let removed = reply(mfg_unlocker::remove_mfg_unlocker(&app.paths.play))?;
+    let message = if removed.is_empty() {
+        "No MFG Unlocker DLL found in bin\\mfg.".to_owned()
+    } else {
+        format!("Removed {} from bin\\mfg.", removed.join(" and "))
+    };
+    Ok(MfgResult { snapshot: snapshot(&app), message })
+}
+
 fn game_dir_of(app: &App) -> Reply<PathBuf> {
     gamefiles::game_dir(&app.paths).ok_or_else(|| "No game folder: play\\game-dir.txt is missing".to_owned())
 }
@@ -1902,6 +1975,9 @@ fn main() {
             vise_toggle,
             addon_install,
             addon_remove,
+            mfg_download,
+            mfg_install,
+            mfg_remove,
             weather_state,
             weather_set,
             weather_setting,
