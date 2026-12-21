@@ -165,6 +165,9 @@ pub(crate) fn tables_done(lists: &[This]) {
         }
         // SAFETY: the title passes our lists.
         let list = unsafe { &*this.cast::<List>() };
+        if let Some(host) = host_list(this) {
+            crate::descriptor::host::clear_list_memo(host.id() as usize);
+        }
         if !waits_in(list) {
             list.state.lock().unwrap_or_else(|e| e.into_inner()).tables_done();
         }
