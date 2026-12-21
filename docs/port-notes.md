@@ -995,3 +995,9 @@ Bounded night-batch ports from larp-more-better v0.8.1 and Tequila v0.5.x on `wo
 ### Tequila v0.5.x
 
 - **Driver-cache re-trim under sustained physical RAM pressure (`LARP_DRIVER_CACHE_PRESSURE_TRIM`, no new switch).** From Tequila `23e524a`, adapted to this tree's `drivercache.rs` single-module layout: `PRESSURE_SECONDS` counts consecutive seconds under physical pressure and `retrims_on_pressure` asks the driver cache to trim again every `RETRIM_EVERY_S` (30) seconds while pressure lasts, in addition to the onset trim. Tests updated (`sustained_physical_pressure_retrims_again_periodically`).
+
+### larpcity (perf only, no switch)
+
+- **XMem scatter snapshot storage reuse (`xmem.rs`).** From larpcity `44045d79` (#655): `XMemMapPhysicalPagesScatter` reuses a bounded per-thread `Vec<bool>` snapshot (`SCATTER_SHOWN`, `with_scatter_shown`, retain limit 128 KiB) instead of allocating a new `Vec` per call; nested calls and oversized requests use temporary storage. Three pure tests added.
+- **Registry name comparison without allocation (`xsystem.rs`).** From larpcity `549ef71a` (#660): `device_type::is` compares a UTF-16 title registry name to the ASCII key in place, case-insensitively and bounded by the expected terminator, instead of building a `String`; test `registry_name_match_is_ascii_case_insensitive_and_bounded` added.
+- **Audited, not taken:** larpcity `6418b00a` (#670, RR through a discarded G-buffer target) targets larpcity's newer `rr.rs`/`Pass`/`Mask` split and its sharpen gating would change the tuned RR look here (this fork already hands the reactive mask to RR in `dispatch`); `b628e6ee` (#656) and `2fed5f05` (#507) target `switch.rs`/pacer code absent in this tree.
