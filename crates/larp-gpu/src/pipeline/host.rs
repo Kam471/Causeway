@@ -7,8 +7,7 @@
 
 use std::borrow::Cow;
 use std::ffi::{CStr, CString};
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 
 use larp_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -17,7 +16,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Interface, PCSTR};
 
 use super::{Shader, Translated};
-use crate::host::host;
+use crate::host::{FastMap, host};
 
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
@@ -1586,7 +1585,7 @@ struct SamplerKey {
 /// A distinct root signature description: the device, the stage set
 /// (compute's is the only flag difference) and every parameter and static
 /// sampler ([`ParamKey`], [`SamplerKey`]).
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Default, Debug, PartialEq, Eq, Hash)]
 struct RootKey {
     device: usize,
     compute: bool,
@@ -1604,7 +1603,14 @@ unsafe impl Sync for CachedRoot {}
 
 /// `LARP_ROOTSIG_CACHE`: the root signatures made, by their description.
 /// Off, the map stays empty and every pipeline creates its own.
-static ROOT_CACHE: RwLock<Option<HashMap<RootKey, CachedRoot>>> = RwLock::new(None);
+static ROOT_CACHE: LazyLock<RwLock<FastMap<RootKey, CachedRoot>>> = LazyLock::new(RwLock::default);
+
+// Reuse only the lookup buffers (Tequila 34a52b7). No thread-local COM
+// references or borrowed descriptor pointers survive a lookup. Misses move
+// the complete key into the map, where equality still checks every field.
+thread_local! {
+    static ROOT_SCRATCH: std::cell::Cell<RootKey> = std::cell::Cell::default();
+}
 
 /// The cache's key for the description ([`ROOT_CACHE`]). Two descriptions
 /// that serialise to the same bytes have the same key; the reverse holds
@@ -1615,70 +1621,69 @@ fn root_key(
     samplers: &[D3D12_STATIC_SAMPLER_DESC],
     compute: bool,
 ) -> RootKey {
-    let params = params
-        .iter()
-        .map(|p| {
-            let visibility = p.ShaderVisibility.0;
-            // SAFETY: the union arm read is the one `ParameterType` names,
-            // and a table's ranges are alive while the description is (the
-            // caller keeps them in `ranges`).
-            unsafe {
-                if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS {
-                    let c = p.Anonymous.Constants;
-                    ParamKey::Constants {
-                        register: c.ShaderRegister,
-                        space: c.RegisterSpace,
-                        count: c.Num32BitValues,
-                        visibility,
-                    }
-                } else if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE {
-                    let t = p.Anonymous.DescriptorTable;
-                    let ranges = if t.pDescriptorRanges.is_null() || t.NumDescriptorRanges == 0 {
-                        Vec::new()
-                    } else {
-                        std::slice::from_raw_parts(t.pDescriptorRanges, t.NumDescriptorRanges as usize)
-                            .iter()
-                            .map(|r| RangeKey {
-                                kind: r.RangeType.0,
-                                count: r.NumDescriptors,
-                                register: r.BaseShaderRegister,
-                                space: r.RegisterSpace,
-                                flags: r.Flags.0,
-                                offset: r.OffsetInDescriptorsFromTableStart,
-                            })
-                            .collect()
-                    };
-                    ParamKey::Table { ranges, visibility }
+    let mut key = ROOT_SCRATCH.take();
+    key.device = device;
+    key.compute = compute;
+    key.params.clear();
+    key.params.extend(params.iter().map(|p| {
+        let visibility = p.ShaderVisibility.0;
+        // SAFETY: the union arm read is the one `ParameterType` names,
+        // and a table's ranges are alive while the description is (the
+        // caller keeps them in `ranges`).
+        unsafe {
+            if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS {
+                let c = p.Anonymous.Constants;
+                ParamKey::Constants {
+                    register: c.ShaderRegister,
+                    space: c.RegisterSpace,
+                    count: c.Num32BitValues,
+                    visibility,
+                }
+            } else if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE {
+                let t = p.Anonymous.DescriptorTable;
+                let ranges = if t.pDescriptorRanges.is_null() || t.NumDescriptorRanges == 0 {
+                    Vec::new()
                 } else {
-                    let d = p.Anonymous.Descriptor;
-                    ParamKey::Descriptor {
-                        kind: p.ParameterType.0,
-                        register: d.ShaderRegister,
-                        space: d.RegisterSpace,
-                        flags: d.Flags.0,
-                        visibility,
-                    }
+                    std::slice::from_raw_parts(t.pDescriptorRanges, t.NumDescriptorRanges as usize)
+                        .iter()
+                        .map(|r| RangeKey {
+                            kind: r.RangeType.0,
+                            count: r.NumDescriptors,
+                            register: r.BaseShaderRegister,
+                            space: r.RegisterSpace,
+                            flags: r.Flags.0,
+                            offset: r.OffsetInDescriptorsFromTableStart,
+                        })
+                        .collect()
+                };
+                ParamKey::Table { ranges, visibility }
+            } else {
+                let d = p.Anonymous.Descriptor;
+                ParamKey::Descriptor {
+                    kind: p.ParameterType.0,
+                    register: d.ShaderRegister,
+                    space: d.RegisterSpace,
+                    flags: d.Flags.0,
+                    visibility,
                 }
             }
-        })
-        .collect();
-    let samplers = samplers
-        .iter()
-        .map(|s| SamplerKey {
-            filter: s.Filter.0,
-            address: [s.AddressU.0, s.AddressV.0, s.AddressW.0],
-            mip_lod_bias: s.MipLODBias.to_bits(),
-            max_anisotropy: s.MaxAnisotropy,
-            comparison: s.ComparisonFunc.0,
-            border: s.BorderColor.0,
-            min_lod: s.MinLOD.to_bits(),
-            max_lod: s.MaxLOD.to_bits(),
-            register: s.ShaderRegister,
-            space: s.RegisterSpace,
-            visibility: s.ShaderVisibility.0,
-        })
-        .collect();
-    RootKey { device, compute, params, samplers }
+        }
+    }));
+    key.samplers.clear();
+    key.samplers.extend(samplers.iter().map(|s| SamplerKey {
+        filter: s.Filter.0,
+        address: [s.AddressU.0, s.AddressV.0, s.AddressW.0],
+        mip_lod_bias: s.MipLODBias.to_bits(),
+        max_anisotropy: s.MaxAnisotropy,
+        comparison: s.ComparisonFunc.0,
+        border: s.BorderColor.0,
+        min_lod: s.MinLOD.to_bits(),
+        max_lod: s.MaxLOD.to_bits(),
+        register: s.ShaderRegister,
+        space: s.RegisterSpace,
+        visibility: s.ShaderVisibility.0,
+    }));
+    key
 }
 
 fn root_signature(
@@ -1691,15 +1696,13 @@ fn root_signature(
     // device, flags, parameters and samplers. The description below is what
     // the key covers, so the serialised bytes are the ones an uncached
     // signature has: no pipeline blob's name moves.)
-    let key = crate::perf_flags::rootsig_cache().then(|| root_key(device.as_raw() as usize, params, samplers, compute));
-    if let Some(key) = &key
-        && let Some(cached) = ROOT_CACHE
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|map| map.get(key))
+    let mut key = crate::perf_flags::rootsig_cache().then(|| root_key(device.as_raw() as usize, params, samplers, compute));
+    if let Some(k) = key.as_ref()
+        && let Some(cached) = ROOT_CACHE.read().unwrap_or_else(|e| e.into_inner()).get(k)
     {
-        return Ok((cached.0.clone(), cached.1.clone()));
+        let root = (cached.0.clone(), cached.1.clone());
+        ROOT_SCRATCH.set(key.take().expect("key"));
+        return Ok(root);
     }
     let input = if compute {
         D3D12_ROOT_SIGNATURE_FLAG_NONE
@@ -1742,10 +1745,7 @@ fn root_signature(
         let blob = bytes.to_vec();
         if let Some(key) = key {
             let mut cache = ROOT_CACHE.write().unwrap_or_else(|e| e.into_inner());
-            cache
-                .get_or_insert_with(HashMap::new)
-                .entry(key)
-                .or_insert_with(|| CachedRoot(root.clone(), blob.clone()));
+            cache.entry(key).or_insert_with(|| CachedRoot(root.clone(), blob.clone()));
         }
         Ok((root, blob))
     }
@@ -1813,6 +1813,23 @@ mod root_key_tests {
         let two = table(1, 2, &mut ranges);
         assert_eq!(root_key(1, &[one], &[], false), root_key(1, &[one], &[], false));
         assert_ne!(root_key(1, &[one], &[], false), root_key(1, &[two], &[], false), "a range's count");
+    }
+
+    #[test]
+    fn root_lookup_reuses_storage_but_clears_previous_layout() {
+        let params = [constants(0, 4)];
+        let samplers = [D3D12_STATIC_SAMPLER_DESC::default()];
+        let key = root_key(1, &params, &samplers, false);
+        let storage = (key.params.as_ptr(), key.samplers.as_ptr());
+        ROOT_SCRATCH.set(key);
+        let empty = root_key(2, &[], &[], true);
+        assert_eq!((empty.device, empty.compute), (2, true));
+        assert!(empty.params.is_empty() && empty.samplers.is_empty());
+        assert_eq!((empty.params.as_ptr(), empty.samplers.as_ptr()), storage);
+        ROOT_SCRATCH.set(empty);
+        let again = root_key(1, &params, &samplers, false);
+        assert_eq!((again.params.as_ptr(), again.samplers.as_ptr()), storage);
+        assert!(again == root_key(1, &params, &samplers, false));
     }
 }
 

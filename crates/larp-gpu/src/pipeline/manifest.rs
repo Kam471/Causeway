@@ -545,6 +545,14 @@ const RUNTIME_ONLY: &[&str] = &[
     // (LARP_FED_CBV_SNAPSHOT, VODKA c29e1426 / 85f93228): copy bookkeeping
     // only; no pipeline description follows.
     "LARP_FED_CBV_SNAPSHOT",
+    // Tequila v0.5.x cold PSO eviction (f1b0334, 1ba5369): when a cold host
+    // pipeline is let go and made again from its blob; runtime only.
+    "LARP_COLD_PSO_EVICT",
+    "LARP_COLD_PSO_AFTER_S",
+    // Tequila v0.5.x DirectStorage I/O priority (ae01ee1, 1ba5369): which
+    // reopened reader handle a request uses; no pipeline description follows.
+    "LARP_DSTORAGE_LOW_IO_PRIO",
+    "LARP_DSTORAGE_MIP_NORMAL_PRIO",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1363,6 +1371,8 @@ mod tests {
             "LARP_REFLEX_FIRST_FLIP", "LARP_XMEM_STALE_RESERVATIONS", "LARP_DESC_READ_YIELD",
             "LARP_BARRIER_COMPUTE_WRITES", "LARP_REFLEX_SLEEP_GUARD", "LARP_RT_SHORT_SCRATCH",
             "LARP_FRAME_PACING", "LARP_FRAME_WAITABLE_TIMER", "LARP_VSYNC", "LARP_DS_PS5_FEEL", "LARP_DSTORAGE_INFLATE_RECLAIM",
+            "LARP_COLD_PSO_EVICT", "LARP_COLD_PSO_AFTER_S",
+            "LARP_DSTORAGE_LOW_IO_PRIO", "LARP_DSTORAGE_MIP_NORMAL_PRIO",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();

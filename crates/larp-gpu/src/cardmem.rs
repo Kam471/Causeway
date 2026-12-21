@@ -468,6 +468,47 @@ pub(crate) fn figures() -> Option<Figures> {
     usable_figures(look().0.map(|s| s.local))
 }
 
+/// Cards whose budget is at most this may let cold host pipelines go for
+/// what no pool names alone ([`cold_pipelines_wanted_for`]).
+const COLD_PIPELINES_CARD: u64 = 12 << 30;
+/// What no pool names, in thousandths of the budget, past which such a card
+/// lets cold host pipelines go at pressure level 0.
+const COLD_PIPELINES_NO_POOL_MILLI: u64 = 300;
+
+/// Tequila v0.5.x `cardmem::cold_pipelines_wanted_for` (Wave 5L, wired by
+/// f1b0334): whether host pipelines no draw has used for minutes may be let
+/// go (`crate::pipeline` `created::cold`). Each one drawn holds the driver's
+/// shader code in the card's memory in no pool. Only under the local card
+/// pressure (`crate::cardmem::pressed`), or, on a card of at most 12 GiB,
+/// what no pool names past 30% of the budget; never on a card with room at
+/// pressure level 0. `named` is what the account names on the card
+/// (`crate::hostmem` `Account::total`).
+pub(crate) fn cold_pipelines_wanted_for(pressed: bool, f: Figures, named: u64) -> bool {
+    if f.budget == 0 {
+        return false;
+    }
+    let no_pool = f.used.saturating_sub(named);
+    pressed
+        || (f.budget <= COLD_PIPELINES_CARD
+            && u128::from(no_pool) * 1000 > u128::from(f.budget) * u128::from(COLD_PIPELINES_NO_POOL_MILLI))
+}
+
+/// [`cold_pipelines_wanted_for`] now. Reads the account (atomics and the
+/// texture allocator's counts): for a sweep a second, not a draw.
+pub(crate) fn cold_pipelines_wanted() -> bool {
+    let pressed = self::pressed();
+    figures().is_some_and(|f| {
+        if f.budget == 0 {
+            return false;
+        }
+        if pressed {
+            return true;
+        }
+        let named = crate::hostmem::now().total(crate::hostmem::Place::Card);
+        cold_pipelines_wanted_for(pressed, f, named)
+    })
+}
+
 /// The texture detail the player asked for (`larp_game` `settings.rs`
 /// `Target::TextureDetail`): how many levels below the title's choice every
 /// streamed texture is asked for, 0 to 2. The title's own band choice is
@@ -1145,5 +1186,36 @@ mod zero_budget_tests {
         assert!(may_grow_with((None, at_look), heaps, u64::MAX, true));
         let huge = snapshot(u64::MAX, u64::MAX - 1);
         assert!(!may_grow_with((Some(huge), 0), Some(u64::MAX), u64::MAX, true));
+    }
+}
+
+#[cfg(test)]
+mod cold_pipelines_tests {
+    use super::{COLD_PIPELINES_CARD, COLD_PIPELINES_NO_POOL_MILLI, Figures, cold_pipelines_wanted_for};
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn cold_pipelines_go_only_under_pressure_or_with_no_pool_past_its_share_on_small_cards() {
+        let small = Figures { budget: 7 * GIB, system: 7 * GIB, used: 6 * GIB };
+        let roomy = Figures { budget: 15 * GIB, system: 15 * GIB, used: 12 * GIB };
+        let share = |f: Figures| f.budget / 1000 * COLD_PIPELINES_NO_POOL_MILLI;
+        // No pressure, what no pool names under its share: never.
+        assert!(!cold_pipelines_wanted_for(false, small, small.used - share(small) + (1 << 20)));
+        assert!(!cold_pipelines_wanted_for(false, small, small.used));
+        // A 16 GB card at pressure level 0 keeps them whatever no pool names.
+        assert!(!cold_pipelines_wanted_for(false, roomy, 0));
+        // Pressure: any card.
+        for f in [small, roomy] {
+            assert!(cold_pipelines_wanted_for(true, f, f.used));
+        }
+        // What no pool names past 30% of a small card's budget.
+        assert!(cold_pipelines_wanted_for(false, small, small.used - share(small) - (1 << 20)));
+        let twelve = Figures { budget: COLD_PIPELINES_CARD, system: COLD_PIPELINES_CARD, used: 11 * GIB };
+        assert!(cold_pipelines_wanted_for(false, twelve, twelve.used - share(twelve) - (1 << 20)));
+        let over = Figures { budget: COLD_PIPELINES_CARD + 1, ..twelve };
+        assert!(!cold_pipelines_wanted_for(false, over, 0));
+        // No usable budget: never.
+        assert!(!cold_pipelines_wanted_for(true, Figures { budget: 0, system: 0, used: GIB }, 0));
     }
 }

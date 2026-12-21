@@ -337,14 +337,127 @@ fn close_release_on() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_CLOSE_RELEASE"))
 }
 
+// Background streaming I/O priority, from Tequila v0.5.x `dstorage.rs`
+// (ae01ee1, 1ba5369; adapted from larp-more-better v0.6.1, GPL-3.0-or-later):
+// `LARP_DSTORAGE_LOW_IO_PRIO` (default off, `1`/on opts in) and
+// `LARP_DSTORAGE_MIP_NORMAL_PRIO` (default on, `0`/off restores). Causeway's
+// file reader pool keeps two reopened handles per pool instead of per-worker
+// slots: bulk reads go through an `IoPriorityHintLow` handle, texture mip
+// reads (into a mip buffer) and High/Realtime lane reads through one left at
+// normal priority. The title's original handle keeps its default priority for
+// serial reads.
+thread_local! {
+    /// The worker's current read is a texture mip (or a High/Realtime lane):
+    /// it reads through the normal-priority handle pool.
+    static READ_FOREGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `FILE_IO_PRIORITY_HINT_INFO` at an eight-byte-aligned address.
+#[repr(C, align(8))]
+struct AlignedHint(windows_sys::Win32::Storage::FileSystem::FILE_IO_PRIORITY_HINT_INFO);
+
+static LOW_IO_PRIO_ACCEPTED: AtomicUsize = AtomicUsize::new(0);
+static LOW_IO_PRIO_REJECTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Wine maps I/O priority hints to nothing useful and some versions reject
+/// them; keep its handles as they are.
+fn on_wine() -> bool {
+    static WINE: OnceLock<bool> = OnceLock::new();
+    *WINE.get_or_init(|| {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        // SAFETY: plain lookups in ntdll, always loaded.
+        unsafe {
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+            !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+        }
+    })
+}
+
+/// A default-on switch: unset or anything but `0` / `off` is on.
+fn enabled(value: Option<&str>) -> bool {
+    value.map(str::trim).is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+}
+
+fn default_on(flag: &OnceLock<bool>, name: &str) -> bool {
+    *flag.get_or_init(|| enabled(std::env::var(name).ok().as_deref()))
+}
+
+/// `LARP_DSTORAGE_LOW_IO_PRIO`: off unless explicitly set to a value other
+/// than `0`/`off` (off by default since 0.5 test5: bulk reads at low priority
+/// left distant building lights late at speed). Wine keeps normal handles.
+fn low_io_priority_enabled_from(setting: Option<&str>, wine: bool) -> bool {
+    !wine && setting.is_some_and(|v| enabled(Some(v)))
+}
+
+fn low_io_priority_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = low_io_priority_enabled_from(std::env::var("LARP_DSTORAGE_LOW_IO_PRIO").ok().as_deref(), on_wine());
+        if on {
+            tracing::info!("dstorage: bulk reads use low I/O priority handles (LARP_DSTORAGE_LOW_IO_PRIO)");
+        }
+        on
+    })
+}
+
+/// `LARP_DSTORAGE_MIP_NORMAL_PRIO`: default on; `0`/`off` keeps mip reads on
+/// the bulk (low-priority) handle too.
+fn mip_normal_priority_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    default_on(&ON, "LARP_DSTORAGE_MIP_NORMAL_PRIO")
+}
+
+/// Whether a read goes at normal I/O priority: texture mips (into a mip
+/// handle's transient buffer) and High/Realtime lanes.
+fn read_is_foreground(mip_normal: bool, class: usize, into: Option<&Destination>) -> bool {
+    mip_normal && (class >= 2 || matches!(into, Some(Destination::Buffer(_))))
+}
+
+/// Which of a file's two reader pools a read uses: 0 bulk (low priority when
+/// split), 1 normal/foreground; one pool when the split is off.
+fn reader_pool_index(split: bool, foreground: bool) -> usize {
+    usize::from(split && foreground)
+}
+
+/// Hints a reopened bulk reader `IoPriorityHintLow`; a refusal leaves it at
+/// normal priority (counted, said once).
+fn hint_low_io_priority(reader: &std::fs::File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_IO_PRIORITY_HINT_INFO, FileIoPriorityHintInfo, IoPriorityHintLow, SetFileInformationByHandle,
+    };
+    let hint = AlignedHint(FILE_IO_PRIORITY_HINT_INFO { PriorityHint: IoPriorityHintLow });
+    // SAFETY: the reader and the aligned input live through this synchronous call.
+    let accepted = unsafe {
+        SetFileInformationByHandle(
+            reader.as_raw_handle(),
+            FileIoPriorityHintInfo,
+            (&raw const hint.0).cast(),
+            size_of::<FILE_IO_PRIORITY_HINT_INFO>() as u32,
+        )
+    } != 0;
+    let count = if accepted { &LOW_IO_PRIO_ACCEPTED } else { &LOW_IO_PRIO_REJECTED };
+    count.fetch_add(1, Ordering::Relaxed);
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        tracing::info!(
+            accepted,
+            error = (!accepted).then(|| std::io::Error::last_os_error().to_string()),
+            "dstorage: LARP_DSTORAGE_LOW_IO_PRIO first background reader"
+        );
+    });
+}
+
 struct File {
     file: std::fs::File,
     /// The read-ahead's mapping of `file`, made at the first hint (`LARP_DSTORAGE_PREFETCH`).
     mapping: prefetch::Mapping,
     /// Handles the workers read through, reopened from `file` and given
     /// back after each read. A synchronous handle runs one read at a time,
-    /// so workers sharing `file` would wait for each other's reads.
-    readers: Mutex<Vec<std::fs::File>>,
+    /// so workers sharing `file` would wait for each other's reads. Pool 0 is
+    /// bulk (low I/O priority when split), pool 1 foreground; both share pool
+    /// 0 when `LARP_DSTORAGE_LOW_IO_PRIO` is off.
+    readers: Mutex<[Vec<std::fs::File>; 2]>,
     /// No more handles are opened: `file` is on a drive that seeks (or one
     /// the host can't tell), or the host refused to reopen it. Reads that
     /// find `readers` empty go through `file`, one at a time as before.
@@ -366,7 +479,7 @@ impl File {
         File {
             file,
             mapping: prefetch::Mapping::default(),
-            readers: Mutex::new(Vec::new()),
+            readers: Mutex::new([Vec::new(), Vec::new()]),
             no_readers: AtomicBool::new(seeks != Some(false)),
             id,
             len: OnceLock::new(),
@@ -391,8 +504,13 @@ impl File {
 
     /// A handle of its own for one read: a returned one, else `file`
     /// reopened (`None` if the host refuses; read through `file` then).
+    /// A reopened bulk handle is hinted low priority when
+    /// `LARP_DSTORAGE_LOW_IO_PRIO` splits the pool.
     fn reader(&self) -> Option<std::fs::File> {
-        if let Some(reader) = self.readers.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+        let split = low_io_priority_enabled();
+        let foreground = READ_FOREGROUND.get();
+        let pool = reader_pool_index(split, foreground);
+        if let Some(reader) = self.readers.lock().unwrap_or_else(|e| e.into_inner())[pool].pop() {
             return Some(reader);
         }
         if self.no_readers.load(Ordering::Relaxed) {
@@ -410,7 +528,11 @@ impl File {
             return None;
         }
         // SAFETY: a handle we just opened and nobody else owns.
-        Some(unsafe { std::fs::File::from_raw_handle(handle) })
+        let reader = unsafe { std::fs::File::from_raw_handle(handle) };
+        if split && !foreground {
+            hint_low_io_priority(&reader);
+        }
+        Some(reader)
     }
 }
 
@@ -612,6 +734,8 @@ unsafe impl Send for Lane {}
 struct Job {
     lane: u64,
     seq: u64,
+    /// The lane's priority class (low, normal, high, real-time).
+    class: usize,
     request: QueuedRequest,
     /// Its destination ([`Command::Read`]), taken when it has run.
     into: Option<Destination>,
@@ -842,7 +966,9 @@ fn run_job<'a>(
     guard: bool,
 ) -> MutexGuard<'a, Lanes> {
     stats::started(job.queued);
+    READ_FOREGROUND.set(read_is_foreground(mip_normal_priority_enabled(), job.class, job.into.as_ref()));
     let mut result = if guard { execute_guarded(&job, execute) } else { execute(&job.request, job.into.as_ref()) };
+    READ_FOREGROUND.set(false);
     // Release source staging budget before synchronous mip landing so another
     // queued read can enter staging without waiting on GPU upload scheduling.
     if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
@@ -1045,6 +1171,7 @@ impl Lanes {
         Some(Job {
             lane: id,
             seq,
+            class,
             request,
             into,
             staging,
@@ -2237,7 +2364,8 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     }
     .map_err(|(_, error)| error);
     if let Some(reader) = reader {
-        state.readers.lock().unwrap_or_else(|e| e.into_inner()).push(reader);
+        let pool = reader_pool_index(low_io_priority_enabled(), READ_FOREGROUND.get());
+        state.readers.lock().unwrap_or_else(|e| e.into_inner())[pool].push(reader);
     }
     read
 }
@@ -2350,6 +2478,37 @@ mod queue_tests {
         assert_eq!(full, [0xA5; 4]);
         super::zero_rest(&mut full, 9);
         assert_eq!(full, [0xA5; 4]);
+    }
+
+    #[test]
+    fn io_priority_settings_and_foreground_classification() {
+        use super::{
+            Destination, enabled, low_io_priority_enabled_from, read_is_foreground, reader_pool_index,
+        };
+        // Default-on parser (LARP_DSTORAGE_MIP_NORMAL_PRIO): unset/anything but 0/off is on.
+        for on in [None, Some("1"), Some("on"), Some(" yes ")] {
+            assert!(enabled(on), "{on:?}");
+        }
+        for off in [Some("0"), Some("off"), Some(" OFF ")] {
+            assert!(!enabled(off), "{off:?}");
+        }
+        // LARP_DSTORAGE_LOW_IO_PRIO is off unless explicitly set; Wine keeps normal handles.
+        assert!(!low_io_priority_enabled_from(None, false));
+        assert!(!low_io_priority_enabled_from(Some("0"), false));
+        assert!(!low_io_priority_enabled_from(Some("1"), true));
+        assert!(low_io_priority_enabled_from(Some("1"), false));
+        assert!(low_io_priority_enabled_from(Some(" ON "), false));
+        // Mip (transient buffer) and High/Realtime lane reads take the normal-priority handle.
+        assert!(!read_is_foreground(true, 1, None));
+        assert!(!read_is_foreground(true, 0, Some(&Destination::Title)));
+        assert!(read_is_foreground(true, 2, None));
+        assert!(read_is_foreground(true, 3, Some(&Destination::Title)));
+        assert!(!read_is_foreground(false, 3, None));
+        // Split: pool 0 bulk (low), pool 1 foreground (normal); off: one pool.
+        assert_eq!(reader_pool_index(false, false), 0);
+        assert_eq!(reader_pool_index(false, true), 0);
+        assert_eq!(reader_pool_index(true, false), 0);
+        assert_eq!(reader_pool_index(true, true), 1);
     }
 
     enum FakeStep {
@@ -3176,7 +3335,7 @@ mod queue_tests {
         let state = File {
             file: std::fs::File::open(&path).unwrap(),
             mapping: prefetch::Mapping::default(),
-            readers: Mutex::new(Vec::new()),
+            readers: Mutex::new([Vec::new(), Vec::new()]),
             no_readers: AtomicBool::new(false),
             len: OnceLock::new(),
             id: None,
@@ -3190,7 +3349,7 @@ mod queue_tests {
         use std::io::Seek;
         a.seek(std::io::SeekFrom::Start(9)).unwrap();
         assert_eq!(b.stream_position().unwrap(), 0);
-        state.readers.lock().unwrap().extend([a, b]);
+        state.readers.lock().unwrap()[0].extend([a, b]);
 
         let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
         let request = Request {
@@ -3204,7 +3363,7 @@ mod queue_tests {
         let mut past = [0u8; 32];
         assert_eq!(read_from(&request, &mut past), Err(END_OF_FILE));
         // SAFETY: created above and not shared.
-        assert_eq!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().len(), 2);
+        assert_eq!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap()[0].len(), 2);
         release::<File>(file.cast());
         std::fs::remove_file(&path).unwrap();
     }
@@ -3230,7 +3389,14 @@ mod queue_tests {
             assert_eq!(out[..], bytes[8..24]);
             // A reopened handle is kept for the next read; none is opened otherwise.
             // SAFETY: created above and not shared.
-            let kept = unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().len();
+            let kept: usize = unsafe { &*file.cast::<Instance<File>>() }
+                .state
+                .readers
+                .lock()
+                .unwrap()
+                .iter()
+                .map(Vec::len)
+                .sum();
             assert_eq!(kept, usize::from(side_by_side), "{seeks:?}");
             release::<File>(file.cast());
         }
