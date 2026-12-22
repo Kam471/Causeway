@@ -449,7 +449,7 @@ export function pcFixState(c: PcCheckLike, fixed: PcFixResult | undefined): 'fix
   if (!fixed.ok) return 'failed'
   if (c.tone === 'ok') return 'fixed'
   if (c.reboot) return 'restart'
-  // an informational row with a fix (the Defender cache exclusion) cannot be read back without
+  // an informational row with a fix (the Defender exclusions) cannot be read back without
   // admin rights, so a successful fix is treated as fixed instead of leaving the button stuck
   return c.tone === 'info' && c.fix ? 'fixed' : null
 }

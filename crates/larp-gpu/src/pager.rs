@@ -2008,8 +2008,32 @@ static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
 
+/// Hand-outs refused since the start, for any reason, counted as they are
+/// refused and never reset: the streaming pressure takes differences
+/// (`crate::cardmem` `pressure_tick`).
+static REFUSED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// The pressure sample from the given readiness state and refusal total:
+/// `None` until the arena is open and the title's counters are installed.
+fn pressure_sample_when(arena_len: usize, installed: bool, refused_total: u64) -> Option<u64> {
+    (arena_len != 0 && installed).then_some(refused_total)
+}
+
+/// Hand-outs refused since the start, or `None` until the pager serves the
+/// title (arena reserved and the title's counters installed).
+pub(crate) fn pressure_sample() -> Option<u64> {
+    pressure_sample_when(
+        ARENA[1].load(Ordering::Acquire),
+        TITLE.get().is_some(),
+        REFUSED_TOTAL.load(Relaxed),
+    )
+}
+
 fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
+    if matches!(i, REFUSED_BUDGET | REFUSED_MAPS | REFUSED_ROOM | REFUSED_COMMIT) {
+        REFUSED_TOTAL.fetch_add(n, Relaxed);
+    }
 }
 
 /// Refusals for the budget in one line's period from which a budget asked for
@@ -2129,6 +2153,23 @@ pub(crate) fn line(frames: f64) {
         mb(crate::mips::given_up_bytes()),
         BREACHES.load(Relaxed),
     );
+}
+
+#[cfg(test)]
+mod pressure_sample_tests {
+    use super::{pressure_sample, pressure_sample_when};
+
+    #[test]
+    fn the_pressure_sample_is_none_until_the_pager_is_ready_and_then_monotonic() {
+        assert_eq!(pressure_sample_when(0, false, 0), None);
+        assert_eq!(pressure_sample_when(0, true, 9), None);
+        assert_eq!(pressure_sample_when(64 << 10, false, 9), None);
+        assert_eq!(pressure_sample_when(64 << 10, true, 0), Some(0));
+        assert_eq!(pressure_sample_when(64 << 10, true, 42), Some(42));
+        assert_eq!(pressure_sample_when(usize::MAX, true, u64::MAX), Some(u64::MAX));
+        // Before any arena is opened the live sample is absent.
+        assert_eq!(pressure_sample(), None);
+    }
 }
 
 #[cfg(test)]

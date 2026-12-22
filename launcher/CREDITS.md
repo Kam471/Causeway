@@ -58,7 +58,8 @@ No code was copied from any of these; each idea was written anew for causeway.
 - **pc setup** (settings): the idea and the list of checks (nvidia shader heap via the exe's `nvprofile`
   command, hardware gpu scheduling, pagefile, controller remappers and overlays, free disk) come from vodka's
   `launcher/src-tauri/src/pcsetup.rs`; the defender exclusion of only the shader cache folder comes from
-  larpcity's `docs/launchers/2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (GPL-3.0-or-later). causeway's
+  larpcity's `docs/launchers/2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (GPL-3.0-or-later), and the
+  optional process exclusion for the game layer executable follows larp-rtx `c5d6ac55` (GPL-3.0). causeway's
   `src-tauri/src/pcsetup.rs` is written anew. checks only read; each fix runs only from its button.
 - also new: close game from the play button, a copy of play\data before every start, crash causes named in
   the last-run summary, the window coming back when the game ends.

@@ -320,3 +320,28 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 - [clancy-larp v1.11.0](https://github.com/ka1qux/clancy-larp) (ka1qux, GPL-3.0) supplied the F10 display-mode row and single-decision window switching, streamed geometry chunks and shader-cache fast write (`afc435e`, `0d99dfd`, `606aecc`, `5cea0be`, `04e43c9`, `0e62956`, `44a5481`, `a333a8c`).
 - [Vertex v3.3.0](https://git.gtahub.st/proneon/Vertex/releases/tag/v3.3.0) (GPL-3.0-or-later) supplied the shader compiler speed wave: TGSM barrier elimination, finite legacy-mul pruning, register-pressure relief, exchange banks, tile-balance clamp and SoundLegacyMuls.
 - [funk-larp v2.1.0](https://github.com/funkyraptorzz/funk-larp) informed the PS5 Pro preset upgrade. The v64 port batch was checked against VODKA v0.9.0-rc.4, Shiraz, Tequila v0.5.x, clancy-larp v1.11.0, Vertex v3.3.0 and larp-more-better v0.8.1; only the items listed in the port notes were taken.
+
+### Causeway 2.13.0
+
+- [larp-more-better v0.8.1](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.8.1) (Beer, GPL-3.0-or-later) supplied the remaining DLSS Ray Reconstruction completeness pieces: sustained Super Resolution fallback state (`RR_DENOISING`), sticky boot failure latch (`RR_EVER_BROKEN`), last-valid RR camera carry with GPU-synchronous and stock resolve camera matrices, and live-context RR flag refresh.
+- [Tequila](https://github.com/recompdev/tequila) `23e524a` (recompdev and contributors, GPL-3.0) supplied the periodic driver-cache re-trim under sustained physical RAM pressure, adapted to this tree's `drivercache.rs`.
+- [larpcity/larp](https://github.com/larpcity/larp) PRs #655 (`44045d79`) and #660 (`549ef71a`) (larpcity contributors, GPL-3.0-or-later) supplied the XMem scatter snapshot scratch reuse and the allocation-free device-type registry name comparison.
+- [CNF Inevitable Build](https://git.gtahub.st/Thanontos/CNF-Inevitable-Build) 1.0.17 (Thanontos, cnf and contributors, GPL-3.0-or-later) supplied the loose-window handling over taken buffers: `outside_taken`, retiring non-owned loose windows when a buffer is taken, re-looking up asks whose memory was taken during lookup, and leaving taken sub-ranges out of window copies.
+
+### Causeway 2.13.1
+
+- [LarpRTX](https://github.com/cixxwastaken/larp-rtx) `c5d6ac55` (whysoparasocial, GPL-3.0) inspired the launcher PC setup row offering an optional Windows Defender process exclusion for the game layer executable; Causeway implements the check, marker and fix in its own `pcsetup.rs` and keeps the existing shader-cache folder exclusion.
+
+### Causeway 2.13.2
+
+- [GimzzyLarp](https://git.gtahub.st/gimzzy/GimzzyLarp) `a70cd23` (Palmline, DismalWraps, GPL-3.0, commit `b7661fc`) supplied the steady full-press latch for DualSense triggers, adapted to Causeway's existing 95% full-press stretch on the HID and SDL pad paths behind the existing `LARP_DS_FULL_PRESS` switch.
+
+### Causeway 2.14.0
+
+- [VODKA v0.9.0](https://github.com/skuza-oss/vodka) morning commits (skuza and contributors, GPL-3.0-or-later): `8f6d27d9` null XTaskQueueGetPort guard; `ff08ad60`/`e9debac0` raw mouse reclaim and tolerant bindings startup; `ed4f9fb6` settings inline comments and key aliases; `aaca4bfe` effective-FG pacing suspension; `951d0324` full-detail reflections (adapted to existing RT Ultra table); `4740ce7b` launcher unreadable-config backup adapted; `b968b0ac` DXCache repeat probe adapted (originally `@fromthemoonx`, VODKA #4984 / clancy-larp `36fe69f`).
+- [Mothercore](https://github.com/motherforge/mothercore) v0.4.0-rc3..rc6 (GPL-3.0-or-later): `9ab8df8` FSR reset after an unrecorded/failed dispatch; `fd6a3c3` achievements token out-pointer; `d9da3bc` unused-upscaler reporting hunk.
+- [larpcity/larp](https://github.com/larpcity/larp) PR #691 (`97906ba0`, contributors, GPL-3.0-or-later): shared xasync monitor snapshots (perf only).
+- [Shiraz 2.8](https://github.com/2archiver/Shiraz) `1c58a3e` (2archiver, GPL-3.0-or-later): driver-cache working-set settle after pipelines.
+- [act-mandy](https://github.com/act-mandy) morning commits (contributors, GPL-3.0-or-later): `4a3b82255` jitter phase rounding; `f874678c2` HDR display selection and SDR range (Darner `75bc2fe2`/`01760cfa`); `57795626d` missing MicrosoftGame.config fallback (Darner `4d2c35a2`); `f02ca7f2c` memory-refused DirectStorage reads (VODKA #4657); `eacde9d81` DLSS-G resource release on turn-off (VODKA #4814).
+- [larp-more-better v0.8.1](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.8.1) (Beer, GPL-3.0-or-later): `RecordError` split, `LARP_RR_CAMERA_RH`, RR decode output ring (`LARP_RR_DECODE_RING`) and adapted streaming pressure state machine (`LARP_VRAM_PRESSURE`).
+- [Darner](https://git.gtahub.st/TrustNo1/Darner) #1168 compact pixel exports already covered in `larp-shader`; #1160 lighting modules absent here; `c763783c` AMD 64-lane shader refusal retries audited and deferred to a dedicated AMD-tested shader batch (wave64-only, rekeys the shader cache, no AMD host here).

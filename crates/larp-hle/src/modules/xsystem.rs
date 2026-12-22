@@ -167,16 +167,23 @@ mod device_type {
         }
     }
 
+    /// Compare a title's UTF-16 registry name to an ASCII key without
+    /// allocating or scanning beyond the expected name's terminator
+    /// (larpcity #660).
     fn is(text: *const u16, expected: &str) -> bool {
-        if text.is_null() {
+        if text.is_null() || !expected.is_ascii() {
             return false;
         }
-        // SAFETY: the title passes a NUL-terminated string.
-        let text = unsafe {
-            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
-        };
-        text.eq_ignore_ascii_case(expected)
+        let expected = expected.as_bytes();
+        for (index, &byte) in expected.iter().enumerate() {
+            // SAFETY: the title passes a valid NUL-terminated UTF-16 string.
+            let actual = unsafe { *text.add(index) };
+            if actual == 0 || actual > 0x7f || !(actual as u8).eq_ignore_ascii_case(&byte) {
+                return false;
+            }
+        }
+        // SAFETY: the loop above only advances within the NUL-terminated string.
+        unsafe { *text.add(expected.len()) == 0 }
     }
 
     /// Opens our key for its path; the key has no subkeys. `None`: not
@@ -279,5 +286,35 @@ mod device_type {
         }
     }
 
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn registry_name_match_is_ascii_case_insensitive_and_bounded() {
+            fn wide(s: &str) -> Vec<u16> {
+                s.encode_utf16().chain(std::iter::once(0)).collect()
+            }
+
+            let exact = wide(KEY);
+            assert!(is(exact.as_ptr(), KEY));
+
+            let mixed_case = wide(r"sOfTwArE\mIcRoSoFt\wInDoWs nT\cUrReNtVeRsIoN\oEm");
+            assert!(is(mixed_case.as_ptr(), KEY));
+
+            let short = wide(r"Software\Microsoft\Windows NT\CurrentVersion");
+            assert!(!is(short.as_ptr(), KEY));
+
+            let long = wide(r"Software\Microsoft\Windows NT\CurrentVersion\OEM\Extra");
+            assert!(!is(long.as_ptr(), KEY));
+
+            let non_ascii = [0x017f, 0];
+            assert!(!is(non_ascii.as_ptr(), "s"));
+
+            let invalid_surrogate = [0xd800, 0];
+            assert!(!is(invalid_surrogate.as_ptr(), "x"));
+            assert!(!is(std::ptr::null(), KEY));
+        }
+    }
 }
 pub(crate) use device_type::module;

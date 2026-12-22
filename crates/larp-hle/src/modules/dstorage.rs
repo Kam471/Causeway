@@ -2168,7 +2168,15 @@ fn fill_direct_plain(request: &Request, size: usize, out: &mut [u8]) -> Result<u
 
 /// `ERROR_NO_SYSTEM_RESOURCES`: a short read under commit pressure can fail
 /// with it instead of returning bytes (vodka pull request 2619, skuza-oss).
+/// Windows also refuses reads for want of memory with these codes (act-mandy
+/// f02ca7f2c, VODKA #4657): 8, 14, 1450 to 1453 and 1455.
 const NO_SYSTEM_RESOURCES: i32 = 1450;
+
+fn short_of_memory(error: &std::io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| {
+        [8, 14, 1450, 1451, 1452, 1453, 1455].contains(&code)
+    })
+}
 
 /// `LARP_DSTORAGE_PRESSURE_RETRY` (on unless `0` or `off`): a file read that
 /// fails with 1450 sheds the decoded-result store's queued writer entries
@@ -2205,8 +2213,8 @@ where
         match read(&mut out[done..], offset + done as u64) {
             Ok(0) => return Err((done, END_OF_FILE)),
             Ok(n) => done += n,
-            Err(error) if error.raw_os_error() == Some(NO_SYSTEM_RESOURCES) && release.is_some() => {
-                // Cold arm: reached only on a 1450 failure, at most once.
+            Err(error) if short_of_memory(&error) && release.is_some() => {
+                // Cold arm: reached only on a memory refusal, at most once.
                 release.take().unwrap()();
             }
             Err(error) => return Err((done, from_win32(&error))),
@@ -2293,7 +2301,7 @@ where
                 in_retry = false;
             }
             Err(error) => {
-                if error.raw_os_error() != Some(NO_SYSTEM_RESOURCES) {
+                if !short_of_memory(&error) {
                     return Err((done, from_win32(&error)));
                 }
                 if let Some(start) = attempt_start {
@@ -2721,6 +2729,48 @@ mod queue_tests {
         );
         assert_eq!(result, Err((0, END_OF_FILE)));
         assert_eq!(sleeps, 0);
+    }
+
+    #[test]
+    fn a_read_refused_for_memory_is_retried_after_release() {
+        let error = std::io::Error::from_raw_os_error;
+        assert!([8, 14, 1450, 1451, 1452, 1453, 1455].into_iter().all(|code| short_of_memory(&error(code))));
+        assert!([2, 5, 38, 1454].into_iter().all(|code| !short_of_memory(&error(code))));
+        use std::cell::{Cell, RefCell};
+        let mut out = [0u8; 4];
+        let waits = RefCell::new(Vec::new());
+        let releases = Cell::new(0);
+        let clock = Cell::new(std::time::Instant::now());
+        let steps = RefCell::new(VecDeque::from([
+            FakeStep::Fail(1455),
+            FakeStep::Fail(8),
+            FakeStep::Fill(b"wxyz"),
+        ]));
+        let result = read_whole_with(
+            &mut out,
+            100,
+            |buf, _| match steps.borrow_mut().pop_front().unwrap() {
+                FakeStep::Fill(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                FakeStep::Fail(code) => Err(std::io::Error::from_raw_os_error(code)),
+                FakeStep::Eof => Ok(0),
+            },
+            Some(|| releases.set(releases.get() + 1)),
+            |d| {
+                waits.borrow_mut().push(d);
+                clock.set(clock.get() + d);
+            },
+            || clock.get(),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(&out, b"wxyz");
+        assert_eq!(releases.get(), 1);
+        assert_eq!(
+            *waits.borrow(),
+            vec![std::time::Duration::from_millis(10), std::time::Duration::from_millis(50)]
+        );
     }
 
     #[test]

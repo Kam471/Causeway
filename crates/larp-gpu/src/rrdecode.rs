@@ -586,7 +586,9 @@ pub(crate) fn failed() -> bool {
 /// the last upscaler context is destroyed (ported from LMB v0.8.1).
 pub(crate) fn clear() {
     TARGETS_LIVE.store(false, Ordering::Relaxed);
-    let old = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let old = {
+        OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).take()
+    };
     if let Some(old) = old {
         crate::host::retire(old);
     }
@@ -648,7 +650,253 @@ unsafe impl Send for Outputs {}
 // SAFETY: as above.
 unsafe impl Sync for Outputs {}
 
-static OUTPUTS: Mutex<Option<Arc<Outputs>>> = Mutex::new(None);
+/// Adapter VRAM threshold (MiB) at or below which we treat VRAM as tight (`<= 16 GiB`).
+const TIGHT_VRAM_MIB: u64 = 17_408;
+/// Adapter VRAM threshold (MiB) at or below which we keep a single decode output set (`<= 12 GiB`).
+const LOW_VRAM_MIB: u64 = 13_312;
+/// Render dimension threshold at or above which ring depth is capped for 4K/DLAA VRAM headroom.
+const FOUR_K_DIM: u32 = 3840;
+/// Cooldown (in `take` calls) before retrying lazy slot growth after a transient allocation failure.
+const GROWTH_RETRY_COOLDOWN: u32 = 60;
+
+/// VRAM- and resolution-gated output ring depth for RR guide decode (from LMB v0.8.1):
+/// - `<= 12 GiB`, or `4K` (`width.max(height) >= 3840`) on `<= 16 GiB`: `1` set (~216 MB at 4K; barriers order reuse).
+/// - `<= 16 GiB` at `< 4K`, or `> 16 GiB` at `>= 4K`: `2` sets.
+/// - `> 16 GiB` (or unknown VRAM `0`) at `< 4K`: `3` sets.
+pub(crate) fn ring_depth_for(dedicated_mib: u64, size: [u32; 2]) -> usize {
+    let is_4k = size[0].max(size[1]) >= FOUR_K_DIM;
+    let low_vram = dedicated_mib > 0 && dedicated_mib <= LOW_VRAM_MIB;
+    let tight_vram = dedicated_mib > 0 && dedicated_mib <= TIGHT_VRAM_MIB;
+    if low_vram || (tight_vram && is_4k) {
+        1
+    } else if tight_vram || is_4k {
+        2
+    } else {
+        3
+    }
+}
+
+fn current_ring_depth(size: [u32; 2]) -> usize {
+    let mib = crate::host::host().map_or(0, |h| h.adapter_memory() >> 20);
+    ring_depth_for(mib, size)
+}
+
+/// Error returned by [`record`], separating transient allocation/readiness
+/// failures (per-frame fallback, no `RR_BROKEN` latch) from permanent compile
+/// failures (LMB v0.8.1 `RecordError` split).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecordError {
+    Transient(&'static str),
+    Permanent(&'static str),
+}
+
+impl RecordError {
+    pub(crate) fn why(self) -> &'static str {
+        match self {
+            Self::Transient(why) | Self::Permanent(why) => why,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct OutputRing<T> {
+    size: [u32; 2],
+    cap: usize,
+    next: usize,
+    growth_cooldown: u32,
+    slots: Vec<T>,
+}
+
+impl<T: Clone> OutputRing<T> {
+    fn new(size: [u32; 2], cap: usize, first: T) -> Self {
+        let cap = cap.max(1);
+        let mut slots = Vec::with_capacity(cap);
+        slots.push(first);
+        Self { size, cap, next: 0, growth_cooldown: 0, slots }
+    }
+
+    fn take_existing(&mut self) -> T {
+        let len = self.slots.len();
+        let idx = self.next % len;
+        self.next = (idx + 1) % len;
+        self.slots[idx].clone()
+    }
+
+    fn push_and_take(&mut self, slot: T) -> T {
+        let prev_len = self.slots.len();
+        self.slots.push(slot);
+        self.growth_cooldown = 0;
+        if prev_len > 0 {
+            self.next %= prev_len;
+        } else {
+            self.next = 0;
+        }
+        self.slots[prev_len].clone()
+    }
+}
+
+/// Lazily acquires one decode output slot (allocating at most 1 slot per call outside `ring_lock`,
+/// up to `cap`). On lazy-growth allocation failure when at least one slot for `size` already exists,
+/// reuses an existing slot and backs off growth retries instead of failing. Returns any replaced
+/// rings and discarded race allocations so the caller retires/drops them strictly outside the mutex.
+fn acquire_output_slot<T: Clone, E>(
+    ring_lock: &Mutex<Option<OutputRing<T>>>,
+    size: [u32; 2],
+    cap: usize,
+    cooldown_on_fail: u32,
+    make: impl FnOnce() -> Result<T, E>,
+) -> Result<(T, Vec<OutputRing<T>>, Option<T>), (E, Vec<OutputRing<T>>)> {
+    let cap = cap.max(1);
+    let mut retired = Vec::new();
+    {
+        let mut guard = ring_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ring) = guard.as_mut() {
+            if ring.size == size && ring.cap == cap && !ring.slots.is_empty() {
+                if ring.slots.len() >= ring.cap {
+                    return Ok((ring.take_existing(), retired, None));
+                }
+                if ring.growth_cooldown > 0 {
+                    ring.growth_cooldown -= 1;
+                    return Ok((ring.take_existing(), retired, None));
+                }
+            } else if let Some(old) = guard.take() {
+                retired.push(old);
+            }
+        }
+    }
+
+    match make() {
+        Ok(fresh_slot) => {
+            let mut guard = ring_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ring) = guard.as_mut()
+                && ring.size == size
+                && ring.cap == cap
+                && !ring.slots.is_empty()
+            {
+                if ring.slots.len() < ring.cap {
+                    return Ok((ring.push_and_take(fresh_slot), retired, None));
+                }
+                return Ok((ring.take_existing(), retired, Some(fresh_slot)));
+            }
+            let out = fresh_slot.clone();
+            if let Some(old) = guard.replace(OutputRing::new(size, cap, fresh_slot)) {
+                retired.push(old);
+            }
+            Ok((out, retired, None))
+        }
+        Err(err) => {
+            let mut guard = ring_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ring) = guard.as_mut()
+                && ring.size == size
+                && !ring.slots.is_empty()
+            {
+                ring.growth_cooldown = cooldown_on_fail;
+                return Ok((ring.take_existing(), retired, None));
+            }
+            Err((err, retired))
+        }
+    }
+}
+
+/// Original singleton decode cache (rollback `LARP_RR_DECODE_RING=0`): one
+/// cached set, replaced only once a fresh set at a new size is made, so a
+/// transient allocation failure on resize leaves the old set cached.
+fn acquire_singleton_slot<T: Clone, E>(
+    ring_lock: &Mutex<Option<OutputRing<T>>>,
+    size: [u32; 2],
+    make: impl FnOnce() -> Result<T, E>,
+) -> Result<(T, Vec<OutputRing<T>>, Option<T>), (E, Vec<OutputRing<T>>)> {
+    let mut retired = Vec::new();
+    {
+        let guard = ring_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ring) = guard.as_ref()
+            && ring.size == size
+            && !ring.slots.is_empty()
+        {
+            return Ok((ring.slots[0].clone(), retired, None));
+        }
+    }
+    match make() {
+        Ok(fresh) => {
+            let mut guard = ring_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ring) = guard.as_ref()
+                && ring.size == size
+                && !ring.slots.is_empty()
+            {
+                return Ok((ring.slots[0].clone(), retired, Some(fresh)));
+            }
+            let out = fresh.clone();
+            if let Some(old) = guard.replace(OutputRing::new(size, 1, fresh)) {
+                retired.push(old);
+            }
+            Ok((out, retired, None))
+        }
+        Err(err) => Err((err, retired)),
+    }
+}
+
+/// Replaces the cached slot matching `old` with `upgraded` (e.g. adding a
+/// reactive mask to just that slot). If another call already upgraded the
+/// slot, keeps that one and returns the racing allocation as discarded; if
+/// the ring changed underneath, returns `upgraded` without caching it. The
+/// second value is dropped by the caller strictly outside the mutex.
+fn upgrade_ring_slot<T: Clone>(
+    ring_lock: &Mutex<Option<OutputRing<T>>>,
+    old: &T,
+    upgraded: T,
+    same: impl Fn(&T, &T) -> bool,
+    is_ready: impl Fn(&T) -> bool,
+) -> (T, Option<T>) {
+    let mut guard = ring_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ring) = guard.as_mut() else {
+        return (upgraded, None);
+    };
+    let Some(slot) = ring.slots.iter_mut().find(|slot| same(slot, old)) else {
+        return (upgraded, None);
+    };
+    if is_ready(slot) {
+        return (slot.clone(), Some(upgraded));
+    }
+    let previous = std::mem::replace(slot, upgraded);
+    (slot.clone(), Some(previous))
+}
+
+fn upgrade_output_slot(
+    ring_lock: &Mutex<Option<OutputRing<Arc<Outputs>>>>,
+    old: &Arc<Outputs>,
+    upgraded: Arc<Outputs>,
+) -> (Arc<Outputs>, Option<Arc<Outputs>>) {
+    upgrade_ring_slot(ring_lock, old, upgraded, Arc::ptr_eq, |outputs| outputs.reactive.is_some())
+}
+
+/// `LARP_RR_DECODE_RING` (default on; `0`, `off`, `false` or `no` restores
+/// the single cached decode output set with singleton replacement semantics).
+fn parse_decode_ring_switch(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn decode_ring_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_decode_ring_switch(std::env::var("LARP_RR_DECODE_RING").ok().as_deref());
+        if on {
+            tracing::info!(
+                "DLSS Ray Reconstruction: VRAM/size-gated decode output ring is on (LARP_RR_DECODE_RING=0 restores one cached output set)"
+            );
+        } else {
+            tracing::info!(
+                "DLSS Ray Reconstruction: decode output ring is off (LARP_RR_DECODE_RING); using one cached output set"
+            );
+        }
+        on
+    })
+}
+
+static OUTPUTS: Mutex<Option<OutputRing<Arc<Outputs>>>> = Mutex::new(None);
+
 /// Whether converted guide targets may be resident (Tequila v0.5.0, adapted).
 static TARGETS_LIVE: AtomicBool = AtomicBool::new(false);
 
@@ -675,7 +923,12 @@ fn release_if_live(live: &AtomicBool) -> bool {
 /// recorded a decode keep their own references through `list.hold`.
 pub(crate) fn release_unused_targets() {
     if idle_guides_on() && release_if_live(&TARGETS_LIVE) {
-        *OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let old = {
+            OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).take()
+        };
+        if let Some(old) = old {
+            crate::host::retire(old);
+        }
     }
 }
 
@@ -784,53 +1037,84 @@ pub(crate) fn record(
     depth: Option<&ID3D12Resource>,
     planes: [f32; 2],
     depth_inverted: bool,
-) -> Result<(Arc<Outputs>, bool), &'static str> {
-    let pass = pass().ok_or("the guide decode pass is not made (yet)")?;
-    let host = crate::host::host().ok_or("no host device")?;
+) -> Result<(Arc<Outputs>, bool), RecordError> {
+    let pass = pass().ok_or_else(|| {
+        if failed() {
+            RecordError::Permanent("the guide decode pass failed to compile")
+        } else {
+            RecordError::Transient("the guide decode pass is not made (yet)")
+        }
+    })?;
+    let host = crate::host::host().ok_or(RecordError::Transient("no host device"))?;
     let device = &host.device;
     let modes = modes();
     // Set before recording: a failed record may already have made targets.
     TARGETS_LIVE.store(true, Ordering::Relaxed);
-    let outputs = {
-        let mut slot = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
-        match slot.as_ref().filter(|o| o.size == size) {
-            Some(o) => {
-                // A set made without the mask (no colour on its first
-                // frame) gains one now that there is colour to read, so
-                // the experiment is not silently off until a resize. The
-                // other guides are shared with the cached set.
-                let plan = reactive_plan(modes.reactive, color.is_some(), true, o.reactive.is_some());
-                if plan.allocate {
-                    let made = Arc::new(Outputs {
-                        size,
-                        albedo: o.albedo.clone(),
-                        normal_roughness: o.normal_roughness.clone(),
-                        specular: o.specular.clone(),
-                        hit_distance: o.hit_distance.clone(),
-                        reactive: Some(output(device, size, REACTIVE_FORMAT)?),
-                    });
-                    *slot = Some(made.clone());
-                    made
-                } else {
-                    o.clone()
+    let want_reactive = modes.reactive && color.is_some();
+    let make_outputs = || -> Result<Arc<Outputs>, &'static str> {
+        Ok(Arc::new(Outputs {
+            size,
+            albedo: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
+            normal_roughness: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
+            specular: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
+            hit_distance: output(device, size, HIT_DISTANCE_FORMAT)?,
+            reactive: if want_reactive {
+                Some(output(device, size, REACTIVE_FORMAT)?)
+            } else {
+                None
+            },
+        }))
+    };
+    let (mut outputs, retired_rings, discarded) = if decode_ring_on() {
+        match acquire_output_slot(
+            &OUTPUTS,
+            size,
+            current_ring_depth(size),
+            GROWTH_RETRY_COOLDOWN,
+            make_outputs,
+        ) {
+            Ok(got) => got,
+            Err((why, retired_rings)) => {
+                for old in retired_rings {
+                    crate::host::retire(old);
                 }
+                return Err(RecordError::Transient(why));
             }
-            None => {
-                let plan = reactive_plan(modes.reactive, color.is_some(), false, false);
-                let made = Arc::new(Outputs {
-                    size,
-                    albedo: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
-                    normal_roughness: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
-                    specular: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
-                    hit_distance: output(device, size, HIT_DISTANCE_FORMAT)?,
-                    reactive: if plan.allocate { Some(output(device, size, REACTIVE_FORMAT)?) } else { None },
-                });
-                // The old ones go once the lists that named them have run.
-                *slot = Some(made.clone());
-                made
+        }
+    } else {
+        match acquire_singleton_slot(&OUTPUTS, size, make_outputs) {
+            Ok(got) => got,
+            Err((why, retired_rings)) => {
+                for old in retired_rings {
+                    crate::host::retire(old);
+                }
+                return Err(RecordError::Transient(why));
             }
         }
     };
+    drop(discarded);
+    for old in retired_rings {
+        crate::host::retire(old);
+    }
+    // A cached set made without the mask (no colour on its first frame, or
+    // an earlier slot in the ring) gains one now that there is colour to
+    // read, so the experiment is not silently off until a resize. Only that
+    // slot is replaced; the other guides are shared with it.
+    let plan = reactive_plan(modes.reactive, color.is_some(), true, outputs.reactive.is_some());
+    if plan.allocate {
+        let reactive = output(device, size, REACTIVE_FORMAT).map_err(RecordError::Transient)?;
+        let upgraded = Arc::new(Outputs {
+            size,
+            albedo: outputs.albedo.clone(),
+            normal_roughness: outputs.normal_roughness.clone(),
+            specular: outputs.specular.clone(),
+            hit_distance: outputs.hit_distance.clone(),
+            reactive: Some(reactive),
+        });
+        let (use_slot, to_drop) = upgrade_output_slot(&OUTPUTS, &outputs, upgraded);
+        outputs = use_slot;
+        drop(to_drop);
+    }
     // The reflections' hit distance (`crate::rrhit`), Direct-queue serialized single snapshot, and the depth it is filtered by.
     let hit = crate::rrhit::take_for_decode().filter(|h| h.size[0] > 0 && h.size[1] > 0);
     let hit_size = hit.as_ref().map_or([0, 0], |h| h.size);
@@ -862,7 +1146,7 @@ pub(crate) fn record(
                     NodeMask: 0,
                 })
             };
-            let made = made.map_err(|_| "no descriptor heap for the guide decode")?;
+            let made = made.map_err(|_| RecordError::Transient("no descriptor heap for the guide decode"))?;
             crate::hostmem::descriptor_heap(device, &made);
             heaps.0.push(made);
         }
@@ -1369,5 +1653,347 @@ mod tests {
         // Resize (cached size does not match): a fresh set is allocated,
         // with a mask when wanted and colour is present.
         assert_eq!(reactive_plan(true, true, false, false), ReactivePlan { allocate: true, write: true, expose: true });
+    }
+
+    #[test]
+    fn ring_depth_gates_on_vram_and_4k_render_size() {
+        // <= 12 GiB: always 1 slot (even below 4K).
+        assert_eq!(ring_depth_for(8_192, [1920, 1080]), 1);
+        assert_eq!(ring_depth_for(12_282, [2560, 1440]), 1);
+        assert_eq!(ring_depth_for(13_312, [3840, 2160]), 1);
+        // <= 16 GiB: 2 slots below 4K, 1 slot at 4K (DLAA).
+        assert_eq!(ring_depth_for(16_303, [2560, 1440]), 2);
+        assert_eq!(ring_depth_for(17_408, [2560, 1440]), 2);
+        assert_eq!(ring_depth_for(16_303, [3840, 2160]), 1);
+        assert_eq!(ring_depth_for(17_408, [3840, 2160]), 1);
+        // > 16 GiB (and unknown VRAM 0): 3 slots below 4K, 2 slots at 4K.
+        assert_eq!(ring_depth_for(24_576, [2560, 1440]), 3);
+        assert_eq!(ring_depth_for(32_607, [2560, 1440]), 3);
+        assert_eq!(ring_depth_for(32_607, [3840, 2160]), 2);
+        assert_eq!(ring_depth_for(0, [2560, 1440]), 3);
+        assert_eq!(ring_depth_for(0, [3840, 2160]), 2);
+    }
+
+    #[test]
+    fn decode_ring_switch_defaults_on_and_disables_for_0_off_false_no() {
+        assert!(parse_decode_ring_switch(None));
+        assert!(parse_decode_ring_switch(Some("")));
+        assert!(parse_decode_ring_switch(Some("1")));
+        assert!(parse_decode_ring_switch(Some("on")));
+        assert!(parse_decode_ring_switch(Some("true")));
+        assert!(parse_decode_ring_switch(Some("yes")));
+        assert!(!parse_decode_ring_switch(Some("0")));
+        assert!(!parse_decode_ring_switch(Some(" 0 ")));
+        assert!(!parse_decode_ring_switch(Some("off")));
+        assert!(!parse_decode_ring_switch(Some("OFF")));
+        assert!(!parse_decode_ring_switch(Some("false")));
+        assert!(!parse_decode_ring_switch(Some("False")));
+        assert!(!parse_decode_ring_switch(Some("no")));
+        assert!(!parse_decode_ring_switch(Some(" NO ")));
+    }
+
+    #[test]
+    fn output_ring_grows_lazily_and_reuses_existing_slots_on_transient_oom() {
+        let lock: Mutex<Option<OutputRing<usize>>> = Mutex::new(None);
+        let mut allocs = 0usize;
+
+        // First call allocates slot 0 only (not all 3 upfront).
+        let (s0, retired, disc) =
+            acquire_output_slot(&lock, [2560, 1440], 3, 2, || -> Result<usize, &'static str> {
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s0, allocs, retired.len(), disc), (0, 1, 0, None));
+
+        // Second call hits transient OOM: reuses slot 0 cleanly instead of failing!
+        let (s_oom, _, _) =
+            acquire_output_slot(&lock, [2560, 1440], 3, 2, || -> Result<usize, &'static str> {
+                Err("oom")
+            })
+            .unwrap();
+        assert_eq!((s_oom, allocs), (0, 1));
+
+        // Cooldown suppresses 2 retries (reusing slot 0 without calling allocator).
+        for _ in 0..2 {
+            let (s, _, _) = acquire_output_slot(&lock, [2560, 1440], 3, 2, || -> Result<usize, &'static str> {
+                panic!("allocator must not run during growth cooldown");
+            })
+            .unwrap();
+            assert_eq!(s, 0);
+        }
+
+        // After cooldown expires, lazy growth resumes up to cap=3, then rotates 0, 1, 2 without back-to-back reuse.
+        let mut seq = Vec::new();
+        for _ in 0..8 {
+            let (s, _, _) =
+                acquire_output_slot(&lock, [2560, 1440], 3, 2, || -> Result<usize, &'static str> {
+                    let id = allocs;
+                    allocs += 1;
+                    Ok(id)
+                })
+                .unwrap();
+            seq.push(s);
+        }
+        assert_eq!(allocs, 3, "must allocate at most cap=3 slots lazily");
+        assert_eq!(seq, vec![1, 2, 0, 1, 2, 0, 1, 2]);
+
+        // Resize to 4K (cap=1): retires old 1440p ring even if slot 0 fails transiently, returning Err.
+        let err = acquire_output_slot(&lock, [3840, 2160], 1, 2, || -> Result<usize, &'static str> {
+            Err("oom at 4k")
+        })
+        .unwrap_err();
+        assert_eq!(err.0, "oom at 4k");
+        assert_eq!(err.1.len(), 1, "mismatched old ring must be retired on resize OOM");
+        assert_eq!(err.1[0].size, [2560, 1440]);
+    }
+
+    #[test]
+    fn output_ring_retires_old_ring_on_resize_and_cap_change() {
+        let lock: Mutex<Option<OutputRing<usize>>> = Mutex::new(None);
+        let mut allocs = 0usize;
+
+        let (s0, retired, disc) =
+            acquire_output_slot(&lock, [1920, 1080], 3, 2, || -> Result<usize, &'static str> {
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s0, retired.len(), disc), (0, 0, None));
+        let (s1, retired, disc) =
+            acquire_output_slot(&lock, [1920, 1080], 3, 2, || -> Result<usize, &'static str> {
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s1, retired.len(), disc), (1, 0, None));
+
+        // Resize: the old ring (with both 1080p slots) is returned for
+        // retirement strictly outside the mutex; the new ring starts with one slot.
+        let (s2, retired, disc) =
+            acquire_output_slot(&lock, [3840, 2160], 2, 2, || -> Result<usize, &'static str> {
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s2, retired.len(), disc), (2, 1, None));
+        assert_eq!(retired[0].size, [1920, 1080]);
+        assert_eq!(retired[0].slots.len(), 2);
+        {
+            let guard = lock.lock().unwrap();
+            let ring = guard.as_ref().unwrap();
+            assert_eq!((ring.size, ring.cap, ring.slots.len()), ([3840, 2160], 2, 1));
+        }
+
+        // Same size but a lower cap (e.g. VRAM gate change): retire the old
+        // ring and replace it with a fresh cap-1 ring.
+        let (s3, retired, disc) =
+            acquire_output_slot(&lock, [3840, 2160], 1, 2, || -> Result<usize, &'static str> {
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s3, retired.len(), disc), (3, 1, None));
+        assert_eq!(retired[0].cap, 2);
+        {
+            let guard = lock.lock().unwrap();
+            let ring = guard.as_ref().unwrap();
+            assert_eq!((ring.size, ring.cap, ring.slots.len()), ([3840, 2160], 1, 1));
+        }
+
+        // Cap-1 rotates the same slot without allocating again.
+        let (s4, retired, disc) =
+            acquire_output_slot(&lock, [3840, 2160], 1, 2, || -> Result<usize, &'static str> {
+                panic!("full cap-1 ring must reuse its slot");
+            })
+            .unwrap();
+        assert_eq!((s4, retired.len(), disc), (3, 0, None));
+    }
+
+    #[test]
+    fn output_ring_discards_racing_allocation_outside_the_mutex() {
+        let lock: Mutex<Option<OutputRing<usize>>> = Mutex::new(None);
+        let mut allocs = 0usize;
+
+        let (s0, _, _) =
+            acquire_output_slot(&lock, [2560, 1440], 2, 2, || -> Result<usize, &'static str> {
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s0, allocs), (0, 1));
+
+        // While the second call is allocating outside the lock, another
+        // caller fills the ring. The racing fresh slot comes back as
+        // discarded (dropped by the caller outside the mutex), not installed
+        // over the full ring.
+        let (s, retired, disc) =
+            acquire_output_slot(&lock, [2560, 1440], 2, 2, || -> Result<usize, &'static str> {
+                {
+                    let mut guard = lock.lock().unwrap();
+                    guard.as_mut().unwrap().slots.push(7);
+                }
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s, allocs, retired.len(), disc), (0, 2, 0, Some(1)));
+        {
+            let _guard = lock.lock().unwrap();
+        }
+        let guard = lock.lock().unwrap();
+        assert_eq!(guard.as_ref().unwrap().slots.len(), 2);
+    }
+
+    #[test]
+    fn decode_ring_rollback_keeps_singleton_until_resize_allocation_succeeds() {
+        let lock: Mutex<Option<OutputRing<usize>>> = Mutex::new(None);
+        let mut allocs = 0usize;
+
+        let (s0, retired, disc) =
+            acquire_singleton_slot(&lock, [2560, 1440], || -> Result<usize, &'static str> {
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s0, retired.len(), disc), (0, 0, None));
+        {
+            let guard = lock.lock().unwrap();
+            let ring = guard.as_ref().unwrap();
+            assert_eq!((ring.size, ring.cap, ring.slots.len()), ([2560, 1440], 1, 1));
+        }
+
+        // Same size: the singleton is reused without calling the allocator.
+        let (s1, retired, disc) =
+            acquire_singleton_slot(&lock, [2560, 1440], || -> Result<usize, &'static str> {
+                panic!("cached singleton must be reused");
+            })
+            .unwrap();
+        assert_eq!((s1, retired.len(), disc), (0, 0, None));
+
+        // Resize OOM: the old singleton stays cached (original replacement semantics).
+        let err = acquire_singleton_slot(&lock, [3840, 2160], || -> Result<usize, &'static str> {
+            Err("oom at 4k")
+        })
+        .unwrap_err();
+        assert_eq!(err.0, "oom at 4k");
+        assert!(err.1.is_empty());
+        {
+            let guard = lock.lock().unwrap();
+            let ring = guard.as_ref().unwrap();
+            assert_eq!((ring.size, ring.cap, ring.slots[0]), ([2560, 1440], 1, 0));
+        }
+
+        // Resize succeeds: the old singleton ring is returned for retirement
+        // and the fresh slot becomes the one cached slot.
+        let (s2, retired, disc) =
+            acquire_singleton_slot(&lock, [3840, 2160], || -> Result<usize, &'static str> {
+                let id = allocs;
+                allocs += 1;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!((s2, retired.len(), disc), (1, 1, None));
+        assert_eq!(retired[0].size, [2560, 1440]);
+        assert_eq!(allocs, 2);
+        let (s3, retired, disc) =
+            acquire_singleton_slot(&lock, [3840, 2160], || -> Result<usize, &'static str> {
+                panic!("cached singleton must be reused");
+            })
+            .unwrap();
+        assert_eq!((s3, retired.len(), disc), (1, 0, None));
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct FakeSlot {
+        id: usize,
+        reactive: Option<u32>,
+    }
+
+    #[test]
+    fn reactive_upgrade_replaces_only_the_missing_slot_and_never_stale_reuses() {
+        let slot = |id, reactive| FakeSlot { id, reactive };
+        let lock: Mutex<Option<OutputRing<FakeSlot>>> =
+            Mutex::new(Some(OutputRing::new([2560, 1440], 3, slot(0, None))));
+        {
+            let mut guard = lock.lock().unwrap();
+            let ring = guard.as_mut().unwrap();
+            ring.push_and_take(slot(1, None));
+            ring.push_and_take(slot(2, Some(20)));
+        }
+
+        // Upgrading a slot that lacks the mask replaces just that slot; the
+        // previous slot is returned for dropping outside the mutex.
+        let old = slot(1, None);
+        let (installed, dropped) = upgrade_ring_slot(
+            &lock,
+            &old,
+            slot(1, Some(10)),
+            |a, b| a.id == b.id && a.reactive == b.reactive,
+            |s| s.reactive.is_some(),
+        );
+        assert_eq!(installed, slot(1, Some(10)));
+        assert_eq!(dropped, Some(old));
+        {
+            let guard = lock.lock().unwrap();
+            let ring = guard.as_ref().unwrap();
+            assert_eq!(
+                ring.slots,
+                vec![slot(0, None), slot(1, Some(10)), slot(2, Some(20))]
+            );
+        }
+
+        // A racing upgrade of the same slot finds it already ready, keeps the
+        // cached mask, and returns the racing allocation as discarded.
+        let raced = slot(1, Some(11));
+        let (kept, discarded) = upgrade_ring_slot(
+            &lock,
+            &slot(1, Some(10)),
+            raced.clone(),
+            |a, b| a.id == b.id && a.reactive == b.reactive,
+            |s| s.reactive.is_some(),
+        );
+        assert_eq!(kept, slot(1, Some(10)));
+        assert_eq!(discarded, Some(raced));
+
+        // A slot that is no longer in the ring is used as-is without caching.
+        let orphan = slot(9, None);
+        let (installed, dropped) = upgrade_ring_slot(
+            &lock,
+            &orphan,
+            slot(9, Some(99)),
+            |a, b| a.id == b.id && a.reactive == b.reactive,
+            |s| s.reactive.is_some(),
+        );
+        assert_eq!(installed, slot(9, Some(99)));
+        assert_eq!(dropped, None);
+
+        // Per-slot reactive plan: a slot lacking the mask allocates for itself
+        // even though another slot in the ring already has one; a slot with
+        // the mask reuses it; colour-less/switch-off calls never expose stale.
+        assert_eq!(
+            reactive_plan(true, true, true, false),
+            ReactivePlan { allocate: true, write: true, expose: true }
+        );
+        assert_eq!(
+            reactive_plan(true, true, true, true),
+            ReactivePlan { allocate: false, write: true, expose: true }
+        );
+        assert_eq!(
+            reactive_plan(true, false, true, true),
+            ReactivePlan { allocate: false, write: false, expose: false }
+        );
+        assert_eq!(
+            reactive_plan(false, true, true, true),
+            ReactivePlan { allocate: false, write: false, expose: false }
+        );
     }
 }

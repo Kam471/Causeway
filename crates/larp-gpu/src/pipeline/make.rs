@@ -2544,6 +2544,25 @@ static AT_PHASES: AtomicBool = AtomicBool::new(false);
 /// runs ([`wait_until_all_made`]): the watchdog is fed meanwhile.
 static WARMING_CACHE: AtomicBool = AtomicBool::new(false);
 
+// The render-phase fence has cleared AT_PHASES and the queue can be
+// empty. Keep feeding through the first clamp creation on every schedule.
+fn startup_hold(adaptive: bool, warm: impl FnOnce(), clamp: impl FnOnce()) {
+    struct Warming;
+    impl Drop for Warming {
+        fn drop(&mut self) {
+            WARMING_CACHE.store(false, Ordering::Relaxed);
+        }
+    }
+    feeder();
+    WARMING_CACHE.store(true, Ordering::Relaxed);
+    let _warming = Warming;
+    if adaptive {
+        warm();
+    }
+    // The clamp's OnceLock also covers a successful warm on the probe worker.
+    clamp();
+}
+
 /// Returns when no pipeline is queued or being made: called on the
 /// title's thread where the title itself waits for all its pipeline jobs,
 /// at the end of the routine that builds its render phases
@@ -2558,6 +2577,8 @@ static WARMING_CACHE: AtomicBool = AtomicBool::new(false);
 /// until the batch is made, the count at the top ([`progress`]).
 pub fn wait_until_all_made() {
     if !waits() {
+        // LARP_PIPELINE_WAIT=0 keeps the old early path: no render-phase
+        // fence, cache warm/startup hold or post-pipeline settle.
         // Shiraz 2.7 (VODKA 0.9.0-rc.4): even with no wait, apply it once
         // the title's phases are created.
         if let Some(h) = crate::host::host() {
@@ -2602,17 +2623,18 @@ pub fn wait_until_all_made() {
     }
     // The render-phase fence has cleared AT_PHASES and the queue can be
     // empty. Keep feeding through the cache scan and the first creation of
-    // the indirect clamp.
-    feeder();
-    struct Warming;
-    impl Drop for Warming {
-        fn drop(&mut self) {
-            WARMING_CACHE.store(false, Ordering::Relaxed);
-        }
+    // the indirect clamp; the clamp is made once even when the cache warm is
+    // disabled or skipped.
+    startup_hold(
+        crate::drivercache::adaptive(),
+        || crate::drivercache::warm_at_startup(|| crate::indirect::own_pipeline().is_some()),
+        || {
+            let _ = crate::indirect::own_pipeline();
+        },
+    );
+    if WAITING.load(Ordering::Relaxed) == 0 {
+        crate::drivercache::settle_after_pipelines();
     }
-    WARMING_CACHE.store(true, Ordering::Relaxed);
-    let _warming = Warming;
-    crate::drivercache::warm_at_startup(|| crate::indirect::own_pipeline().is_some());
 }
 
 /// Pipelines made of those ever queued (by workers and by title threads).
@@ -4803,7 +4825,8 @@ mod tests {
 
 #[cfg(test)]
 mod driver_cache_watchdog_tests {
-    use super::cache_needs_watchdog;
+    use super::{WARMING_CACHE, cache_needs_watchdog, startup_hold};
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn watchdog_covers_both_the_scan_and_a_live_driver_probe() {
@@ -4811,6 +4834,40 @@ mod driver_cache_watchdog_tests {
         assert!(cache_needs_watchdog(true, false));
         assert!(cache_needs_watchdog(false, true));
         assert!(cache_needs_watchdog(true, true));
+    }
+
+    #[test]
+    fn startup_hold_covers_the_clamp_with_trim_disabled_or_warm_skipped_or_completed() {
+        use std::cell::Cell;
+        use std::sync::OnceLock;
+
+        for (adaptive, warm_clamp) in [(false, false), (true, false), (true, true)] {
+            let pipeline = OnceLock::new();
+            let creations = Cell::new(0);
+            let calls = Cell::new(0);
+            let warmed = Cell::new(false);
+            let clamp = || {
+                assert!(WARMING_CACHE.load(Ordering::Relaxed));
+                calls.set(calls.get() + 1);
+                pipeline.get_or_init(|| creations.set(creations.get() + 1));
+            };
+            startup_hold(
+                adaptive,
+                || {
+                    assert!(WARMING_CACHE.load(Ordering::Relaxed));
+                    assert_eq!(calls.get(), 0);
+                    warmed.set(true);
+                    if warm_clamp {
+                        clamp();
+                    }
+                },
+                clamp,
+            );
+            assert_eq!(warmed.get(), adaptive);
+            assert_eq!(calls.get(), if warm_clamp { 2 } else { 1 });
+            assert_eq!(creations.get(), 1);
+            assert!(!WARMING_CACHE.load(Ordering::Relaxed));
+        }
     }
 }
 

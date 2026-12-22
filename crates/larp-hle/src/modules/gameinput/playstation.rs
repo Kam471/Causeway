@@ -1182,13 +1182,37 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
 #[cfg(any(windows, test))]
 const FULL_PRESS: f32 = 0.95;
 
-/// Rescales both triggers so that [`FULL_PRESS`] of their travel reads as
-/// 1.0, keeping the pull proportional below it.
+/// Where a trigger that read fully pressed lets go of full again: 80% of its
+/// raw travel. Trigger resistance, trigger vibration and the R2 throttle notch
+/// push a fully held trigger back by a few steps, so without this latch the
+/// throttle swings between about 0.9 and 1.0 and the automatic gearbox shifts
+/// up and down by itself. Source: GimzzyLarp a70cd23 / Palmline (DismalWraps)
+/// b7661fc (GPL-3.0), adapted to this tree's full-press stretch.
 #[cfg(any(windows, test))]
-pub(super) fn full_press_short_of_end(state: &mut PadState) {
-    let stretch = |value: f32| (value / FULL_PRESS).min(1.0);
-    state.left_trigger = stretch(state.left_trigger);
-    state.right_trigger = stretch(state.right_trigger);
+const FULL_RELEASE: f32 = 0.80;
+
+/// Which triggers of one DualSense are held at full, carried across reports.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FullHold {
+    left: bool,
+    right: bool,
+}
+
+#[cfg(any(windows, test))]
+impl FullHold {
+    /// Rescales both triggers so that [`FULL_PRESS`] of their travel reads as
+    /// 1.0, keeping the pull proportional below it; once a trigger reaches its
+    /// end it stays full until it is let back below [`FULL_RELEASE`].
+    pub(super) fn apply(&mut self, state: &mut PadState) {
+        for (held, value) in [
+            (&mut self.left, &mut state.left_trigger),
+            (&mut self.right, &mut state.right_trigger),
+        ] {
+            *held = *value >= FULL_PRESS || (*held && *value >= FULL_RELEASE);
+            *value = if *held { 1.0 } else { (*value / FULL_PRESS).min(1.0) };
+        }
+    }
 }
 
 /// `LARP_DS_FULL_PRESS` (default on, `0`/`off` = off).
@@ -2173,6 +2197,7 @@ mod host {
         // The touchpad's gestures (`LARP_DS_TOUCHPAD`): one per connection.
         let touchpad_mode = super::super::touchpad::mode();
         let mut touchpad = super::super::touchpad::TouchpadTracker::new();
+        let mut full_hold = super::FullHold::default();
         // SAFETY: unnamed manual-reset events; no security attributes.
         let (event, wrote) = unsafe {
             (
@@ -2291,7 +2316,7 @@ mod host {
             } else {
                 parse(kind, report, bluetooth).map(|mut state| {
                     if kind == Sony::DualSense && super::full_press_on() {
-                        super::full_press_short_of_end(&mut state);
+                        full_hold.apply(&mut state);
                     }
                     if touchpad_mode != super::super::touchpad::TouchpadMode::Off {
                         let packets = super::super::touchpad::parse_report(kind, report, bluetooth);
@@ -2599,14 +2624,14 @@ mod tests {
     #[test]
     fn a_trigger_reads_full_a_little_before_its_end() {
         use super::super::PadState;
-        use super::full_press_short_of_end;
+        use super::FullHold;
         let read = |left: u8, right: u8| {
             let mut state = PadState {
                 left_trigger: f32::from(left) / 255.0,
                 right_trigger: f32::from(right) / 255.0,
                 ..PadState::default()
             };
-            full_press_short_of_end(&mut state);
+            FullHold::default().apply(&mut state);
             (state.left_trigger, state.right_trigger)
         };
         assert_eq!(read(243, 255), (1.0, 1.0));
@@ -2614,6 +2639,39 @@ mod tests {
         let (short, rest) = read(242, 0);
         assert!(short < 1.0 && (short - 242.0 / 255.0 / 0.95).abs() < 1e-6, "{short}");
         assert_eq!(rest, 0.0);
+    }
+
+    /// A trigger held at its end under resistance or vibration stays full
+    /// until let back below 80% (GimzzyLarp a70cd23 / Palmline b7661fc).
+    #[test]
+    fn a_trigger_held_at_its_end_reads_full_while_effects_push_it() {
+        use super::{FullHold, parse, Sony};
+        let mut hold = FullHold::default();
+        let mut read = |r2: u8| {
+            let mut report = [0u8; 64];
+            report[0] = 0x01;
+            report[1..5].copy_from_slice(&[128; 4]);
+            report[8] = 0x08; // D-pad centred
+            report[6] = r2;
+            let mut state = parse(Sony::DualSense, &report, false).unwrap();
+            hold.apply(&mut state);
+            assert_eq!(state.left_trigger, 0.0);
+            state.right_trigger
+        };
+        // Part of the way, never at the end: proportional, nothing held.
+        assert_eq!(read(0), 0.0);
+        assert!(read(128) < read(180));
+        assert!(read(235) < 1.0);
+        assert!(read(226) < read(235));
+        // At the end, stopped short by the resistance, then pushed about.
+        assert_eq!(read(245), 1.0);
+        for r2 in [238, 226, 255, 231, 244, 225, 249, 208] {
+            assert_eq!(read(r2), 1.0, "R2 at {r2}");
+        }
+        // Let back: the pull counts again, and does not catch on the way up.
+        assert!(read(190) < 0.8);
+        assert!(read(235) < 1.0);
+        assert_eq!(read(0), 0.0);
     }
 
     /// An effect the title keeps on one trigger leaves the other trigger

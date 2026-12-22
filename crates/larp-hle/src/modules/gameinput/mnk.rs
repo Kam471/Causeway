@@ -457,11 +457,11 @@ fn key(name: &str) -> Option<u8> {
         "MOUSE1" => 1,
         "MOUSE2" => 2,
         "MOUSE3" => 4,
-        "MOUSE4" => 5,
-        "MOUSE5" => 6,
+        "MOUSE4" | "MB4" | "XBUTTON1" => 5,
+        "MOUSE5" | "MB5" | "XBUTTON2" => 6,
         "WHEELUP" => WHEEL_UP,
         "WHEELDOWN" => WHEEL_DOWN,
-        "BACKSPACE" => 8,
+        "BACKSPACE" | "BKSP" | "BACK" => 8,
         "TAB" => 9,
         "ENTER" => 13,
         "SHIFT" => 16,
@@ -612,6 +612,81 @@ fn parse(file: &str) -> Result<Bindings, String> {
     Ok(b)
 }
 
+/// `LARP_MNK_TOLERANT` (default on; `0`/`off` restores the strict parser):
+/// startup keeps readable bindings when one line does not read.
+fn tolerant_bindings_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MNK_TOLERANT"))
+}
+
+fn is_action_name(out: &str) -> bool {
+    ["Sprint", "Walk", "LeftStickDrag", "RightStickDrag"]
+        .iter()
+        .any(|n| out.eq_ignore_ascii_case(n))
+        || BUTTONS.iter().any(|(name, _)| name.eq_ignore_ascii_case(out))
+        || AXES.iter().any(|name| name.eq_ignore_ascii_case(out))
+}
+
+/// Startup has no earlier map to keep, so one unreadable line must not turn
+/// keyboard and mouse off (VODKA e9debac0). Leave bad lines out, keep the
+/// readable keys of an action list; an unreadable or off `Enabled` still keeps
+/// the direct layout off.
+fn parse_startup(file: &str) -> Result<Bindings, String> {
+    let error = match parse(file) {
+        Ok(b) => return Ok(b),
+        Err(error) => error,
+    };
+    let mut kept = String::new();
+    let mut kept_actions = 0usize;
+    for (i, line) in file.trim_start_matches('\u{FEFF}').lines().enumerate() {
+        let clean = line.split('#').next().unwrap_or("").trim();
+        if clean.is_empty() {
+            kept.push_str(line);
+            kept.push('\n');
+            continue;
+        }
+        let Some((out, input)) = clean.split_once('=') else {
+            tracing::warn!(line = i + 1, text = line.trim(), "bindings.ini: ignoring what does not read on this line");
+            kept.push('\n');
+            continue;
+        };
+        let out = out.trim();
+        if out.eq_ignore_ascii_case("Enabled") {
+            if flag(input) == Some(true) {
+                kept.push('\n');
+                continue;
+            }
+            return Err(error);
+        }
+        if parse(clean).is_ok() {
+            kept.push_str(line);
+            kept.push('\n');
+            if is_action_name(out) {
+                kept_actions += 1;
+            }
+            continue;
+        }
+        if is_action_name(out) {
+            let keys: Vec<_> = input.split(',').map(str::trim).filter(|k| key(k).is_some()).collect();
+            let readable = format!("{out}={}", keys.join(","));
+            if !keys.is_empty() && parse(&readable).is_ok() {
+                kept.push_str(&readable);
+                kept.push('\n');
+                kept_actions += 1;
+            } else {
+                kept.push('\n');
+            }
+        } else {
+            kept.push('\n');
+        }
+        tracing::warn!(line = i + 1, text = line.trim(), "bindings.ini: ignoring what does not read on this line");
+    }
+    if kept_actions == 0 {
+        return Err(error);
+    }
+    parse(&kept)
+}
+
 /// A finite number from a setting's value.
 fn amount(input: &str) -> Option<f32> {
     input.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0)
@@ -717,7 +792,13 @@ fn config() -> Option<&'static Bindings> {
         .get_or_init(|| {
             let file = std::env::var_os("LARP_MNK_BINDINGS").filter(|p| !p.is_empty());
             let bindings = if let Some(path) = &file {
-                std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| parse(&s))
+                std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| {
+                    if tolerant_bindings_on() {
+                        parse_startup(&s)
+                    } else {
+                        parse(&s)
+                    }
+                })
             } else if use_pc_keys(
                 &std::env::var("LARP_KEYBOARD").unwrap_or_default(),
                 &std::env::var("LARP_BUILTIN_BINDINGS").unwrap_or_default(),
@@ -1731,6 +1812,36 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_unreadable_line_does_not_turn_input_off_at_startup() {
+        let file = "\u{feff}NativeAim = 0\nMoveUp = I, F13 # forward\nA = F13\nB = C\nSensitivity = fast, 2\nnoise\n";
+        assert!(parse(file).is_err());
+        let b = parse_startup(file).unwrap();
+        assert!(!b.aim.native);
+        assert_eq!(b.axes[5], vec![b'I']);
+        assert!(b.buttons.contains(&(b'C', B)));
+        assert_eq!(b.sensitivity, 0.045);
+        // Nothing usable left: keep input off rather than an empty live map.
+        assert!(parse_startup("A = F13").is_err());
+        // Never turn input on against a file that says, or may say, off.
+        assert!(parse_startup("B = C\nEnabled = 0").is_err());
+        assert!(parse_startup("B = C\nEnabled = nope").is_err());
+        assert_eq!(parse_startup("B = C\nEnabled = 1").unwrap().buttons, vec![(b'C', B)]);
+        // A readable file is read as before.
+        assert_eq!(parse_startup(PC_KEYS).unwrap().axes, parse(PC_KEYS).unwrap().axes);
+    }
+
+    #[test]
+    fn launcher_key_labels_work_in_bindings() {
+        assert_eq!(key("MB4"), Some(5));
+        assert_eq!(key("mb5"), Some(6));
+        assert_eq!(key("Bksp"), Some(8));
+        let b = parse("B = R, MB4\nMoveUp = W, MB5\nMoveDown = S, Bksp\n").unwrap();
+        assert!(b.buttons.contains(&(5, B)));
+        assert!(b.axes.iter().any(|keys| keys.contains(&6)));
+        assert!(b.axes.iter().any(|keys| keys.contains(&8)));
+    }
 
     /// Hold the walk key: the stick keeps its direction and is shortened
     /// (larpcity `mouse.rs`, `walk_stick`).

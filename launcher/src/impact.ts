@@ -853,7 +853,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'DualSense triggers count as fully pressed a bit earlier.',
-    detail: 'DualSense triggers read full at 95% press. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
+    detail: 'DualSense triggers read full at 95% press, and a trigger held at its end stays full until let back below 80% so trigger resistance or vibration cannot make the throttle flicker. From upstream kit 2 (larpcity, Vodka, somerandomgame) and GimzzyLarp a70cd23/Palmline b7661fc, ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
   LARP_MENU_TAB_SOLID: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
@@ -2053,7 +2053,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'Memory windows stay clear of buffers the graphics card owns.',
-    detail: 'Memory windows clamped clear of GPU-owned buffers (larpcity PR 392). Risk low. From kit 6, on by default in the build; a "0" line turns it off. Not measured on hardware.',
+    detail: 'Memory windows clamped clear of GPU-owned buffers, taken sub-ranges left out of window copies, and windows retired when a buffer is taken over them (larpcity PR 392, CNF Inevitable Build 1.0.17). Risk low. From kit 6, on by default in the build; a "0" line turns it off. Not measured on hardware.',
   },
   LARP_FAST_FP: {
     fps: 'not measured', risk: 'watch', why: 'On: a fix or small saving from upstream.',
@@ -2114,6 +2114,42 @@ export const IMPACT: Record<string, Impact> = {
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'Lets keys and mouse buttons press the triggers partway, for analog throttle and brake.',
     detail: 'From Darner (commits 7ddf6d7 and de4dd7a, merged in b60715f; trustno1-coder, GPL-3.0-or-later): LARP_KEY_STRENGTH sets how hard keys and mouse buttons press LT and RT, 1 to 100 percent. 100 is a full press as before; unset, 0 or off is also full. With LARP_KEYBOARD_DRIVING, MoveUp (W) is gas (RT) and MoveDown (S) is brake and reverse (LT), so 60 gives 60 percent throttle. Real pads, menu clicks and the map wheel are not scaled. A taste setting, not measured on hardware; no shader-cache impact.',
+  },
+  LARP_FULL_REFLECTIONS: {
+    fps: 'not measured', risk: 'safe', why: 'Off: an opt-in picture quality setting from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'sharper reflections',
+    simple: 'Trace reflections at full detail at every quality level.',
+    detail: 'Off by default. Traces ray-traced reflections on the full grid at every quality level, as the title Ultra preset does. Costs GPU time; not measured on this rig yet.',
+  },
+  LARP_MNK_TOLERANT: {
+    fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Keep keyboard and mouse on past one bad bindings.ini line.',
+    detail: 'On by default. At startup one unreadable line in bindings.ini no longer turns the direct keyboard and mouse layout off; readable keys of an action list are kept. A file that says Enabled off stays off. Set to 0 for the old strict parser.',
+  },
+  LARP_SAMPLER_UPSCALER_BIAS: {
+    fps: 'no change', risk: 'safe', why: 'On: keeps the title upscaler bias on material textures.',
+    speed: 'meh', picture: 'good', pictureText: 'sharper textures',
+    simple: 'Keep the title upscaler LOD bias on material textures.',
+    detail: 'On by default. Adds the title second LOD bias word to material samplers, keeping fine detail when upscaling as the title asks. Off ignores that word and looks softer. Runtime-only in the warm manifest; no shader cache change.',
+  },
+  LARP_RR_CAMERA_RH: {
+    fps: 'not measured', risk: 'safe', why: 'Off: an opt-in camera convention A/B check.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Use a right-handed RR camera matrix sanity check.',
+    detail: 'Off by default. Converts the left-handed WorldToView and ViewToClip pair by diag(1, 1, -1, 1), algebraically equivalent, for A/B testing. No title data or shader change.',
+  },
+  LARP_RR_DECODE_RING: {
+    fps: 'not measured', risk: 'safe', why: 'On: bounded RR guide output ring sized by VRAM and render size.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Keep several RR guide output sets sized by VRAM and render size.',
+    detail: 'On by default. A VRAM and render-size gated output ring for RR guide decode: one set on 12 GiB or less or 4K on 16 GiB, two on 16 GiB below 4K, three on larger cards below 4K. Transient allocation failures fall back for the frame without latching RR broken. Set to 0 for the old single set.',
+  },
+  LARP_VRAM_PRESSURE: {
+    fps: 'not measured', risk: 'watch', why: 'On: adapts streamed texture detail under sustained VRAM pressure.',
+    speed: 'meh', picture: 'meh', pictureText: 'may lower detail under pressure',
+    simple: 'Lower streamed texture detail under sustained VRAM pressure.',
+    detail: 'On by default. A streaming pressure state machine lowers texture detail under sustained allocation refusals, over-target or over-budget use, with hysteresis and recovery. Off keeps every band at texture detail. Not measured on this rig yet.',
   },
 }
 

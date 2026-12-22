@@ -884,7 +884,7 @@ Layer v64 / launcher 2.12.0 ports bounded fixes from larp-more-better v0.8.1, VO
 | `LARP_HAIR_TABLES` | On | Snapshots hair colour-table uploads at recording time, classifies the hair resolve once per host pipeline and tracks its table views on direct and indirect dispatches. Set to `0` or `off` to restore deferred fills. From VODKA v0.9.0-rc.4 (`31c12b6f`, `2d2073ba`). |
 | `LARP_FED_CBV_SNAPSHOT` | On | Snapshots fed frame-heap CBVs: unaligned fed CBVs copy from the fed card buffer, CPU-written frame-heap ranges snapshot in batched list preludes with exact touch ranges, GPU-written ranges stay inline and recycled scratch tails are zeroed. Set to `0` or `off` for deferred fills. From VODKA v0.9.0-rc.4 (`c29e1426`, `85f93228`). |
 | `LARP_PROMOTED_CBV_BOUNDS` | On | Table constant views are raw views of the actual descriptor size instead of a 256-byte-rounded window, and entries read at computed offsets or past their size stay out of the unbounded title heap raw view. Set to `0` or `off` for the old window. From Tequila v0.5.0/v0.5.1. |
-| `LARP_DRIVER_CACHE_PRESSURE_TRIM` | On | Samples commit and physical RAM headroom once a second with 2/3 GiB hysteresis and takes mapped driver-cache views out of the working set once at physical RAM pressure onset (respects `LARP_DRIVER_CACHE_TRIM=0`). Set to `0` or `off` to disable. From Tequila v0.5.1. |
+| `LARP_DRIVER_CACHE_PRESSURE_TRIM` | On | Samples commit and physical RAM headroom once a second with 2/3 GiB hysteresis and takes mapped driver-cache views out of the working set at physical RAM pressure onset and every 30 s while the pressure lasts (respects `LARP_DRIVER_CACHE_TRIM=0`). Set to `0` or `off` to disable. From Tequila v0.5.1; 30 s re-trim from Tequila `23e524a`. |
 | `LARP_SAMPLER_FILL` | On | Changed in v64: sampler heap initialization also preserves linear fallbacks past the title slots with a valid comparison enum. Set to `0` for the old full-heap fill. From Shiraz 2.7. |
 | `LARP_FINITE_BLOOM` | Off | Off by default. When `1`/`on`/`true`/`yes`, float image reads of the two bloom/composite programs (`7c649c422f6208e4`, `6318f669e4f17d65`) are clamped finite (`NaN` to 0, infinities to the half-float range). Kept off because clamping every read of the first program brings a dark rectangle artifact (Tequila v0.5.2 `9fa208f`). |
 | `LARP_DECAL_FINITE_MATH` | On | Guards the projected-decal classification and resolve programs' roots and reciprocals against zero or non-finite input (level 1 guards `v_rsq`/`v_sqrt`; level 2 also `v_rcp`). Set to `0` or `off` to restore unguarded math. From Tequila v0.5.2. |
@@ -935,6 +935,38 @@ Layer v64 / launcher 2.12.0 ports bounded fixes from larp-more-better v0.8.1, VO
 | `LARP_RT_PROBE_ATLAS_32` | Off | Off by default. Set to `1`, `on` or `true` to raise the radiance probe atlas from 16 to 32 cells; kept off because the larger atlas breaks interior mirror reflections with bright colour blowouts. From larp-more-better v0.8.1 (`rtultra`). |
 
 Non-switch fixes in layer v64: the launcher clamps and refits a maximized captionless window to the monitor work area (VODKA `c5da06e4`, `92e401b8`); the launcher adds one-click PS5 Pro, Beer RR, High End PC and Low End hardware presets with preview, backup and restore (the Beer RR preset also sets LARP_ALIAS_SHARE=0 so raw reflections can arm); F9 reports retained host pipelines from kept counters; descriptor heaps and query heaps get separate VRAM accounting; and the translator keeps DXIL screen-space derivative intrinsics lane-dependent and gives the quad-mask pixel stage a dynamic user-data row with `LARP_NV_USER_ZERO=1`. The v64 build also carries the Beer RR raw-reflection host modules (`rrraw`, `rrhit`), title hooks (`rrtitle`), RT Ultra helpers (`rtultra`) and RR hit-distance decode and source controls behind the switches above.
+
+## Layer v66
+
+Layer v66 / launcher 2.13.2 carries one bounded input fix from GimzzyLarp `a70cd23` / Palmline `b7661fc`. No new switches and no shader/title-data changes.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_DS_FULL_PRESS` | On | Changed in v66: a DualSense trigger reads full at 95% of its travel as before, and once it reaches its end it stays full until let back below 80%, on both the HID and SDL pad paths. Pulls that never reach the end stay proportional. Set to `0` or `off` to restore raw travel. |
+
+No other layer changes in v66; the launcher is 2.13.2 with the PC setup Defender process-exclusion row from 2.13.1 and the updated switch description.
+
+## Layer v65
+
+Layer v65 / launcher 2.13.0 carries bounded follow-ups from larp-more-better v0.8.1, Tequila v0.5.x, larpcity and CNF Inevitable Build 1.0.17. No new switches and no shader/title-data changes.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_DRIVER_CACHE_PRESSURE_TRIM` | On | Changed in v65: also asks the driver cache to trim its mappings again every 30 s while physical RAM pressure lasts. `0` or `off` disables. From Tequila `23e524a`. |
+| `LARP_WINDOW_CLEAR_OF_TAKEN` | On | Changed in v65: loose windows outside buffers leave taken sub-ranges out of every copy (including windows whose own ask meets a taken buffer), a buffer taken over a loose window retires it so later asks make clipped windows or find the buffer's own copy, and an ask whose memory was taken while its lookup ran is looked up again. `0` or `off` restores the previous clamp-only behaviour. From CNF Inevitable Build 1.0.17. |
+
+Non-switch fixes in layer v65: DLSS Ray Reconstruction sustained-fallback denoiser handback (`RR_DENOISING`), sticky boot failure latch (`RR_EVER_BROKEN`), last-valid camera carry with GPU-synchronous and stock resolve camera matrices, live-context RR flag refresh on frame reset, guide-decode failure latching; XMem scatter snapshot scratch reuse (larpcity #655) and allocation-free device-type registry name comparison (larpcity #660).
+
+## Layer v67
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_FULL_REFLECTIONS` | Off | Off by default. Traces ray-traced reflections on the full grid at every quality level, as the title Ultra preset does, by rewriting the title quality table at start; costs GPU time. From VODKA `951d0324` (`full_reflections`). Set to `1` to enable; unset or `0` leaves the table as shipped. Cannot be combined with Beer RR raw (`LARP_RR_RAW=1` with `LARP_RR_RAW_TITLE=beer`): the table rewrite runs first and raw RR refuses its grid byte check (`grid_low_bytes_differ`), so enable one or the other. Runtime-only in the warm manifest. |
+| `LARP_MNK_TOLERANT` | On | On by default. At startup one unreadable `bindings.ini` line no longer turns the direct keyboard and mouse layout off: readable keys of an action list are kept and bad settings are left at their defaults; a file that says `Enabled = 0` or an unreadable `Enabled` still keeps direct input off. Set to `0` or `off` for the old strict parser. From VODKA `e9debac0`. Runtime-only in the warm manifest. |
+| `LARP_SAMPLER_UPSCALER_BIAS` | On | On by default. Adds the title's second LOD bias word to material samplers so fine detail stays when upscaling. Set to `0` or `off` to ignore it and restore the softer old sampling. From VIvidia `f96e81f` via VODKA texture sharpness (`951d0324`). Runtime-only in the warm manifest. |
+| `LARP_RR_CAMERA_RH` | Off | Off by default. Opt-in right-handed (`-Z` forward) WorldToView/ViewToClip matrix splice for DLSS Ray Reconstruction A/B testing; algebraically equivalent to the left-handed pair. Set to `1`/`on`/`rh` to enable. From LMB v0.8.1. Runtime-only in the warm manifest. |
+| `LARP_RR_DECODE_RING` | On | On by default. VRAM and render-size gated output ring for RR guide decode (one set on <=12 GiB or 4K on <=16 GiB, two on <=16 GiB below 4K, three on larger cards below 4K), with lazy growth and transient allocation fallback without latching RR broken. Set to `0` or `off` for the old single output set. From LMB v0.8.1. Runtime-only in the warm manifest. |
+| `LARP_VRAM_PRESSURE` | On | On by default. Streaming card-memory pressure state machine: lowers streamed texture detail under sustained allocation refusals, over-target or over-budget card use, with 150/300-frame hysteresis and 12 GiB+ in-reserve recovery. Set to `0` or `off` to keep every band at the title's texture detail. From LMB v0.8.1. Runtime-only in the warm manifest. |
 
 ## Draft PR #19 macOS switches (no layer version bump)
 
