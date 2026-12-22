@@ -787,10 +787,18 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
+    crate::directslab::reclaim();
+    crate::ramtrim::poke();
     crate::cardmem::trim::start();
     if crate::cardmem::pressed() {
         let _ = crate::card_pool::trim(1);
     }
+}
+
+/// Logs the `directslab` summary at shutdown (called by shutdown hooks when wired).
+#[allow(dead_code)]
+pub(crate) fn log_shutdown_directslab() {
+    crate::directslab::first_fill_line("shutdown");
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -1871,6 +1879,11 @@ pub(crate) fn host() -> Option<&'static Host> {
         }
     })
     .as_ref()
+}
+
+/// Returns the host GPU if already initialized, without triggering device creation.
+pub(crate) fn host_if_initialized() -> Option<&'static Host> {
+    HOST.get().and_then(Option::as_ref)
 }
 
 /// Native driver blob compatibility for the adapter selected by D3D12.

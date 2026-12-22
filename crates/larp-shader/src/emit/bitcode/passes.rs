@@ -23,11 +23,15 @@ use super::{
 };
 use crate::emit::shader::USER_DATA_SPACE;
 
-fn switch_default_on(name: &str) -> bool {
+fn parse_switch_default_on(value: Option<&str>) -> bool {
     !matches!(
-        std::env::var(name).ok().as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
         Some("0" | "off" | "false" | "no")
     )
+}
+
+fn switch_default_on(name: &str) -> bool {
+    parse_switch_default_on(std::env::var(name).ok().as_deref())
 }
 
 pub(crate) fn barrier_opt_on() -> bool {
@@ -52,6 +56,31 @@ pub(crate) fn finite_legacy_mul_on() -> bool {
 pub(crate) fn reg_opt_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| switch_default_on("LARP_REG_OPT"))
+}
+
+pub(super) fn load_vec_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| switch_default_on("LARP_LOAD_VEC"))
+}
+
+pub(super) fn phi_forwarders_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| switch_default_on("LARP_PHI_FORWARDERS"))
+}
+
+pub(super) fn cbv_remat_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| switch_default_on("LARP_CBV_REMAT"))
+}
+
+pub(super) fn local_sched_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| switch_default_on("LARP_LOCAL_SCHED"))
+}
+
+pub(super) fn fuse_cbv_rows_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| switch_default_on("LARP_FUSE_CBV_ROWS"))
 }
 
 /// Whether `a` dominates `b` given immediate dominator table `idom`.
@@ -871,6 +900,198 @@ impl Module {
             V::Inst(i) => uniform.get(i as usize).copied().unwrap_or(false),
         }
     }
+
+    /// Returns true if the 32-bit integer value is provably a multiple of `2^bits`.
+    fn bw_low_bits_zero(&self, v: V, bits: u32, depth: u32) -> bool {
+        if bits == 0 {
+            return true;
+        }
+        if let Some((_, k)) = self.int_k(v) {
+            return (k & ((1u64 << bits) - 1)) == 0;
+        }
+        if depth == 0 {
+            return false;
+        }
+        let V::Inst(id) = v else {
+            return false;
+        };
+        match self.insts[id as usize].op {
+            Op::Bin(Bin::Shl, _, by) => self
+                .int_k(by)
+                .is_some_and(|(_, s)| s >= u64::from(bits) && s < 32),
+            Op::Bin(Bin::And, a, b) => {
+                self.bw_low_bits_zero(a, bits, depth - 1)
+                    || self.bw_low_bits_zero(b, bits, depth - 1)
+            }
+            Op::Bin(Bin::Add | Bin::Sub | Bin::Or | Bin::Xor, a, b) => {
+                self.bw_low_bits_zero(a, bits, depth - 1)
+                    && self.bw_low_bits_zero(b, bits, depth - 1)
+            }
+            Op::Bin(Bin::Mul, a, b) => {
+                self.bw_low_bits_zero(a, bits, depth - 1)
+                    || self.bw_low_bits_zero(b, bits, depth - 1)
+            }
+            Op::Select(_, t, f) => {
+                self.bw_low_bits_zero(t, bits, depth - 1)
+                    && self.bw_low_bits_zero(f, bits, depth - 1)
+            }
+            _ => false,
+        }
+    }
+
+    fn bw_split_wrapping_sum(&self, v: V, depth: u32, terms: &mut Vec<V>, offset: &mut u32) {
+        if let Some((32, k)) = self.int_k(v) {
+            *offset = offset.wrapping_add(k as u32);
+            return;
+        }
+        if depth > 0
+            && let V::Inst(id) = v
+        {
+            match self.insts[id as usize].op {
+                Op::Bin(Bin::Add, a, b) => {
+                    self.bw_split_wrapping_sum(a, depth - 1, terms, offset);
+                    self.bw_split_wrapping_sum(b, depth - 1, terms, offset);
+                    return;
+                }
+                Op::Bin(Bin::Or, a, b) => {
+                    if let Some((32, k)) = self.int_k(b)
+                        && k != 0
+                        && k < 16
+                        && self.bw_low_bits_zero(a, 4, depth - 1)
+                    {
+                        *offset = offset.wrapping_add(k as u32);
+                        self.bw_split_wrapping_sum(a, depth - 1, terms, offset);
+                        return;
+                    }
+                    if let Some((32, k)) = self.int_k(a)
+                        && k != 0
+                        && k < 16
+                        && self.bw_low_bits_zero(b, 4, depth - 1)
+                    {
+                        *offset = offset.wrapping_add(k as u32);
+                        self.bw_split_wrapping_sum(b, depth - 1, terms, offset);
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        terms.push(v);
+    }
+
+    fn bw_row_aligned_address(&self, at: V) -> Option<(Vec<V>, u32)> {
+        if self.int_bits(self.type_of(at)) != Some(32) {
+            return None;
+        }
+        let mut terms = Vec::new();
+        let mut offset = 0u32;
+        self.bw_split_wrapping_sum(at, 6, &mut terms, &mut offset);
+        if terms.is_empty() || !terms.iter().all(|&t| self.bw_low_bits_zero(t, 4, 6)) {
+            return None;
+        }
+        terms.sort_unstable();
+        Some((terms, offset))
+    }
+
+    /// Hash-free generic pass: decomposes row-aligned `cbufferLoadLegacy.*` byte
+    /// addresses into 16-byte-aligned base terms + constant offset, folds dynamic
+    /// dword-lane extracts (`ubfe(2,2,at)` / `(at >> 2) & 3`) to constants, and
+    /// CSEs dominated `dx.op.cbufferLoadLegacy.*` row loads (`0` ULP).
+    pub(super) fn fuse_cbuffer_rows(&mut self, cross_block: bool) -> bool {
+        if self.blocks.is_empty() {
+            return false;
+        }
+        let is_row_read: Vec<bool> = self
+            .funcs
+            .iter()
+            .map(|f| f.name.starts_with("dx.op.cbufferLoadLegacy."))
+            .collect();
+        if !is_row_read.iter().any(|&r| r) {
+            return false;
+        }
+        let tree = self.dominator_tree();
+        let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
+        let mut seen: HashMap<(u32, V, Vec<V>, u32), Vec<(u32, usize)>> = HashMap::default();
+        let mut dwords: Vec<(u32, u32)> = Vec::new();
+        for &b in &tree.order {
+            for &i in &self.blocks[b].body {
+                match &self.insts[i as usize].op {
+                    Op::Call(f, args) if self.funcs[*f as usize].name == "dx.op.tertiary.i32" => {
+                        if let &[opcode, width, by, at] = args.as_slice()
+                            && self.int_k(opcode) == Some((32, 52))
+                            && self.int_k(width) == Some((32, 2))
+                            && self.int_k(by) == Some((32, 2))
+                            && let Some((_, offset)) = self.bw_row_aligned_address(at)
+                        {
+                            dwords.push((i, (offset >> 2) & 3));
+                        }
+                    }
+                    Op::Call(f, args) if is_row_read[*f as usize] => {
+                        let &[_, handle, row] = args.as_slice() else {
+                            continue;
+                        };
+                        let at = match row {
+                            V::Inst(rid) => match &self.insts[rid as usize].op {
+                                &Op::Bin(Bin::LShr, at, by)
+                                    if self.int_k(by) == Some((32, 4)) =>
+                                {
+                                    at
+                                }
+                                Op::Call(g, a)
+                                    if self.funcs[*g as usize].name == "dx.op.tertiary.i32"
+                                        && a.len() == 4
+                                        && self.int_k(a[0]) == Some((32, 52))
+                                        && self.int_k(a[1]) == Some((32, 28))
+                                        && self.int_k(a[2]) == Some((32, 4)) =>
+                                {
+                                    a[3]
+                                }
+                                _ => continue,
+                            },
+                            _ => continue,
+                        };
+                        let Some((terms, offset)) = self.bw_row_aligned_address(at) else {
+                            continue;
+                        };
+                        let reads = seen.entry((*f, handle, terms, offset >> 4)).or_default();
+                        let earlier = reads.iter().find(|&&(_, at_b)| {
+                            at_b == b || (cross_block && dominates(&tree.idom, at_b, b))
+                        });
+                        match earlier {
+                            Some(&(first, _)) => repl[i as usize] = Some(V::Inst(first)),
+                            None => reads.push((i, b)),
+                        }
+                    }
+                    &Op::Bin(Bin::And, x, y) => {
+                        let (shifted, mask) =
+                            if self.int_k(y).is_some() { (x, y) } else { (y, x) };
+                        if self.int_k(mask) != Some((32, 3)) {
+                            continue;
+                        }
+                        let V::Inst(sid) = shifted else { continue };
+                        let Op::Bin(Bin::LShr, at, by) = self.insts[sid as usize].op else {
+                            continue;
+                        };
+                        if self.int_k(by) != Some((32, 2)) {
+                            continue;
+                        }
+                        if let Some((_, offset)) = self.bw_row_aligned_address(at) {
+                            dwords.push((i, (offset >> 2) & 3));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (i, dword) in dwords {
+            repl[i as usize] = Some(self.i32(dword));
+        }
+        if repl.iter().all(Option::is_none) {
+            return false;
+        }
+        apply_replacements(self, &repl);
+        true
+    }
 }
 
 #[cfg(test)]
@@ -1295,5 +1516,162 @@ mod tests {
         m.terminate(b0, Term::Ret);
 
         assert!(!m.simplify_finite_legacy_muls());
+    }
+
+    #[test]
+    fn v70_switches_default_on_and_disable_cleanly() {
+        assert!(parse_switch_default_on(None));
+        for v in ["", "1", "on", "ON", "true", "yes"] {
+            assert!(parse_switch_default_on(Some(v)), "{v:?}");
+        }
+        for v in ["0", " 0 ", "off", "OFF", "false", "no"] {
+            assert!(!parse_switch_default_on(Some(v)), "{v:?}");
+        }
+        for name in [
+            "LARP_LOAD_VEC",
+            "LARP_PHI_FORWARDERS",
+            "LARP_CBV_REMAT",
+            "LARP_LOCAL_SCHED",
+            "LARP_FUSE_CBV_ROWS",
+        ] {
+            assert!(crate::SWITCHES.contains(&name), "{name} missing from SWITCHES");
+        }
+    }
+
+    #[test]
+    fn fuse_cbuffer_rows_merges_dominated_rows_and_folds_dword_lanes() {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let i1t = m.int(1);
+        let i8t = m.int(8);
+        let bind = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let create_ty = m.func_ty(i32t, vec![i32t, bind, i32t, i1t]);
+        let create = m.function("dx.op.createHandleFromBinding", create_ty, Some(Attr::ReadNone), false);
+        let row_ty = m.named_struct("dx.types.CBufLegacy", vec![i32t; 4]);
+        let legacy_ty = m.func_ty(row_ty, vec![i32t, i32t, i32t]);
+        let legacy = m.function("dx.op.cbufferLoadLegacy.i32", legacy_ty, Some(Attr::ReadOnly), false);
+        let tert_ty = m.func_ty(i32t, vec![i32t, i32t, i32t, i32t]);
+        let tert = m.function("dx.op.tertiary.i32", tert_ty, Some(Attr::ReadNone), false);
+        let inp_ty = m.func_ty(i32t, vec![i32t]);
+        let inp = m.function("dx.op.loadInput.i32", inp_ty, Some(Attr::ReadNone), false);
+
+        let [b0, b1, b2] = std::array::from_fn(|_| m.new_block());
+        let c0 = m.i32(0);
+        let c2 = m.i32(2);
+        let c3 = m.i32(3);
+        let c4 = m.i32(4);
+        let c8 = m.i32(8);
+        let c12 = m.i32(12);
+        let c16 = m.i32(16);
+        let c28 = m.i32(28);
+        let c52 = m.i32(52);
+        let c59 = m.i32(59);
+        let cls = m.i8(2);
+        let bind_v = m.aggregate(bind, &[c0, c0, c0, cls]);
+        let op217 = m.i32(217);
+        let false_v = m.bool(false);
+        let h = m.call(b0, create, vec![op217, bind_v, c0, false_v]);
+        let idx = m.call(b0, inp, vec![c0]);
+        let base16 = m.bin(b0, Bin::Shl, idx, c4);
+        // Same row (offset >> 4 == 0) accessed at +0 and +8 in b0 and +12 in dominated b1.
+        let at_a = m.bin(b0, Bin::Add, base16, c0);
+        let row_a = m.bin(b0, Bin::LShr, at_a, c4);
+        let ld_a = m.call(b0, legacy, vec![c59, h, row_a]);
+        let at_b = m.bin(b0, Bin::Or, base16, c8);
+        let row_b = m.call(b0, tert, vec![c52, c28, c4, at_b]);
+        let ld_b = m.call(b0, legacy, vec![c59, h, row_b]);
+        let lane_ubfe = m.call(b0, tert, vec![c52, c2, c2, at_b]); // (8 >> 2) & 3 == 2
+        let e_a = m.extract(b0, ld_a, 0);
+        let e_b = m.extract(b0, ld_b, 0);
+        let cond = m.bool(true);
+        m.terminate(b0, Term::CondBr(cond, b1, b2));
+
+        let at_c = m.bin(b1, Bin::Add, base16, c12);
+        let row_c = m.bin(b1, Bin::LShr, at_c, c4);
+        let ld_c = m.call(b1, legacy, vec![c59, h, row_c]);
+        let sh2 = m.bin(b1, Bin::LShr, at_c, c2);
+        let lane_mask = m.bin(b1, Bin::And, sh2, c3); // (12 >> 2) & 3 == 3
+        let e_c = m.extract(b1, ld_c, 0);
+        let arr = m.array(4, i32t);
+        let g = m.global("out", arr, 3);
+        let p1 = m.element(b1, g, c0);
+        let s1 = m.bin(b1, Bin::Add, e_a, e_b);
+        let s2 = m.bin(b1, Bin::Add, s1, e_c);
+        let s3 = m.bin(b1, Bin::Add, s2, lane_ubfe);
+        let s4 = m.bin(b1, Bin::Add, s3, lane_mask);
+        m.store(b1, p1, s4);
+        m.terminate(b1, Term::Ret);
+
+        // Sibling b2 loads row offset +16 (different row) — must stay separate.
+        let at_d = m.bin(b2, Bin::Add, base16, c16);
+        let row_d = m.bin(b2, Bin::LShr, at_d, c4);
+        let ld_d = m.call(b2, legacy, vec![c59, h, row_d]);
+        let e_d = m.extract(b2, ld_d, 0);
+        let p2 = m.element(b2, g, c0);
+        m.store(b2, p2, e_d);
+        m.terminate(b2, Term::Ret);
+
+        assert!(m.fuse_cbuffer_rows(true));
+        let loads_b0 = m.blocks[b0]
+            .body
+            .iter()
+            .filter(|&&i| matches!(&m.insts[i as usize].op, Op::Call(f, _) if m.funcs[*f as usize].name == "dx.op.cbufferLoadLegacy.i32"))
+            .count();
+        let loads_b1 = m.blocks[b1]
+            .body
+            .iter()
+            .filter(|&&i| matches!(&m.insts[i as usize].op, Op::Call(f, _) if m.funcs[*f as usize].name == "dx.op.cbufferLoadLegacy.i32"))
+            .count();
+        let loads_b2 = m.blocks[b2]
+            .body
+            .iter()
+            .filter(|&&i| matches!(&m.insts[i as usize].op, Op::Call(f, _) if m.funcs[*f as usize].name == "dx.op.cbufferLoadLegacy.i32"))
+            .count();
+        assert_eq!((loads_b0, loads_b1, loads_b2), (1, 0, 1));
+        assert!(m.well_formed().is_ok());
+
+        // Verify constant dword lane folding: ubfe(2,2,base+8) -> 2, ((base+12)>>2)&3 -> 3.
+        let V::Inst(s3_id) = s3 else { unreachable!() };
+        let V::Inst(s4_id) = s4 else { unreachable!() };
+        assert!(matches!(m.insts[s3_id as usize].op, Op::Bin(Bin::Add, _, k) if m.int_k(k) == Some((32, 2))));
+        assert!(matches!(m.insts[s4_id as usize].op, Op::Bin(Bin::Add, _, k) if m.int_k(k) == Some((32, 3))));
+    }
+
+    #[test]
+    fn fuse_cbuffer_rows_ignores_non_dominating_siblings_and_unaligned_addrs() {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let i1t = m.int(1);
+        let i8t = m.int(8);
+        let bind = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let create_ty = m.func_ty(i32t, vec![i32t, bind, i32t, i1t]);
+        let create = m.function("dx.op.createHandleFromBinding", create_ty, Some(Attr::ReadNone), false);
+        let row_ty = m.named_struct("dx.types.CBufLegacy", vec![i32t; 4]);
+        let legacy_ty = m.func_ty(row_ty, vec![i32t, i32t, i32t]);
+        let legacy = m.function("dx.op.cbufferLoadLegacy.i32", legacy_ty, Some(Attr::ReadOnly), false);
+        let inp_ty = m.func_ty(i32t, vec![i32t]);
+        let inp = m.function("dx.op.loadInput.i32", inp_ty, Some(Attr::ReadNone), false);
+
+        let [b0, b1, b2] = std::array::from_fn(|_| m.new_block());
+        let c0 = m.i32(0);
+        let c4 = m.i32(4);
+        let c59 = m.i32(59);
+        let cls = m.i8(2);
+        let bind_v = m.aggregate(bind, &[c0, c0, c0, cls]);
+        let op217 = m.i32(217);
+        let false_v = m.bool(false);
+        let h = m.call(b0, create, vec![op217, bind_v, c0, false_v]);
+        let idx = m.call(b0, inp, vec![c0]); // unaligned runtime index
+        let true_v = m.bool(true);
+        m.terminate(b0, Term::CondBr(true_v, b1, b2));
+        let row1 = m.bin(b1, Bin::LShr, idx, c4);
+        let _ld1 = m.call(b1, legacy, vec![c59, h, row1]);
+        m.terminate(b1, Term::Ret);
+        let base16 = m.bin(b2, Bin::Shl, idx, c4);
+        let row2 = m.bin(b2, Bin::LShr, base16, c4);
+        let _ld2 = m.call(b2, legacy, vec![c59, h, row2]);
+        m.terminate(b2, Term::Ret);
+
+        assert!(!m.fuse_cbuffer_rows(true));
     }
 }

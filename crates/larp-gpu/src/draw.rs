@@ -818,9 +818,12 @@ impl IaMirror {
 /// (0 for the index buffer).
 type InputKey = ((u64, u64), u64, u64, u32);
 
-/// The host resource of a view made at a single slot of a list's own
-/// ([`State::held`]).
-struct HeldResource(#[allow(dead_code)] ID3D12Resource);
+/// The host resource (and optional `directslab` slice lease) of a view made
+/// at a single slot of a list's own ([`State::held`]).
+struct HeldResource(
+    #[allow(dead_code)] ID3D12Resource,
+    #[allow(dead_code)] Option<std::sync::Arc<crate::directslab::DirectLease>>,
+);
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for HeldResource {}
 
@@ -8582,7 +8585,7 @@ impl State {
                     None => {
                         let index = self.single(heap_key, host)?;
                         if let Some(resource) = host.make_held(index, &view) {
-                            self.held.push(HeldResource(resource));
+                            self.held.push(HeldResource(resource, None));
                         }
                         index
                     }
@@ -8637,7 +8640,7 @@ impl State {
         }
         let index = self.single(heap_key, host)?;
         if let Some(resource) = host.make_held(index, &view) {
-            self.held.push(HeldResource(resource));
+            self.held.push(HeldResource(resource, None));
         }
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
@@ -8663,7 +8666,7 @@ impl State {
     ) -> Option<u32> {
         let index = self.single(heap_key, host)?;
         if let Some(resource) = host.make_held(index, twin) {
-            self.held.push(HeldResource(resource));
+            self.held.push(HeldResource(resource, None));
         }
         readable(list, kind, view, None);
         crate::halves::add(crate::halves::N::Twins, 1);
