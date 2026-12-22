@@ -2199,13 +2199,24 @@ pub fn note_host_pso(pass: HostPass, made: bool) {
 }
 
 /// Keeps the boot stock because the capture stamps need the host's own acceleration structure compaction, which is off.
+/// In `TitleMode::Beer`, this fork runs without own compaction, so avoid poisoning the Beer ledger or emitting false
+/// `not_ready:own_compaction_off` arm logs.
+fn apply_own_compaction_off(chain: &mut Chain) -> bool {
+    if chain.title == TitleMode::Beer {
+        return false;
+    }
+    chain.ledger.unavailable(Piece::OwnCompactionOff);
+    true
+}
+
 pub fn note_own_compaction_off() {
     if !preparing() {
         return;
     }
     let mut chain = chain();
-    chain.ledger.unavailable(Piece::OwnCompactionOff);
-    say_readiness(&chain);
+    if apply_own_compaction_off(&mut chain) {
+        say_readiness(&chain);
+    }
 }
 
 /// Records that a program bound its raw sibling under this token, for the row of the present that shows it.
@@ -3153,7 +3164,7 @@ mod tests {
     fn rr_raw_own_compaction_off_stands_down_with_its_own_reason() {
         let mut chain = armed_chain(true);
         ready_ledger(&mut chain);
-        chain.ledger.unavailable(Piece::OwnCompactionOff);
+        assert!(apply_own_compaction_off(&mut chain));
         for frame in 0..300 {
             assert!(!chain.issue(frame, at(u64::from(frame))).raw, "frame {frame}");
             assert!(!chain.asked, "the title is never asked for the raw state");
@@ -3165,6 +3176,15 @@ mod tests {
         let mut with_compaction = armed_chain(true);
         ready_ledger(&mut with_compaction);
         assert!(with_compaction.issue(0, STEADY).raw, "positive control: the same ledger with own compaction on is ready");
+    }
+
+    #[test]
+    fn rr_raw_own_compaction_off_is_ignored_in_beer_mode() {
+        let mut beer = armed_chain(true);
+        beer.title = TitleMode::Beer;
+        ready_ledger(&mut beer);
+        assert!(!apply_own_compaction_off(&mut beer));
+        assert_eq!(beer.ledger.readiness(beer.knobs.keep), Reason::None);
     }
 
     #[test]

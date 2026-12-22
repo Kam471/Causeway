@@ -17,7 +17,7 @@
 //! ray reconstruction.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use crate::object::This;
 
@@ -132,13 +132,15 @@ pub(crate) fn watching() -> bool {
 }
 
 /// The last G-buffer bound: the title resources in the guide slots, whether
-/// the albedo target was bound sRGB, its size and the frame.
+/// the albedo target was bound sRGB, its size, frame, and paired `(vectors, depth)` resources.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Seen {
     slots: [usize; 3],
     albedo_srgb: bool,
     size: [u32; 2],
     frame: u64,
+    vectors: usize,
+    depth: usize,
     /// The nine formats the bind was recognised by (eight colour, then
     /// depth), kept so a size change can tell a same-layout bind from a
     /// differently laid-out one without logging resource ids.
@@ -244,20 +246,109 @@ fn usable_picks(
         .collect()
 }
 
-/// One recorded bind: refreshes the newest history entry when it is the same
-/// G-buffer (size, slots, layout), else pushes it; bounded to [`SEEN_HISTORY`].
+/// One recorded bind: refreshes an existing entry matching `(size, vectors, depth)`
+/// (LMB v0.8.1 pairing), else pushes it; bounded to [`SEEN_HISTORY`].
 fn record_history(history: &mut Vec<Seen>, seen: Seen) {
-    let same = |a: &Seen, b: &Seen| {
-        a.slots == b.slots && a.size == b.size && a.formats == b.formats && a.albedo_srgb == b.albedo_srgb
-    };
-    if let Some(last) = history.last_mut().filter(|last| same(last, &seen)) {
-        last.frame = seen.frame;
+    if let Some(at) = history
+        .iter()
+        .position(|s| s.size == seen.size && s.vectors == seen.vectors && s.depth == seen.depth)
+    {
+        history[at] = seen;
         return;
     }
-    if history.len() >= SEEN_HISTORY {
-        history.remove(0);
+    if history.len() >= SEEN_HISTORY
+        && let Some((at, evicted)) = history
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, s)| (s.frame, area(s.size)))
+    {
+        if evicted.frame == seen.frame && area(evicted.size) > area(seen.size) {
+            return;
+        }
+        history.swap_remove(at);
     }
     history.push(seen);
+}
+
+fn area(size: [u32; 2]) -> u64 {
+    u64::from(size[0]) * u64::from(size[1])
+}
+
+fn same_target(seen: usize, named: usize) -> bool {
+    // Exact resource-handle match; avoids dereferencing potentially freed
+    // handles without a `resource::same_backing` live-table check.
+    seen != 0 && seen == named
+}
+
+fn pairs(seen: (usize, usize), dispatch: (usize, usize)) -> bool {
+    same_target(seen.0, dispatch.0) && same_target(seen.1, dispatch.1)
+}
+
+/// Like [`pairs`], but when the caller (`draw.rs`) has not yet passed the bound
+/// depth (`seen.depth == 0`), matches on `vectors` alone so transient secondary
+/// passes with different motion vectors cannot hijack the main scene G-buffer.
+fn pairs_or_vectors(seen: (usize, usize), dispatch: (usize, usize)) -> bool {
+    if seen.1 != 0 {
+        pairs(seen, dispatch)
+    } else {
+        same_target(seen.0, dispatch.0)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sighting {
+    frame: u64,
+    size: [u32; 2],
+    own: bool,
+}
+
+fn pick(seen: &[Sighting], now: u64, render: [u32; 2], fresh: u64) -> Result<usize, &'static str> {
+    let is_fresh = |s: &Sighting| usable_within(s.frame, now, s.size, render, fresh).is_ok();
+    let best = seen
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.own && is_fresh(s))
+        .min_by_key(|(_, s)| (now.saturating_sub(s.frame), area(s.size)));
+    if let Some((at, _)) = best {
+        return Ok(at);
+    }
+    if seen.is_empty() {
+        return Err("no G-buffer bound yet");
+    }
+    if let Some(s) = seen.iter().filter(|s| s.own).max_by_key(|s| s.frame) {
+        return usable_within(s.frame, now, s.size, render, fresh)
+            .and(Err("no G-buffer bound in the last frames"));
+    }
+    seen.iter()
+        .enumerate()
+        .filter(|(_, s)| is_fresh(s))
+        .min_by_key(|(_, s)| (now.saturating_sub(s.frame), std::cmp::Reverse(area(s.size))))
+        .map(|(at, _)| at)
+        .ok_or("no G-buffer pass wrote the dispatch's motion vectors and depth")
+}
+
+static NOT_OWN_TAKEN: AtomicU64 = AtomicU64::new(0);
+static GUIDE_TARGETS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+static GUIDES_PLANNED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+pub(crate) fn guides_planned() {
+    GUIDES_PLANNED.store(crate::frame::current(), Relaxed);
+}
+
+fn not_own_taken(seen: (usize, usize), dispatch: (usize, usize), size: [u32; 2]) {
+    let taken = NOT_OWN_TAKEN.fetch_add(1, Relaxed);
+    if taken < 8 || taken % 4096 == 0 {
+        tracing::warn!(
+            seen_vectors = format_args!("{:#x}", seen.0),
+            seen_depth = format_args!("{:#x}", seen.1),
+            dispatch_vectors = format_args!("{:#x}", dispatch.0),
+            dispatch_depth = format_args!("{:#x}", dispatch.1),
+            ?size,
+            taken = taken + 1,
+            "DLSS Ray Reconstruction: no G-buffer pass wrote the dispatch's motion vectors and depth; the freshest \
+             largest pass is taken"
+        );
+    }
 }
 
 /// What the bind history holds: the last seen G-buffer and the recent binds.
@@ -333,10 +424,16 @@ fn size_change_to_log(
     }
 }
 
-/// Render targets were bound (`crate::draw`): `formats` as [`is_gbuffer`]
-/// takes them, `slots` the title's resources in the colour slots (0 where
-/// none). Kept if they are the G-buffer.
+/// Render targets were bound (`crate::draw`): forwards to
+/// [`targets_bound_with_depth`] with `depth = 0` so callers outside this module
+/// keep compiling until wired to pass `self.depth`.
 pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
+    targets_bound_with_depth(formats, slots, 0);
+}
+
+/// Render targets were bound with the associated depth resource for exact
+/// `(vectors, depth)` G-buffer pairing (ported from LMB v0.8.1).
+pub(crate) fn targets_bound_with_depth(formats: &[u32; 9], slots: &[usize; 8], depth: usize) {
     if !watching() || !is_gbuffer(formats) {
         return;
     }
@@ -350,6 +447,8 @@ pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
         albedo_srgb: formats[0] == RGBA8_UNORM_SRGB,
         size: [desc.Width as u32, desc.Height],
         frame: crate::frame::current(),
+        vectors: slots[MOTION_SLOT],
+        depth,
         formats: *formats,
     };
     let mut state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -381,6 +480,12 @@ pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
             }
         }
         Some(_) => {}
+    }
+    let keep = should_keep_seen(prior.as_ref(), &seen, keep_larger_gbuffer(), seen.frame, fresh_frames());
+    if !keep {
+        for (target, &resource) in GUIDE_TARGETS.iter().zip(&seen.slots) {
+            target.store(resource, Relaxed);
+        }
     }
     state.latest = Some(next_seen(prior, seen, keep_larger_gbuffer(), seen.frame, fresh_frames()));
 }
@@ -416,7 +521,39 @@ fn guides_from(seen: &Seen) -> Result<Guides, &'static str> {
     })
 }
 
+/// The guides for a `render`-sized scene paired against `(vectors, depth)`
+/// (ported from LMB v0.8.1); transient secondary passes with different motion
+/// vectors/depth cannot hijack the main scene G-buffer.
+pub(crate) fn guides_for(render: [u32; 2], vectors: usize, depth: usize) -> Result<Guides, &'static str> {
+    let now = crate::frame::current();
+    let fresh = fresh_frames();
+    let state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if state.history.is_empty() {
+        return Err("no G-buffer bound yet");
+    }
+    let sightings: Vec<Sighting> = state
+        .history
+        .iter()
+        .map(|s| Sighting {
+            frame: s.frame,
+            size: s.size,
+            own: pairs_or_vectors((s.vectors, s.depth), (vectors, depth)),
+        })
+        .collect();
+    let at = pick(&sightings, now, render, fresh)?;
+    let seen = &state.history[at];
+    if !sightings[at].own {
+        not_own_taken((seen.vectors, seen.depth), (vectors, depth), seen.size);
+    }
+    let g = guides_from(seen)?;
+    for (target, &resource) in GUIDE_TARGETS.iter().zip(&seen.slots) {
+        target.store(resource, Relaxed);
+    }
+    Ok(g)
+}
+
 /// The guides for a `render`-sized scene; why not if there are none.
+#[allow(dead_code)]
 pub(crate) fn guides(render: [u32; 2]) -> Result<Guides, &'static str> {
     let now = crate::frame::current();
     let state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -481,8 +618,31 @@ mod tests {
             albedo_srgb: formats[0] == RGBA8_UNORM_SRGB,
             size,
             frame,
+            vectors: slots[0] + 0x100,
+            depth: slots[0] + 0x200,
             formats,
         }
+    }
+
+    #[test]
+    fn a_pass_pairs_only_by_the_dispatchs_vectors_and_depth() {
+        assert!(pairs((0x40, 0x80), (0x40, 0x80)));
+        assert!(!pairs((0x40, 0x81), (0x40, 0x80)));
+        assert!(!pairs((0x41, 0x80), (0x40, 0x80)));
+        assert!(!pairs((0x41, 0x81), (0x40, 0x80)));
+        assert!(!pairs((0, 0x80), (0, 0x80)));
+        assert!(pairs_or_vectors((0x40, 0), (0x40, 0x80)));
+        assert!(!pairs_or_vectors((0x41, 0), (0x40, 0x80)));
+    }
+
+    #[test]
+    fn an_own_pass_beats_a_newer_or_larger_secondary_pass() {
+        let render = [2560, 720];
+        let at = |frame, size, own| Sighting { frame, size, own };
+        // A transient 2560x736 secondary pass cannot hijack the paired 2560x720 scene G-buffer.
+        assert_eq!(pick(&[at(100, [2560, 736], false), at(100, [2560, 720], true)], 100, render, 8), Ok(1));
+        assert_eq!(pick(&[at(99, [2560, 720], true), at(100, [2560, 736], false)], 100, render, 8), Ok(0));
+        assert_eq!(pick(&[at(100, [2560, 736], false), at(100, [2560, 720], false)], 100, render, 8), Ok(0));
     }
 
     #[test]
