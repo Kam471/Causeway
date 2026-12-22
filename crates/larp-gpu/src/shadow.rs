@@ -3928,6 +3928,10 @@ struct Entry<S = Arc<Shadow>> {
     /// the class its copy is [`Shadow::uploaded_copy`], made at its first
     /// use; once it has left the class, a mirrored copy.
     object: Option<Arc<crate::bufobj::Object>>,
+    /// Packed timestamp when this entry's card copy was last proactively trimmed (`0` if not).
+    trimmed: u64,
+    /// True once a proactively trimmed card copy had to be re-created.
+    back: bool,
 }
 
 /// Title buffers by (start address, resource), with their copy once made.
@@ -3948,6 +3952,114 @@ fn buffers_mut() -> std::sync::RwLockWriteGuard<'static, Buffers> {
     // ([`Kept`]) is given no more.
     OPENED.fetch_add(1, Ordering::Release);
     map
+}
+
+fn try_buffers() -> Option<std::sync::RwLockReadGuard<'static, Buffers>> {
+    BUFFERS.try_read().ok()
+}
+
+fn try_buffers_mut() -> Option<std::sync::RwLockWriteGuard<'static, Buffers>> {
+    let map = BUFFERS.try_write().ok()?;
+    // Under the lock, before anything changes: an answer a thread kept
+    // ([`Kept`]) is given no more.
+    OPENED.fetch_add(1, Ordering::Release);
+    Some(map)
+}
+
+fn made_again_whole_parts(
+    has_card: bool,
+    non_mirrored: bool,
+    has_dirty: bool,
+    has_sent: bool,
+    writes_pending: bool,
+    before_empty: bool,
+) -> bool {
+    has_card && !non_mirrored && !has_dirty && !has_sent && !writes_pending && before_empty
+}
+
+fn made_again_whole(shadow: &Shadow) -> bool {
+    let Some(card) = &shadow.card else { return false };
+    let non_mirrored = shadow.owned
+        || shadow.window
+        || shadow.taken
+        || shadow.pieces
+        || shadow.fed
+        || shadow.uploaded.is_some()
+        || shadow.readback.is_some();
+    made_again_whole_parts(
+        true,
+        non_mirrored,
+        card.has_dirty.load(Ordering::Acquire),
+        card.has_sent.load(Ordering::Acquire),
+        shadow.writes_pending(),
+        card.before.try_lock().is_ok_and(|g| g.is_none()),
+    )
+}
+
+fn copy_held(shadow: &Arc<Shadow>) -> bool {
+    Arc::strong_count(shadow) > 1 || crate::host::references(&shadow.buffer) > 1
+}
+
+/// Offers idle card-backed title buffer copies to the proactive VRAM trimmer
+/// (`Kind::Shadow`). Strictly non-blocking (`BUFFERS.try_read()`).
+pub(crate) fn trim_offer(ms: u64, frames: u64, out: &mut Vec<crate::cardmem::trim::Candidate>) {
+    let Some(map) = try_buffers() else { return };
+    for (key, entry) in map.iter() {
+        let Some(shadow) = &entry.shadow else { continue };
+        if !made_again_whole(shadow) {
+            continue;
+        }
+        let used = shadow.used.load(Ordering::Acquire);
+        if !crate::host::long_ago(used, ms, frames) {
+            continue;
+        }
+        let bytes = shadow.card.as_ref().map_or(shadow.len, |c| c.size);
+        out.push(crate::cardmem::trim::Candidate {
+            kind: crate::cardmem::trim::Kind::Shadow,
+            key: [key.0, key.1 as u64],
+            used,
+            bytes,
+            held: copy_held(shadow),
+            back: entry.back,
+        });
+    }
+}
+
+/// Evicts chosen cold card-backed title buffer copies after re-verifying
+/// re-creatability, TOCTOU `used == c.used`, and `!copy_held(s)`.
+/// Clears the entry under `BUFFERS.write()`, calls `descriptor::stage::changed`
+/// under the lock (matching Causeway's `changed()` contract), and pushes
+/// retired `Arc<Shadow>` payloads into `Gone` strictly outside `BUFFERS.write()`.
+pub(crate) fn trim_let_go(chosen: &[crate::cardmem::trim::Candidate]) -> crate::cardmem::trim::Gone {
+    let now = crate::host::moment().max(1);
+    let mut gone = crate::cardmem::trim::Gone::none();
+    let mut retired_shadows: Vec<(u64, Arc<Shadow>)> = Vec::new();
+    {
+        let Some(mut map) = try_buffers_mut() else { return gone };
+        for c in chosen {
+            let key = (c.key[0], c.key[1] as usize);
+            let Some(entry) = map.get_mut(&key) else { continue };
+            let entry_end = entry.end;
+            let free = entry.shadow.as_ref().is_some_and(|s| {
+                made_again_whole(s)
+                    && s.used.load(Ordering::Acquire) == c.used
+                    && !copy_held(s)
+            });
+            if !free {
+                continue;
+            }
+            if let Some(shadow) = entry.shadow.take() {
+                entry.trimmed = now;
+                crate::descriptor::stage::changed(key.0, entry_end);
+                let bytes = shadow.card.as_ref().map_or(shadow.len, |c| c.size);
+                retired_shadows.push((bytes, shadow));
+            }
+        }
+    }
+    for (bytes, shadow) in retired_shadows {
+        gone.push(bytes, shadow);
+    }
+    gone
 }
 
 /// How often the table of title buffers was opened for a change
@@ -4172,7 +4284,7 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
         insert_entry(
             &mut map,
             (start, resource),
-            Entry { end, shadow: None, taken, upload, object },
+            Entry { end, shadow: None, taken, upload, object, trimmed: 0, back: false },
             &mut told,
             &mut stale,
         );
@@ -5415,6 +5527,7 @@ fn lookup(address: u64, len: u64, end: u64, request: Request) -> Option<Arc<Shad
                 match &entry.object {
                     // A buffer object in its class: its copy as made.
                     Some(object) if object.in_class() => {
+                        crate::host::note_used(&shadow.used);
                         waited_note(waited, shadow, address, end, false);
                         return Some(shadow.clone());
                     }
@@ -5422,6 +5535,7 @@ fn lookup(address: u64, len: u64, end: u64, request: Request) -> Option<Arc<Shad
                     // replaced (below), the mirrored copy.
                     Some(_) if shadow.uploaded.is_some() => {}
                     _ => {
+                        crate::host::note_used(&shadow.used);
                         note_small(shadow);
                         waited_note(waited, shadow, address, end, false);
                         return Some(shadow.clone());
@@ -5502,6 +5616,7 @@ fn lookup(address: u64, len: u64, end: u64, request: Request) -> Option<Arc<Shad
             if !stale && let Some(shadow) = &entry.shadow {
                 let shadow = shadow.clone();
                 drop(map);
+                crate::host::note_used(&shadow.used);
                 lost(copy, true);
                 note_small(&shadow);
                 waited_note(waited, &shadow, address, end, true);
@@ -5557,8 +5672,15 @@ fn lookup(address: u64, len: u64, end: u64, request: Request) -> Option<Arc<Shad
             if carded_first {
                 CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&copy));
             }
+            let trimmed = std::mem::take(&mut entry.trimmed);
+            if trimmed != 0 {
+                entry.back = true;
+            }
             entry.shadow = Some(copy.clone());
             drop(map);
+            if trimmed != 0 {
+                crate::cardmem::trim::made_again(crate::cardmem::trim::Kind::Shadow, trimmed);
+            }
             match sends {
                 Some((sends, piece)) => match fill {
                     Some(bytes) => {
@@ -6637,7 +6759,7 @@ mod retire_tests {
     }
 
     fn test_entry(end: u64, shadow: Option<TrackDrop>) -> Entry<TrackDrop> {
-        Entry { end, shadow, taken: false, upload: false, object: None }
+        Entry { end, shadow, taken: false, upload: false, object: None, trimmed: 0, back: false }
     }
 
     #[test]
@@ -6745,5 +6867,22 @@ mod watch_scratch_tests {
         list.reserve_exact(most + 1);
         drop(list);
         assert_eq!(Scratch::take(&WATCH_SCRATCH).capacity(), 0);
+    }
+
+    #[test]
+    fn made_again_whole_requires_clean_card_backed_mirrored_shadow() {
+        use super::made_again_whole_parts;
+
+        // Clean card-backed mirrored shadow -> trimmable.
+        assert!(made_again_whole_parts(true, false, false, false, false, true));
+        // No card backing -> not trimmable.
+        assert!(!made_again_whole_parts(false, false, false, false, false, true));
+        // Non-mirrored (owned / window / taken / pieces / fed / uploaded / readback) -> not trimmable.
+        assert!(!made_again_whole_parts(true, true, false, false, false, true));
+        // Dirty / sent / pending writes / active card-before hash buffer -> not trimmable.
+        assert!(!made_again_whole_parts(true, false, true, false, false, true));
+        assert!(!made_again_whole_parts(true, false, false, true, false, true));
+        assert!(!made_again_whole_parts(true, false, false, false, true, true));
+        assert!(!made_again_whole_parts(true, false, false, false, false, false));
     }
 }

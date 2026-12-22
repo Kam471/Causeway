@@ -25,11 +25,13 @@
 #include "D3D12MemAlloc.h"
 #include <stdlib.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace D3D12MA {
 // D3D12MemAlloc.cpp: the TLSF worst-case search narrowed to the lists that can hold the allocation
@@ -278,4 +280,151 @@ extern "C" void larp_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) 
         *count += s.BlockCount;
         *bytes += s.BlockBytes;
     }
+}
+
+extern "C" UINT64 larp_d3d12ma_empty_bytes(Heaps* heaps) {
+    UINT64 empty = 0;
+    for (D3D12MA::Pool* pool : heaps->pools) {
+        if (pool) empty += pool->LarpGetEmptyBytes();
+    }
+    return empty;
+}
+
+extern "C" UINT64 larp_d3d12ma_oldest_empty_ms(Heaps* heaps) {
+    const UINT64 now = GetTickCount64();
+    UINT64 oldest = 0;
+    for (D3D12MA::Pool* pool : heaps->pools) {
+        if (pool) {
+            const UINT64 age = pool->LarpOldestEmptyMs(now);
+            if (age > oldest) oldest = age;
+        }
+    }
+    return oldest;
+}
+
+extern "C" UINT64 larp_d3d12ma_keep_empty(Heaps* heaps, UINT64 max_bytes, UINT64 idle_ms) {
+    const UINT64 now = GetTickCount64();
+    UINT64 remaining_budget = max_bytes;
+    UINT64 freed = 0;
+    for (D3D12MA::Pool* pool : heaps->pools) {
+        if (!pool) continue;
+        freed += pool->LarpDrainEmptyBlocks(remaining_budget, idle_ms, now);
+        const UINT64 left = pool->LarpGetEmptyBytes();
+        remaining_budget = remaining_budget > left ? remaining_budget - left : 0;
+    }
+    return freed;
+}
+
+struct SparseBlock {
+    UINT64 heapId;
+    UINT64 taken;
+    UINT64 freeBytes;
+};
+
+static void collect_sparse_cb(void* ctx, UINT64 heapId, UINT64 taken, UINT64 freeBytes) {
+    auto* list = static_cast<std::vector<SparseBlock>*>(ctx);
+    list->push_back(SparseBlock{ heapId, taken, freeBytes });
+}
+
+extern "C" void larp_d3d12ma_where(Heaps* heaps, ID3D12Resource* texture, UINT64* heap, UINT64* taken, UINT64* size) {
+    (void)heaps;
+    *heap = 0;
+    *taken = 0;
+    *size = 0;
+    if (!texture) return;
+    D3D12MA::Allocation* piece = nullptr;
+    UINT dataSize = sizeof(piece);
+    if (FAILED(texture->GetPrivateData(PIECE, &dataSize, &piece)) || !piece) return;
+    const void* poolKey = nullptr;
+    piece->LarpGetBlockInfo(heap, taken, size, &poolKey);
+    piece->Release();
+}
+
+extern "C" void larp_d3d12ma_sparse(Heaps* heaps, UINT64 most_milli, UINT64* sparse, UINT64 cap, UINT64* count,
+                                    UINT64* free_out) {
+    *count = 0;
+    *free_out = 0;
+    if (!heaps) return;
+    std::vector<SparseBlock> found;
+    UINT64 denseFree = 0;
+    // Only non-RT/DS streamed pools: [0] large, [2] 4 KiB small, [3] medium. Never [1] targets.
+    const int kStreamedPools[3] = { 0, 2, 3 };
+    for (int idx : kStreamedPools) {
+        if (D3D12MA::Pool* pool = heaps->pools[idx]) {
+            pool->LarpCollectSparse(most_milli, collect_sparse_cb, &found, &denseFree);
+        }
+    }
+    std::sort(found.begin(), found.end(), [](const SparseBlock& a, const SparseBlock& b) {
+        if (a.taken != b.taken) return a.taken < b.taken;
+        return a.heapId < b.heapId;
+    });
+    const size_t n = found.size() < static_cast<size_t>(cap) ? found.size() : static_cast<size_t>(cap);
+    for (size_t i = 0; i < n; ++i) {
+        sparse[i] = found[i].heapId;
+    }
+    *count = static_cast<UINT64>(n);
+    *free_out = denseFree;
+}
+
+extern "C" HRESULT larp_d3d12ma_relocate(Heaps* heaps, ID3D12Device* device, ID3D12Resource* old_tex,
+                                         D3D12_RESOURCE_STATES state, ID3D12Resource** out_tex, UINT64* out_bytes) {
+    *out_tex = nullptr;
+    *out_bytes = 0;
+    if (!heaps || !device || !old_tex) return E_INVALIDARG;
+
+    D3D12MA::Allocation* old_piece = nullptr;
+    UINT dataSize = sizeof(old_piece);
+    if (FAILED(old_tex->GetPrivateData(PIECE, &dataSize, &old_piece)) || !old_piece) {
+        return E_FAIL;
+    }
+
+    UINT64 oldHeapId = 0, oldTaken = 0, oldSize = 0;
+    const void* poolKey = nullptr;
+    old_piece->LarpGetBlockInfo(&oldHeapId, &oldTaken, &oldSize, &poolKey);
+    ID3D12Heap* oldHeap = old_piece->GetHeap();
+
+    D3D12MA::Pool* pool = nullptr;
+    // Never relocate RT/DS targets (pools[1]) or committed allocations.
+    const int kStreamedPools[3] = { 0, 2, 3 };
+    for (int idx : kStreamedPools) {
+        if (heaps->pools[idx] && heaps->pools[idx]->LarpOwns(poolKey)) {
+            pool = heaps->pools[idx];
+            break;
+        }
+    }
+    if (!pool || !oldHeap) {
+        old_piece->Release();
+        return E_FAIL;
+    }
+
+    // Keep desc.Alignment intact so 4 KiB textures remain 4 KiB in pools[2].
+    const D3D12_RESOURCE_DESC desc = old_tex->GetDesc();
+    const D3D12_RESOURCE_ALLOCATION_INFO info = allocation_info(heaps, device, &desc);
+    if (info.SizeInBytes == UINT64_MAX) {
+        old_piece->Release();
+        return E_INVALIDARG;
+    }
+
+    D3D12MA::Allocation* new_piece = nullptr;
+    HRESULT hr = pool->LarpAllocateInFullerBlock(oldHeap, oldTaken, info.SizeInBytes, info.Alignment, &new_piece);
+    old_piece->Release();
+    if (FAILED(hr) || !new_piece) {
+        return FAILED(hr) ? hr : E_OUTOFMEMORY;
+    }
+
+    hr = device->CreatePlacedResource(
+        new_piece->GetHeap(), new_piece->GetOffset(), &desc, state, nullptr, IID_PPV_ARGS(out_tex));
+    if (SUCCEEDED(hr)) {
+        hr = (*out_tex)->SetPrivateDataInterface(PIECE, new_piece);
+    }
+    new_piece->Release();
+    if (FAILED(hr)) {
+        if (*out_tex) {
+            (*out_tex)->Release();
+            *out_tex = nullptr;
+        }
+        return hr;
+    }
+    *out_bytes = info.SizeInBytes;
+    return S_OK;
 }

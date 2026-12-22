@@ -1,28 +1,92 @@
 //! Fed frame-heap CBV prelude snapshots and hair colour-table upload snapshots (VODKA 0.9.0-rc.4).
 use super::*;
 
+const SLAB: u64 = 1 << 16;
+const MAX_KEPT_SLABS: usize = 2;
+
 /// Fed frame-heap CBV snapshots for a list's prelude: private device-local
 /// slabs, slots deduplicated per list, and the copies pending for the first
 /// submission.
-#[derive(Default)]
-pub(super) struct PreludeSnapshots {
-    slabs: Vec<(ID3D12Resource, u64)>,
+pub(super) struct PreludeSnapshots<R = ID3D12Resource> {
+    slabs: Vec<(R, u64)>,
+    active: usize,
     used: u64,
     /// Key: (shadow pointer, title address, copy bytes, zero-pad bytes).
     slots: FastMap<(usize, u64, u32, u32), (u32, u32)>,
     pending: FedSnapshots,
 }
 
-impl PreludeSnapshots {
+impl<R> Default for PreludeSnapshots<R> {
+    fn default() -> Self {
+        Self {
+            slabs: Vec::new(),
+            active: 0,
+            used: 0,
+            slots: FastMap::default(),
+            pending: FedSnapshots::default(),
+        }
+    }
+}
+
+impl<R> PreludeSnapshots<R> {
     /// Reset per-list bookkeeping after every submission of the list has
-    /// completed while keeping the private 64 KiB slabs for reuse.
+    /// completed while keeping up to [`MAX_KEPT_SLABS`] private 64 KiB slabs
+    /// for reuse starting back at slab 0.
     pub(super) fn reset(&mut self) {
+        self.active = 0;
         self.used = 0;
         self.slots.clear();
         self.pending.sources.clear();
         self.pending.copies.clear();
         self.pending.destinations.clear();
         self.pending.zeros = None;
+        if self.slabs.len() > MAX_KEPT_SLABS {
+            self.slabs.truncate(MAX_KEPT_SLABS);
+        }
+    }
+
+    /// Release all retained snapshot slabs when a list is parked/released.
+    pub(super) fn release(&mut self) {
+        self.reset();
+        self.slabs.clear();
+    }
+
+    /// Pick an existing slab that fits `room` bytes: first the active slab,
+    /// then the immediately following retained slab (resetting `used` to 0).
+    /// Returns `None` when a fresh slab must be allocated.
+    fn select_slab(&mut self, room: u64) -> Option<(usize, u64)> {
+        if self.slabs.is_empty() {
+            return None;
+        }
+        let idx = self.active.min(self.slabs.len() - 1);
+        self.active = idx;
+        if self.used.saturating_add(room) <= self.slabs[idx].1 {
+            return Some((idx, self.used));
+        }
+        let next = idx + 1;
+        if next < self.slabs.len() && room <= self.slabs[next].1 {
+            self.active = next;
+            self.used = 0;
+            return Some((next, 0));
+        }
+        None
+    }
+
+    fn push_slab(&mut self, buffer: R, size: u64) {
+        self.slabs.push((buffer, size));
+        self.active = self.slabs.len() - 1;
+        self.used = 0;
+    }
+
+    fn active_destinations(&self) -> Vec<R>
+    where
+        R: Clone,
+    {
+        if self.slabs.is_empty() {
+            return Vec::new();
+        }
+        let end = self.active.min(self.slabs.len() - 1);
+        self.slabs[..=end].iter().map(|(buffer, _)| buffer.clone()).collect()
     }
 }
 
@@ -56,7 +120,7 @@ impl HostList {
                 return None;
             }
             let mut batch = std::mem::take(&mut c.pending);
-            batch.destinations = c.slabs.iter().map(|(buffer, _)| buffer.clone()).collect();
+            batch.destinations = c.active_destinations();
             let slots = std::mem::take(&mut c.slots);
             (batch, slots)
         };
@@ -84,7 +148,6 @@ impl HostList {
         copy_len: u64,
         need: u64,
     ) -> Option<(ID3D12Resource, u64)> {
-        const SLAB: u64 = 1 << 16;
         if need == 0 || need > 65536 || copy_len > need || need - copy_len > 0x1_0000 {
             return None;
         }
@@ -103,22 +166,26 @@ impl HostList {
                 let buffer = c.slabs.get(slab_idx as usize)?.0.clone();
                 return Some((buffer, u64::from(off)));
             }
-            if let Some((buffer, size)) = fresh.take() {
-                c.slabs.push((buffer, size));
-                c.used = 0;
-            }
-            let cap = c.slabs.last().map_or(0, |(_, cap)| *cap);
-            if c.slabs.is_empty() || c.used + room > cap {
-                // Leave the lock before taking the host's or device's.
-                drop(c);
-                let host = host()?;
-                let buffer = host.uav_buffer(Pool::Bind, SLAB)?;
-                name(&buffer, || "fed CBV snapshots in a prelude".into());
-                fresh = Some((buffer, SLAB));
-                continue;
-            }
-            let slab_idx = (c.slabs.len() - 1) as u32;
-            let dst_offset = c.used;
+            let picked = match c.select_slab(room) {
+                Some(slot) => slot,
+                None => {
+                    if let Some((buffer, size)) = fresh.take() {
+                        c.push_slab(buffer, size);
+                        c.select_slab(room)?
+                    } else {
+                        // Leave the lock before taking the host's or device's.
+                        drop(c);
+                        let host = host()?;
+                        let buffer = crate::card_pool::buffer(&host.device, SLAB)
+                            .or_else(|| host.uav_buffer(Pool::Bind, SLAB))?;
+                        name(&buffer, || "fed CBV snapshots in a prelude".into());
+                        fresh = Some((buffer, SLAB));
+                        continue;
+                    }
+                }
+            };
+            let slab_idx = picked.0 as u32;
+            let dst_offset = picked.1;
             let src_idx = if copy_len == 0 {
                 0
             } else if let Some(i) = c.pending.sources.iter().position(|s| std::sync::Arc::ptr_eq(s, shadow)) {
@@ -213,4 +280,76 @@ fn fill_at_recording_preserves_recorded_rows_after_source_reuse() {
         assert_eq!(staging[len + 1], 0xa5);
         assert!(staging[1..=len].iter().all(|&v| v == 0x35));
     }
+}
+
+#[test]
+fn prelude_snapshots_reuses_multiple_slabs_without_growth_and_truncates_bursts() {
+    let mut snap: PreludeSnapshots<u32> = PreludeSnapshots::default();
+    let next_id = std::cell::Cell::new(1u32);
+    let alloc = |s: &mut PreludeSnapshots<u32>, room: u64| -> (usize, u64) {
+        if let Some(slot) = s.select_slab(room) {
+            s.used += room;
+            return slot;
+        }
+        let id = next_id.get();
+        next_id.set(id + 1);
+        s.push_slab(id, SLAB);
+        let slot = s.select_slab(room).expect("fresh slab fits room");
+        s.used += room;
+        slot
+    };
+
+    // Frame 1: fill slab 0 and spill into slab 1.
+    assert_eq!(alloc(&mut snap, 40_960), (0, 0));
+    assert_eq!(alloc(&mut snap, 40_960), (1, 0));
+    assert_eq!(snap.slabs.len(), 2);
+    assert_eq!(snap.active, 1);
+    assert_eq!(snap.active_destinations(), vec![1, 2]);
+
+    // Reset keeps 2 slabs and resets active/used back to slab 0.
+    snap.reset();
+    assert_eq!(snap.slabs.len(), 2);
+    assert_eq!(snap.active, 0);
+    assert_eq!(snap.used, 0);
+
+    // Frame 2: only uses slab 0 -> destinations only includes slab 0.
+    assert_eq!(alloc(&mut snap, 256), (0, 0));
+    assert_eq!(snap.active, 0);
+    assert_eq!(snap.active_destinations(), vec![1]);
+    assert_eq!(next_id.get(), 3, "no new allocation when slab 0 fits");
+
+    // Frame 2 spills into slab 1 -> reuses existing slab 1 with zero allocs.
+    assert_eq!(alloc(&mut snap, SLAB), (1, 0));
+    assert_eq!(snap.active, 1);
+    assert_eq!(snap.active_destinations(), vec![1, 2]);
+    assert_eq!(next_id.get(), 3, "no new allocation when slab 1 is reused");
+
+    // Repeated 2-slab cycles never leak/grow slabs.
+    for _ in 0..10 {
+        snap.reset();
+        assert_eq!(alloc(&mut snap, SLAB), (0, 0));
+        assert_eq!(alloc(&mut snap, SLAB), (1, 0));
+        assert_eq!(snap.slabs.len(), 2);
+        assert_eq!(next_id.get(), 3);
+    }
+
+    // Burst past MAX_KEPT_SLABS allocates extra slabs, then reset truncates back.
+    snap.reset();
+    for expected_idx in 0..5 {
+        assert_eq!(alloc(&mut snap, SLAB), (expected_idx, 0));
+    }
+    assert_eq!(snap.slabs.len(), 5);
+    assert_eq!(snap.active_destinations(), vec![1, 2, 3, 4, 5]);
+    snap.reset();
+    assert_eq!(snap.slabs.len(), MAX_KEPT_SLABS);
+    assert_eq!(snap.active, 0);
+    assert_eq!(snap.used, 0);
+    assert_eq!(snap.active_destinations(), vec![1]);
+
+    // Release drops every retained slab for idle/parked lists.
+    snap.release();
+    assert!(snap.slabs.is_empty());
+    assert_eq!(snap.active, 0);
+    assert_eq!(snap.used, 0);
+    assert!(snap.active_destinations().is_empty());
 }

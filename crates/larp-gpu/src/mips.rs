@@ -226,7 +226,7 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`LARP_KEPT_CHECK`); no budget reported for the card.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -473,20 +473,20 @@ fn class_of(len: usize) -> Option<(usize, usize)> {
     (class < POOL_CLASSES).then_some((class, cap))
 }
 
-/// Blocks given back, by class (their addresses), and their bytes.
+/// Blocks given back, by class (their addresses and idle time), and their bytes.
 struct Pool {
-    free: [Vec<usize>; POOL_CLASSES],
+    free: [VecDeque<(usize, std::time::Instant)>; POOL_CLASSES],
     bytes: usize,
 }
 
 impl Pool {
     const fn new() -> Pool {
-        Pool { free: [const { Vec::new() }; POOL_CLASSES], bytes: 0 }
+        Pool { free: [const { VecDeque::new() }; POOL_CLASSES], bytes: 0 }
     }
 
     /// A block of `class` given back before.
     fn take(&mut self, class: usize, cap: usize) -> Option<usize> {
-        let at = self.free.get_mut(class)?.pop()?;
+        let (at, _) = self.free.get_mut(class)?.pop_back()?;
         self.bytes -= cap;
         Some(at)
     }
@@ -494,13 +494,46 @@ impl Pool {
     /// Keeps the block at `at` of `class` for a later buffer; false (the
     /// caller frees it) when the pool holds [`POOL_BYTES`] already.
     fn give(&mut self, class: usize, cap: usize, at: usize) -> bool {
+        self.give_at(class, cap, at, std::time::Instant::now())
+    }
+
+    fn give_at(&mut self, class: usize, cap: usize, at: usize, now: std::time::Instant) -> bool {
         if self.bytes + cap > POOL_BYTES {
             return false;
         }
         let Some(free) = self.free.get_mut(class) else { return false };
-        free.push(at);
+        free.push_back((at, now));
         self.bytes += cap;
         true
+    }
+
+    fn expired(&mut self, now: std::time::Instant, ttl: std::time::Duration) -> Vec<(usize, usize)> {
+        let mut expired = Vec::new();
+        for (class, free) in self.free.iter_mut().enumerate() {
+            let cap = 1usize << (POOL_MIN_SHIFT + class as u32);
+            while let Some(&(_, since)) = free.front() {
+                if !ttl.is_zero() && now.saturating_duration_since(since) < ttl {
+                    break;
+                }
+                let (at, _) = free.pop_front().expect("nonempty class");
+                self.bytes -= cap;
+                expired.push((at, cap));
+            }
+        }
+        expired
+    }
+}
+
+/// Releases expired idle host mip-read pool blocks outside the pool lock.
+pub(crate) fn trim_idle(now: std::time::Instant, ttl: std::time::Duration) {
+    if !read_pool() {
+        return;
+    }
+    let expired = POOL.lock().unwrap_or_else(|e| e.into_inner()).expired(now, ttl);
+    for (at, cap) in expired {
+        let layout = std::alloc::Layout::from_size_align(cap, MEMORY_ALIGN).expect("a class's layout");
+        // SAFETY: the pool owned this idle allocation, made with this class's layout.
+        unsafe { std::alloc::dealloc(at as *mut u8, layout) };
     }
 }
 
@@ -2075,11 +2108,15 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
 /// behind the handle's entry until the drain that takes these ops has
 /// sent them (`crate::texevents::handle_shows`, `handle_sent`): that drain
 /// finds it waiting, as the registry has it before the ops are queued.
-fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
+fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, ops: Vec<Op>) {
+    exchange_key(handle, r.key, first, shape, hosted, ops);
+}
+
+fn exchange_key(handle: u64, key: [u32; 14], first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
     ops.push(Op::Shows { handle, hosted: hosted.clone() });
     add(EXCHANGED, 1);
     let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
-    crate::texevents::handle_shows(handle, r.key, first, shape, hosted);
+    crate::texevents::handle_shows(handle, key, first, shape, hosted);
     put(&mut queued, ops);
 }
 
@@ -2130,9 +2167,13 @@ struct Stored {
     users: u32,
     since: u64,
     bytes: u64,
+    /// Packed `crate::host::moment()` when this entry entered the kept side.
+    used_at: u64,
     /// With [`kept_check`]: its pieces' hashes.
     hashes: Option<Arc<Hashes>>,
 }
+
+static KEPT_BYTES_APPROX: AtomicU64 = AtomicU64::new(0);
 
 /// Every complete mip texture on the card by its name (module comment,
 /// "Kept textures"). Under the handles' lock.
@@ -2210,11 +2251,13 @@ impl Store {
         if s.users == 0 {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+            KEPT_BYTES_APPROX.store(self.kept_bytes, Relaxed);
             add(FROM_KEPT, 1);
         } else {
             add(FROM_SHOWN, 1);
         }
         s.users += 1;
+        s.used_at = crate::host::moment();
         Some((s.hosted.clone(), s.hashes.clone()))
     }
 
@@ -2231,9 +2274,13 @@ impl Store {
             }
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+            KEPT_BYTES_APPROX.store(self.kept_bytes, Relaxed);
             add(SUPERSEDED, 1);
         }
-        self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
+        self.by_name.insert(
+            name,
+            Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, used_at: crate::host::moment(), hashes },
+        );
         true
     }
 
@@ -2251,9 +2298,10 @@ impl Store {
             return;
         };
         self.tick += 1;
-        (s.since, s.bytes) = (self.tick, bytes);
+        (s.since, s.bytes, s.used_at) = (self.tick, bytes, crate::host::moment());
         self.kept.insert(self.tick, name);
         self.kept_bytes += bytes;
+        KEPT_BYTES_APPROX.store(self.kept_bytes, Relaxed);
         add(KEPT_ENTERED, 1);
         self.trim();
     }
@@ -2282,20 +2330,20 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(f.target(), kept_cap());
+        self.limit = if kept_cap().is_none() && !kept_ram_ok() {
+            kept_limit(f.target(), None).min(KEPT_RAM_LOW_CAP)
+        } else {
+            kept_limit(f.target(), kept_cap())
+        };
         self.trim_to_limit(frame);
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
         if asked == 0 {
             return;
         }
-        // (GimzzyLarp V4.8, GPL-3.0-or-later.) With the use over the target
-        // itself, free space in the texture heaps is no help: it is holes
-        // between live textures, the heaps around them stay, and counting it
-        // as room drops nothing. Kept textures go instead, at most OVER_STEP
-        // a frame, so that heaps empty and are let go. `LARP_KEPT_OVER_DROP=0`: off.
+        let floor = kept_floor();
         if over_drop() {
             let mut over = over_step(f.used, f.target());
-            while over > 0 {
+            while over > 0 && self.kept_bytes > floor {
                 let why = drop_reason(self.limit, self.kept_bytes, None).unwrap_or(crate::cardmem::KeptDrop::Target);
                 let Some(bytes) = self.drop_oldest(frame, why) else { break };
                 over = over.saturating_sub(bytes);
@@ -2305,8 +2353,12 @@ impl Store {
         // count what this trim dropped above (drop_oldest pushed it onto going) so it is not dropped twice
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
-        let mut free = kept_free_bytes(heaps, taken, going, dedicated, kept_hole_credit());
+        let near_or_over = f.used.saturating_add(f.reserve()) >= f.target();
+        let mut free = kept_free_bytes_with(heaps, taken, going, dedicated, kept_hole_credit(), near_or_over);
         while let Some(why) = drop_reason(self.limit, self.kept_bytes, Some(Room { free, asked })) {
+            if why == crate::cardmem::KeptDrop::Target && self.kept_bytes <= floor {
+                break;
+            }
             let Some(bytes) = self.drop_oldest(frame, why) else { break };
             free += bytes;
         }
@@ -2326,11 +2378,73 @@ impl Store {
         let (_, name) = self.kept.pop_first()?;
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+        KEPT_BYTES_APPROX.store(self.kept_bytes, Relaxed);
         self.note_drop(crate::host::started(), frame, s.bytes);
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::kept_dropped(why, s.bytes);
         Some(s.bytes)
+    }
+
+    fn trim_offer(&self, ms: u64, frames: u64, out: &mut Vec<crate::cardmem::trim::Candidate>) {
+        for (&tick, name) in &self.kept {
+            let Some(s) = self.by_name.get(name) else { continue };
+            if s.users != 0 || !crate::host::long_ago(s.used_at, ms, frames) {
+                continue;
+            }
+            out.push(crate::cardmem::trim::Candidate {
+                kind: crate::cardmem::trim::Kind::Mips,
+                key: [tick, 0],
+                used: s.used_at,
+                bytes: s.bytes,
+                held: false,
+                back: false,
+            });
+        }
+    }
+
+    fn drop_where(&mut self, frame: u64, which: impl Fn(&Stored) -> bool) -> Vec<Stored> {
+        let picked: Vec<u64> = self
+            .kept
+            .iter()
+            .filter(|(_, name)| self.by_name.get(name).is_some_and(&which))
+            .map(|(&since, _)| since)
+            .collect();
+        let mut dropped = Vec::with_capacity(picked.len());
+        let started = crate::host::started();
+        for since in picked {
+            if let Some(name) = self.kept.remove(&since)
+                && let Some(s) = self.by_name.remove(&name)
+            {
+                self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+                KEPT_BYTES_APPROX.store(self.kept_bytes, Relaxed);
+                self.note_drop(started, frame, s.bytes);
+                add(DROPPED, 1);
+                add(DROPPED_BYTES, s.bytes);
+                crate::cardmem::kept_dropped(crate::cardmem::KeptDrop::Target, s.bytes);
+                dropped.push(s);
+            }
+        }
+        dropped
+    }
+
+    fn trim_let_go(&mut self, chosen: &[crate::cardmem::trim::Candidate], frame: u64) -> Vec<Stored> {
+        let mut evicted = Vec::with_capacity(chosen.len());
+        let started = crate::host::started();
+        for c in chosen {
+            let tick = c.key[0];
+            let Some(name) = self.kept.remove(&tick) else { continue };
+            if let Some(s) = self.by_name.remove(&name) {
+                self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+                KEPT_BYTES_APPROX.store(self.kept_bytes, Relaxed);
+                self.note_drop(started, frame, s.bytes);
+                add(DROPPED, 1);
+                add(DROPPED_BYTES, s.bytes);
+                crate::cardmem::kept_dropped(crate::cardmem::KeptDrop::Target, s.bytes);
+                evicted.push(s);
+            }
+        }
+        evicted
     }
 }
 
@@ -2369,29 +2483,119 @@ fn over_step(used: u64, target: u64) -> u64 {
 /// GPL-3.0-or-later.
 const HOLES_CREDIT_VRAM: u64 = 15 << 30;
 
-/// `LARP_KEPT_HOLE_CREDIT` (on unless `0` or `off`, trimmed, any case):
-/// whether holes between live textures in the host texture heaps count as
-/// free space for the kept-mip target check ([`Store::trim`]).
+/// `LARP_KEPT_HOLE_CREDIT` (default OFF; explicit `1`/`on`/`true`/`yes`
+/// enables): whether holes between live textures in host texture heaps count
+/// as free space for the kept-mip target check ([`Store::trim`]). Even when
+/// enabled, fragmented holes are never credited while near or over target.
+fn parse_kept_hole_credit(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
 fn kept_hole_credit() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::portswitch::env_on("LARP_KEPT_HOLE_CREDIT"));
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| parse_kept_hole_credit(std::env::var("LARP_KEPT_HOLE_CREDIT").ok().as_deref()));
     *ON
 }
 
-/// Whether the holes in the host textures' heaps count as free space when
-/// over budget: on a card whose dedicated memory is known to be under
-/// [`HOLES_CREDIT_VRAM`] they do not, because a hole inside a heap that is
-/// still in use lowers no usage the budget sees. With no card size known the
-/// holes are credited, as before; the switch off credits them on every card.
+/// Whether fragmented holes inside live texture heaps count as free space:
+/// only when explicitly opted in (`enabled == true`) AND strictly below the
+/// target reserve (`!near_or_over`).
+#[cfg(test)]
 fn credits_holes(dedicated: u64, enabled: bool) -> bool {
-    !enabled || dedicated == 0 || dedicated >= HOLES_CREDIT_VRAM
+    credits_holes_when(dedicated, enabled, false)
+}
+
+fn credits_holes_when(dedicated: u64, enabled: bool, near_or_over: bool) -> bool {
+    enabled && !near_or_over && (dedicated == 0 || dedicated >= HOLES_CREDIT_VRAM)
 }
 
 /// The heaps' room for [`Store::trim`]'s target check: holes between live
-/// textures where [`credits_holes`], plus bytes already on their way out
-/// (`going`).
+/// textures only where [`credits_holes_when`], plus bytes already on their
+/// way out (`going`).
+#[cfg(test)]
 fn kept_free_bytes(heaps: u64, taken: u64, going: u64, dedicated: u64, enabled: bool) -> u64 {
-    let holes = if credits_holes(dedicated, enabled) { heaps.saturating_sub(taken) } else { 0 };
+    kept_free_bytes_with(heaps, taken, going, dedicated, enabled, false)
+}
+
+fn kept_free_bytes_with(heaps: u64, taken: u64, going: u64, dedicated: u64, enabled: bool, near_or_over: bool) -> u64 {
+    let holes = if credits_holes_when(dedicated, enabled, near_or_over) { heaps.saturating_sub(taken) } else { 0 };
     holes.saturating_add(going)
+}
+
+/// Minimum kept mip textures retained even while over the VRAM target
+/// (`LARP_KEPT_FLOOR_MB`, default `0` MiB — full cache eviction under VRAM
+/// pressure; ported from LMB v0.8.1).
+fn kept_floor() -> u64 {
+    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let bytes = parse_kept_floor(std::env::var("LARP_KEPT_FLOOR_MB").ok().as_deref());
+        if bytes > 0 {
+            tracing::info!(
+                mb = bytes >> 20,
+                "kept mip levels: over-budget retention floor (LARP_KEPT_FLOOR_MB)"
+            );
+        }
+        bytes
+    })
+}
+
+fn parse_kept_floor(value: Option<&str>) -> u64 {
+    let mb = value.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+    mb.min(1 << 20) << 20
+}
+
+const KEPT_RAM_LOW_CAP: u64 = 192 << 20;
+static KEPT_RAM_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn kept_ram_gate_enabled() -> bool {
+    static GATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GATE.get_or_init(|| crate::portswitch::env_on("LARP_KEPT_RAM_GATE"))
+}
+
+fn kept_ram_ok() -> bool {
+    !kept_ram_gate_enabled() || KEPT_RAM_OK.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn kept_ram_hysteresis(was_healthy: bool, physical: u64, available: u64, commit: u64) -> bool {
+    let (ram_floor, commit_floor) = if was_healthy { (6 << 30, 256 << 20) } else { (8 << 30, 512 << 20) };
+    physical > 30 << 30 && available >= ram_floor && commit >= commit_floor
+}
+
+/// Samples outside `MIPS`. One caller owns the sample until publication.
+fn sample_kept_ram() {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let now = crate::host::now_ms();
+        let next = NEXT.load(Relaxed);
+        if now < next
+            || kept_cap().is_some()
+            || !kept_ram_gate_enabled()
+            || NEXT.compare_exchange(next, u64::MAX, Acquire, Relaxed).is_err()
+        {
+            return;
+        }
+        // SAFETY: zeroed status with the structure's length, filled by Windows.
+        let mut memory: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        memory.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        let before = KEPT_RAM_OK.load(Relaxed);
+        let ok = unsafe { GlobalMemoryStatusEx(&mut memory) } != 0
+            && kept_ram_hysteresis(before, memory.ullTotalPhys, memory.ullAvailPhys, memory.ullAvailPageFile);
+        KEPT_RAM_OK.store(ok, Release);
+        NEXT.store(now + 250, Release);
+        if before != ok {
+            tracing::info!(
+                kept_ram_ok = ok,
+                physical_mib = memory.ullTotalPhys >> 20,
+                available_mib = memory.ullAvailPhys >> 20,
+                commit_mib = memory.ullAvailPageFile >> 20,
+                "kept mip levels: host memory tier changed"
+            );
+        }
+    }
 }
 
 /// The heaps' room at a look at the card ([`Store::trim`]): their free
@@ -2472,38 +2676,55 @@ fn parse_precreate(value: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod kept_hole_tests {
-    use super::{credits_holes, kept_free_bytes, HOLES_CREDIT_VRAM};
+    use super::{
+        credits_holes, credits_holes_when, kept_free_bytes, kept_free_bytes_with, kept_ram_hysteresis,
+        parse_kept_floor, parse_kept_hole_credit, HOLES_CREDIT_VRAM,
+    };
 
     #[test]
-    fn holes_credit_stops_below_fifteen_gib() {
+    fn holes_credit_is_off_by_default_and_never_credits_near_or_over_target() {
         let gib = 1u64 << 30;
         assert_eq!(HOLES_CREDIT_VRAM, 15 << 30);
+        // Default OFF unless explicitly enabled.
+        assert!(!parse_kept_hole_credit(None));
+        assert!(!parse_kept_hole_credit(Some("0")));
+        assert!(!parse_kept_hole_credit(Some("off")));
+        assert!(parse_kept_hole_credit(Some("1")));
+        assert!(parse_kept_hole_credit(Some(" true ")));
+        // Opted-in: still disabled under 15 GiB and whenever near/over target.
         assert!(credits_holes(0, true));
         assert!(credits_holes(16 * gib - (8 << 20), true));
         assert!(credits_holes(15 * gib, true));
         assert!(!credits_holes(12 * gib - (8 << 20), true));
         assert!(!credits_holes(8 * gib, true));
-        // Switch off: holes credited on every card, as before.
+        assert!(!credits_holes_when(16 * gib, true, true));
+        // Disabled: never credits holes on any card.
         for d in [0, 8 * gib, 12 * gib, 16 * gib] {
-            assert!(credits_holes(d, false), "{d}");
+            assert!(!credits_holes(d, false), "{d}");
         }
     }
 
     #[test]
-    fn small_cards_drop_kept_textures_for_real_free_bytes_not_heap_gaps() {
+    fn fragmented_heap_gaps_are_not_credited_near_target_even_on_16gb() {
         let mb = 1u64 << 20;
-        // 12 GiB card: 64 MB of heap holes do not count, 32 MB going out do.
         assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 12 << 30, true), 32 * mb);
-        // 16 GiB card, unknown size or switch off: holes count as before.
-        assert_eq!(
-            kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 16 << 30, true),
-            96 * mb
-        );
-        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 0, true), 96 * mb);
-        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 8 << 30, false), 96 * mb);
-        // No underflow when taken exceeds heaps or going is huge.
+        assert_eq!(kept_free_bytes_with(512 * mb, 448 * mb, 32 * mb, 16 << 30, true, true), 32 * mb);
+        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 16 << 30, false), 32 * mb);
+        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 16 << 30, true), 96 * mb);
         assert_eq!(kept_free_bytes(0, 100, u64::MAX, 8 << 30, true), u64::MAX);
-        assert_eq!(kept_free_bytes(0, 100, u64::MAX, 16 << 30, true), u64::MAX);
+    }
+
+    #[test]
+    fn kept_floor_and_ram_gate_match_lmb_hysteresis() {
+        assert_eq!(parse_kept_floor(None), 0);
+        assert_eq!(parse_kept_floor(Some("0")), 0);
+        assert_eq!(parse_kept_floor(Some(" 256 ")), 256 << 20);
+        let ram = 32 << 30;
+        assert!(kept_ram_hysteresis(false, ram, 8 << 30, 512 << 20));
+        assert!(!kept_ram_hysteresis(false, ram, (8 << 30) - 1, 512 << 20));
+        assert!(!kept_ram_hysteresis(false, 30 << 30, 8 << 30, 512 << 20));
+        assert!(kept_ram_hysteresis(true, ram, 6 << 30, 256 << 20));
+        assert!(!kept_ram_hysteresis(true, ram, (6 << 30) - 1, 256 << 20));
     }
 }
 
@@ -2620,6 +2841,36 @@ pub(crate) fn kept_bytes() -> u64 {
     with_mips(|m| m.store.kept_bytes)
 }
 
+/// Lock-free approximate kept mip bytes for the background VRAM trimmer.
+pub(crate) fn kept_bytes_approx() -> u64 {
+    KEPT_BYTES_APPROX.load(Relaxed)
+}
+
+/// Offers cold kept mip textures to the proactive VRAM trimmer (`Kind::Mips`).
+/// Strictly non-blocking (`MIPS.try_lock()`).
+pub(crate) fn trim_offer(ms: u64, frames: u64, out: &mut Vec<crate::cardmem::trim::Candidate>) {
+    let Ok(g) = MIPS.try_lock() else { return };
+    if let Some(m) = g.as_ref() {
+        m.store.trim_offer(ms, frames, out);
+    }
+}
+
+/// Evicts chosen cold kept mip textures and returns their `Arc<Hosted>`
+/// payloads for fence-gated retirement strictly outside `MIPS` lock.
+pub(crate) fn trim_let_go(chosen: &[crate::cardmem::trim::Candidate]) -> crate::cardmem::trim::Gone {
+    let mut gone = crate::cardmem::trim::Gone::none();
+    let frame = crate::frame::current();
+    let evicted = {
+        let Ok(mut g) = MIPS.try_lock() else { return gone };
+        let Some(m) = g.as_mut() else { return gone };
+        m.store.trim_let_go(chosen, frame)
+    };
+    for s in evicted {
+        gone.push(s.bytes, s.hosted);
+    }
+    gone
+}
+
 /// The store's look at the card's memory once a submission
 /// (`Host::mips_send`).
 ///
@@ -2627,6 +2878,7 @@ pub(crate) fn kept_bytes() -> u64 {
 /// at every submission as before): at most once a frame, so the split
 /// submissions of one frame do not each take the `MIPS` lock for it.
 pub(crate) fn submission() {
+    sample_kept_ram();
     static ONCE_A_FRAME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     static LAST_TRIM_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
     if *ONCE_A_FRAME.get_or_init(|| {
@@ -2639,6 +2891,308 @@ pub(crate) fn submission() {
         }
     }
     with_mips(|m| m.store.trim());
+    if crate::texheap::compacting() {
+        if COMPACT_LOOKS.fetch_add(1, Relaxed).is_multiple_of(COMPACT_EVERY) {
+            compact_soon();
+        }
+        compaction_line();
+    }
+}
+
+static COMPACT_DUE: Mutex<bool> = Mutex::new(false);
+static COMPACT_TOLD: std::sync::Condvar = std::sync::Condvar::new();
+
+fn compact_soon() {
+    static THREAD: OnceLock<()> = OnceLock::new();
+    THREAD.get_or_init(|| {
+        let spawned = std::thread::Builder::new().name("larp-mip-compaction".into()).spawn(|| {
+            loop {
+                {
+                    let mut due = COMPACT_DUE.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*due {
+                        due = COMPACT_TOLD.wait(due).unwrap_or_else(|e| e.into_inner());
+                    }
+                    *due = false;
+                }
+                compact_look();
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "kept mip levels: no thread for the heaps' compaction; none is done");
+        }
+    });
+    *COMPACT_DUE.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    COMPACT_TOLD.notify_one();
+}
+
+const COMPACT_MOST_BYTES: u64 = 32 << 20;
+const COMPACT_MOST_TEXTURES: usize = 48;
+const COMPACT_HEAPS: usize = 64;
+const SPARSE_MILLI: u64 = 500;
+const COMPACT_EVERY: u64 = 24;
+const COMPACT_MOST_REFUSED: u32 = 4;
+const COMPACT_HEAP_COOLDOWN: u64 = 120;
+
+static COMPACT_LOOKS: AtomicU64 = AtomicU64::new(0);
+static COMPACTED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn single_plane_subresources(desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    const PLANES: [DXGI_FORMAT; 13] = [
+        DXGI_FORMAT_R32G8X24_TYPELESS,
+        DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        DXGI_FORMAT_X32_TYPELESS_G8X24_UINT,
+        DXGI_FORMAT_R24G8_TYPELESS,
+        DXGI_FORMAT_D24_UNORM_S8_UINT,
+        DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+        DXGI_FORMAT_X24_TYPELESS_G8_UINT,
+        DXGI_FORMAT_NV12,
+        DXGI_FORMAT_P010,
+        DXGI_FORMAT_P016,
+        DXGI_FORMAT_420_OPAQUE,
+        DXGI_FORMAT_NV11,
+    ];
+    if PLANES.contains(&desc.Format) || desc.SampleDesc.Count != 1 {
+        return None;
+    }
+    let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
+    Some(u32::from(desc.MipLevels) * slices)
+}
+
+struct Group {
+    rank: usize,
+    hosted: Arc<Hosted>,
+    name: Option<Name>,
+    handles: Vec<u64>,
+}
+
+#[derive(Default)]
+struct CompactLook {
+    moved: usize,
+    bytes: u64,
+    refused: u32,
+}
+
+impl CompactLook {
+    fn done(&self) -> bool {
+        self.moved >= COMPACT_MOST_TEXTURES || self.bytes >= COMPACT_MOST_BYTES || self.refused >= COMPACT_MOST_REFUSED
+    }
+
+    fn cooling(cooled: &HashMap<u64, u64>, heap: u64, now: u64) -> bool {
+        heap != 0 && cooled.get(&heap).is_some_and(|&until| until > now)
+    }
+
+    fn refuse(&mut self, cooled: &mut HashMap<u64, u64>, heap: u64, now: u64) {
+        self.refused += 1;
+        COMPACTED[3].fetch_add(1, Relaxed);
+        if heap != 0 {
+            cooled.insert(heap, now.saturating_add(COMPACT_HEAP_COOLDOWN));
+        }
+    }
+
+    fn futile(&self) -> bool {
+        self.moved == 0 && self.refused > 0
+    }
+}
+
+fn compact_look() {
+    static COOLDOWN: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> = std::sync::LazyLock::new(Default::default);
+    let Some(host) = crate::host::host() else { return };
+    let Some((sparse, free)) = sparse_heaps() else { return };
+    let (order, dropped) = with_mips(|m| compact(m, &sparse));
+    drop(dropped);
+    if order.is_empty() {
+        return;
+    }
+    let now = crate::host::started();
+    let mut cooled = COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+    cooled.retain(|_, &mut until| until > now);
+    let mut look = CompactLook::default();
+    let mut placed = Vec::new();
+    let mut destination_free = free;
+    for g in order {
+        if look.done() {
+            break;
+        }
+        let heap = g.hosted.heap();
+        if CompactLook::cooling(&cooled, heap, now) {
+            continue;
+        }
+        let Some(old) = g.hosted.made() else { continue };
+        if !destination_fits(destination_free, g.hosted.bytes()) {
+            continue;
+        }
+        let Some(count) = single_plane_subresources(g.hosted.desc()) else { continue };
+        let Some((texture, size)) = crate::texheap::relocate(host, old, g.hosted.common_layout()) else {
+            look.refuse(&mut cooled, heap, now);
+            continue;
+        };
+        destination_free = destination_free.saturating_sub(size);
+        let new = g.hosted.moved(texture, size);
+        look.moved += 1;
+        look.bytes += size;
+        placed.push((g, new, count, size));
+    }
+    drop(cooled);
+    if look.futile() {
+        crate::texheap::compaction_cool_down();
+    }
+    if placed.is_empty() {
+        return;
+    }
+    let (moved, bytes, owners) = with_mips(|m| {
+        let (mut moved, mut bytes) = (0u64, 0u64);
+        let mut owners = Vec::with_capacity(placed.len());
+        for (g, new, count, size) in placed {
+            if still_movable(m, &g) {
+                relocate_shown(m, &g, &new, count);
+                moved += 1;
+                bytes += size;
+            }
+            owners.push((g, new));
+        }
+        (moved, bytes, owners)
+    });
+    drop(owners);
+    COMPACTED[0].fetch_add(moved, Relaxed);
+    COMPACTED[1].fetch_add(bytes, Relaxed);
+}
+
+fn relocate_shown(m: &mut Mips, g: &Group, new: &Arc<Hosted>, count: u32) {
+    let mut ops = vec![Op::Copy { from: g.hosted.clone(), into: new.clone(), subresources: (0..count).map(|i| (i, i)).collect() }];
+    for &handle in &g.handles {
+        let Ok(r) = record_in(&mut m.slots, handle) else { continue };
+        let Some((first, shape, _)) = r.shown.clone() else { continue };
+        let key = r.key;
+        if let Some(l) = r.loaded.as_mut() {
+            l.relocating(g.hosted.clone());
+        }
+        exchange_key(handle, key, first, shape.clone(), new.clone(), std::mem::take(&mut ops));
+        r.shown = Some((first, shape, new.clone()));
+    }
+    if let Some(s) = g.name.and_then(|name| m.store.by_name.get_mut(&name))
+        && Arc::ptr_eq(&s.hosted, &g.hosted)
+    {
+        s.hosted = new.clone();
+    }
+}
+
+fn still_movable(m: &mut Mips, g: &Group) -> bool {
+    let all_show = g.handles.iter().all(|&handle| {
+        record_in(&mut m.slots, handle).is_ok_and(|r| {
+            r.shown.as_ref().is_some_and(|(_, _, h)| Arc::ptr_eq(h, &g.hosted)) && movable(r, &g.hosted)
+        })
+    });
+    all_show && users_all_shown(&m.store, g)
+}
+
+fn movable(r: &Record, hosted: &Hosted) -> bool {
+    movable_parts(
+        !r.changes.is_empty(),
+        hosted.settled(),
+        r.loaded.as_deref().map(|l| (l.objects, l.unsent.is_some(), l.sent && l.relocated_from.is_none())),
+    )
+}
+
+fn movable_parts(changing: bool, settled: bool, loaded: Option<(u32, bool, bool)>) -> bool {
+    !changing && settled && loaded.is_none_or(|(objects, unsent, sent)| objects == 0 && !unsent && sent)
+}
+
+fn users_all_shown(store: &Store, g: &Group) -> bool {
+    match g.name {
+        Some(name) => store
+            .by_name
+            .get(&name)
+            .is_some_and(|s| Arc::ptr_eq(&s.hosted, &g.hosted) && s.users as usize == g.handles.len()),
+        None => g.handles.len() == 1,
+    }
+}
+
+fn destination_fits(destination_free: u64, bytes: Option<u64>) -> bool {
+    bytes.is_some_and(|bytes| bytes <= destination_free)
+}
+
+fn sparse_heaps() -> Option<(Vec<u64>, u64)> {
+    if !crate::texheap::compacting() {
+        return None;
+    }
+    let (Some([_, pooled, all]), Some([_, taken_all])) = (crate::texheap::blocks(), crate::texheap::bytes()) else {
+        return None;
+    };
+    let taken = taken_all.saturating_sub(all.saturating_sub(pooled));
+    let over_target = crate::cardmem::figures_readonly(false).is_some_and(|f| f.used > f.target());
+    if !crate::texheap::compaction_hysteresis(pooled, taken, crate::texheap::block(), over_target) {
+        return None;
+    }
+    let (sparse, free) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS)?;
+    (!sparse.is_empty() && free != 0).then_some((sparse, free))
+}
+
+fn compact(m: &mut Mips, sparse: &[u64]) -> (Vec<Group>, Vec<Stored>) {
+    let rank = |heap: u64| sparse.iter().position(|&h| h == heap);
+    let dropped = m.store.drop_where(crate::frame::current(), |s| rank(s.hosted.heap()).is_some());
+    COMPACTED[2].fetch_add(dropped.len() as u64, Relaxed);
+    (shown_in(m, rank), dropped)
+}
+
+fn shown_in(m: &Mips, rank: impl Fn(u64) -> Option<usize>) -> Vec<Group> {
+    let mut groups: HashMap<*const Hosted, Group> = HashMap::new();
+    let mut blocked: HashSet<*const Hosted> = HashSet::new();
+    for (index, slot) in m.slots.iter().enumerate() {
+        let Some(r) = slot.record.as_ref() else { continue };
+        let Some((_, _, hosted)) = r.shown.as_ref() else { continue };
+        let Some(at) = rank(hosted.heap()) else { continue };
+        let key = Arc::as_ptr(hosted);
+        if !movable(r, hosted) {
+            blocked.insert(key);
+            continue;
+        }
+        groups
+            .entry(key)
+            .or_insert_with(|| Group { rank: at, hosted: hosted.clone(), name: r.shown_name, handles: Vec::new() })
+            .handles
+            .push(handle_of(index as u32, slot.generation));
+    }
+    let mut order: Vec<Group> = groups
+        .into_iter()
+        .filter(|(key, g)| !blocked.contains(key) && users_all_shown(&m.store, g))
+        .map(|(_, g)| g)
+        .collect();
+    order.sort_by_key(|g| g.rank);
+    order
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn compacted() -> [u64; 4] {
+    std::array::from_fn(|i| COMPACTED[i].load(Relaxed))
+}
+
+fn compaction_line() {
+    if !crate::texheap::compacting() {
+        return;
+    }
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let t = last.get_or_insert_with(std::time::Instant::now);
+        if t.elapsed() < std::time::Duration::from_secs(30) {
+            return;
+        }
+        *t = std::time::Instant::now();
+    }
+    let [moved, moved_bytes, dropped, refused] = compacted();
+    if moved + dropped + refused == 0 {
+        return;
+    }
+    tracing::info!(
+        moved,
+        moved_mb = moved_bytes >> 20,
+        kept_dropped = dropped,
+        refused,
+        "texture heaps' compaction since the start: textures moved out of sparse heaps, kept ones dropped there, moves \
+         refused for room"
+    );
 }
 
 /// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
@@ -2727,6 +3281,23 @@ struct Loading {
     /// upload and exchange (its texture is in its resting state from then).
     unsent: Option<Unsent>,
     sent: bool,
+    relocated_from: Option<Arc<Hosted>>,
+}
+
+impl Loading {
+    fn relocating(&mut self, from: Arc<Hosted>) {
+        self.relocated_from.get_or_insert(from);
+    }
+
+    fn mark_sent(&mut self) -> (Option<Unsent>, Option<Arc<Hosted>>) {
+        let unsent = self.unsent.take();
+        self.sent = true;
+        (unsent, self.relocated_from.take())
+    }
+
+    fn card_source(&self, shown: &Arc<Hosted>) -> Option<Arc<Hosted>> {
+        self.sent.then(|| self.relocated_from.clone().unwrap_or_else(|| shown.clone()))
+    }
 }
 
 /// A loaded handle's upload memory, kept until its upload is on the queue.
@@ -2795,7 +3366,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         next_change: 0,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
-        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false })),
+        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false, relocated_from: None })),
     };
     let mut ops = Vec::new();
     match (&shape, &hosted) {
@@ -3110,14 +3681,16 @@ thread_local! {
 /// handle's levels are read on the card from here on ([`level_image`]),
 /// and its upload memory goes.
 pub(crate) fn sent(handle: u64) {
-    with_mips(|m| {
+    let released = with_mips(|m| {
         if let Ok(r) = record(m, handle)
             && let Some(l) = r.loaded.as_mut()
         {
-            l.unsent = None;
-            l.sent = true;
+            Some(l.mark_sent())
+        } else {
+            None
         }
     });
+    drop(released);
 }
 
 /// A reader's plain image of title level `level` of loaded handle
@@ -3193,7 +3766,7 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
                 add(IMAGES_UPLOAD, 1);
                 Some(Got::Image(plan.image(bytes)))
             }
-            None if l.sent => Some(Got::Card(hosted, plan)),
+            None if l.sent => l.card_source(&hosted).map(|src| Got::Card(src, plan)),
             None => {
                 premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} asked for: it had no upload memory"));
                 None
@@ -4143,5 +4716,108 @@ mod complete_repair_tests {
         // An empty range or reversed range never reports missing pieces.
         assert_eq!(missing_in_range(&many, (4, 4), 2048), 0);
         assert_eq!(missing_in_range(&many, (5, 4), 2048), 0);
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    fn desc(format: DXGI_FORMAT, samples: u32, dimension: D3D12_RESOURCE_DIMENSION, depth: u16, levels: u16) -> D3D12_RESOURCE_DESC {
+        D3D12_RESOURCE_DESC {
+            Dimension: dimension,
+            Width: 256,
+            Height: 256,
+            DepthOrArraySize: depth,
+            MipLevels: levels,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: samples, Quality: 0 },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn several_plane_and_multisampled_textures_are_never_moved() {
+        let d2 = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        for format in [
+            DXGI_FORMAT_D24_UNORM_S8_UINT,
+            DXGI_FORMAT_R24G8_TYPELESS,
+            DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+            DXGI_FORMAT_R32G8X24_TYPELESS,
+            DXGI_FORMAT_NV12,
+            DXGI_FORMAT_P010,
+        ] {
+            assert_eq!(single_plane_subresources(&desc(format, 1, d2, 1, 1)), None, "{format:?}");
+        }
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_R8G8B8A8_UNORM, 4, d2, 1, 1)), None);
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_BC7_UNORM, 2, d2, 1, 1)), None);
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_BC7_UNORM, 1, d2, 6, 9)), Some(54));
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_R8G8B8A8_UNORM, 1, D3D12_RESOURCE_DIMENSION_TEXTURE3D, 32, 6)), Some(6));
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_D32_FLOAT, 1, d2, 1, 1)), Some(1));
+    }
+
+    #[test]
+    fn a_texture_a_layer_object_holds_or_a_change_is_on_is_never_moved() {
+        assert!(movable_parts(false, true, None));
+        assert!(movable_parts(false, true, Some((0, false, true))));
+        assert!(!movable_parts(false, true, Some((1, false, true))));
+        assert!(!movable_parts(false, true, Some((3, false, true))));
+        assert!(!movable_parts(false, true, Some((0, true, true))));
+        assert!(!movable_parts(false, true, Some((0, false, false))));
+        assert!(!movable_parts(true, true, None));
+        assert!(!movable_parts(false, false, None));
+    }
+
+    #[test]
+    fn a_relocated_loaded_handle_reads_its_old_texture_until_the_copy_is_sent() {
+        let old = Hosted::for_test_compact(1);
+        let new = Hosted::for_test_compact(2);
+        let mut l = Loading { field: false, told: false, objects: 0, row_prefix: None, unsent: None, sent: true, relocated_from: None };
+        assert!(Arc::ptr_eq(&l.card_source(&old).unwrap(), &old));
+        l.relocating(old.clone());
+        assert!(Arc::ptr_eq(&l.card_source(&new).unwrap(), &old), "queued relocation");
+        let third = Hosted::for_test_compact(3);
+        l.relocating(new.clone());
+        assert!(Arc::ptr_eq(&l.card_source(&third).unwrap(), &old), "a second exchange before the send keeps the readable one");
+        assert!(!movable_parts(false, true, Some((l.objects, l.unsent.is_some(), l.sent && l.relocated_from.is_none()))));
+        assert!(Arc::ptr_eq(&l.card_source(&new).unwrap(), &old), "deferred send");
+        let (_, released) = l.mark_sent();
+        let released = released.expect("the old texture is handed back once sent");
+        assert!(Arc::ptr_eq(&released, &old));
+        assert!(Arc::ptr_eq(&l.card_source(&new).unwrap(), &new));
+        assert!(movable_parts(false, true, Some((l.objects, l.unsent.is_some(), l.sent && l.relocated_from.is_none()))));
+        l.sent = false;
+        assert!(l.card_source(&new).is_none());
+    }
+
+    #[test]
+    fn destination_fits_and_compact_look_caps_and_cooldown() {
+        assert!(!destination_fits(100, None));
+        assert!(!destination_fits(100, Some(101)));
+        assert!(destination_fits(100, Some(100)));
+        assert!(destination_fits(100, Some(50)));
+
+        let mut look = CompactLook::default();
+        let mut cooled = HashMap::new();
+        assert!(!look.done());
+        assert!(!look.futile());
+        assert!(!CompactLook::cooling(&cooled, 42, 10));
+        look.refuse(&mut cooled, 42, 10);
+        assert!(look.futile());
+        assert!(CompactLook::cooling(&cooled, 42, 10));
+        assert!(CompactLook::cooling(&cooled, 42, 10 + COMPACT_HEAP_COOLDOWN - 1));
+        assert!(!CompactLook::cooling(&cooled, 42, 10 + COMPACT_HEAP_COOLDOWN));
+        assert!(!CompactLook::cooling(&cooled, 0, 10));
+        look.moved = 1;
+        assert!(!look.futile());
+        look.refused = COMPACT_MOST_REFUSED;
+        assert!(look.done());
+
+        let mut byte_look = CompactLook { moved: 1, bytes: COMPACT_MOST_BYTES, refused: 0 };
+        assert!(byte_look.done());
+        byte_look.bytes = 0;
+        byte_look.moved = COMPACT_MOST_TEXTURES;
+        assert!(byte_look.done());
     }
 }

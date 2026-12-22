@@ -566,6 +566,10 @@ public:
     */
     ID3D12Heap* GetHeap() const;
 
+    /// Returns the owning heap ID, live taken bytes, total block size, and an opaque pool key
+    /// for placed allocations; zeros / NULL for committed or heap allocations.
+    void LarpGetBlockInfo(UINT64* outHeapId, UINT64* outTaken, UINT64* outSize, const void** outPool);
+
     /// Changes custom pointer for an allocation to a new value.
     void SetPrivateData(void* pPrivateData) { m_pPrivateData = pPrivateData; }
 
@@ -1012,6 +1016,21 @@ public:
     \param[out] pStats %Statistics of the current pool.
     */
     void GetStatistics(Statistics* pStats);
+    UINT64 LarpGetEmptyBytes();
+    UINT64 LarpOldestEmptyMs(UINT64 nowMs);
+    UINT64 LarpDrainEmptyBlocks(UINT64 maxKeepBytes, UINT64 idleMs, UINT64 nowMs);
+    bool LarpOwns(const void* poolKey) const;
+    void LarpCollectSparse(
+        UINT64 mostMilli,
+        void (*emit)(void* ctx, UINT64 heapId, UINT64 taken, UINT64 freeBytes),
+        void* ctx,
+        UINT64* outDenseFree);
+    HRESULT LarpAllocateInFullerBlock(
+        const ID3D12Heap* oldHeap,
+        UINT64 oldTaken,
+        UINT64 size,
+        UINT64 alignment,
+        Allocation** outAlloc);
 
     /** \brief Retrieves detailed statistics of the custom pool that are slower to calculate.
 

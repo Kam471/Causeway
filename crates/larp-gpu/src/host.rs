@@ -644,7 +644,7 @@ pub(crate) fn fresh_id() -> u64 {
 pub(crate) fn note_used(used: &std::sync::atomic::AtomicU64) {
     let now = moment();
     if used.load(Ordering::Relaxed) != now {
-        used.store(now, Ordering::Relaxed);
+        used.store(now, Ordering::Release);
     }
 }
 
@@ -787,6 +787,10 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
+    crate::cardmem::trim::start();
+    if crate::cardmem::pressed() {
+        let _ = crate::card_pool::trim(1);
+    }
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -1104,6 +1108,45 @@ pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((stamp, (bytes, Box::new(object))));
+}
+
+/// Batches many release-only retired objects under one `RETIRED_RELEASE` lock
+/// acquisition (drops immediately if no GPU submissions are pending).
+pub(crate) fn retire_release_many<T: Send + 'static>(items: impl IntoIterator<Item = (usize, T)>) {
+    let Some(stamp) = pending_retirement_stamp() else {
+        let mut count = 0u64;
+        for (_, object) in items {
+            count += 1;
+            drop(object);
+        }
+        if count != 0 {
+            RETIREMENTS[0].fetch_add(count, Ordering::Relaxed);
+        }
+        return;
+    };
+    let mut queue = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut count = 0u64;
+    for (bytes, object) in items {
+        count += 1;
+        queue.push((stamp, (bytes, Box::new(object))));
+    }
+    drop(queue);
+    if count != 0 {
+        RETIREMENTS[1].fetch_add(count, Ordering::Relaxed);
+        RETIRED_QUEUED.fetch_add(count, Ordering::Relaxed);
+    }
+}
+
+/// Synchronously drains already-completed retired objects (`RETIRED` and
+/// `RETIRED_RELEASE`) without blocking on in-flight GPU work.
+pub(crate) fn drain_completed_retired() {
+    let done_fence = finished();
+    let done = RETIRED.lock().unwrap_or_else(|e| e.into_inner()).take_ready(done_fence);
+    RETIRED_QUEUED.fetch_sub(done.len() as u64, Ordering::Relaxed);
+    drop(done);
+    let release_done = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner()).take_ready(done_fence);
+    RETIRED_QUEUED.fetch_sub(release_done.len() as u64, Ordering::Relaxed);
+    drop(release_done);
 }
 
 fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<ReleaseEntry>)>> {
@@ -8831,7 +8874,9 @@ impl Host {
         let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
         for (shadow, _) in &declared {
             if shadow.card_make_before(|size| {
-                let before = self.uav_buffer(Pool::Copies, crate::shadow::card_hash_bytes(size))?;
+                let bytes = crate::shadow::card_hash_bytes(size);
+                let before = crate::card_pool::buffer(&self.device, bytes)
+                    .or_else(|| self.uav_buffer(Pool::Copies, bytes))?;
                 name(&before, || "title buffer on the card, hashes of its pieces".into());
                 Some(before)
             }) {
@@ -11655,6 +11700,7 @@ impl HostList {
     /// ([`HostList::released`]) until it is opened again.
     pub(crate) fn release(&self) {
         self.clear();
+        self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner()).release();
         *self.leases.lock().unwrap_or_else(|e| e.into_inner()) = [None, None, None];
     }
 

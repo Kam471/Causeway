@@ -281,6 +281,8 @@ struct Piece {
     /// The PC slabs' mapping; null for a card piece (not mapped).
     data: *mut u8,
     id: u32,
+    /// Card slab heap id (0 for PC slabs).
+    heap_id: u32,
     /// A card piece never handed out: its heap was made zeroed. A piece
     /// handed out before holds what its last copy left.
     fresh: bool,
@@ -288,6 +290,15 @@ struct Piece {
 // SAFETY: D3D12 resources are free-threaded; `data` is a mapping of the
 // resource that lives as long as it.
 unsafe impl Send for Piece {}
+
+struct CardHeapMeta {
+    heap: ID3D12Heap,
+    class: usize,
+    size: u64,
+    pieces: u64,
+}
+// SAFETY: D3D12 heaps are free-threaded.
+unsafe impl Send for CardHeapMeta {}
 
 struct Class {
     free: Vec<Piece>,
@@ -301,8 +312,12 @@ struct Slabs {
     live: Mutex<Vec<bool>>,
     bytes: AtomicU64,
     next_id: AtomicU64,
-    /// Heaps, kept for the run.
+    /// Heaps (PC slabs), kept for the run.
     heaps: Mutex<Vec<ID3D12Heap>>,
+    /// Card slab heaps tracked individually so completely idle heaps can be
+    /// reclaimed under VRAM pressure ([`trim_card_slabs`]).
+    card_heaps: Mutex<Vec<(u32, CardHeapMeta)>>,
+    next_card_heap_id: std::sync::atomic::AtomicU32,
     wake: Condvar,
     wake_lock: Mutex<bool>,
     /// The worker made its first heap of every class (a stock miss before
@@ -361,6 +376,8 @@ fn slabs() -> Option<&'static Slabs> {
             bytes: AtomicU64::new(0),
             next_id: AtomicU64::new(0),
             heaps: Mutex::new(Vec::new()),
+            card_heaps: Mutex::new(Vec::new()),
+            next_card_heap_id: std::sync::atomic::AtomicU32::new(1),
             wake: Condvar::new(),
             wake_lock: Mutex::new(false),
             ready: AtomicBool::new(false),
@@ -466,7 +483,7 @@ fn make_heap(s: &Slabs, i: usize) -> bool {
             break;
         }
         let id = s.next_id.fetch_add(1, Relaxed) as u32;
-        pieces.push(Piece { resource: r, data: data.cast(), id, fresh: true });
+        pieces.push(Piece { resource: r, data: data.cast(), id, heap_id: 0, fresh: true });
     }
     if pieces.is_empty() {
         return false;
@@ -814,7 +831,7 @@ fn make_card_heap(s: &Slabs, i: usize) -> bool {
     let Some(heap) = heap else { return false; };
     crate::host::name(&heap, || format!("copy slabs, card, class {} KiB", piece >> 10));
     crate::hostmem::heap(crate::hostmem::Pool::Copies, &heap);
-    s.heaps.lock().unwrap_or_else(|e| e.into_inner()).push(heap.clone());
+    let heap_id = s.next_card_heap_id.fetch_add(1, Relaxed);
     s.card_bytes.fetch_add(size, Relaxed);
     add(C::CardHeapsMade, 1);
     add(C::CardHeapBytes, size);
@@ -822,6 +839,7 @@ fn make_card_heap(s: &Slabs, i: usize) -> bool {
     // 256 placed pieces took the worker past 250 ms at the load while the
     // class's stock was dry).
     let mut pieces = Vec::with_capacity(PUBLISH_BATCH);
+    let mut placed_total = 0u64;
     let mut any = false;
     let publish = |pieces: &mut Vec<Piece>| {
         if pieces.is_empty() {
@@ -853,14 +871,149 @@ fn make_card_heap(s: &Slabs, i: usize) -> bool {
         let placed = unsafe { host.device.CreatePlacedResource(&heap, k * piece, &rd, D3D12_RESOURCE_STATE_COMMON, None, &mut r) };
         let Some(r) = placed.ok().and(r) else { break };
         let id = s.next_id.fetch_add(1, Relaxed) as u32;
-        pieces.push(Piece { resource: r, data: std::ptr::null_mut(), id, fresh: true });
+        pieces.push(Piece { resource: r, data: std::ptr::null_mut(), id, heap_id, fresh: true });
+        placed_total += 1;
         any = true;
         if pieces.len() >= PUBLISH_BATCH {
             publish(&mut pieces);
         }
     }
     publish(&mut pieces);
+    if placed_total > 0 {
+        s.card_heaps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((heap_id, CardHeapMeta { heap, class: i, size, pieces: placed_total }));
+    } else {
+        s.card_bytes.fetch_sub(size, Relaxed);
+        crate::hostmem::heap_of_pieces_gone(crate::hostmem::Place::Card, size);
+    }
     any
+}
+
+/// Pure selector: returns the `heap_id`s of completely idle card slab heaps
+/// (all `pieces` present in `free_counts`) beyond `keep_empty` spares per class.
+fn pick_idle_card_heaps(
+    heaps: &[(u32, usize, u64)],
+    free_counts: &std::collections::HashMap<u32, u64>,
+    keep_empty: usize,
+) -> Vec<u32> {
+    let mut kept_per_class = [0usize; CLASSES];
+    let mut drop_ids = Vec::new();
+    for &(heap_id, class, total_pieces) in heaps {
+        let free = free_counts.get(&heap_id).copied().unwrap_or(0);
+        if total_pieces > 0 && free == total_pieces {
+            if let Some(kept) = kept_per_class.get_mut(class)
+                && *kept < keep_empty
+            {
+                *kept += 1;
+                continue;
+            }
+            drop_ids.push(heap_id);
+        }
+    }
+    drop_ids
+}
+
+/// Releases completely idle standing card slab heaps (where every placed piece
+/// sits unused in `free` with no external references) beyond `keep_empty`
+/// spares per size class. Returns total VRAM bytes reclaimed.
+pub(crate) fn trim_card_slabs(keep_empty: usize) -> usize {
+    let Some(s) = slabs() else { return 0 };
+    let metas: Vec<(u32, usize, u64)> = {
+        let guard = s.card_heaps.lock().unwrap_or_else(|e| e.into_inner());
+        guard.iter().map(|(id, m)| (*id, m.class, m.pieces)).collect()
+    };
+    if metas.is_empty() {
+        return 0;
+    }
+    let mut free_counts = std::collections::HashMap::<u32, u64>::new();
+    for i in 0..CLASSES {
+        let c = s.card_classes[i].lock().unwrap_or_else(|e| e.into_inner());
+        for p in &c.free {
+            if p.heap_id != 0 && crate::host::references(&p.resource) == 1 {
+                *free_counts.entry(p.heap_id).or_insert(0) += 1;
+            }
+        }
+    }
+    let drop_ids = pick_idle_card_heaps(&metas, &free_counts, keep_empty);
+    if drop_ids.is_empty() {
+        return 0;
+    }
+    let drop_set: std::collections::HashSet<u32> = drop_ids.into_iter().collect();
+    // Re-check and extract pieces atomically per class; if any piece was taken
+    // concurrently, put the extracted pieces back and skip that heap.
+    let mut verified_drop = std::collections::HashSet::<u32>::new();
+    let mut retired_pieces = Vec::<Piece>::new();
+    for i in 0..CLASSES {
+        let class_targets: Vec<(u32, u64)> = metas
+            .iter()
+            .filter(|(id, class, _)| *class == i && drop_set.contains(id))
+            .map(|(id, _, count)| (*id, *count))
+            .collect();
+        if class_targets.is_empty() {
+            continue;
+        }
+        let mut c = s.card_classes[i].lock().unwrap_or_else(|e| e.into_inner());
+        for (heap_id, expected) in class_targets {
+            let still_free = c
+                .free
+                .iter()
+                .filter(|p| p.heap_id == heap_id && crate::host::references(&p.resource) == 1)
+                .count() as u64;
+            if still_free != expected {
+                continue;
+            }
+            let mut keep = Vec::with_capacity(c.free.len());
+            for p in c.free.drain(..) {
+                if p.heap_id == heap_id {
+                    retired_pieces.push(p);
+                } else {
+                    keep.push(p);
+                }
+            }
+            c.free = keep;
+            verified_drop.insert(heap_id);
+        }
+    }
+    if verified_drop.is_empty() {
+        return 0;
+    }
+    let mut dropped_heaps = Vec::new();
+    let mut reclaimed = 0u64;
+    {
+        let mut guard = s.card_heaps.lock().unwrap_or_else(|e| e.into_inner());
+        let mut keep = Vec::with_capacity(guard.len());
+        for (id, meta) in guard.drain(..) {
+            if verified_drop.contains(&id) {
+                reclaimed = reclaimed.saturating_add(meta.size);
+                dropped_heaps.push(meta.heap);
+            } else {
+                keep.push((id, meta));
+            }
+        }
+        *guard = keep;
+    }
+    s.card_bytes.fetch_sub(reclaimed, Relaxed);
+    if reclaimed > 0 {
+        crate::hostmem::heap_of_pieces_gone(crate::hostmem::Place::Card, reclaimed);
+        tracing::info!(
+            heaps = dropped_heaps.len(),
+            reclaimed_mb = reclaimed >> 20,
+            remaining_mb = s.card_bytes.load(Relaxed) >> 20,
+            "LARP_COPY_SLABS: released idle standing card slab heaps"
+        );
+    }
+    // Release placed resources and heaps strictly outside all locks via the
+    // completion-safe retirement queue.
+    crate::host::retire_release_many(
+        retired_pieces
+            .into_iter()
+            .map(|p| (0usize, p))
+            .chain(std::iter::empty()),
+    );
+    crate::host::retire_release_many(dropped_heaps.into_iter().map(|h| (0usize, h)));
+    reclaimed.min(usize::MAX as u64) as usize
 }
 
 /// Pieces placed before they go to the stock together.
@@ -1811,5 +1964,19 @@ mod tests {
         v.making = false;
         v.worker_busy = false;
         assert_eq!(card_miss_kind(v), CardMissKind::Burst);
+    }
+
+    #[test]
+    fn trim_card_slabs_picks_only_completely_idle_heaps_past_keep_empty() {
+        let heaps = [(1, 0, 256), (2, 0, 256), (3, 0, 256), (4, 1, 16), (5, 1, 16)];
+        let mut free = std::collections::HashMap::new();
+        free.insert(1, 256); // idle
+        free.insert(2, 200); // partially live: must stay!
+        free.insert(3, 256); // idle
+        free.insert(4, 16); // idle
+        free.insert(5, 0); // all live: must stay!
+        assert_eq!(pick_idle_card_heaps(&heaps, &free, 0), vec![1, 3, 4]);
+        assert_eq!(pick_idle_card_heaps(&heaps, &free, 1), vec![3]);
+        assert_eq!(pick_idle_card_heaps(&heaps, &free, 2), Vec::<u32>::new());
     }
 }

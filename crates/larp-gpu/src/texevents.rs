@@ -558,6 +558,8 @@ pub(crate) struct Hosted {
     /// `NONE_THERE`): its views start there (`LARP_FILLED_LEVELS`, [`find`]);
     /// for `crate::texlevels` too.
     present: std::sync::atomic::AtomicU32,
+    /// Owning D3D12MA heap ID cached when the texture is placed or moved.
+    heap: AtomicU64,
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Hosted {}
@@ -764,6 +766,7 @@ impl Hosted {
             entries: Default::default(),
             rest: SHADER_READ,
             present: std::sync::atomic::AtomicU32::new(NEVER_READ),
+            heap: AtomicU64::new(0),
         })
     }
 
@@ -828,6 +831,7 @@ impl Hosted {
                     };
                     // Counted before the cell has it, so a reader that finds it
                     // finds it counted.
+                    self.heap.store(crate::texheap::heap_of(&texture).unwrap_or(0), Relaxed);
                     self.count_made(bytes, if ahead { Maker::Ahead } else { by });
                     Some((texture, bytes))
                 })
@@ -847,6 +851,7 @@ impl Hosted {
                     return HostedMake::Retry;
                 };
                 // Counted before the cell has it, so a reader that finds it finds it counted.
+                self.heap.store(crate::texheap::heap_of(&texture).unwrap_or(0), Relaxed);
                 self.count_made(bytes, if ahead { Maker::Ahead } else { by });
                 HostedMake::Made((texture, bytes))
             })
@@ -944,6 +949,42 @@ impl Hosted {
         self.made.get().map(|(_, bytes)| *bytes)
     }
 
+    /// A fresh `Hosted` carrying an already-relocated host texture placed in a fuller heap.
+    pub(crate) fn moved(&self, texture: ID3D12Resource, bytes: u64) -> Arc<Hosted> {
+        let heap = crate::texheap::heap_of(&texture).unwrap_or(0);
+        ALIVE[0].fetch_add(1, Relaxed);
+        ALIVE[1].fetch_add(bytes, Relaxed);
+        let sized = &ALIVE_BY[size_class(bytes)];
+        sized[0].fetch_add(1, Relaxed);
+        sized[1].fetch_add(bytes, Relaxed);
+        MADE[self.kind].fetch_add(1, Relaxed);
+        let made = HostedCell::new();
+        let _ = made.made.set(Some((texture, bytes)));
+        Arc::new(Hosted {
+            desc: self.desc,
+            title: self.title,
+            made,
+            ahead: OnceLock::new(),
+            kind: self.kind,
+            ready: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            rest: self.rest,
+            present: std::sync::atomic::AtomicU32::new(self.present.load(Relaxed)),
+            heap: AtomicU64::new(heap),
+        })
+    }
+
+    pub(crate) fn heap(&self) -> u64 {
+        self.heap.load(Relaxed)
+    }
+
+    pub(crate) fn common_layout(&self) -> bool {
+        false
+    }
+
     /// Whether a maker settled it: its texture was made, or the host had
     /// no memory for it.
     pub(crate) fn settled(&self) -> bool {
@@ -1026,7 +1067,13 @@ impl Hosted {
             entries: Default::default(),
             rest: SHADER_READ,
             present: std::sync::atomic::AtomicU32::new(NEVER_READ),
+            heap: AtomicU64::new(0),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_compact(sent: u64) -> Arc<Hosted> {
+        Self::for_test(sent, false)
     }
 }
 
