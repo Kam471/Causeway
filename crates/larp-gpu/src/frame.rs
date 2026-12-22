@@ -655,6 +655,7 @@ pub(crate) extern "system" fn wait(
         crate::sharpen::trim_disabled();
         crate::framewarp::WarpWork::trim_disabled();
         crate::host::tick();
+        crate::cardmem::pressure_tick(frame);
         crate::stall::start();
         crate::cpusample::start();
         crate::reflex::submit_begin();
