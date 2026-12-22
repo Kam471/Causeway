@@ -331,7 +331,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 
 ### Causeway 2.14.0
 
-- [VODKA v0.9.0](https://github.com/skuza-oss/vodka) morning commits (skuza and contributors, GPL-3.0-or-later): `8f6d27d9` null XTaskQueueGetPort guard; `ff08ad60`/`e9debac0` raw mouse reclaim and tolerant bindings startup; `ed4f9fb6` settings inline comments and key aliases; `aaca4bfe` effective-FG pacing suspension; `951d0324` full-detail reflections (adapted to existing RT Ultra table); `4740ce7b` launcher unreadable-config backup adapted; `b968b0ac` DXCache repeat probe adapted.
+- [VODKA v0.9.0](https://github.com/skuza-oss/vodka) morning commits (skuza and contributors, GPL-3.0-or-later): `8f6d27d9` null XTaskQueueGetPort guard; `ff08ad60`/`e9debac0` raw mouse reclaim and tolerant bindings startup; `ed4f9fb6` settings inline comments and key aliases; `aaca4bfe` effective-FG pacing suspension; `951d0324` full-detail reflections (adapted to existing RT Ultra table); `4740ce7b` launcher unreadable-config backup adapted; `b968b0ac` DXCache repeat probe adapted (originally `@fromthemoonx`, VODKA #4984 / clancy-larp `36fe69f`).
 - [Mothercore](https://github.com/motherforge/mothercore) v0.4.0-rc3..rc6 (GPL-3.0-or-later): `9ab8df8` FSR reset after an unrecorded/failed dispatch; `fd6a3c3` achievements token out-pointer; `d9da3bc` unused-upscaler reporting hunk.
 - [larpcity/larp](https://github.com/larpcity/larp) PR #691 (`97906ba0`, contributors, GPL-3.0-or-later): shared xasync monitor snapshots (perf only).
 - [Shiraz 2.8](https://github.com/2archiver/Shiraz) `1c58a3e` (2archiver, GPL-3.0-or-later): driver-cache working-set settle after pipelines.
