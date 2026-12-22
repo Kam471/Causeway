@@ -165,18 +165,22 @@ fn binding_info(m: &Module, mut v: V) -> Option<(u32, u32, u32, u32)> {
 }
 
 /// Whether `v` is an LDS (addrspace 3) pointer derived from a TGSM global.
+/// Conservatively treats `Phi`/`Select` pointers (and chains deeper than the
+/// trace limit) as potentially LDS so barriers protecting merged pointers are
+/// never dropped.
 fn is_lds_ptr(m: &Module, mut v: V) -> bool {
     for _ in 0..6 {
         match v {
             V::Global(g) => return m.globals[g as usize].space == 3,
             V::Inst(i) => match &m.insts[i as usize].op {
                 Op::Gep(_, base, _) | Op::Cast(Cast::Bitcast, base) => v = *base,
+                Op::Phi(_) | Op::Select(..) => return true,
                 _ => return false,
             },
             _ => return false,
         }
     }
-    false
+    true
 }
 
 /// Applies replacements everywhere across reached blocks.
@@ -230,6 +234,10 @@ impl Module {
         let mut changed = false;
 
         // 4A: Intra-block consecutive redundant barrier(9) elimination.
+        // Clear `synced` on BOTH LDS writes and LDS reads so a WAR barrier
+        // (`store -> barrier(9) -> load -> barrier(9) -> store`) is never
+        // deleted, and require both GroupSync (1) and TGSMFence (8) bits
+        // before considering the group synchronized.
         for &b in &tree.order {
             let mut synced = false;
             let mut kept = Vec::with_capacity(self.blocks[b].body.len());
@@ -239,10 +247,10 @@ impl Module {
                         changed = true;
                         continue;
                     }
-                    if mode & 1 != 0 {
+                    if mode & 9 == 9 {
                         synced = true;
                     }
-                } else if is_lds_write(self, i) {
+                } else if is_lds_write(self, i) || is_lds_read(self, i) {
                     synced = false;
                 }
                 kept.push(i);
@@ -348,12 +356,39 @@ impl Module {
             return false;
         }
         let tree = self.dominator_tree();
-        // Track values consumed by a Bitcast (where -0.0 vs +0.0 sign bit is observable).
-        let mut bitcast_used = vec![false; self.insts.len()];
+        // Track values whose zero sign bit (-0.0 vs +0.0) may be observed
+        // (bitcasts, float division, or merged through Phi/Select where a
+        // downstream observer may read the sign).
+        let mut sign_observed = vec![false; self.insts.len()];
         for &b in &tree.order {
-            for &i in &self.blocks[b].body {
-                if let Op::Cast(Cast::Bitcast, V::Inst(src)) = self.insts[i as usize].op {
-                    bitcast_used[src as usize] = true;
+            for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                match &self.insts[i as usize].op {
+                    Op::Cast(Cast::Bitcast, V::Inst(src)) => sign_observed[*src as usize] = true,
+                    // Float division shares opcode 3 (`Bin::UDiv`) with integer unsigned div.
+                    Op::Bin(Bin::UDiv, a, b_op) if self.int_bits(self.insts[i as usize].ty).is_none() => {
+                        if let V::Inst(src) = *a {
+                            sign_observed[src as usize] = true;
+                        }
+                        if let V::Inst(src) = *b_op {
+                            sign_observed[src as usize] = true;
+                        }
+                    }
+                    Op::Phi(inc) => {
+                        for &(v, _) in inc {
+                            if let V::Inst(src) = v {
+                                sign_observed[src as usize] = true;
+                            }
+                        }
+                    }
+                    Op::Select(_, t, f) => {
+                        if let V::Inst(src) = *t {
+                            sign_observed[src as usize] = true;
+                        }
+                        if let V::Inst(src) = *f {
+                            sign_observed[src as usize] = true;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -378,7 +413,7 @@ impl Module {
 
         for &b in &tree.order {
             for &i in &self.blocks[b].body {
-                if bitcast_used[i as usize] {
+                if sign_observed[i as usize] {
                     continue;
                 }
                 let Op::Select(cond, t, f) = self.insts[i as usize].op else { continue };
@@ -408,13 +443,14 @@ impl Module {
                 if !matches_guard {
                     continue;
                 }
-                // Case 1: One factor is a finite non-zero float constant -> exact for
-                // ALL values of the other.
-                let nonzero_finite_const = |v: V| self.float_k(v).is_some_and(|k| k.is_finite() && k != 0.0);
+                // Case 1: One factor is a positive finite non-zero float
+                // constant -> exact for finite values without flipping +0.0 to
+                // -0.0 via a negative constant.
+                let pos_nonzero_finite_const = |v: V| self.float_k(v).is_some_and(|k| k.is_finite() && k > 0.0);
                 // Case 2: Both factors are conservatively proven finite and bounded
                 // (< 1e18 so product cannot overflow).
-                let ok = nonzero_finite_const(a)
-                    || nonzero_finite_const(b_op)
+                let ok = pos_nonzero_finite_const(a)
+                    || pos_nonzero_finite_const(b_op)
                     || (self.provably_finite_bounded(a, 8) && self.provably_finite_bounded(b_op, 8));
                 if ok {
                     repl[i as usize] = Some(f);
@@ -443,9 +479,6 @@ impl Module {
             Op::Call(f, args) => {
                 let name = self.funcs[*f as usize].name.as_str();
                 let name = name.strip_prefix("dx.op.").unwrap_or(name);
-                if name.starts_with("saturate.") {
-                    return true; // Clamps even Inf/NaN into [0, 1].
-                }
                 let op = args.first().and_then(|&a| self.int_k(a)).map(|(_, k)| k);
                 // FMax(35) / FMin(36) of two bounded finite values stays bounded finite.
                 if name.starts_with("binary.f32") && matches!(op, Some(35 | 36)) && args.len() >= 3 {
@@ -700,10 +733,14 @@ impl Module {
                         if name.starts_with("waveReadLaneFirst.") {
                             is_wave_read_first[i as usize] = true;
                             true
-                        } else if name.starts_with("cbufferLoadLegacy.")
-                            || name == "groupId.i32"
-                            || name.starts_with("createHandleFromBinding")
-                        {
+                        } else if name.starts_with("cbufferLoadLegacy.") {
+                            // Uniform only when handle (args[1]) and row/index (args[2]) are both uniform.
+                            args.get(1).is_some_and(|&h| self.val_uniform(&uniform, h))
+                                && args.get(2).is_some_and(|&r| self.val_uniform(&uniform, r))
+                        } else if name.starts_with("createHandleFromBinding") {
+                            // Uniform only when the descriptor array index (args[2]) is uniform.
+                            args.get(2).is_some_and(|&idx| self.val_uniform(&uniform, idx))
+                        } else if name == "groupId.i32" {
                             true
                         } else if name == "annotateHandle" {
                             args.get(1).is_some_and(|&v| self.val_uniform(&uniform, v))
@@ -1071,5 +1108,192 @@ mod tests {
         });
         assert!(rewrote, "divergent consumers read the promoted value");
         assert!(m.usage().wave_ops);
+    }
+
+    #[test]
+    fn barrier_opt_preserves_war_barrier_and_requires_tgsm_fence() {
+        let mut m = Module::default();
+        let void = m.void();
+        let i32t = m.int(32);
+        let arr = m.array(16, i32t);
+        let lds = m.global("lds", arr, 3);
+        let bft = m.func_ty(void, vec![i32t, i32t]);
+        let barrier = m.function("dx.op.barrier", bft, Some(Attr::NoDuplicate), false);
+        let V::Func(barrier_id) = barrier else { unreachable!() };
+
+        let b0 = m.new_block();
+        let op80 = m.i32(80);
+        let mode9 = m.i32(9);
+        let mode1 = m.i32(1); // GroupSync without TGSMFence (bit 8)
+        let z = m.i32(0);
+        let k1 = m.i32(1);
+        let k2 = m.i32(2);
+        let p0 = m.element(b0, lds, z);
+        // store -> barrier(9) -> load -> barrier(9) -> store -> barrier(1) -> barrier(9) -> load
+        m.store(b0, p0, k1);
+        m.call(b0, barrier, vec![op80, mode9]);
+        let _r1 = m.load(b0, p0);
+        m.call(b0, barrier, vec![op80, mode9]);
+        m.store(b0, p0, k2);
+        m.call(b0, barrier, vec![op80, mode1]);
+        m.call(b0, barrier, vec![op80, mode9]);
+        let _r2 = m.load(b0, p0);
+        m.terminate(b0, Term::Ret);
+
+        let _ = m.optimize_tgsm_barriers();
+        let mode9_count = m.blocks[b0]
+            .body
+            .iter()
+            .filter(|&&i| matches!(&m.insts[i as usize].op, Op::Call(f, args) if *f == barrier_id && args.get(1) == Some(&mode9)))
+            .count();
+        assert_eq!(mode9_count, 3, "RAW, WAR, and post-mode(1) barrier(9) calls must all be preserved");
+    }
+
+    #[test]
+    fn barrier_opt_preserves_barrier_for_select_and_phi_pointers() {
+        let mut m = Module::default();
+        let void = m.void();
+        let i32t = m.int(32);
+        let arr = m.array(16, i32t);
+        let lds_a = m.global("lds_a", arr, 3);
+        let lds_b = m.global("lds_b", arr, 3);
+        let bft = m.func_ty(void, vec![i32t, i32t]);
+        let barrier = m.function("dx.op.barrier", bft, Some(Attr::NoDuplicate), false);
+        let V::Func(barrier_id) = barrier else { unreachable!() };
+
+        let b0 = m.new_block();
+        let op80 = m.i32(80);
+        let mode9 = m.i32(9);
+        let z = m.i32(0);
+        let k1 = m.i32(1);
+        let cond = m.bool(true);
+        let pa = m.element(b0, lds_a, z);
+        let pb = m.element(b0, lds_b, z);
+        let psel = m.select(b0, cond, pa, pb);
+        m.store(b0, psel, k1);
+        m.call(b0, barrier, vec![op80, mode9]);
+        let _r = m.load(b0, psel);
+        m.terminate(b0, Term::Ret);
+
+        assert!(!m.optimize_tgsm_barriers());
+        let barriers = m.blocks[b0]
+            .body
+            .iter()
+            .filter(|&&i| matches!(m.insts[i as usize].op, Op::Call(f, _) if f == barrier_id))
+            .count();
+        assert_eq!(barriers, 1);
+
+        // Also check Phi pointer directly.
+        let mut m2 = Module::default();
+        let void = m2.void();
+        let i32t = m2.int(32);
+        let arr = m2.array(16, i32t);
+        let g = m2.global("lds", arr, 3);
+        let bft = m2.func_ty(void, vec![i32t, i32t]);
+        let barrier = m2.function("dx.op.barrier", bft, Some(Attr::NoDuplicate), false);
+        let V::Func(barrier_id) = barrier else { unreachable!() };
+        let b0 = m2.new_block();
+        let b1 = m2.new_block();
+        let z = m2.i32(0);
+        let op80 = m2.i32(80);
+        let mode9 = m2.i32(9);
+        let p0 = m2.element(b0, g, z);
+        m2.terminate(b0, Term::Br(b1));
+        let ptr_ty = m2.insts[match p0 { V::Inst(id) => id as usize, _ => unreachable!() }].ty;
+        let phi_id = m2.insts.len() as u32;
+        m2.insts.push(Inst { ty: ptr_ty, op: Op::Phi(vec![(p0, b0)]) });
+        m2.blocks[b1].phis.push(phi_id);
+        let k1 = m2.i32(1);
+        m2.store(b1, V::Inst(phi_id), k1);
+        m2.call(b1, barrier, vec![op80, mode9]);
+        let _r = m2.load(b1, V::Inst(phi_id));
+        m2.terminate(b1, Term::Ret);
+        assert!(!m2.optimize_tgsm_barriers());
+        let barriers = m2.blocks[b1]
+            .body
+            .iter()
+            .filter(|&&i| matches!(m2.insts[i as usize].op, Op::Call(f, _) if f == barrier_id))
+            .count();
+        assert_eq!(barriers, 1);
+    }
+
+    #[test]
+    fn reg_opt_does_not_promote_cbuffer_load_with_divergent_row_index() {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let i1t = m.int(1);
+        let i8t = m.int(8);
+        let bind = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let create_ty = m.func_ty(i32t, vec![i32t, bind, i32t, i1t]);
+        let create = m.function("dx.op.createHandleFromBinding", create_ty, Some(Attr::ReadNone), false);
+        let row_ty = m.named_struct("dx.types.CBufLegacy", vec![i32t; 4]);
+        let legacy_ty = m.func_ty(row_ty, vec![i32t, i32t, i32t]);
+        let legacy = m.function("dx.op.cbufferLoadLegacy.i32", legacy_ty, Some(Attr::ReadOnly), false);
+        let wave_ty = m.func_ty(i32t, vec![i32t]);
+        let wave = m.function("dx.op.waveGetLaneIndex", wave_ty, Some(Attr::ReadOnly), false);
+
+        let b0 = m.new_block();
+        let b1 = m.new_block();
+        let c0 = m.i32(0);
+        let c2 = m.i8(2);
+        let bind_v = m.aggregate(bind, &[c0, c0, c0, c2]);
+        let op217 = m.i32(217);
+        let op59 = m.i32(59);
+        let op111 = m.i32(111);
+        let false_v = m.bool(false);
+        let h = m.call(b0, create, vec![op217, bind_v, c0, false_v]);
+        let lane = m.call(b0, wave, vec![op111]);
+        // Divergent row index (`lane`)!
+        let row = m.call(b0, legacy, vec![op59, h, lane]);
+        let e = m.extract(b0, row, 0);
+        let k5 = m.i32(5);
+        let derived = m.bin(b0, Bin::Add, e, k5);
+        let V::Inst(derived_id) = derived else { unreachable!() };
+        for _ in 0..4 {
+            m.bin(b0, Bin::Add, lane, derived);
+        }
+        // Push past the 320-instruction UR promotion threshold.
+        for _ in 0..320 {
+            let a = m.i32(1);
+            let b = m.i32(2);
+            m.bin(b0, Bin::Add, a, b);
+        }
+        m.terminate(b0, Term::Br(b1));
+        m.terminate(b1, Term::Ret);
+
+        let _ = m.relieve_register_pressure();
+        let promoted_divergent = m.insts.iter().any(|inst| {
+            let Op::Call(f, args) = &inst.op else { return false };
+            m.funcs[*f as usize].name == "dx.op.waveReadLaneFirst.i32"
+                && args.get(1) == Some(&V::Inst(derived_id))
+        });
+        assert!(!promoted_divergent, "cbufferLoadLegacy with divergent row index must not be promoted as uniform");
+    }
+
+    #[test]
+    fn finite_legacy_mul_keeps_guard_for_negative_const() {
+        let mut m = Module::default();
+        let f32t = m.float();
+        let i32t = m.int(32);
+        let b0 = m.new_block();
+        let cft = m.func_ty(f32t, vec![i32t]);
+        let inp = m.function("dx.op.loadInput.f32", cft, Some(Attr::ReadNone), false);
+        let op4 = m.i32(4);
+        let x = m.call(b0, inp, vec![op4]);
+        let neg2 = m.f32((-2.0f32).to_bits());
+        let zero = m.f32(0);
+        let prod = m.bin(b0, Bin::Mul, x, neg2);
+        let az = m.cmp(b0, pred::OEQ, x, zero);
+        let bz = m.cmp(b0, pred::OEQ, neg2, zero);
+        let z = m.bin(b0, Bin::Or, az, bz);
+        let sel = m.select(b0, z, zero, prod);
+        let arr = m.array(4, f32t);
+        let g = m.global("out", arr, 3);
+        let z0 = m.i32(0);
+        let p = m.element(b0, g, z0);
+        m.store(b0, p, sel);
+        m.terminate(b0, Term::Ret);
+
+        assert!(!m.simplify_finite_legacy_muls());
     }
 }
