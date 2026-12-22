@@ -63,8 +63,14 @@ pub(super) fn parse_swapchain_buffers(raw: Option<&str>) -> u32 {
 /// path, and the native path defaults to three with `LARP_SWAPCHAIN_BUFFERS`
 /// (2/off restores the old two).
 pub(crate) fn buffers() -> u32 {
-    if let Some(asked) = std::env::var("LARP_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
-        return asked.clamp(2, 8);
+    static SL_OVERRIDE: OnceLock<Option<u32>> = OnceLock::new();
+    if let Some(asked) = *SL_OVERRIDE.get_or_init(|| {
+        std::env::var("LARP_SL_BUFFERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map(|n| n.clamp(2, 8))
+    }) {
+        return asked;
     }
     if crate::dlssfg::streamline_selected() {
         return 4;
@@ -74,7 +80,7 @@ pub(crate) fn buffers() -> u32 {
 }
 
 fn frame_generation_off() -> bool {
-    crate::dlssfg::asked() == 0
+    !crate::dlssfg::generator_effective()
 }
 
 /// Zero leaves the existing present flight queue unbounded.
@@ -212,7 +218,7 @@ pub(crate) fn present_vblanks(hwnd: HWND, sync: u32, flags: DXGI_PRESENT, genera
         vsync: sync == 1,
         // ALLOW_TEARING on the chain is a capability. Only the Present flags enable it.
         tearing: flags.contains(DXGI_PRESENT_ALLOW_TEARING),
-        generating: generating || crate::dlssfg::generating(),
+        generating: generating || (crate::dlssfg::generator_effective() && crate::dlssfg::generating()),
         warping: crate::framewarp::active(),
         cap_pacing: !crate::frame::adaptive_holding(),
     };

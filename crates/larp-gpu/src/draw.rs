@@ -2080,14 +2080,15 @@ fn constant_needs_bound(reads: &[(u32, u32, u32)], dword: u32, size: u32) -> boo
 /// or past the view's size.
 fn constant_bounds_for(reads: &[(u32, u32, u32)], view: impl Fn(u32) -> Option<View>) -> Vec<u32> {
     let mut bounds = Vec::new();
-    for &(dword, _, _) in reads {
-        let Some(k) = dword.checked_div(8) else {
+    for &(dword, end, computed) in reads {
+        if dword % 8 != 0 {
             continue;
-        };
+        }
+        let k = dword / 8;
         let Some(View::Constant(_, size)) = view(k) else {
             continue;
         };
-        if constant_needs_bound(reads, dword, size) {
+        if computed > 0 || end > size {
             bounds.push(k);
         }
     }
@@ -7578,10 +7579,7 @@ impl State {
                 &selected[..]
             };
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
-            // Constant views of this table whose reads leave their descriptor
-            // size (`LARP_PROMOTED_CBV_BOUNDS`): their table-list word must
-            // name a bounded raw view rather than the title heap's offset.
-            let bounds = constant_bounds(&table_plan.constant_reads, |k| crate::descriptor::view(table + u64::from(k) * 32));
+            let mut computed_bounds: Option<Vec<u32>> = None;
             // (`LARP_CPU_WAVE3`, vodka 6ccc959) A list that stands, under the
             // counts it was walked under, with no work owed, read whole by the
             // stage with no twin and no bytes' slot shown as a view: what
@@ -7604,21 +7602,36 @@ impl State {
                 && built.counts == now
                 && built.owed == 0
                 && built.found.is_empty()
-                && built.bounds.as_slice() == bounds.as_slice()
                 && reach as usize <= built.words.len()
                 && (built.bytes.is_empty() || !(table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0)))
             {
-                crate::tablefill::add(crate::tablefill::N::Found, 1);
-                crate::tablefill::add(crate::tablefill::N::Skipped, 1);
-                starts.push(Placed {
-                    slot,
-                    source: Source::Table(at),
-                    len: built.words.len(),
-                    chunk: built.chunk,
-                    offset: built.offset,
-                });
-                continue;
+                let bounds_match = if table_plan.constant_reads.is_empty() && built.bounds.is_empty() {
+                    true
+                } else {
+                    let b = computed_bounds.insert(constant_bounds(&table_plan.constant_reads, |k| {
+                        crate::descriptor::view(table + u64::from(k) * 32)
+                    }));
+                    built.bounds.as_slice() == b.as_slice()
+                };
+                if bounds_match {
+                    crate::tablefill::add(crate::tablefill::N::Found, 1);
+                    crate::tablefill::add(crate::tablefill::N::Skipped, 1);
+                    starts.push(Placed {
+                        slot,
+                        source: Source::Table(at),
+                        len: built.words.len(),
+                        chunk: built.chunk,
+                        offset: built.offset,
+                    });
+                    continue;
+                }
             }
+            // Constant views of this table whose reads leave their descriptor
+            // size (`LARP_PROMOTED_CBV_BOUNDS`): their table-list word must
+            // name a bounded raw view rather than the title heap's offset.
+            let bounds = computed_bounds.unwrap_or_else(|| {
+                constant_bounds(&table_plan.constant_reads, |k| crate::descriptor::view(table + u64::from(k) * 32))
+            });
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);

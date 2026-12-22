@@ -890,11 +890,11 @@ pub(crate) mod cold {
         budget != 0 && budget <= TIGHT_CARD
     }
 
-    /// `LARP_COLD_PSO_EVICT` as `setting`: off unless set to anything but
-    /// `0`/`off`/`false`/`no` (off by default since 0.5 test5: night
+    /// `LARP_COLD_PSO_EVICT` as `setting`: off unless set to a non-empty value
+    /// other than `0`/`off`/`false`/`no` (off by default since 0.5 test5: night
     /// pipelines let go were made again late, distant building lights popped in).
     pub(crate) fn enabled_from(setting: Option<&str>) -> bool {
-        setting.is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+        setting.is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no"))
     }
 
     /// Whether cold pipelines may be let go at all (`LARP_COLD_PSO_EVICT`).
@@ -1311,7 +1311,7 @@ mod cold_tests {
         assert!(!enabled_from(None));
         assert!(enabled_from(Some("1")));
         assert!(enabled_from(Some("on")));
-        for off in ["0", "off", " FALSE ", "no"] {
+        for off in ["", "  ", "0", "off", " FALSE ", "no"] {
             assert!(!enabled_from(Some(off)), "{off}");
         }
         // LARP_COLD_PSO_AFTER_S: 120 s, 90 s on a tight card, at least 30 s.

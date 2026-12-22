@@ -233,13 +233,23 @@ fn border_component(value: f32) -> f32 {
     }
 }
 
-/// `LARP_SAMPLER_UPSCALER_BIAS` (default on, `0` or `off` restores): the
-/// console sampler's second LOD bias is added to the first. Source: VIvidia
+/// `LARP_SAMPLER_UPSCALER_BIAS` (default off; `1`/`on`/`true`/`yes` enables):
+/// the console sampler's second LOD bias is added to the first. Source: VIvidia
 /// f96e81f (RedLightDOWN), GPL-3.0; only that fork reads the word, and the
 /// effect on the picture is not checked on the rig.
+fn parse_upscaler_bias(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
 fn upscaler_bias_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::said_switch("LARP_SAMPLER_UPSCALER_BIAS", crate::switch_on("LARP_SAMPLER_UPSCALER_BIAS"), "sampler second LOD bias"))
+    *ON.get_or_init(|| {
+        let on = parse_upscaler_bias(std::env::var("LARP_SAMPLER_UPSCALER_BIAS").ok().as_deref());
+        crate::said_switch("LARP_SAMPLER_UPSCALER_BIAS", on, "sampler second LOD bias")
+    })
 }
 
 /// The host's LOD bias for a console sampler's two: VIvidia found the title
@@ -370,6 +380,16 @@ mod tests {
         w[16] = 8;
         assert_eq!(console(&w, true).Filter.0, 0x5);
         assert_eq!(console(&w, true).ComparisonFunc, D3D12_COMPARISON_FUNC_NEVER);
+    }
+
+    #[test]
+    fn upscaler_bias_is_opt_in_default_off() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("FALSE"), Some(" no "), Some("2")] {
+            assert!(!parse_upscaler_bias(off), "{off:?}");
+        }
+        for on in [Some("1"), Some(" on "), Some("TRUE"), Some("Yes")] {
+            assert!(parse_upscaler_bias(on), "{on:?}");
+        }
     }
 
     #[test]
