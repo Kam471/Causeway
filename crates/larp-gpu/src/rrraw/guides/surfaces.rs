@@ -34,9 +34,6 @@ pub(crate) const GLASS_OWNERS: Slot = (1, 40);
 pub(crate) const BIAS_BYTES: usize = water::BIAS_AT as usize + 4;
 
 const FRAMES_KEPT: usize = 8;
-/// Bounded sequence lag for matching captures on direct-recording lists where
-/// `RENDER_SEQUENCE` may advance between capture and evaluate.
-const MAX_FRAME_LAG: u64 = 4;
 const SURFACE_FORMATS: &[DXGI_FORMAT] =
     &[DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS];
 const DEPTH_FORMATS: &[DXGI_FORMAT] = &[
@@ -510,6 +507,16 @@ pub(crate) fn capture_key() -> Option<FrameKey> {
     SUBMITTED.get().or_else(|| TRANSLATING.get()).or_else(render_key)
 }
 
+/// Resolves the surface capture key for a specific `BootFrame`, falling back
+/// to the frame's own `(generation, sequence)` instead of global `RENDER_SEQUENCE`
+/// on direct-recording lists where TLS `SUBMITTED`/`TRANSLATING` keys are absent.
+pub(crate) fn capture_key_for(frame: state::BootFrame) -> Option<FrameKey> {
+    SUBMITTED.get().or_else(|| TRANSLATING.get()).or(Some(FrameKey::Boot {
+        generation: frame.generation,
+        sequence: frame.sequence,
+    }))
+}
+
 pub(crate) type PrefixLayouts = Vec<(Arc<HostTexture>, Option<u32>)>;
 
 fn prefix_layout0(layouts: &PrefixLayouts, copy: &Arc<HostTexture>) -> Option<u32> {
@@ -747,85 +754,21 @@ fn note_views(
 }
 
 fn lookup_frame(frames: &mut Vec<(FrameKey, Held)>, frame: FrameKey, consume: bool) -> Held {
-    lookup_frame_nearest(frames, frame, 0, consume)
-}
-
-fn lookup_frame_nearest(
-    frames: &mut Vec<(FrameKey, Held)>,
-    frame: FrameKey,
-    max_lag: u64,
-    consume: bool,
-) -> Held {
-    let exact = frames.iter().position(|(key, _)| *key == frame);
-    let chosen = exact.or_else(|| {
-        if max_lag == 0 {
-            return None;
-        }
-        let FrameKey::Boot { generation, sequence } = frame else {
-            return None;
-        };
-        frames
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, (key, held))| match *key {
-                FrameKey::Boot {
-                    generation: g,
-                    sequence: s,
-                } if g == generation
-                    && s <= sequence
-                    && sequence.saturating_sub(s) <= max_lag
-                    && !held.is_empty() =>
-                {
-                    Some((s, idx))
-                }
-                _ => None,
-            })
-            .max_by_key(|(s, _)| *s)
-            .map(|(_, idx)| idx)
-    });
-    let Some(at) = chosen else {
+    let Some(at) = frames.iter().position(|(key, _)| *key == frame) else {
         return Held::default();
     };
-    let mut held = if consume {
+    if consume {
         frames.remove(at).1
     } else {
         frames[at].1.clone()
-    };
-    // If `WATER_RESOLVE` landed on an adjacent frame within `max_lag`, keep its
-    // owners paired rather than dropping water owners on direct-list timing skew.
-    if max_lag > 0
-        && held.water_seen
-        && !held.water_owners_seen
-        && let FrameKey::Boot { generation, sequence } = frame
-        && let Some((_, donor)) = frames
-            .iter()
-            .filter_map(|(key, h)| match *key {
-                FrameKey::Boot {
-                    generation: g,
-                    sequence: s,
-                } if g == generation
-                    && s <= sequence
-                    && sequence.saturating_sub(s) <= max_lag
-                    && h.water_owners_seen
-                    && h.water_owners.is_some() =>
-                {
-                    Some((s, h))
-                }
-                _ => None,
-            })
-            .max_by_key(|(s, _)| *s)
-    {
-        held.water_owners_seen = true;
-        held.water_owners = donor.water_owners.clone();
     }
-    held
 }
 
 pub(crate) fn take(frame: FrameKey) -> Held {
     if !frame.current() {
         return Held::default();
     }
-    let mut held = lookup_frame_nearest(&mut frames(), frame, MAX_FRAME_LAG, false);
+    let mut held = lookup_frame(&mut frames(), frame, false);
     LOCAL.with(|local| {
         if let Some(local) = local.borrow().as_ref() {
             held.merge(local.lock().unwrap_or_else(|e| e.into_inner()).clone());
@@ -834,9 +777,8 @@ pub(crate) fn take(frame: FrameKey) -> Held {
     held
 }
 
-/// A Beer evaluate consumes the submitted app frame (or the latest captured
-/// frame within `MAX_FRAME_LAG` when direct-list submission skewed
-/// `RENDER_SEQUENCE`), plus earlier passes of its own list.
+/// A Beer evaluate consumes only the submitted app frame (or earlier passes of
+/// its own list). Captures from earlier or later frames are never substituted.
 pub(crate) fn take_for_eval(frame: FrameKey) -> Held {
     if matches!(frame, FrameKey::Legacy(_)) {
         return take(frame);
@@ -845,7 +787,7 @@ pub(crate) fn take_for_eval(frame: FrameKey) -> Held {
         RING_MISS.fetch_add(1, Relaxed);
         return Held::default();
     }
-    let mut held = lookup_frame_nearest(&mut frames(), frame, MAX_FRAME_LAG, true);
+    let mut held = lookup_frame(&mut frames(), frame, true);
     LOCAL.with(|local| {
         if let Some(local) = local.borrow().as_ref() {
             held.merge(std::mem::take(&mut *local.lock().unwrap_or_else(|e| e.into_inner())));
@@ -1292,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn rrraw_surfaces_nearest_frame_matches_within_bounded_window_and_bridges_owners() {
+    fn rrraw_surfaces_exact_frame_key_rejects_lag_and_does_not_bridge_owners() {
         let boot = |sequence| FrameKey::Boot { generation: 1, sequence };
         let owners_view = || TitleView::of_copy(test_owners_copy(), Kind::Shader);
         let mut ring = vec![
@@ -1319,18 +1261,50 @@ mod tests {
                 },
             ),
         ];
-        // Sequence 12 misses exact key, picks latest <= 12 within MAX_FRAME_LAG (seq 11) and bridges owners from seq 10.
-        let hit = lookup_frame_nearest(&mut ring, boot(12), MAX_FRAME_LAG, true);
-        assert!(hit.water_seen);
-        assert!(hit.water_owners_seen && hit.water_owners.is_some());
-        // Sequence 15 is in the future relative to 12 and must not be consumed.
-        assert_eq!(ring.len(), 2);
-        // Beyond MAX_FRAME_LAG (seq 20 vs remaining seq 15 -> lag 5 > 4) returns empty.
-        let stale = lookup_frame_nearest(&mut ring, boot(20), MAX_FRAME_LAG, true);
-        assert!(stale.is_empty());
+        // Any lag >= 1 must miss instead of stamping stale captures into moving frames.
+        for missed in [12, 13, 14, 16, 20] {
+            let hit = lookup_frame(&mut ring, boot(missed), true);
+            assert!(hit.is_empty(), "frame {missed} matched stale capture");
+        }
+        assert_eq!(ring.len(), 3);
         // Different generation never matches.
-        let other_gen = FrameKey::Boot { generation: 2, sequence: 15 };
-        assert!(lookup_frame_nearest(&mut ring, other_gen, MAX_FRAME_LAG, true).is_empty());
+        let other_gen = FrameKey::Boot { generation: 2, sequence: 11 };
+        assert!(lookup_frame(&mut ring, other_gen, true).is_empty());
+        // Exact match consumes seq 11 without bridging water_owners from seq 10.
+        let exact = lookup_frame(&mut ring, boot(11), true);
+        assert!(exact.water_seen);
+        assert!(!exact.water_owners_seen && exact.water_owners.is_none());
+        assert_eq!(ring.len(), 2);
+    }
+
+    #[test]
+    fn rrraw_surfaces_capture_key_for_uses_boot_frame_without_tls() {
+        let token = state::Token {
+            title_frame: 9,
+            serial: 3,
+            raw: true,
+            issued: true,
+            knobs: state::Knobs::BOOT,
+        };
+        let frame = state::BootFrame {
+            sequence: 1234,
+            generation: 7,
+            id: 3,
+            token,
+        };
+        // Without SUBMITTED/TRANSLATING TLS keys, capture_key_for uses BootFrame directly
+        // rather than global RENDER_SEQUENCE.
+        render_frame_begins();
+        assert_eq!(
+            capture_key_for(frame),
+            Some(FrameKey::Boot { generation: 7, sequence: 1234 })
+        );
+        // When TRANSLATING is installed, it still takes precedence.
+        let override_key = FrameKey::Boot { generation: 7, sequence: 9999 };
+        assert_eq!(
+            translating(Some(override_key), None, || capture_key_for(frame)),
+            Some(override_key)
+        );
     }
 
     #[test]

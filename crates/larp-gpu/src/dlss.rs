@@ -2160,7 +2160,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     };
     let surface_key = boot_raw
         .filter(|frame| frame.token.knobs.guides)
-        .and_then(|_| crate::rrraw::guides::surfaces::capture_key());
+        .and_then(crate::rrraw::guides::surfaces::capture_key_for);
     let raw_route = boot_raw.is_some() || raw_eval.raw;
     let mut raw_exit = RawExit::new(raw_eval != crate::rrraw::state::Eval::STOCK, crate::rrraw::evaluated);
     raw_exit.boot = boot_raw;
@@ -2337,8 +2337,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             );
             let fits = slot.as_ref().is_some_and(|f| {
                 f.output == upscale
-                    && render[0] <= f.render[0]
-                    && render[1] <= f.render[1]
+                    && feature_size_fits(rr, f.render, if rr { wanted_render } else { render })
                     && (f.auto_exposure || !auto_exposure)
                     && f.rr == rr
             });
@@ -2349,6 +2348,36 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             } else if *refused == Some(asked) {
                 (None, slot.take())
             } else {
+                // Under LARP_DLSS_SR_IDLE_RELEASE / LARP_LOW_MEMORY on tight or pressed cards,
+                // release the idle SR feature before creating RR so both scratch heaps never overlap.
+                let displaced_sr = if rr && slot.as_ref().is_some_and(|f| !f.rr) {
+                    let mib = dedicated_mib();
+                    let tight = vram_tight_for(render, upscale, mib);
+                    let room = sr_room_now(render, upscale, mib);
+                    if should_release_sr_before_rr_create(sr_idle_release_on(), room, tight) {
+                        slot.take().inspect(|old_sr| {
+                            tracing::info!(
+                                ?room,
+                                tight,
+                                dedicated_mib = mib,
+                                sr_render = format_args!("{}x{}", old_sr.render[0], old_sr.render[1]),
+                                rr_render = format_args!("{}x{}", wanted_render[0], wanted_render[1]),
+                                "DLSS: releasing idle Super Resolution feature before creating Ray Reconstruction (LARP_DLSS_SR_IDLE_RELEASE / LARP_LOW_MEMORY)"
+                            );
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(old_sr) = displaced_sr {
+                    if ngx_release_async_on() {
+                        crate::host::retire(old_sr);
+                    } else {
+                        drop(old_sr);
+                    }
+                }
                 made_here = true;
                 let made = {
                     let _held = lock();
@@ -2399,55 +2428,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // Vertex 3.1.2 G3): both ask this evaluation to reset RR history.
         let held_reset = rr && ctx.hold_reset.swap(false, Relaxed);
         let eval_reset = eval_reset_for(reset, rr, held_reset, made_here, rr_feature_reset_on());
-        // The guides, decoded on this list right before the evaluation.
-        let mut raw_hit_recorded = false;
-        let guides = match &rr_inputs {
-            Some((guides, camera)) => {
-                let call = GuideCall {
-                    camera,
-                    color: input_resource(list, title_color),
-                    render,
-                    depth: input_resource(list, title_depth),
-                    planes,
-                    depth_inverted,
-                    title_depth,
-                    title_jitter,
-                    raw_route,
-                    boot_raw,
-                    raw_depth,
-                    trace_camera,
-                    surface_key,
-                };
-                match rr_guides(list, guides, &call) {
-                    Ok((outputs, has_hit)) => {
-                        if raw_route {
-                            raw_hit_recorded = has_hit;
-                        }
-                        Some((outputs, has_hit))
-                    }
-                    Err(error) => {
-                        let why = error.why();
-                        // A raw evaluate that fails leaves stock Ray Reconstruction
-                        // alone; a boot raw failure also taints its boot frame.
-                        if let Some(frame) = boot_raw {
-                            crate::rrraw::state::boot_refused(frame, why);
-                            raw_rr_failed(why, None);
-                        } else if raw_route {
-                            raw_rr_failed(why, None);
-                        } else {
-                            handle_rrdecode_error(
-                                error,
-                                |why| rr_broke(why),
-                                |why| rr_fell_back(Some(why), render, None),
-                            );
-                        }
-                        state.after_foreign(list);
-                        return;
-                    }
-                }
-            }
-            None => None,
-        };
+        let safe_scale = sanitize_mv_scale(scale);
+        let motion_scale_uv = [
+            safe_scale[0] / render[0].max(1) as f32,
+            safe_scale[1] / render[1].max(1) as f32,
+        ];
+        // Prepare RR reactive/bias mask + HDR firefly sanitization BEFORE `rr_guides`
+        // (matching LMB v0.8.1) so mask barriers flush cleanly before the guide/decode passes.
         let mut rr_mask_ptr: *mut c_void = std::ptr::null_mut();
         let mut rr_color_ptr: *mut c_void = color;
         let _restore_rr_masks = if rr {
@@ -2512,10 +2499,63 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                         "DLSS Ray Reconstruction: continuous RR mask + HDR firefly guard active (LARP_DLSS_RR_MASK / LARP_RR_SANITIZE_COLOR)"
                     );
                 }
+                crate::barriers::flush(list);
             }
             Some((restore_reactive, restore_transparency))
         } else {
             None
+        };
+        // The guides, decoded on this list right before the evaluation.
+        let mut raw_hit_recorded = false;
+        let guides = match &rr_inputs {
+            Some((guides, camera)) => {
+                let call = GuideCall {
+                    camera,
+                    color: input_resource(list, title_color),
+                    render,
+                    depth: input_resource(list, title_depth),
+                    vectors: input_resource(list, title_vectors),
+                    motion_scale_uv,
+                    eval_reset,
+                    planes,
+                    depth_inverted,
+                    title_depth,
+                    title_jitter,
+                    raw_route,
+                    boot_raw,
+                    raw_depth,
+                    trace_camera,
+                    surface_key,
+                };
+                match rr_guides(list, guides, &call) {
+                    Ok((outputs, has_hit, specmv)) => {
+                        if raw_route {
+                            raw_hit_recorded = has_hit;
+                        }
+                        Some((outputs, has_hit, specmv))
+                    }
+                    Err(error) => {
+                        let why = error.why();
+                        // A raw evaluate that fails leaves stock Ray Reconstruction
+                        // alone; a boot raw failure also taints its boot frame.
+                        if let Some(frame) = boot_raw {
+                            crate::rrraw::state::boot_refused(frame, why);
+                            raw_rr_failed(why, None);
+                        } else if raw_route {
+                            raw_rr_failed(why, None);
+                        } else {
+                            handle_rrdecode_error(
+                                error,
+                                |why| rr_broke(why),
+                                |why| rr_fell_back(Some(why), render, None),
+                            );
+                        }
+                        state.after_foreign(list);
+                        return;
+                    }
+                }
+            }
+            None => None,
         };
         let (_, bind_exposure) = resolve_exposure_contract(
             rr,
@@ -2529,7 +2569,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         crate::cardzones::own(list, "layer: upscaler (DLSS)");
         let result = {
             let _held = lock();
-            if let (Some((outputs, has_hit)), Some((_, camera))) = (&guides, &rr_inputs) {
+            if let (Some((outputs, has_hit, specmv)), Some((_, camera))) = (&guides, &rr_inputs) {
                 let reactive = outputs.reactive.as_ref().map(ID3D12Resource::as_raw);
                 let mut kept = feature.camera.lock().unwrap_or_else(|e| e.into_inner());
                 *kept = if rr_camera_rh() { apply_rr_camera_rh(*camera) } else { *camera };
@@ -2542,6 +2582,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     *has_hit,
                     &mut *kept,
                 );
+                let specmv_ptr = specmv.as_ref().map_or(std::ptr::null_mut(), ID3D12Resource::as_raw);
+                map.set_resource(c"MotionVectorsReflection", specmv_ptr);
+                if let Some(specmv_res) = specmv {
+                    list.keep(specmv_res);
+                }
                 let effective_mask = if !rr_mask_ptr.is_null() {
                     rr_mask_ptr
                 } else {
@@ -2557,7 +2602,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure_for_eval);
             let safe_jitter = sanitize_jitter(jitter);
-            let safe_scale = sanitize_mv_scale(scale);
             let (safe_pre_exposure, safe_frame_ms) = sanitize_scalars(pre_exposure, frame_ms);
             map.set_f32(c"Jitter.Offset.X", safe_jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", safe_jitter[1]);
@@ -3276,12 +3320,121 @@ fn rr_inputs(
     Ok((guides, camera))
 }
 
+const SR_RESIDENT_LEAST_MIB: u64 = 14 * 1024;
+const TIGHT_VRAM_MIB: u64 = 17_408;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SrRoom {
+    Resident,
+    Release,
+    Pressed,
+}
+
+fn feature_size_fits(rr: bool, made: [u32; 2], asked: [u32; 2]) -> bool {
+    if rr {
+        made == asked
+    } else {
+        asked[0] <= made[0] && asked[1] <= made[1]
+    }
+}
+
+fn sr_idle_release_flag(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn sr_idle_release_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = sr_idle_release_flag(std::env::var("LARP_DLSS_SR_IDLE_RELEASE").ok().as_deref());
+        tracing::info!(
+            on,
+            "DLSS: idle Super Resolution release under Ray Reconstruction (LARP_DLSS_SR_IDLE_RELEASE)"
+        );
+        on
+    })
+}
+
+fn low_memory_flag(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+fn low_memory_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let low_memory = low_memory_flag(std::env::var("LARP_LOW_MEMORY").ok().as_deref());
+        let dedicated_mib = dedicated_mib();
+        tracing::info!(
+            low_memory,
+            dedicated_mib,
+            resident_above_mib = SR_RESIDENT_LEAST_MIB,
+            resident = sr_room(low_memory, dedicated_mib, false, true, false) == SrRoom::Resident,
+            "DLSS: idle Super Resolution stays resident only with verified VRAM headroom (LARP_LOW_MEMORY)"
+        );
+        low_memory
+    })
+}
+
+fn near_native(render: [u32; 2], upscale: [u32; 2]) -> bool {
+    u64::from(render[0]) * 10 >= u64::from(upscale[0].max(1)) * 9
+}
+
+fn vram_tight_for(render: [u32; 2], upscale: [u32; 2], dedicated_mib: u64) -> bool {
+    near_native(render, upscale) && dedicated_mib > 0 && dedicated_mib <= TIGHT_VRAM_MIB
+}
+
+fn dedicated_mib() -> u64 {
+    static MIB: AtomicU64 = AtomicU64::new(0);
+    match MIB.load(Relaxed) {
+        0 => {
+            let mib = crate::host::host().map_or(0, |h| h.adapter_memory() >> 20);
+            MIB.store(mib, Relaxed);
+            mib
+        }
+        mib => mib,
+    }
+}
+
+fn sr_room(low_memory: bool, dedicated_mib: u64, pressed: bool, has_figures: bool, vram_tight: bool) -> SrRoom {
+    if pressed {
+        SrRoom::Pressed
+    } else if has_figures && !low_memory && !vram_tight && dedicated_mib > SR_RESIDENT_LEAST_MIB {
+        SrRoom::Resident
+    } else {
+        SrRoom::Release
+    }
+}
+
+fn sr_room_now(render: [u32; 2], upscale: [u32; 2], dedicated_mib: u64) -> SrRoom {
+    let has_figures = crate::cardmem::figures().is_some();
+    let pressed = has_figures && crate::cardmem::pressed();
+    sr_room(
+        low_memory_on(),
+        dedicated_mib,
+        pressed,
+        has_figures,
+        vram_tight_for(render, upscale, dedicated_mib),
+    )
+}
+
+fn should_release_sr_before_rr_create(enabled: bool, room: SrRoom, vram_tight: bool) -> bool {
+    enabled && (room != SrRoom::Resident || vram_tight)
+}
+
 /// Everything the guide decode and the raw guide chain need for one evaluate.
 struct GuideCall<'a> {
     camera: &'a [[[f32; 4]; 4]; 2],
     color: Option<&'a ID3D12Resource>,
     render: [u32; 2],
     depth: Option<&'a ID3D12Resource>,
+    vectors: Option<&'a ID3D12Resource>,
+    motion_scale_uv: [f32; 2],
+    eval_reset: bool,
     planes: [f32; 2],
     depth_inverted: bool,
     title_depth: This,
@@ -3294,13 +3447,13 @@ struct GuideCall<'a> {
 }
 
 /// The guides decoded on `list` from the G-buffer's targets, plus the raw
-/// hit-distance/surface chain when the raw route runs; returns the outputs and
-/// whether the hit-distance guide is bound this frame.
+/// hit-distance/surface chain when the raw route runs; returns the outputs,
+/// whether the hit-distance guide is bound this frame, and optional specular motion vectors.
 fn rr_guides(
     list: &crate::host::HostList,
     guides: &crate::gbuffer::Guides,
     call: &GuideCall<'_>,
-) -> Result<(Arc<crate::rrdecode::Outputs>, bool), crate::rrdecode::RecordError> {
+) -> Result<(Arc<crate::rrdecode::Outputs>, bool, Option<ID3D12Resource>), crate::rrdecode::RecordError> {
     use crate::rrdecode::RecordError;
     let transient = RecordError::Transient;
     let guide_plan = plan_rr_guides(list, guides.targets)
@@ -3323,14 +3476,14 @@ fn rr_guides(
     )?;
     drop(_restore_guides);
     if !call.raw_route {
-        return Ok((outputs, decoded_hit));
+        return Ok((outputs, decoded_hit, None));
     }
     let targets = crate::rrraw::guides::Targets {
         specular: &outputs.specular,
         normals: &outputs.normal_roughness,
         hit: &outputs.hit_distance,
     };
-    let has_hit = if let Some(frame) = call.boot_raw {
+    let (has_hit, specmv) = if let Some(frame) = call.boot_raw {
         let depth = call.raw_depth.ok_or_else(|| transient("the raw evaluate has no scene depth"))?;
         let trace = crate::rrraw::boot_hit_trace(
             frame,
@@ -3339,7 +3492,13 @@ fn rr_guides(
             call.trace_camera.unwrap_or_else(|| crate::rrraw::hit::Camera::from_lh(*call.camera)),
         )
         .map_err(transient)?;
-        crate::rrraw::record_surface_chain(
+        let motion_input = call.vectors.map(|primary_motion| crate::rrraw::ChainMotionInput {
+            primary_motion,
+            motion_scale_uv: call.motion_scale_uv,
+            eval_reset: call.eval_reset,
+            generation: frame.generation,
+        });
+        let specmv = crate::rrraw::record_surface_chain_with_motion(
             list,
             &trace,
             depth,
@@ -3348,20 +3507,22 @@ fn rr_guides(
             call.title_jitter,
             frame.token,
             call.surface_key,
+            motion_input,
         )
         .map_err(transient)?;
-        true
+        (true, specmv)
     } else {
-        crate::rrraw::guide_hit(
+        let has_hit = crate::rrraw::guide_hit(
             list,
             input_resource(list, call.title_depth),
             &outputs.albedo,
             targets,
             call.render,
             call.title_jitter,
-        )
+        );
+        (has_hit, None)
     };
-    Ok((outputs, has_hit))
+    Ok((outputs, has_hit, specmv))
 }
 
 // SAFETY: two integers that name NGX objects; they are used under `LOCK`.
@@ -4071,5 +4232,42 @@ mod beer_rr_contract_tests {
             Some((20, false, Some(crate::barriers::LAYOUT_UNDEFINED))),
         ]);
         assert_eq!(err, Err(GuideUndefined { slot: 1 }));
+    }
+
+    #[test]
+    fn rr_feature_reuse_requires_exact_render_size() {
+        assert!(feature_size_fits(true, [1707, 960], [1707, 960]));
+        assert!(!feature_size_fits(true, [1920, 1080], [1707, 960]));
+        assert!(!feature_size_fits(true, [1707, 960], [1920, 1080]));
+        // SR may still reuse a larger feature for a smaller render rect.
+        assert!(feature_size_fits(false, [1920, 1080], [1707, 960]));
+        assert!(!feature_size_fits(false, [1280, 720], [1707, 960]));
+    }
+
+    #[test]
+    fn sr_idle_release_and_low_memory_follow_lmb_rules() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes")] {
+            assert!(sr_idle_release_flag(on), "{on:?}");
+        }
+        for off in ["0", "off", "OFF", "false", "no"] {
+            assert!(!sr_idle_release_flag(Some(off)), "{off:?}");
+        }
+        for on in ["1", "on", "TRUE", "yes"] {
+            assert!(low_memory_flag(Some(on)), "{on:?}");
+        }
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
+            assert!(!low_memory_flag(off), "{off:?}");
+        }
+        assert_eq!(sr_room(false, 24 * 1024, false, true, false), SrRoom::Resident);
+        assert_eq!(sr_room(false, 12 * 1024, false, true, false), SrRoom::Release);
+        assert_eq!(sr_room(true, 24 * 1024, false, true, false), SrRoom::Release);
+        assert_eq!(sr_room(false, 24 * 1024, false, false, false), SrRoom::Release);
+        assert_eq!(sr_room(false, 16 * 1024, false, true, true), SrRoom::Release);
+        assert_eq!(sr_room(false, 24 * 1024, true, true, false), SrRoom::Pressed);
+        assert!(should_release_sr_before_rr_create(true, SrRoom::Release, false));
+        assert!(should_release_sr_before_rr_create(true, SrRoom::Pressed, false));
+        assert!(should_release_sr_before_rr_create(true, SrRoom::Resident, true));
+        assert!(!should_release_sr_before_rr_create(true, SrRoom::Resident, false));
+        assert!(!should_release_sr_before_rr_create(false, SrRoom::Pressed, true));
     }
 }
