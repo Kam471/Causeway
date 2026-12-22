@@ -1745,12 +1745,21 @@ pub(crate) type Made = (std::sync::Arc<HostTexture>, Option<std::sync::Arc<Twin>
 /// with 12 GB. A title texture is memory the title has either way; its host
 /// copy is the card's.
 struct Hosted {
-    /// The host copy (and twin) once made. Taken out again only when the
-    /// title releases the resource.
-    made: std::sync::Mutex<Option<Made>>,
-    /// A write-once mirror of `made` for lock-free reads (`LARP_VODKA_HOSTED_LOCKFREE`;
-    /// only read when that is on). Set whenever `made` is set.
-    made_once: std::sync::OnceLock<Made>,
+    /// Non-trimmable textures (`!fills(&desc)`: render targets, depth-stencil,
+    /// UAVs): write-once, 100% lock-free on the hot path.
+    made_fixed: std::sync::OnceLock<Made>,
+    /// Re-creatable read-only title textures (`fills(&desc)`): shared-read
+    /// lock supporting lossless proactive trim + on-demand remake without
+    /// blocking render or recording threads.
+    made_trimmable: std::sync::RwLock<Option<Made>>,
+    /// Serializes creation into `made_fixed` / `made_trimmable`.
+    making: std::sync::Mutex<()>,
+    /// Packed `(frame << 32) | tenths` timestamp of last use (`crate::host::moment`).
+    used: std::sync::atomic::AtomicU64,
+    /// Packed timestamp when the host copy was last proactively trimmed (`0` if not).
+    trimmed: std::sync::atomic::AtomicU64,
+    /// True once a proactively trimmed texture had to be re-created (`made_again`).
+    back: std::sync::atomic::AtomicBool,
     /// The layout (a `D3D12_BARRIER_LAYOUT`; for a creation with a legacy
     /// state, the layout of that state) and clear value the title created
     /// the texture with.
@@ -1781,6 +1790,41 @@ struct Hosted {
     /// [`create_committed3`]): its host copy is made castable to them too
     /// (`crate::formatviews`).
     casts: Box<[u32]>,
+}
+
+impl Hosted {
+    fn get_made(&self, trimmable: bool) -> Option<Made> {
+        if trimmable {
+            self.made_trimmable.read().unwrap_or_else(|e| e.into_inner()).clone()
+        } else {
+            self.made_fixed.get().cloned()
+        }
+    }
+
+    fn has_made(&self, trimmable: bool) -> bool {
+        if trimmable {
+            self.made_trimmable.read().unwrap_or_else(|e| e.into_inner()).is_some()
+        } else {
+            self.made_fixed.get().is_some()
+        }
+    }
+
+    fn set_made(&self, trimmable: bool, value: Made) -> bool {
+        if trimmable {
+            let mut guard = self.made_trimmable.write().unwrap_or_else(|e| e.into_inner());
+            let was_empty = guard.is_none();
+            *guard = Some(value);
+            was_empty
+        } else {
+            self.made_fixed.set(value).is_ok()
+        }
+    }
+
+    fn take_made(&mut self) -> Option<Made> {
+        self.made_fixed
+            .take()
+            .or_else(|| self.made_trimmable.get_mut().unwrap_or_else(|e| e.into_inner()).take())
+    }
 }
 
 /// How a title texture came to be, for the texture events' counts.
@@ -2087,15 +2131,12 @@ pub(crate) fn host_waits(this: This) -> bool {
     let r = resource(this);
     r.desc.dimension != BUFFER
         && !r.host.refused.load(std::sync::atomic::Ordering::Relaxed)
-        && if hosted_lockfree() && r.host.made_once.get().is_some() {
-            false
-        } else {
-            r.host.made.lock().unwrap_or_else(|e| e.into_inner()).is_none()
-        }
+        && !r.host.has_made(fills(&r.desc))
 }
 
 /// Whether the host copy is read lock-free once made (`LARP_VODKA_HOSTED_LOCKFREE`,
 /// default on; `0`/`off` takes the lock on every read, as before).
+#[allow(dead_code)]
 fn hosted_lockfree() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::portswitch::env_on("LARP_VODKA_HOSTED_LOCKFREE"))
@@ -2104,93 +2145,104 @@ fn hosted_lockfree() -> bool {
 /// The host side of title texture `this`: made now if it is not there and
 /// `make` says so. `None` for buffers and for textures the host refuses.
 fn hosted(this: This, make: bool) -> Option<Made> {
-    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::Ordering::{AcqRel, Relaxed};
     let r = resource(this);
     if r.desc.dimension == BUFFER {
         return None;
     }
-    // Made already: a clone from the write-once mirror, with no lock.
-    if hosted_lockfree()
-        && let Some(m) = r.host.made_once.get()
+    let trimmable = fills(&r.desc);
+    if make {
+        // Release store BEFORE reading `made_trimmable` pairs with Acquire load
+        // inside `trim_let_go`'s write lock so a live use can never race eviction.
+        crate::host::note_used(&r.host.used);
+    }
+    if (!trimmable || hosted_lockfree())
+        && let Some(made) = r.host.get_made(trimmable)
     {
-        return Some(m.clone());
+        return Some(made);
     }
-    let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
-    if made.is_none() {
-        if !make || r.host.refused.load(Relaxed) {
-            return None;
-        }
-        let clear = r
-            .host
-            .clear
-            .as_ref()
-            .map_or(std::ptr::null(), |c| std::ptr::from_ref(c).cast::<c_void>());
-        // In the layout the title created it with, as the host has that
-        // layout (`crate::barriers`): the title's barriers of it start
-        // there.
-        let layout = crate::barriers::made_in(r.host.layout, r.desc.flags & 6 == 6);
-        // A title's object at an address may be a member of the alias
-        // pool, placed in its heap (`crate::poolheap`).
-        let at = match r.backing {
-            Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
-            _ => 0,
-        };
-        let Some((texture, casts)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None) else {
-            r.host.refused.store(true, Relaxed);
-            return None;
-        };
-        // Over the name `host_texture` gave it: the title's object, and the
-        // name the title gave that, for a report of a fault on the card.
-        crate::host::name(&texture, || {
-            format!(
-                "title texture {this:p} {}x{} f{} flags {:#x}{}",
-                r.desc.width,
-                r.desc.height,
-                r.desc.format,
-                r.desc.flags,
-                crate::object::title_name(this).map(|n| format!(" \"{n}\"")).unwrap_or_default()
-            )
-        });
-        let twin = twin_texture(&r.desc, &texture);
-        // One line per depth texture with unordered access: its address is
-        // the one target dumps and the captured frame's list of commands
-        // name.
-        if r.desc.flags & 6 == 6 {
-            tracing::debug!(
-                resource = ?this,
-                desc = ?r.desc,
-                twin = twin.is_some(),
-                "depth textures: one with unordered access made"
-            );
-        }
-        let mut host = HostTexture::new(texture, layout);
-        host.filled = fills(&r.desc);
-        if !casts.is_empty() {
-            use crate::formatviews::{N, add};
-            add(N::Made, 1);
-            add(N::Alive, 1);
-            add(N::AliveBytes, host.bytes);
-            host.casts = casts;
-        }
-        COPIES_MADE.fetch_add(1, Relaxed);
-        let host = std::sync::Arc::new(host);
-        // A texture of the title's events: filled whole from title memory
-        // now (what its last event left there), ahead of the next
-        // submission, and fed from then on. Under the lock: a thread that
-        // asks for the host copy finds it fed once its upload is queued.
-        // So is one the host writes that the title wrote by a lock.
-        if r.host.evented.load(Relaxed) || r.host.locked.load(Relaxed) {
-            crate::texevents::object_made(this, &host);
-        }
-        if hosted_lockfree() {
-            let _ = r.host.made_once.set((host.clone(), twin.clone()));
-        }
-        *made = Some((host, twin));
-        // Slots the title wrote with views of it while it had no host copy
-        // are made before the next submission runs.
-        crate::descriptor::texture_made(this as usize);
+    let _guard = r.host.making.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(made) = r.host.get_made(trimmable) {
+        return Some(made);
     }
-    made.clone()
+    if !make || r.host.refused.load(Relaxed) {
+        return None;
+    }
+    let clear = r
+        .host
+        .clear
+        .as_ref()
+        .map_or(std::ptr::null(), |c| std::ptr::from_ref(c).cast::<c_void>());
+    // In the layout the title created it with, as the host has that
+    // layout (`crate::barriers`): the title's barriers of it start
+    // there.
+    let layout = crate::barriers::made_in(r.host.layout, r.desc.flags & 6 == 6);
+    // A title's object at an address may be a member of the alias
+    // pool, placed in its heap (`crate::poolheap`).
+    let at = match r.backing {
+        Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
+        _ => 0,
+    };
+    let Some((texture, casts)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None) else {
+        r.host.refused.store(true, Relaxed);
+        return None;
+    };
+    // Over the name `host_texture` gave it: the title's object, and the
+    // name the title gave that, for a report of a fault on the card.
+    crate::host::name(&texture, || {
+        format!(
+            "title texture {this:p} {}x{} f{} flags {:#x}{}",
+            r.desc.width,
+            r.desc.height,
+            r.desc.format,
+            r.desc.flags,
+            crate::object::title_name(this).map(|n| format!(" \"{n}\"")).unwrap_or_default()
+        )
+    });
+    let twin = twin_texture(&r.desc, &texture);
+    // One line per depth texture with unordered access: its address is
+    // the one target dumps and the captured frame's list of commands
+    // name.
+    if r.desc.flags & 6 == 6 {
+        tracing::debug!(
+            resource = ?this,
+            desc = ?r.desc,
+            twin = twin.is_some(),
+            "depth textures: one with unordered access made"
+        );
+    }
+    let mut host = HostTexture::new(texture, layout);
+    host.filled = trimmable;
+    if !casts.is_empty() {
+        use crate::formatviews::{N, add};
+        add(N::Made, 1);
+        add(N::Alive, 1);
+        add(N::AliveBytes, host.bytes);
+        host.casts = casts;
+    }
+    COPIES_MADE.fetch_add(1, Relaxed);
+    let trimmed = r.host.trimmed.swap(0, AcqRel);
+    if trimmed != 0 {
+        r.host.back.store(true, Relaxed);
+    }
+    let host = std::sync::Arc::new(host);
+    // A texture of the title's events: filled whole from title memory
+    // now (what its last event left there), ahead of the next
+    // submission, and fed from then on. Under the lock: a thread that
+    // asks for the host copy finds it fed once its upload is queued.
+    // So is one the host writes that the title wrote by a lock.
+    if r.host.evented.load(Relaxed) || r.host.locked.load(Relaxed) {
+        crate::texevents::object_made(this, &host);
+    }
+    r.host.set_made(trimmable, (host.clone(), twin.clone()));
+    drop(_guard);
+    if trimmed != 0 {
+        crate::cardmem::trim::made_again(crate::cardmem::trim::Kind::Texture, trimmed);
+    }
+    // Slots the title wrote with views of it while it had no host copy
+    // are made before the next submission runs.
+    crate::descriptor::texture_made(this as usize);
+    Some((host, twin))
 }
 
 /// A statement of the title's said the memory of texture `resource` written
@@ -2306,7 +2358,7 @@ pub(crate) fn census() -> Census {
         let r = unsafe { &*(at as *const Resource) };
         let start = r.data() as usize;
         let place = usize::from(!(matches!(r.backing, Backing::Address(_)) && pool.iter().any(|&(s, e)| s <= start && start < e)));
-        let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+        let made = r.host.get_made(fills(&r.desc));
         if place == 0 {
             let kind = match r.desc.flags {
                 f if f & 2 != 0 => 0,
@@ -2411,10 +2463,7 @@ pub(crate) fn census() -> Census {
         let in_pool = matches!(r.backing, Backing::Address(_)) && pool.iter().any(|&(s, e)| s <= start && start < e);
         let twin = r
             .host
-            .made
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
+            .get_made(fills(&r.desc))
             .and_then(|(_, t)| t.as_ref().map(|t| t.colour.bytes + t.plane.as_ref().map_or(0, |p| p.bytes)));
         c.largest.push((
             bytes,
@@ -2770,12 +2819,107 @@ pub(crate) fn host_copy_fed(this: This) -> Option<bool> {
         return None;
     }
     let r = resource(this);
-    if hosted_lockfree()
-        && let Some((h, _)) = r.host.made_once.get()
+    r.host.get_made(fills(&r.desc)).map(|(h, _)| h.fed())
+}
+
+/// Whether `r` can be losslessly re-created on demand from live title CPU/pool
+/// memory: read-only (`fills`), event-fed, never GPU-written, not a placed-view
+/// alias or handle-backed mip, and not residing in the RT alias pool.
+fn made_again_whole(r: &Resource, pool: &[(usize, usize)]) -> bool {
+    use std::sync::atomic::Ordering::Acquire;
+    if !fills(&r.desc)
+        || !r.host.evented.load(Acquire)
+        || r.host.host_written.load(Acquire)
+        || r.host.placed.load(Acquire)
     {
-        return Some(h.fed());
+        return false;
     }
-    r.host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.fed())
+    match r.backing {
+        Backing::Handle(_) => false,
+        Backing::Address(a) => !pool.iter().any(|&(s, e)| s <= a as usize && (a as usize) < e),
+        Backing::Committed(_) | Backing::Placed { .. } => true,
+    }
+}
+
+fn copy_held(host: &std::sync::Arc<HostTexture>) -> bool {
+    std::sync::Arc::strong_count(host) > 1
+        || crate::host::references(&host.texture) > 1
+        || host.pooled
+}
+
+/// Offers cold re-creatable title texture host copies to the proactive VRAM
+/// trimmer (`Kind::Texture`). Strictly non-blocking (`try_lock` / `try_read`).
+pub(crate) fn trim_offer(ms: u64, frames: u64, out: &mut Vec<crate::cardmem::trim::Candidate>) {
+    use std::sync::atomic::Ordering::{Acquire, Relaxed};
+    let pool = crate::regions::pool_ranges();
+    let Ok(all) = TEXTURES.try_lock() else { return };
+    for &at in all.iter() {
+        // SAFETY: every texture removes itself from `TEXTURES` under this lock in `Drop`.
+        let r = unsafe { &*(at as *const Resource) };
+        if !made_again_whole(r, &pool) {
+            continue;
+        }
+        let used = r.host.used.load(Acquire);
+        if !crate::host::long_ago(used, ms, frames) {
+            continue;
+        }
+        let Ok(made) = r.host.made_trimmable.try_read() else { continue };
+        let Some((host, None)) = made.as_ref() else { continue };
+        out.push(crate::cardmem::trim::Candidate {
+            kind: crate::cardmem::trim::Kind::Texture,
+            key: [at as u64, 0],
+            used,
+            bytes: host.bytes,
+            held: copy_held(host),
+            back: r.host.back.load(Relaxed),
+        });
+    }
+}
+
+/// Evicts the chosen cold re-creatable title texture host copies after
+/// re-verifying re-creatability, TOCTOU `used == c.used` under the write lock,
+/// and `!copy_held(host)`. Invalidates only targeted address ranges (never
+/// bumping global `SEQ` or `BUFFER_SEQ`) and returns payloads for fence-gated
+/// retirement outside all table locks.
+pub(crate) fn trim_let_go(chosen: &[crate::cardmem::trim::Candidate]) -> crate::cardmem::trim::Gone {
+    use std::sync::atomic::Ordering::{Acquire, Release};
+    let pool = crate::regions::pool_ranges();
+    let now = crate::host::moment().max(1);
+    let mut gone = crate::cardmem::trim::Gone::none();
+    let mut invalidated: Vec<u64> = Vec::new();
+    {
+        let Ok(all) = TEXTURES.try_lock() else { return gone };
+        for c in chosen {
+            let at = c.key[0] as usize;
+            if !all.contains(&at) {
+                continue;
+            }
+            // SAFETY: `at` is verified live in `TEXTURES` under its lock.
+            let r = unsafe { &*(at as *const Resource) };
+            if !made_again_whole(r, &pool) {
+                continue;
+            }
+            let Ok(mut made) = r.host.made_trimmable.try_write() else { continue };
+            if r.host.used.load(Acquire) != c.used {
+                continue;
+            }
+            if !matches!(made.as_ref(), Some((host, None)) if !copy_held(host)) {
+                continue;
+            }
+            if let Some(m) = made.take() {
+                r.host.trimmed.store(now, Release);
+                let addr = r.data() as u64;
+                if addr != 0 {
+                    invalidated.push(addr);
+                }
+                gone.push(m.0.bytes, m);
+            }
+        }
+    }
+    for addr in invalidated {
+        crate::descriptor::stage::texture_trimmed(addr, addr.saturating_add(1));
+    }
+    gone
 }
 
 /// A title texture's host copy if it is made, without making it.
@@ -3170,8 +3314,12 @@ fn new_resource(
         heap_flags,
         backing,
         host: Hosted {
-            made: std::sync::Mutex::new(None),
-            made_once: std::sync::OnceLock::new(),
+            made_fixed: std::sync::OnceLock::new(),
+            made_trimmable: std::sync::RwLock::new(None),
+            making: std::sync::Mutex::new(()),
+            used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
+            trimmed: std::sync::atomic::AtomicU64::new(0),
+            back: std::sync::atomic::AtomicBool::new(false),
             layout,
             // SAFETY: the title passes a whole clear value (the format,
             // then color or depth and stencil: 5 words) or null.
@@ -3231,12 +3379,7 @@ impl Drop for Resource {
         if retain {
             crate::copyback::buffers::forget(std::ptr::from_ref::<Resource>(self) as usize);
         }
-        let made = self
-            .host
-            .made
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let made = self.host.take_made();
         #[cfg(feature = "diagnostics")]
         if made
             .as_ref()
@@ -3535,10 +3678,9 @@ fn at_handle(handle: u64, desc: ResourceDesc, layout: u32, clear: *const c_void,
         creation_nodes: 1,
         visible_nodes: 1,
     };
-    let mut resource = new_resource(desc, DEFAULT, 0, Backing::Handle(handle), COMMON, clear, &[]);
+    let resource = new_resource(desc, DEFAULT, 0, Backing::Handle(handle), COMMON, clear, &[]);
     let host = std::sync::Arc::new(HostTexture::at_handle(texture, rest));
-    let _ = resource.host.made_once.set((host.clone(), None));
-    *resource.host.made.get_mut().unwrap_or_else(|e| e.into_inner()) = Some((host, None));
+    resource.host.set_made(fills(&resource.desc), (host, None));
     resource.host.host_written.store(true, std::sync::atomic::Ordering::Relaxed);
     // (Refused, the object is dropped here, and names the handle no more.)
     object::hand_out(RESOURCE, resource, iid, &RESOURCE_IIDS, out)
@@ -3571,7 +3713,7 @@ pub(crate) struct AtAddress {
 pub(crate) fn textures_at(address: u64) -> Vec<AtAddress> {
     let at = |this: This, placed: bool| {
         let r = resource(this);
-        let host = r.host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.clone());
+        let host = r.host.get_made(fills(&r.desc)).map(|(h, _)| h);
         AtAddress { resource: this, placed, desc: r.desc, host }
     };
     // Kept for the run ([`PLACED_TEXTURES`]).
@@ -3619,7 +3761,7 @@ pub(crate) fn describe_at(address: u64, viewed: Option<This>) -> String {
         let r = resource(this);
         let d = &r.desc;
         // (Not asked through `hosted`: looking is no use.)
-        let fed = r.host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.fed());
+        let fed = r.host.get_made(fills(&r.desc)).map(|(h, _)| h.fed());
         let host = match fed {
             None => "none",
             Some(true) => "fed",
@@ -4283,10 +4425,10 @@ pub(crate) mod copyback_tests {
             return;
         }
 
-        let mut released = resource();
+        let released = resource();
         let live = resource();
         let source = host_texture();
-        *released.host.made.get_mut().unwrap() = Some((source.clone(), None));
+        released.host.set_made(fills(&released.desc), (source.clone(), None));
         queue_first(std::ptr::from_ref(&*released) as usize, source.clone());
         let other = host_texture();
         queue_first(std::ptr::from_ref(&*live) as usize, other.clone());
@@ -5010,5 +5152,53 @@ mod texture_layout_cache_tests {
             assert!(published.iter().all(|t| Arc::ptr_eq(t, &published[0])));
         });
         assert_eq!(shard.read().unwrap().entries.iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn recreatability_filter_rejects_rt_ds_uav_unfed_host_written_placed_handle_and_alias_pool() {
+        use std::sync::atomic::Ordering::Relaxed;
+        use super::{Backing, HeapProperties, ResourceDesc, made_again_whole, new_resource};
+
+        let pool = [(0x2000_0000usize, 0x3000_0000usize)];
+        let default_heap = HeapProperties { kind: 1, cpu_pages: 0, pool: 0, creation_nodes: 1, visible_nodes: 1 };
+        let base_desc = ResourceDesc {
+            dimension: 3, // TEXTURE2D
+            alignment: 0,
+            width: 512,
+            height: 512,
+            depth_or_array_size: 1,
+            mip_levels: 1,
+            format: 28,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0,
+            flags: 0,
+        };
+        let make = |desc: ResourceDesc, backing: Backing, evented: bool, host_written: bool, placed: bool| {
+            let r = new_resource(desc, default_heap, 0, backing, 0, std::ptr::null(), &[]);
+            r.host.evented.store(evented, Relaxed);
+            r.host.host_written.store(host_written, Relaxed);
+            r.host.placed.store(placed, Relaxed);
+            r
+        };
+
+        // Clean evented read-only title texture outside alias pool -> eligible!
+        let ok = make(base_desc, Backing::Address(0x1000_0000 as *mut u8), true, false, false);
+        assert!(made_again_whole(&ok, &pool));
+
+        // Forbidden: render target (1), depth-stencil (2), UAV (4), buffer (dim 1).
+        for flags in [1u32, 2, 4, 3, 5, 6, 7] {
+            let r = make(ResourceDesc { flags, ..base_desc }, Backing::Address(0x1000_0000 as *mut u8), true, false, false);
+            assert!(!made_again_whole(&r, &pool), "flags={flags:#x} must never be trimmable");
+        }
+        let buf = make(ResourceDesc { dimension: 1, ..base_desc }, Backing::Address(0x1000_0000 as *mut u8), true, false, false);
+        assert!(!made_again_whole(&buf, &pool));
+
+        // Forbidden: not evented, host-written, placed view, handle-backed mip, inside alias pool.
+        assert!(!made_again_whole(&make(base_desc, Backing::Address(0x1000_0000 as *mut u8), false, false, false), &pool));
+        assert!(!made_again_whole(&make(base_desc, Backing::Address(0x1000_0000 as *mut u8), true, true, false), &pool));
+        assert!(!made_again_whole(&make(base_desc, Backing::Address(0x1000_0000 as *mut u8), true, false, true), &pool));
+        assert!(!made_again_whole(&make(base_desc, Backing::Handle(0x4000_0000_0000_0001), true, false, false), &pool));
+        assert!(!made_again_whole(&make(base_desc, Backing::Address(0x2500_0000 as *mut u8), true, false, false), &pool));
     }
 }

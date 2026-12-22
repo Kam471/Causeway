@@ -48,6 +48,9 @@ use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
 
+pub(crate) mod commit;
+pub(crate) mod trim;
+
 /// What may be done with a pool's memory when the use nears the target
 /// (module comment), in the order it is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,11 +187,60 @@ impl Snapshot {
     }
 
     // Refusing a copy can send it to the already tight shared segment.
-    // Let one request cross 75% within the normal 80% limit.
+    // Let one request cross 75% within the normal 80% limit, less FG
+    // headroom when frame generation is active (`LARP_UPSCALER_ROOM_MB`).
+    #[cfg(test)]
     fn placement_cap(self, used_before_request: u64) -> u64 {
-        self.spill_cap(used_before_request)
-            .unwrap_or_else(|| self.local.budget / 10 * 8)
+        self.placement_cap_with(used_before_request, fg_active(), upscaler_room_asked())
     }
+
+    fn placement_cap_with(self, used_before_request: u64, upscaler: bool, asked_room: Option<u64>) -> u64 {
+        let cap = self
+            .spill_cap(used_before_request)
+            .unwrap_or_else(|| self.local.budget / 10 * 8);
+        if upscaler {
+            cap.saturating_sub(upscaler_room(self.local.budget, asked_room))
+        } else {
+            cap
+        }
+    }
+}
+
+/// Headroom inside the 80% placement cap for frame-generation input copies
+/// and runtime working memory (ported from LMB v0.8.1). Default applies to
+/// budgets under 16 GiB; `LARP_UPSCALER_ROOM_MB` sets it at any budget.
+const UPSCALER_ROOM: u64 = 512 << 20;
+
+fn upscaler_room(budget: u64, asked: Option<u64>) -> u64 {
+    asked.unwrap_or(if budget < SHARE_BY_NEED_UNDER { UPSCALER_ROOM } else { 0 })
+}
+
+fn parse_upscaler_room_mb(value: Option<&std::ffi::OsStr>) -> Option<u64> {
+    value?.to_str()?.trim().parse::<u64>().ok().map(|mb| mb.checked_mul(1 << 20).unwrap_or(u64::MAX))
+}
+
+fn upscaler_room_asked() -> Option<u64> {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let value = std::env::var_os("LARP_UPSCALER_ROOM_MB");
+        let asked = parse_upscaler_room_mb(value.as_deref());
+        match (&value, asked) {
+            (Some(_), Some(bytes)) => tracing::info!(
+                room_mb = bytes >> 20,
+                "card memory: frame generation headroom under the placement cap (LARP_UPSCALER_ROOM_MB)"
+            ),
+            (Some(v), None) => tracing::warn!(
+                value = ?v,
+                "card memory: LARP_UPSCALER_ROOM_MB is not a whole number of MB; the default headroom holds"
+            ),
+            (None, _) => {}
+        }
+        asked
+    })
+}
+
+fn fg_active() -> bool {
+    crate::dlssfg::generated_each() > 0 || crate::dlssfg::generating()
 }
 
 /// Whether DXGI non-local (shared) pressure on a discrete adapter tightens
@@ -277,11 +329,16 @@ fn look() -> (Option<Snapshot>, u64) {
         return (l.figures, l.heaps);
     }
     let asked = ASKED.load(Relaxed);
+    let prev_system = l.figures.map(|s| s.local.system);
+    let prev_pressed = l.figures.is_some_and(Snapshot::is_pressed);
     l.figures = crate::host::host().and_then(|h| {
         h.video_memory().map(|v| {
             Snapshot::from_video_memory(v, asked, h.uma_classification(), nonlocal_pressure())
         })
     });
+    let next_system = l.figures.map(|s| s.local.system);
+    let next_pressed = l.figures.is_some_and(Snapshot::is_pressed);
+    let over_target = l.figures.is_some_and(|s| s.local.budget != 0 && s.local.used > s.local.target());
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
@@ -291,7 +348,14 @@ fn look() -> (Option<Snapshot>, u64) {
         add(LOOKS_OVER, 1);
     }
     note_pressure(pressured);
-    (l.figures, l.heaps)
+    let res = (l.figures, l.heaps);
+    drop(l);
+    if prev_system.is_some() && next_system != prev_system {
+        trim::budget_moved();
+    } else if (!prev_pressed && next_pressed) || over_target {
+        trim::wake();
+    }
+    res
 }
 
 /// `LARP_CARDMEM_ZERO_BUDGET` (on unless `0` or `off`): a zero DXGI budget
@@ -367,10 +431,15 @@ fn fit_cap() -> u64 {
     })
 }
 
+/// Cards at or above this DXGI budget (12 GiB+) never have `LARP_BUDGET_FIT`
+/// inflate the planning budget above DXGI's real limit, keeping FG/DLSS headroom.
+const BUDGET_FIT_MAX_CARD: u64 = 12 << 30;
+
 /// `real` plus up to 3/32 of it (`>> 4 + >> 5`), at most `cap`, never for a
-/// budget of 1 MiB or less.
+/// budget of 1 MiB or less, and never on cards >= [`BUDGET_FIT_MAX_CARD`]
+/// (12 GiB+) so the planning budget never hides DXGI's real ceiling.
 fn fitted_budget_with(real: u64, off: bool, cap: u64) -> u64 {
-    if off || real <= (1 << 20) {
+    if off || real <= (1 << 20) || real >= BUDGET_FIT_MAX_CARD {
         return real;
     }
     let extra = ((real >> 4) + (real >> 5)).min(cap);
@@ -479,6 +548,22 @@ pub(crate) fn snapshot() -> Option<Snapshot> {
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
     usable_figures(look().0.map(|s| s.local))
+}
+
+/// Non-blocking snapshot reader for the background trimmer thread.
+/// When `refresh` is false, returns the last cached figures without calling
+/// DXGI or holding `LOOK` across slow driver queries.
+pub(crate) fn figures_readonly(refresh: bool) -> Option<Figures> {
+    if refresh {
+        return figures();
+    }
+    let l = LOOK.try_lock().ok()?;
+    usable_figures(l.figures.map(|s| s.local))
+}
+
+/// Minimum empty texture heap reserve kept during steady-state trims.
+pub(crate) fn spare_least() -> u64 {
+    64 << 20
 }
 
 /// Cards whose budget is at most this may let cold host pipelines go for
@@ -869,37 +954,141 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 /// Whether a copy of bytes fits under the placement cap when placed_since
 /// bytes were already allowed since the look: the normal four fifths of the
 /// local budget, or three quarters of it once the use before this request
-/// has reached that mark under tight shared memory (Snapshot::placement_cap).
+/// has reached that mark under tight shared memory, less FG headroom when
+/// frame generation is active (`Snapshot::placement_cap`).
 fn placement_allows(snapshot: Snapshot, placed_since: u64, bytes: u64) -> bool {
     let used_before = snapshot.local.used.saturating_add(placed_since);
-    used_before.saturating_add(bytes) <= snapshot.placement_cap(used_before)
+    used_before.saturating_add(bytes) <= snapshot.placement_cap_with(used_before, fg_active(), upscaler_room_asked())
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): never by default,
-/// including on cards whose budget is under [`SHARE_UNDER`]. It was on by
-/// itself on those small cards, and there a pass read a target another had
-/// written over: water reflections in coloured blocks and speckles, and an
-/// 8 GB card's waterfall pond corrupted (larp frontier RC11; CNF-Inevitable-
-/// Build v1.0.10). Sharing saves memory and nothing else. `LARP_ALIAS_SHARE=1`
-/// opts in for the run; `0` keeps it off.
+/// title's resources share pages (`crate::poolheap`): explicit
+/// `LARP_ALIAS_SHARE=1` turns it on, `0`/`off` keeps it off; unset stays
+/// off by default on Causeway unless a size/pressure `shares_by_need` safety
+/// valve trips (`BY_NEED`).
 pub fn share_pool() -> bool {
-    static ON: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| parse_share_pool(std::env::var("LARP_ALIAS_SHARE").ok().as_deref()));
-    *ON
+    if let Some(asked) = share_asked() {
+        return asked;
+    }
+    BY_NEED.get().is_some()
 }
 
-/// Only `LARP_ALIAS_SHARE=1` turns alias-pool sharing on.
+/// Only `LARP_ALIAS_SHARE=1` turns alias-pool sharing on explicitly.
+#[cfg(test)]
 fn parse_share_pool(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
 
+fn parse_alias_share_override(value: Option<&std::ffi::OsStr>) -> Option<bool> {
+    match value.and_then(|v| v.to_str()).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "true" | "on" | "yes") => Some(true),
+        Some("0" | "false" | "off" | "no") => Some(false),
+        _ => None,
+    }
+}
+
+fn share_asked() -> Option<bool> {
+    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
+    *ASKED.get_or_init(|| parse_alias_share_override(std::env::var_os("LARP_ALIAS_SHARE").as_deref()))
+}
+
+static BY_NEED: OnceLock<&'static str> = OnceLock::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShareNeed {
+    Size,
+    Headroom,
+    WorldReserve,
+}
+
+impl ShareNeed {
+    pub(crate) fn why(self) -> &'static str {
+        match self {
+            Self::Size => "unshared members exceed their share of the local budget",
+            Self::Headroom => "unshared members leave too little local budget headroom",
+            Self::WorldReserve => "unshared members leave less than 3 GiB for world data",
+        }
+    }
+}
+
+fn by_need_budget(native_auto: bool, budget: u64) -> bool {
+    native_auto && budget < SHARE_BY_NEED_UNDER
+}
+
+/// LMB v0.8.1 alias-pool safety valve: on native Windows cards under 16 GiB
+/// without an explicit override, stay unshared below 85% when Beer RR raw
+/// mode is armed, and automatically fall back to sharing past 85% budget
+/// (`Headroom`) or when `<9 GiB` leaves under 3 GiB for world data.
+pub(crate) fn shares_by_need(
+    native_auto: bool,
+    budget: u64,
+    own: u64,
+    non_alias_local: u64,
+    raw_title_armed: bool,
+) -> Option<ShareNeed> {
+    if !by_need_budget(native_auto, budget) {
+        return None;
+    }
+    if !raw_title_armed && own > budget * SHARE_OVER / 100 {
+        return Some(ShareNeed::Size);
+    }
+    let total = own.saturating_add(non_alias_local);
+    if total > budget * 85 / 100 {
+        return Some(ShareNeed::Headroom);
+    }
+    if budget < 9 << 30 && total.saturating_add(3 << 30) > budget {
+        return Some(ShareNeed::WorldReserve);
+    }
+    None
+}
+
+pub(crate) fn share_pool_of(own: u64, figures: Option<Figures>, non_alias_local: u64) -> Option<&'static str> {
+    if let Some(asked) = share_asked() {
+        return asked.then_some("LARP_ALIAS_SHARE");
+    }
+    if let Some(&why) = BY_NEED.get() {
+        return Some(why);
+    }
+    let need = shares_by_need(
+        !crate::host::on_wine(),
+        figures?.budget,
+        own,
+        non_alias_local,
+        crate::rrraw::replaces_hit(),
+    )?;
+    let why = need.why();
+    Some(if need == ShareNeed::Size { *BY_NEED.get_or_init(|| why) } else { why })
+}
+
 /// The budget under which the alias pool's host copies shared memory before
-/// sharing became opt-in ([`share_pool`]): as a Series S, with a host copy
-/// each, the layer held 9.4 to 9.7 GB on the card. (The system's budget is
-/// under the card's size: a card of 10 GB has about 9.)
+/// sharing became opt-in ([`share_pool`]).
 #[allow(dead_code)]
 const SHARE_UNDER: u64 = 10 << 30;
+/// The percentage of the budget past which the members of the alias pool
+/// share memory on a constrained native Windows card ([`shares_by_need`]).
+const SHARE_OVER: u64 = 20;
+/// The budget from which the alias pool no longer shares by what it needs
+/// ([`shares_by_need`]): 16 GB cards have budgets under this line.
+const SHARE_BY_NEED_UNDER: u64 = 16 << 30;
+
+/// `LARP_MID_TIER_COMPACT` (default ON unless `0`/`off`/`false`/`no`):
+/// enables 32 MiB texture heaps and live heap compaction on `< 16 GiB` cards
+/// (including RTX 5070 Ti 15,995 MiB).
+fn parse_mid_tier(value: Option<&std::ffi::OsStr>) -> bool {
+    match value.and_then(|v| v.to_str()) {
+        Some(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        ),
+        None => true,
+    }
+}
+
+pub(crate) fn mid_tier() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| parse_mid_tier(std::env::var_os("LARP_MID_TIER_COMPACT").as_deref()));
+    *ON
+}
 
 /// The bytes [`may_place`] allowed since the last look at the system.
 static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
@@ -995,14 +1184,17 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
             mb(all.saturating_sub(pooled))
         )
     });
-    format_budget_line(
+    let mut text = format_budget_line(
         snapshot,
         &classes,
         &heaps,
         c,
         crate::pager::stream_8gb_headroom(),
         nonlocal_pressure(),
-    )
+    );
+    text.push_str(&trim::summary_line());
+    text.push_str(&commit::summary_line());
+    text
 }
 
 /// The budget part of line: the local target against the use, then the
@@ -1353,7 +1545,9 @@ mod nonlocal_tests {
     fn budget_fit_adds_up_to_a_thirty_second_and_keeps_asked_lower() {
         const MIB: u64 = 1 << 20;
         assert_eq!(fitted_budget_with(5152 * MIB, false, 768 * MIB), 5152 * MIB + 483 * MIB);
-        assert_eq!(fitted_budget_with(12288 * MIB, false, 768 * MIB), 12288 * MIB + 768 * MIB);
+        // 12 GiB+ cards never inflate planning budget above DXGI's real limit.
+        assert_eq!(fitted_budget_with(12288 * MIB, false, 768 * MIB), 12288 * MIB);
+        assert_eq!(fitted_budget_with(13139 * MIB, false, 768 * MIB), 13139 * MIB);
         assert_eq!(fitted_budget_with(5152 * MIB, true, 768 * MIB), 5152 * MIB);
         assert_eq!(fitted_budget_with(MIB, false, 768 * MIB), MIB);
         assert_eq!(fitted_budget_with(0, false, 768 * MIB), 0);
@@ -1365,7 +1559,7 @@ mod nonlocal_tests {
         for on in [None, Some(""), Some("1"), Some("on"), Some("anything")] {
             assert!(!parse_fit_off(on), "{on:?}");
         }
-        // The system figure is kept; only the planning budget carries the fit.
+        // The system figure is kept and never inflated on a 12 GiB card.
         let s = Snapshot::from_video_memory_with(
             [12 * GB, 6 * GB, 0, 0],
             0,
@@ -1374,8 +1568,8 @@ mod nonlocal_tests {
             false,
             768 * MB,
         );
-        assert_eq!((s.local.budget, s.local.system), (12 * GB + 768 * MB, 12 * GB));
-        assert_eq!(s.local.target(), 12 * GB + 768 * MB - (12 * GB + 768 * MB) / 16);
+        assert_eq!((s.local.budget, s.local.system), (12 * GB, 12 * GB));
+        assert_eq!(s.local.target(), 12 * GB - (12 * GB) / 16);
         let asked = Snapshot::from_video_memory_with(
             [12 * GB, 6 * GB, 0, 0],
             8 * GB,
@@ -1385,6 +1579,37 @@ mod nonlocal_tests {
             768 * MB,
         );
         assert_eq!(asked.local.budget, 8 * GB);
+    }
+
+    #[test]
+    fn upscaler_room_reserves_fg_headroom_under_placement_cap() {
+        let s = sample(14 * GB, 10 * GB, 0, 0);
+        let base_cap = 14 * GB / 10 * 8;
+        assert_eq!(s.placement_cap_with(10 * GB, false, None), base_cap);
+        assert_eq!(s.placement_cap_with(10 * GB, true, None), base_cap - UPSCALER_ROOM);
+        // Cards >= 16 GiB default to 0 headroom unless explicitly asked.
+        let big = sample(24 * GB, 10 * GB, 0, 0);
+        let big_cap = 24 * GB / 10 * 8;
+        assert_eq!(big.placement_cap_with(10 * GB, true, None), big_cap);
+        assert_eq!(big.placement_cap_with(10 * GB, true, Some(256 * MB)), big_cap - 256 * MB);
+        assert_eq!(parse_upscaler_room_mb(Some(std::ffi::OsStr::new(" 512 "))), Some(512 * MB));
+        assert_eq!(parse_upscaler_room_mb(Some(std::ffi::OsStr::new("bad"))), None);
+    }
+
+    #[test]
+    fn shares_by_need_protects_rr_under_85_and_shares_past_it() {
+        let b14 = 14 * GB;
+        // Raw title armed below 85%: stays unshared even if own > 20%.
+        assert_eq!(shares_by_need(true, b14, 4 * GB, 4 * GB, true), None);
+        // Raw title NOT armed and own > 20%: Size.
+        assert_eq!(shares_by_need(true, b14, 4 * GB, 4 * GB, false), Some(ShareNeed::Size));
+        // Past 85% total: Headroom even when raw title is armed!
+        assert_eq!(shares_by_need(true, b14, 4 * GB, 9 * GB, true), Some(ShareNeed::Headroom));
+        // Under 9 GiB leaving < 3 GiB for world data: WorldReserve.
+        assert_eq!(shares_by_need(true, 8 * GB, 2 * GB, 3500 * MB, true), Some(ShareNeed::WorldReserve));
+        // >= 16 GiB or non-auto: never shares by need.
+        assert_eq!(shares_by_need(true, 16 * GB, 15 * GB, 0, false), None);
+        assert_eq!(shares_by_need(false, b14, 13 * GB, 0, false), None);
     }
 
     #[test]
@@ -1806,5 +2031,19 @@ mod pressure_tests {
             );
         }
         assert_eq!(level_on.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn mid_tier_compact_switch_parses_its_words() {
+        use super::parse_mid_tier;
+        use std::ffi::OsStr;
+        assert!(parse_mid_tier(None));
+        assert!(parse_mid_tier(Some(OsStr::new("1"))));
+        assert!(parse_mid_tier(Some(OsStr::new(" ON "))));
+        assert!(parse_mid_tier(Some(OsStr::new("true"))));
+        assert!(parse_mid_tier(Some(OsStr::new("yes"))));
+        for off in ["0", "OFF", "false", "no", " No "] {
+            assert!(!parse_mid_tier(Some(OsStr::new(off))), "{off}");
+        }
     }
 }

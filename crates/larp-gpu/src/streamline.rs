@@ -38,7 +38,7 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::{Mutex, OnceLock, RwLock, TryLockError};
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
@@ -1148,8 +1148,16 @@ fn refresh_frame(enabled: bool, current: Option<Frame>, next: Frame) -> Option<F
 pub(crate) fn set_frame(window: [u32; 2], format: u32, back_buffers: u32, render: [u32; 2]) {
     let next = Frame { window, format, back_buffers, render };
     let enabled = resize_reset_enabled();
-    let mut frame = frame_held();
-    *frame = refresh_frame(enabled, *frame, next);
+    let changed = {
+        let mut frame = frame_held();
+        let prev = *frame;
+        let updated = refresh_frame(enabled, prev, next);
+        *frame = updated;
+        enabled && prev.is_some() && prev != updated
+    };
+    if changed {
+        clear_stepped_down();
+    }
 }
 
 /// The DLSS-G options last given: 0 for none yet, else 1 + mode * 8 +
@@ -1183,8 +1191,160 @@ fn already_given(given: u32, requested: u32, last_result: i32, fresh: bool) -> b
 
 /// The highest `num_frames_to_generate` Streamline accepted after refusing a
 /// higher one (0: none refused). Kept so a card or driver capped below the
-/// asked count is not asked again on every present (vodka v0.5.2).
+/// asked count is not asked again on every present (vodka v0.5.2), and
+/// cleared on pause/resume/resize or once VRAM stays comfortably below target
+/// so a transient spike never permanently locks 4x FG down to 2x.
 static STEPPED_DOWN_MAX: AtomicU32 = AtomicU32::new(0);
+static STEPPED_DOWN_AT: Mutex<Option<Instant>> = Mutex::new(None);
+/// Sustained consecutive `result 39` (`eWarnOutOfVRAM`) count across
+/// `slDLSSGSetOptions` calls; cleared when an options call succeeds.
+static RESULT_39_STREAK: AtomicU32 = AtomicU32::new(0);
+/// Consecutive refused `OFF` requests; after `OFF_REFUSAL_BACKOFF_AFTER`,
+/// further identical `OFF` calls back off for [`REFUSAL_39_BACKOFF`].
+static OFF_REFUSALS: AtomicU32 = AtomicU32::new(0);
+/// Last frame index that sent `slDLSSGSetOptions` (at most one call per frame
+/// during step-down so Streamline never warns `Repeated slDLSSGSetOptions()`).
+static LAST_OPTIONS_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Set when `slDLSSGGetState` accepts minimal `DlssgOptions` (zeroed
+/// mvec/format fields) after rejecting the full struct.
+static MINIMAL_STATE_OPTIONS: AtomicBool = AtomicBool::new(false);
+
+const OFF_REFUSAL_BACKOFF_AFTER: u32 = 3;
+const STEP_DOWN_RECOVER_AFTER: Duration = Duration::from_secs(10);
+const STEP_DOWN_RECOVER_HEADROOM: u64 = 512 << 20;
+const SUSTAINED_39_RELEASE_AFTER: u32 = 2;
+
+fn clear_stepped_down() {
+    if STEPPED_DOWN_MAX.swap(0, Relaxed) != 0 {
+        *STEPPED_DOWN_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+fn note_stepped_down(next_cap: u32, now: Instant) {
+    STEPPED_DOWN_MAX.store(next_cap, Relaxed);
+    *STEPPED_DOWN_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+}
+
+fn should_clear_stepped_down_for_vram(
+    cap: u32,
+    stepped_at: Option<Instant>,
+    now: Instant,
+    pressed: bool,
+    used: u64,
+    target: u64,
+) -> bool {
+    cap > 0
+        && !pressed
+        && target > 0
+        && used.saturating_add(STEP_DOWN_RECOVER_HEADROOM) <= target
+        && stepped_at.is_some_and(|at| now.duration_since(at) >= STEP_DOWN_RECOVER_AFTER)
+}
+
+fn maybe_clear_stepped_down_for_vram(now: Instant) {
+    let cap = STEPPED_DOWN_MAX.load(Relaxed);
+    if cap == 0 {
+        return;
+    }
+    let Some(f) = crate::cardmem::figures() else { return };
+    let stepped_at = *STEPPED_DOWN_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if should_clear_stepped_down_for_vram(cap, stepped_at, now, crate::cardmem::pressed(), f.used, f.target()) {
+        tracing::info!(previous_cap = cap, used_mb = f.used >> 20, target_mb = f.target() >> 20, "Streamline: VRAM headroom recovered; clearing DLSS-G step-down cap");
+        clear_stepped_down();
+    }
+}
+
+/// Whether `dlssg(false, ...)` should clear `REFUSED_39`. Never clear while
+/// the last `slDLSSGSetOptions` returned result 39 (`eWarnOutOfVRAM`), or a
+/// pause/menu frame defeats the 1 s backoff on the very next world frame.
+fn should_clear_refused_39(on: bool, last_result: i32) -> bool {
+    !on && last_result != crate::fgresume::OUT_OF_VRAM
+}
+
+/// Whether sustained result-39 offs may drop `RETAIN_RESOURCES_WHEN_OFF`.
+/// Default on unless `LARP_SL_REARM_RELEASE` is explicitly `0`/`off`/`false`/`no`.
+fn sustained_39_release_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn sustained_39_release_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| sustained_39_release_from(std::env::var("LARP_SL_REARM_RELEASE").ok().as_deref()))
+}
+
+/// Flags for a normal `dlssg(false, ...)` call: keep resources on normal
+/// menu/map/load transitions, drop `RETAIN_RESOURCES_WHEN_OFF` on sustained
+/// result-39 VRAM exhaustion so Streamline frees its FG buffers.
+fn normal_off_flags(last_result: i32, streak_39: u32, release_on_39: bool) -> u32 {
+    if release_on_39
+        && last_result == crate::fgresume::OUT_OF_VRAM
+        && streak_39 >= SUSTAINED_39_RELEASE_AFTER
+    {
+        0
+    } else {
+        RETAIN_RESOURCES_WHEN_OFF
+    }
+}
+
+/// Whether an `OFF` request should be suppressed by the repeated-refusal backoff.
+fn off_backoff_suppresses(
+    enabled: bool,
+    on: bool,
+    off_refusals: u32,
+    stored: Option<(u32, Instant)>,
+    key: u32,
+    now: Instant,
+) -> bool {
+    enabled
+        && !on
+        && off_refusals >= OFF_REFUSAL_BACKOFF_AFTER
+        && stored.is_some_and(|(k, at)| k == key && !retry_due(now.duration_since(at)))
+}
+
+/// Outcome of a single `slDLSSGSetOptions` attempt (no same-frame loop).
+/// Returns `(next_step_down_cap, record_backoff)`.
+fn step_down_after_failure(stepping: bool, on: bool, count: u32, result: i32) -> (Option<u32>, bool) {
+    if stepping && on && count > 1 {
+        return (Some(count - 1), false);
+    }
+    if on && result == crate::fgresume::OUT_OF_VRAM {
+        return (None, true);
+    }
+    (None, false)
+}
+
+/// Builds `DlssgOptions` from the remembered frame description (minimal zeros
+/// mvec/depth/format fields for legacy plugins / external unlockers).
+fn build_dlssg_options(
+    on: bool,
+    count: u32,
+    flags: u32,
+    frame: Option<Frame>,
+    minimal: bool,
+) -> DlssgOptions {
+    DlssgOptions {
+        base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
+        mode: u32::from(on),
+        num_frames_to_generate: count.max(1),
+        flags,
+        dynamic_res_width: 0,
+        dynamic_res_height: 0,
+        num_back_buffers: frame.map_or(0, |f| f.back_buffers),
+        mvec_depth_width: if minimal { 0 } else { frame.map_or(0, |f| f.render[0]) },
+        mvec_depth_height: if minimal { 0 } else { frame.map_or(0, |f| f.render[1]) },
+        color_width: frame.map_or(0, |f| f.window[0]),
+        color_height: frame.map_or(0, |f| f.window[1]),
+        color_buffer_format: if minimal { 0 } else { frame.map_or(0, |f| f.format) },
+        mvec_buffer_format: 0,
+        depth_buffer_format: 0,
+        hudless_buffer_format: 0,
+        ui_buffer_format: 0,
+        on_error_callback: std::ptr::null(),
+        reserved15: 2,
+        queue_parallelism_mode: 0,
+        enable_user_interface_recomposition: 0,
+        dynamic_target_frame_rate: 0.0,
+    }
+}
 
 /// `LARP_SL_STEPDOWN` (default on; `0`/`off` gives the old behaviour: a
 /// refused count is asked again each present, no step-down).
@@ -1210,11 +1370,16 @@ fn capped_count(on: bool, count: u32, cap: u32) -> u32 {
 /// while the card is over Streamline's budget, which no retry frees.
 const REFUSAL_39_BACKOFF: Duration = Duration::from_secs(1);
 
-/// The last result-39 refusal of DLSS-G on: its options key and when the
-/// ladder ended. Any off call clears it (a menu toggle, a map or pause, a
-/// resize), so the next on asks at once; a different count is a different
-/// key and is never held back.
+/// The last result-39 refusal of DLSS-G on or repeated refused off: its
+/// options key and when the backoff began. A non-39 off clears it (a menu
+/// toggle, a map or pause, a resize); a result-39 off keeps it so pause/map
+/// frames never defeat the backoff.
 static REFUSED_39: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+static REFUSED_OFF: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+fn refused_off_held() -> std::sync::MutexGuard<'static, Option<(u32, Instant)>> {
+    REFUSED_OFF.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// `LARP_SL_39_BACKOFF` (default on; `0`/`off` is the old behaviour: a
 /// refused count is asked again on the next present).
@@ -1541,102 +1706,108 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     if rearm_release_enabled() && rearm_pending() {
         return rearm_step(if on { RearmAction::Tagged } else { RearmAction::UserOff }, count);
     }
-    if !on {
-        // Off for any reason (the menu, a map or pause, a resize): the next
-        // on is for a fresh start, so a remembered refusal must not hold it.
+    let last_result = SET_RESULT.load(Relaxed);
+    let now = Instant::now();
+    if should_clear_refused_39(on, last_result) {
+        // Off for a non-VRAM reason (menu, map/pause, resize): the next on is
+        // for a fresh start, so clear remembered refusals and any step-down.
         *refused_39_held() = None;
+        clear_stepped_down();
+    } else if on {
+        maybe_clear_stepped_down_for_vram(now);
     }
     let stepping = step_down_enabled();
     let capped = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
     let key = 1 + u32::from(on) * 8 + capped;
-    if already_given(GIVEN.load(Relaxed), key, SET_RESULT.load(Relaxed), fresh_options()) {
+    if already_given(GIVEN.load(Relaxed), key, last_result, fresh_options()) {
         return true;
     }
-    try_set_options(on, count, RETAIN_RESOURCES_WHEN_OFF) == 0
+    let flags = if on {
+        RETAIN_RESOURCES_WHEN_OFF
+    } else {
+        normal_off_flags(last_result, RESULT_39_STREAK.load(Relaxed), sustained_39_release_enabled())
+    };
+    try_set_options(on, count, flags) == 0
 }
 
-/// One forced slDLSSGSetOptions request for on at count with flags,
-/// without the GIVEN cache: the step-down ladder, the result-39
-/// backoff (an on held back returns that result without asking) and the
-/// result bookkeeping, exactly as dlssg made it. Returns the
-/// slDLSSGSetOptions result (0: accepted).
+/// One `slDLSSGSetOptions` request for `on` at `count` with `flags`,
+/// without the `GIVEN` cache. Never calls `slDLSSGSetOptions` more than once
+/// per frame during step-down (avoiding `Repeated slDLSSGSetOptions()` spam):
+/// when a higher count fails, `STEPPED_DOWN_MAX` is lowered by one so the
+/// next frame attempts the lower count cleanly. Repeated `OFF` refusals back
+/// off after [`OFF_REFUSAL_BACKOFF_AFTER`] consecutive failures.
 fn try_set_options(on: bool, count: u32, flags: u32) -> i32 {
     let Some(api) = api() else { return -1 };
-    if !on {
+    let last_result = SET_RESULT.load(Relaxed);
+    let now = Instant::now();
+    if should_clear_refused_39(on, last_result) {
         *refused_39_held() = None;
+        clear_stepped_down();
     }
     let stepping = step_down_enabled();
     let requested = count;
-    let mut count = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
+    let count = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
     let key = 1 + u32::from(on) * 8 + count;
-    // Inside the backoff of the same key's result-39 refusal: ask nothing
-    // this present. SET_RESULT still holds that refusal (it is the result
-    // of the last slDLSSGSetOptions), so the reason accounting in
-    // crate::fgresume is unchanged; the retry goes out once due, and a
-    // success then clears both the record and the result.
-    if on && backoff_suppresses(backoff_39_enabled(), *refused_39_held(), key, Instant::now()) {
+    // Inside the backoff of the same key's result-39 refusal or repeated OFF
+    // refusal: ask nothing this present.
+    if on && backoff_suppresses(backoff_39_enabled(), *refused_39_held(), key, now) {
         BACKOFF_SUPPRESSED.fetch_add(1, Relaxed);
         return crate::fgresume::OUT_OF_VRAM;
     }
+    if off_backoff_suppresses(backoff_39_enabled(), on, OFF_REFUSALS.load(Relaxed), *refused_off_held(), key, now) {
+        BACKOFF_SUPPRESSED.fetch_add(1, Relaxed);
+        return last_result;
+    }
+    let cur_frame = crate::frame::current();
+    if on && stepping && LAST_OPTIONS_FRAME.load(Relaxed) == cur_frame && count < requested {
+        // Already sent an options call this frame; defer the stepped-down
+        // count to the next frame so Streamline never flags repeated calls.
+        return last_result;
+    }
     let frame = *frame_held();
     let viewport = viewport();
-    loop {
-        let options = DlssgOptions {
-            base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
-            mode: u32::from(on),
-            num_frames_to_generate: count.max(1),
-            flags,
-            dynamic_res_width: 0,
-            dynamic_res_height: 0,
-            num_back_buffers: frame.map_or(0, |f| f.back_buffers),
-            mvec_depth_width: frame.map_or(0, |f| f.render[0]),
-            mvec_depth_height: frame.map_or(0, |f| f.render[1]),
-            color_width: frame.map_or(0, |f| f.window[0]),
-            color_height: frame.map_or(0, |f| f.window[1]),
-            color_buffer_format: frame.map_or(0, |f| f.format),
-            mvec_buffer_format: 0,
-            depth_buffer_format: 0,
-            hudless_buffer_format: 0,
-            ui_buffer_format: 0,
-            on_error_callback: std::ptr::null(),
-            reserved15: 2,
-            queue_parallelism_mode: 0,
-            enable_user_interface_recomposition: 0,
-            dynamic_target_frame_rate: 0.0,
-        };
-        if on && LAST_REQUEST.load(Relaxed) == 1 && SET_RESULT.load(Relaxed) != 0 {
-            RETRIED_AFTER_OFF.fetch_add(1, Relaxed);
-        }
-        LAST_REQUEST.store(if on { 2 } else { 1 }, Relaxed);
-        SET_OPTIONS_CALLS.fetch_add(1, Relaxed);
-        // SAFETY: options of the SDK's layout, alive for the call.
-        let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
-        SET_RESULT.store(result, Relaxed);
-        if !on && result != 0 {
-            REFUSED_OFFS.fetch_add(1, Relaxed);
-        }
-        if result == 0 {
-            if stepping && on && count < requested {
-                STEPPED_DOWN_MAX.store(count, Relaxed);
-                tracing::info!(requested, active = count, "Streamline: stepped DLSS-G generated frames down to what it accepts");
-            }
-            GIVEN.store(1 + u32::from(on) * 8 + count, Relaxed);
-            *refused_39_held() = None;
-            tracing::debug!(on, count, "Streamline: DLSS-G options given");
-            return 0;
-        }
-        if stepping && on && count > 1 {
-            count -= 1;
-            continue;
-        }
-        if on && result == crate::fgresume::OUT_OF_VRAM {
-            // The ladder ended in 39: remember the asked key and when, so
-            // the next presents do not re-run it every frame.
-            *refused_39_held() = Some((key, Instant::now()));
-        }
-        said("slDLSSGSetOptions", result);
-        return result;
+    let options = build_dlssg_options(on, count, flags, frame, false);
+    if on && LAST_REQUEST.load(Relaxed) == 1 && last_result != 0 {
+        RETRIED_AFTER_OFF.fetch_add(1, Relaxed);
     }
+    LAST_REQUEST.store(if on { 2 } else { 1 }, Relaxed);
+    LAST_OPTIONS_FRAME.store(cur_frame, Relaxed);
+    SET_OPTIONS_CALLS.fetch_add(1, Relaxed);
+    // SAFETY: options of the SDK's layout, alive for the call.
+    let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
+    SET_RESULT.store(result, Relaxed);
+    if result == crate::fgresume::OUT_OF_VRAM {
+        RESULT_39_STREAK.fetch_add(1, Relaxed);
+    } else if result == 0 {
+        RESULT_39_STREAK.store(0, Relaxed);
+    }
+    if result == 0 {
+        OFF_REFUSALS.store(0, Relaxed);
+        *refused_off_held() = None;
+        if stepping && on && count < requested {
+            tracing::info!(requested, active = count, "Streamline: stepped DLSS-G generated frames down to what it accepts");
+        }
+        GIVEN.store(1 + u32::from(on) * 8 + count, Relaxed);
+        *refused_39_held() = None;
+        tracing::debug!(on, count, flags, "Streamline: DLSS-G options given");
+        return 0;
+    }
+    if !on {
+        REFUSED_OFFS.fetch_add(1, Relaxed);
+        let refusals = OFF_REFUSALS.fetch_add(1, Relaxed).saturating_add(1);
+        if refusals >= OFF_REFUSAL_BACKOFF_AFTER {
+            *refused_off_held() = Some((key, now));
+        }
+    }
+    let (next_cap, record_backoff) = step_down_after_failure(stepping, on, count, result);
+    if let Some(next) = next_cap {
+        note_stepped_down(next, now);
+    }
+    if record_backoff {
+        *refused_39_held() = Some((key, now));
+    }
+    said("slDLSSGSetOptions", result);
+    result
 }
 
 /// The results of the last `slDLSSGSetOptions` and `slDLSSGGetState` (0:
@@ -1659,7 +1830,7 @@ pub(crate) fn est_vram_mb(bytes: u64) -> u64 {
 /// width or height.
 pub(crate) fn dlssg_state() -> Option<(u32, u32, u32, u64, u32)> {
     let api = api()?;
-    let mut state = DlssgState {
+    let blank_state = || DlssgState {
         base: Base::new(Guid(0xcc8ac8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61]), 4),
         estimated_vram_usage_in_bytes: 0,
         status: 0,
@@ -1672,9 +1843,25 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32, u64, u32)> {
         last_present_inputs_processing_completion_fence_value: 0,
         is_dynamic_mfg_supported: 0,
     };
+    let mut state = blank_state();
     let viewport = viewport();
-    // SAFETY: a state of the SDK's layout for it to write; no options.
-    let result = unsafe { (api.dlssg_get_state)(&viewport, &mut state, std::ptr::null()) };
+    let frame = *frame_held();
+    let minimal = MINIMAL_STATE_OPTIONS.load(Relaxed);
+    let options = build_dlssg_options(true, 1, RETAIN_RESOURCES_WHEN_OFF, frame, minimal);
+    // SAFETY: state and filled options of the SDK's layout for the call.
+    let mut result = unsafe { (api.dlssg_get_state)(&viewport, &mut state, &options) };
+    if result != 0 && result != crate::fgresume::OUT_OF_VRAM && !minimal {
+        let min_options = build_dlssg_options(true, 1, RETAIN_RESOURCES_WHEN_OFF, frame, true);
+        let mut s_min = blank_state();
+        // SAFETY: minimal options retry for legacy plugins / external unlockers.
+        let retry = unsafe { (api.dlssg_get_state)(&viewport, &mut s_min, &min_options) };
+        if retry == 0 || (retry == crate::fgresume::OUT_OF_VRAM && s_min.num_frames_to_generate_max != 0) {
+            result = retry;
+            state = s_min;
+            MINIMAL_STATE_OPTIONS.store(true, Relaxed);
+            tracing::info!("Streamline: slDLSSGGetState accepted minimal DlssgOptions");
+        }
+    }
     said("slDLSSGGetState", result);
     STATE_RESULT.store(result, Relaxed);
     // Out of memory is a warning: the state is still written (its most is
@@ -2096,5 +2283,76 @@ mod port_tests {
         assert_eq!(capped_count(true, 3, 1), 1);
         assert_eq!(capped_count(true, 1, 2), 1);
         assert_eq!(capped_count(false, 3, 1), 3);
+    }
+
+    #[test]
+    fn off_does_not_clear_refused_39_while_last_result_is_39() {
+        assert!(!should_clear_refused_39(false, crate::fgresume::OUT_OF_VRAM));
+        assert!(should_clear_refused_39(false, 0));
+        assert!(should_clear_refused_39(false, -1));
+        assert!(!should_clear_refused_39(true, 0));
+    }
+
+    #[test]
+    fn repeated_off_refusals_back_off_after_three_failures() {
+        let at = Instant::now();
+        let off_key = 1 + 3;
+        assert!(!off_backoff_suppresses(true, false, 0, Some((off_key, at)), off_key, at));
+        assert!(!off_backoff_suppresses(true, false, 2, Some((off_key, at)), off_key, at));
+        assert!(off_backoff_suppresses(true, false, 3, Some((off_key, at)), off_key, at));
+        assert!(off_backoff_suppresses(true, false, 18_000, Some((off_key, at)), off_key, at + Duration::from_millis(999)));
+        assert!(!off_backoff_suppresses(true, false, 3, Some((off_key, at)), off_key, at + Duration::from_secs(1)));
+        assert!(!off_backoff_suppresses(true, true, 3, Some((off_key, at)), off_key, at));
+        assert!(!off_backoff_suppresses(false, false, 3, Some((off_key, at)), off_key, at));
+    }
+
+    #[test]
+    fn step_down_defers_lower_count_instead_of_retrying_same_frame() {
+        assert_eq!(step_down_after_failure(true, true, 3, crate::fgresume::OUT_OF_VRAM), (Some(2), false));
+        assert_eq!(step_down_after_failure(true, true, 2, crate::fgresume::OUT_OF_VRAM), (Some(1), false));
+        assert_eq!(step_down_after_failure(true, true, 1, crate::fgresume::OUT_OF_VRAM), (None, true));
+        assert_eq!(step_down_after_failure(true, true, 1, -1), (None, false));
+        assert_eq!(step_down_after_failure(false, true, 3, crate::fgresume::OUT_OF_VRAM), (None, true));
+        assert_eq!(step_down_after_failure(true, false, 3, crate::fgresume::OUT_OF_VRAM), (None, false));
+    }
+
+    #[test]
+    fn stepped_down_cap_clears_when_vram_recovers_after_cooldown() {
+        let now = Instant::now();
+        let target = 13_000 << 20;
+        let comfortably_under = target - (600 << 20);
+        let tight = target - (100 << 20);
+        let old = Some(now - Duration::from_secs(10));
+        let fresh = Some(now - Duration::from_secs(9));
+        assert!(should_clear_stepped_down_for_vram(2, old, now, false, comfortably_under, target));
+        assert!(!should_clear_stepped_down_for_vram(0, old, now, false, comfortably_under, target));
+        assert!(!should_clear_stepped_down_for_vram(2, fresh, now, false, comfortably_under, target));
+        assert!(!should_clear_stepped_down_for_vram(2, old, now, true, comfortably_under, target));
+        assert!(!should_clear_stepped_down_for_vram(2, old, now, false, tight, target));
+        assert!(!should_clear_stepped_down_for_vram(2, old, now, false, comfortably_under, 0));
+    }
+
+    #[test]
+    fn sustained_result_39_drops_retain_flag_unless_opted_out() {
+        assert!(sustained_39_release_from(None));
+        assert!(sustained_39_release_from(Some("1")));
+        assert!(!sustained_39_release_from(Some("0")));
+        assert!(!sustained_39_release_from(Some("off")));
+        assert_eq!(normal_off_flags(0, 5, true), RETAIN_RESOURCES_WHEN_OFF);
+        assert_eq!(normal_off_flags(crate::fgresume::OUT_OF_VRAM, 1, true), RETAIN_RESOURCES_WHEN_OFF);
+        assert_eq!(normal_off_flags(crate::fgresume::OUT_OF_VRAM, 2, true), 0);
+        assert_eq!(normal_off_flags(crate::fgresume::OUT_OF_VRAM, 5, false), RETAIN_RESOURCES_WHEN_OFF);
+    }
+
+    #[test]
+    fn get_state_options_fill_full_and_minimal_layouts() {
+        let f = Frame { window: [5120, 1440], format: 24, back_buffers: 4, render: [2560, 720] };
+        let full = build_dlssg_options(true, 1, RETAIN_RESOURCES_WHEN_OFF, Some(f), false);
+        assert_eq!(full.mode, 1);
+        assert_eq!((full.color_width, full.color_height, full.num_back_buffers), (5120, 1440, 4));
+        assert_eq!((full.mvec_depth_width, full.mvec_depth_height, full.color_buffer_format), (2560, 720, 24));
+        let min = build_dlssg_options(true, 1, RETAIN_RESOURCES_WHEN_OFF, Some(f), true);
+        assert_eq!((min.color_width, min.color_height, min.num_back_buffers), (5120, 1440, 4));
+        assert_eq!((min.mvec_depth_width, min.mvec_depth_height, min.color_buffer_format), (0, 0, 0));
     }
 }

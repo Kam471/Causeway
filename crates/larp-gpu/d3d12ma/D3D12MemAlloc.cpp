@@ -5516,6 +5516,7 @@ class NormalBlock : public MemoryBlock
 {
 public:
     BlockMetadata* m_pMetadata;
+    UINT64 m_EmptySinceMs = 0;
 
     NormalBlock(
         AllocatorPimpl* allocator,
@@ -5856,6 +5857,20 @@ public:
 
     void AddStatistics(Statistics& inoutStats);
     void AddDetailedStatistics(DetailedStatistics& inoutStats);
+    UINT64 LarpGetEmptyBytes();
+    UINT64 LarpOldestEmptyMs(UINT64 nowMs);
+    UINT64 LarpDrainEmptyBlocks(UINT64 maxKeepBytes, UINT64 idleMs, UINT64 nowMs);
+    void LarpCollectSparse(
+        UINT64 mostMilli,
+        void (*emit)(void* ctx, UINT64 heapId, UINT64 taken, UINT64 freeBytes),
+        void* ctx,
+        UINT64* outDenseFree);
+    HRESULT LarpAllocateInFullerBlock(
+        const ID3D12Heap* oldHeap,
+        UINT64 oldTaken,
+        UINT64 size,
+        UINT64 alignment,
+        Allocation** outAlloc);
 
     void WriteBlockInfoToJson(JsonWriter& json);
 
@@ -6158,6 +6173,20 @@ public:
 
     HRESULT Init();
     void GetStatistics(Statistics& outStats);
+    UINT64 LarpGetEmptyBytes();
+    UINT64 LarpOldestEmptyMs(UINT64 nowMs);
+    UINT64 LarpDrainEmptyBlocks(UINT64 maxKeepBytes, UINT64 idleMs, UINT64 nowMs);
+    void LarpCollectSparse(
+        UINT64 mostMilli,
+        void (*emit)(void* ctx, UINT64 heapId, UINT64 taken, UINT64 freeBytes),
+        void* ctx,
+        UINT64* outDenseFree);
+    HRESULT LarpAllocateInFullerBlock(
+        const ID3D12Heap* oldHeap,
+        UINT64 oldTaken,
+        UINT64 size,
+        UINT64 alignment,
+        Allocation** outAlloc);
     void CalculateStatistics(DetailedStatistics& outStats);
     void AddDetailedStatistics(DetailedStatistics& inoutStats);
     void SetName(LPCWSTR Name);
@@ -8747,6 +8776,7 @@ void BlockVector::Free(Allocation* hAllocation)
             else
             {
                 m_HasEmptyBlock = true;
+                pBlock->m_EmptySinceMs = GetTickCount64();
             }
         }
         // pBlock didn't become empty, but we have another empty block - find and free that one.
@@ -9088,7 +9118,10 @@ HRESULT BlockVector::CommitAllocationRequest(
 {
     // We no longer have an empty Allocation.
     if (pBlock->m_pMetadata->IsEmpty())
+    {
         m_HasEmptyBlock = false;
+        pBlock->m_EmptySinceMs = 0;
+    }
 
     *pAllocation = m_hAllocator->GetAllocationObjectAllocator().Allocate(m_hAllocator, size, alignment);
     pBlock->m_pMetadata->Alloc(allocRequest, size, *pAllocation);
@@ -9991,6 +10024,27 @@ ID3D12Heap* Allocation::GetHeap() const
     }
 }
 
+void Allocation::LarpGetBlockInfo(UINT64* outHeapId, UINT64* outTaken, UINT64* outSize, const void** outPool)
+{
+    if (outHeapId) *outHeapId = 0;
+    if (outTaken) *outTaken = 0;
+    if (outSize) *outSize = 0;
+    if (outPool) *outPool = NULL;
+    if (m_PackedData.GetType() != TYPE_PLACED || m_Placed.block == NULL)
+        return;
+    NormalBlock* const pBlock = m_Placed.block;
+    BlockVector* const pVector = pBlock->GetBlockVector();
+    if (pVector == NULL)
+        return;
+    MutexLockRead lock(pVector->GetMutex(), m_Allocator->UseMutex());
+    const UINT64 size = pBlock->m_pMetadata->GetSize();
+    const UINT64 freeSize = pBlock->m_pMetadata->GetSumFreeSize();
+    if (outHeapId) *outHeapId = static_cast<UINT64>(reinterpret_cast<uintptr_t>(pBlock->GetHeap()));
+    if (outTaken) *outTaken = size >= freeSize ? (size - freeSize) : 0;
+    if (outSize) *outSize = size;
+    if (outPool) *outPool = pVector->GetPool();
+}
+
 void Allocation::SetName(LPCWSTR Name)
 {
     FreeName();
@@ -10174,6 +10228,279 @@ void Pool::GetStatistics(Statistics* pStats)
     D3D12MA_ASSERT(pStats);
     D3D12MA_DEBUG_GLOBAL_MUTEX_LOCK
     m_Pimpl->GetStatistics(*pStats);
+}
+
+UINT64 BlockVector::LarpGetEmptyBytes()
+{
+    MutexLockRead lock(m_Mutex, m_hAllocator->UseMutex());
+    UINT64 bytes = 0;
+    for (size_t i = 0; i < m_Blocks.size(); ++i)
+    {
+        const NormalBlock* const pBlock = m_Blocks[i];
+        if (pBlock->m_pMetadata->IsEmpty())
+            bytes += pBlock->m_pMetadata->GetSize();
+    }
+    return bytes;
+}
+
+UINT64 BlockVector::LarpOldestEmptyMs(UINT64 nowMs)
+{
+    MutexLockRead lock(m_Mutex, m_hAllocator->UseMutex());
+    UINT64 oldest = 0;
+    for (size_t i = 0; i < m_Blocks.size(); ++i)
+    {
+        const NormalBlock* const pBlock = m_Blocks[i];
+        if (pBlock->m_pMetadata->IsEmpty() && pBlock->m_EmptySinceMs != 0 && nowMs >= pBlock->m_EmptySinceMs)
+        {
+            const UINT64 age = nowMs - pBlock->m_EmptySinceMs;
+            if (age > oldest)
+                oldest = age;
+        }
+    }
+    return oldest;
+}
+
+UINT64 BlockVector::LarpDrainEmptyBlocks(UINT64 maxKeepBytes, UINT64 idleMs, UINT64 nowMs)
+{
+    Vector<NormalBlock*> toDelete(m_hAllocator->GetAllocs());
+    UINT64 freedBytes = 0;
+    {
+        MutexLockWrite lock(m_Mutex, m_hAllocator->UseMutex());
+        UINT64 totalEmpty = 0;
+        for (size_t i = 0; i < m_Blocks.size(); ++i)
+        {
+            NormalBlock* const pBlock = m_Blocks[i];
+            if (pBlock->m_pMetadata->IsEmpty())
+                totalEmpty += pBlock->m_pMetadata->GetSize();
+        }
+        for (size_t i = m_Blocks.size(); i-- > 0 && m_Blocks.size() > m_MinBlockCount;)
+        {
+            NormalBlock* const pBlock = m_Blocks[i];
+            if (!pBlock->m_pMetadata->IsEmpty())
+                continue;
+            const UINT64 blockSize = pBlock->m_pMetadata->GetSize();
+            const bool overCeiling = totalEmpty > maxKeepBytes;
+            const bool oldEnough = idleMs == 0 ||
+                (pBlock->m_EmptySinceMs != 0 && nowMs >= pBlock->m_EmptySinceMs && (nowMs - pBlock->m_EmptySinceMs) >= idleMs);
+            if (!overCeiling && !oldEnough)
+                continue;
+            m_Blocks.remove(i);
+            toDelete.push_back(pBlock);
+            freedBytes += blockSize;
+            totalEmpty -= blockSize;
+        }
+        bool anyEmpty = false;
+        for (size_t i = 0; i < m_Blocks.size(); ++i)
+        {
+            if (m_Blocks[i]->m_pMetadata->IsEmpty())
+            {
+                anyEmpty = true;
+                break;
+            }
+        }
+        m_HasEmptyBlock = anyEmpty;
+    }
+    for (size_t i = 0; i < toDelete.size(); ++i)
+    {
+        D3D12MA_DELETE(m_hAllocator->GetAllocs(), toDelete[i]);
+    }
+    return freedBytes;
+}
+
+void BlockVector::LarpCollectSparse(
+    UINT64 mostMilli,
+    void (*emit)(void* ctx, UINT64 heapId, UINT64 taken, UINT64 freeBytes),
+    void* ctx,
+    UINT64* outDenseFree)
+{
+    MutexLockRead lock(m_Mutex, m_hAllocator->UseMutex());
+    UINT64 denseFree = 0;
+    for (size_t i = 0; i < m_Blocks.size(); ++i)
+    {
+        const NormalBlock* const pBlock = m_Blocks[i];
+        const UINT64 size = pBlock->m_pMetadata->GetSize();
+        const UINT64 freeSize = pBlock->m_pMetadata->GetSumFreeSize();
+        const UINT64 taken = size >= freeSize ? (size - freeSize) : 0;
+        if (taken == 0)
+            continue;
+        const bool isSparse = mostMilli >= 1000 || (taken * 1000 <= size * mostMilli);
+        if (isSparse)
+        {
+            if (emit)
+            {
+                const UINT64 heapId = static_cast<UINT64>(reinterpret_cast<uintptr_t>(pBlock->GetHeap()));
+                emit(ctx, heapId, taken, freeSize);
+            }
+        }
+        else
+        {
+            denseFree += freeSize;
+        }
+    }
+    if (outDenseFree)
+        *outDenseFree += denseFree;
+}
+
+HRESULT BlockVector::LarpAllocateInFullerBlock(
+    const ID3D12Heap* oldHeap,
+    UINT64 oldTaken,
+    UINT64 size,
+    UINT64 alignment,
+    Allocation** outAlloc)
+{
+    *outAlloc = NULL;
+    alignment = D3D12MA_MAX(alignment, m_MinAllocationAlignment);
+    MutexLockWrite lock(m_Mutex, m_hAllocator->UseMutex());
+
+    UINT64 liveOldTaken = oldTaken;
+    bool foundOld = false;
+    for (size_t i = 0; i < m_Blocks.size(); ++i)
+    {
+        const NormalBlock* const pBlock = m_Blocks[i];
+        if (pBlock->GetHeap() == oldHeap)
+        {
+            const UINT64 blockSize = pBlock->m_pMetadata->GetSize();
+            const UINT64 freeSize = pBlock->m_pMetadata->GetSumFreeSize();
+            liveOldTaken = blockSize >= freeSize ? (blockSize - freeSize) : 0;
+            foundOld = true;
+            break;
+        }
+    }
+    if (!foundOld || liveOldTaken == 0)
+        return E_OUTOFMEMORY;
+
+    struct Candidate
+    {
+        NormalBlock* block;
+        UINT64 taken;
+        UINT64 freeSize;
+    };
+    Vector<Candidate> candidates(m_hAllocator->GetAllocs());
+    for (size_t i = 0; i < m_Blocks.size(); ++i)
+    {
+        NormalBlock* const pBlock = m_Blocks[i];
+        if (pBlock->GetHeap() == oldHeap)
+            continue;
+        const UINT64 blockSize = pBlock->m_pMetadata->GetSize();
+        const UINT64 freeSize = pBlock->m_pMetadata->GetSumFreeSize();
+        const UINT64 taken = blockSize >= freeSize ? (blockSize - freeSize) : 0;
+        if (taken == 0 || freeSize < size)
+            continue;
+        // Prefer blocks at least as full as the source block (breaking exact ties by heap
+        // pointer order so two equal blocks cannot ping-pong textures forever).
+        if (taken > liveOldTaken || (taken == liveOldTaken && pBlock->GetHeap() > oldHeap))
+        {
+            Candidate c = { pBlock, taken, freeSize };
+            candidates.push_back(c);
+        }
+    }
+    D3D12MA_SORT(candidates.begin(), candidates.end(),
+        [](const Candidate& a, const Candidate& b)
+        {
+            if (a.taken != b.taken)
+                return a.taken > b.taken;
+            return a.freeSize < b.freeSize;
+        });
+
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        NormalBlock* const pBlock = candidates[i].block;
+        AllocationRequest req = {};
+        if (pBlock->m_pMetadata->CreateAllocationRequest(
+            size,
+            alignment,
+            false,
+            ALLOCATION_FLAG_NONE,
+            &req))
+        {
+            const HRESULT hr = CommitAllocationRequest(req, pBlock, size, alignment, NULL, outAlloc);
+            if (SUCCEEDED(hr) && m_IncrementalSort)
+                IncrementallySortBlocks();
+            return hr;
+        }
+    }
+    return E_OUTOFMEMORY;
+}
+
+UINT64 PoolPimpl::LarpGetEmptyBytes()
+{
+    return m_BlockVector ? m_BlockVector->LarpGetEmptyBytes() : 0;
+}
+
+UINT64 PoolPimpl::LarpOldestEmptyMs(UINT64 nowMs)
+{
+    return m_BlockVector ? m_BlockVector->LarpOldestEmptyMs(nowMs) : 0;
+}
+
+UINT64 PoolPimpl::LarpDrainEmptyBlocks(UINT64 maxKeepBytes, UINT64 idleMs, UINT64 nowMs)
+{
+    return m_BlockVector ? m_BlockVector->LarpDrainEmptyBlocks(maxKeepBytes, idleMs, nowMs) : 0;
+}
+
+void PoolPimpl::LarpCollectSparse(
+    UINT64 mostMilli,
+    void (*emit)(void* ctx, UINT64 heapId, UINT64 taken, UINT64 freeBytes),
+    void* ctx,
+    UINT64* outDenseFree)
+{
+    if (m_BlockVector)
+        m_BlockVector->LarpCollectSparse(mostMilli, emit, ctx, outDenseFree);
+}
+
+HRESULT PoolPimpl::LarpAllocateInFullerBlock(
+    const ID3D12Heap* oldHeap,
+    UINT64 oldTaken,
+    UINT64 size,
+    UINT64 alignment,
+    Allocation** outAlloc)
+{
+    return m_BlockVector
+        ? m_BlockVector->LarpAllocateInFullerBlock(oldHeap, oldTaken, size, alignment, outAlloc)
+        : E_OUTOFMEMORY;
+}
+
+UINT64 Pool::LarpGetEmptyBytes()
+{
+    D3D12MA_DEBUG_GLOBAL_MUTEX_LOCK
+    return m_Pimpl->LarpGetEmptyBytes();
+}
+
+UINT64 Pool::LarpOldestEmptyMs(UINT64 nowMs)
+{
+    D3D12MA_DEBUG_GLOBAL_MUTEX_LOCK
+    return m_Pimpl->LarpOldestEmptyMs(nowMs);
+}
+
+UINT64 Pool::LarpDrainEmptyBlocks(UINT64 maxKeepBytes, UINT64 idleMs, UINT64 nowMs)
+{
+    D3D12MA_DEBUG_GLOBAL_MUTEX_LOCK
+    return m_Pimpl->LarpDrainEmptyBlocks(maxKeepBytes, idleMs, nowMs);
+}
+
+bool Pool::LarpOwns(const void* poolKey) const
+{
+    return poolKey != NULL && m_Pimpl == poolKey;
+}
+
+void Pool::LarpCollectSparse(
+    UINT64 mostMilli,
+    void (*emit)(void* ctx, UINT64 heapId, UINT64 taken, UINT64 freeBytes),
+    void* ctx,
+    UINT64* outDenseFree)
+{
+    D3D12MA_DEBUG_GLOBAL_MUTEX_LOCK
+    m_Pimpl->LarpCollectSparse(mostMilli, emit, ctx, outDenseFree);
+}
+
+HRESULT Pool::LarpAllocateInFullerBlock(
+    const ID3D12Heap* oldHeap,
+    UINT64 oldTaken,
+    UINT64 size,
+    UINT64 alignment,
+    Allocation** outAlloc)
+{
+    D3D12MA_DEBUG_GLOBAL_MUTEX_LOCK
+    return m_Pimpl->LarpAllocateInFullerBlock(oldHeap, oldTaken, size, alignment, outAlloc);
 }
 
 void Pool::CalculateStatistics(DetailedStatistics* pStats)

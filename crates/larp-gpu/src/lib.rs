@@ -68,6 +68,7 @@ mod heapahead;
 mod submitahead;
 mod sparse;
 pub mod cardmem;
+mod card_pool;
 mod hostmem;
 mod drivercache;
 mod poolheap;
