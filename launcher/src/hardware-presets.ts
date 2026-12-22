@@ -55,9 +55,26 @@ export function presetRows(s: Snapshot, p: HardwarePresetPreview): PresetRow[] {
 
 export function presetHint(s: Snapshot): string {
   const active = (s.hardwarePresets ?? []).find(p => p.active)
+  const beer = s.beerRrActive ? ' · Beer RR on' : ''
   return active
-    ? `${active.label} active · ${active.tag}`
-    : 'One-click graphics presets for your hardware. Resolution, HDR and ultrawide layout stay as you set them.'
+    ? `${active.label} active · ${active.tag}${beer}`
+    : `Choose a GPU tier. Resolution, HDR, ultrawide layout and frame generator stay as you set them.${beer}`
+}
+
+export function beerRrToggleHtml(
+  active: boolean,
+  esc: (v: unknown) => string,
+  locked: boolean,
+  rtxKnownNonRtx = false,
+  busy = false,
+): string {
+  const off = locked || busy || rtxKnownNonRtx
+  const tip = rtxKnownNonRtx
+    ? 'Requires NVIDIA RTX (runs on DLSS Ray Reconstruction)'
+    : active
+      ? 'Beer RR is ON: DLSS Ray Reconstruction, raw Beer reflections, crisp RT Ultra, alias share off, full reflections off. Click to turn off.'
+      : 'Turn on Beer RR crisp raw reflections alongside your current tier and frame generation (requires NVIDIA RTX).'
+  return `<button type="button" class="filter-pill cw-beer-rr" data-action="beer-rr-toggle" aria-pressed="${active}"${off ? ' disabled' : ''} title="${esc(tip)}"><span>Beer RR</span></button>`
 }
 
 export function presetButtonsHtml(

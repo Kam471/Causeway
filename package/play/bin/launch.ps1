@@ -46,7 +46,6 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 # $env:LARP_RESOLUTION = "5120x1440"  # v52 Output size on restart. Includes 3840x1080 and 2560x1080. Unset uses the game or F10.
 $env:LARP_CARD_WAIT_WATCH = "1"  # log long card waits (logging only)
-$env:LARP_CARD_RESERVE_MB = "0"  # a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
 $env:LARP_ALIAS_SHARE = "0"  # OFF 12-14 (CNF v1.0.10: water surfaces on small cards): alias share default off now; 1 opts in
 # --- v1.1.0: measured on an RTX 5070 Ti, 12-10 to 12-13 (base fps; =0 / delete the line to change) ---
 $env:LARP_LAND_SPLIT = "1"  # ON 12-10: 37.5 / 36.8 vs 33.6-37.9 base fps (not worse)
@@ -153,7 +152,6 @@ $env:LARP_SMALL_CARD_HEAPS = "1"  # Des and Shy pack v5 design: 32 MiB card heap
 $env:LARP_VIEW_SLACK = "1"  # Gimzzy V4.8: typed views reach 4096 bytes past their count, clamped to the host copy
 $env:LARP_KEPT_OVER_DROP = "1"  # Gimzzy V4.8: drop kept mips oldest first over target, at most 64 MiB a frame
 $env:LARP_SAMPLER_POINT_1X = "1"  # Gimzzy V4.8 / Legend: a 1x point sampler stays a point tap
-# $env:LARP_ANISOTROPY = "16"  # clancy-larp: 2 to 16 sets a minimum on ordinary anisotropic textures. Unset keeps the original.
 $env:LARP_WATER_CLEAR = "1"  # CNF v1.0.10 / Gimzzy V4: clear water targets where the title clears them (0 restores the old way)
 $env:LARP_TEX_MEDIUM_KB = "2048"  # Gimzzy V4.8: medium texture heaps up to this size; 0 puts them with the large ones
 # $env:LARP_SOFT_RT = "1"  # gleb4456: software ray walks for cards without hardware ray tracing (slower; clear the shader cache after flipping)
@@ -258,7 +256,6 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_FED_CBV_SNAPSHOT = "0"  # v64 On by default. Snapshot fed frame-heap CBVs when lists record; uncomment for deferred fills.
 # $env:LARP_PROMOTED_CBV_BOUNDS = "0"  # v64 On by default. Bind table constant views to their real descriptor size; uncomment for the old window.
 # $env:LARP_DRIVER_CACHE_PRESSURE_TRIM = "0"  # v64 On by default. Take mapped driver-cache views out when RAM pressure starts; uncomment to disable.
-# $env:LARP_FINITE_BLOOM = "1"  # v64 Off by default. Clamp float image reads in the bloom and composite programs; known dark rectangle artifact on one program.
 # $env:LARP_DECAL_FINITE_MATH = "0"  # v64 On by default. Guard decal roots and reciprocals against zero or non-finite input; uncomment for unguarded math.
 # $env:LARP_ROAD_NORMAL_GRADIENTS = "0"  # v64 On by default. Rewrite road material normal gradients with the local by-hash list; uncomment to disable. Rebuilds the shader cache.
 # $env:LARP_HEAP_PASS_PARALLEL = "0"  # v64 On by default. Build the per-frame GPU heap view pass with a work-stealing pool; uncomment for the serial pass.
@@ -353,7 +350,6 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_KEPT_HOLE_CREDIT = "0"  # on by default (layer v47, larp-more-better v0.7.0 / Tequila 0.4.0 f4227ff): below 15 GiB dedicated VRAM, texheap holes no longer count as free room for kept mips; uncomment to credit holes on every card again
 # $env:LARP_DROP_HOLD_MS = "0"  # auto (layer v47, ryuki-v1 v1.3.2): 2000 ms drop hold on cards with 15 GiB or more dedicated VRAM, off below; a number sets ms, 0 turns it off
 # $env:LARP_TITLE_WINDOW = "0"  # on by default (layer v47, VODKA #3996 via J-BOX v1.6.0): the swap chain prefers the title's own window (larp.wndproc) and ignores tool/transparent/small process windows; uncomment for the old first-visible-window pick
-# $env:LARP_SHARPEN_HDR_HIGHLIGHTS = "1"  # opt-in OFF by default since layer v49 (VODKA v0.8.0; v48 shipped it on and the white bloom/streak halo came back around bright windows on the rig): =1 runs the highlight-preserving linear-HDR RCAS pass while LARP_SHARPEN_HDR_SAFE is on; unset keeps the v47 skip (LARP_SHARPEN_HDR_SAFE=0 restores the old NIS/CAS HDR pass)
 # $env:LARP_HDR_UI_PREMULT = "0"  # on by default (layer v49, larpcity #240): SDR UI plane over an HDR10 PQ back buffer converts straight colour and weights PQ by the plane alpha for the ONE / INV_SRC_ALPHA blend; uncomment for the old HDR UI branch
 # $env:LARP_MIPS_COMPLETE_REPAIR = "0"  # on by default (layer v49, VODKA PR #4020): a complete unshifted 2D read supplies missing levels and slices at the expected base, published only when every piece landed; uncomment for the old partial range
 # $env:LARP_WATCH_AFTER_WRITE = "0"  # on by default (layer v49, larpcity #207): our_write tells texevents and heapfeed after the write completed and the guards lock was dropped; uncomment for the old pre-write notification order
@@ -375,7 +371,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_ANISOTROPY = "16"  # opt-in graphics (layer v51, VODKA #4136): raise 7 title static samplers to 16x; uncomment to enable (first enabled start needs a pipeline re-warm; shader translator cache keys stay valid)
 # $env:LARP_RR_DECODE_RING = "0"  # on by default (LMB v0.8.1): VRAM and render-size gated RR guide decode output ring; uncomment for the old single output set
 # $env:LARP_VRAM_PRESSURE = "0"  # on by default (LMB v0.8.1): adapt streamed texture detail under sustained VRAM pressure; uncomment to keep fixed texture detail
-# $env:LARP_SAMPLER_UPSCALER_BIAS = "0"  # on by default (VODKA texture sharpness): keep the title upscaler LOD bias on material samplers; uncomment for the old softer sampling
+# $env:LARP_SAMPLER_UPSCALER_BIAS = "1"  # opt-in (VODKA texture sharpness): off by default; uncomment to keep the title upscaler LOD bias on material samplers
 # $env:LARP_FULL_REFLECTIONS = "1"  # opt-in graphics (vodka 951d0324): trace reflections on the full grid at every quality level, as Ultra does; costs GPU time
 # $env:LARP_RR_CAMERA_RH = "1"  # opt-in A/B (LMB v0.8.1): right-handed DLSS RR camera matrix splice; algebraically equivalent, off by default
 # $env:LARP_MENU_SIDES = "0"  # on by default: side blur/darken/fade and cutscene bar carry for a centred 16:9 plane; uncomment to turn menu sides off
@@ -397,7 +393,6 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_APU_RETAIN = "0"  # on by default (larpcity PR #1955, HolyRoses): APU streams and XMA sample buffers kept across activations in bounded buckets/pool, reset on reuse, instead of freed and remade; uncomment for the old behaviour
 # $env:LARP_CRASH_DUMP_OUT_OF_PROCESS = "0"  # on by default (larpcity PR #6904, gamingwithhomie): a crashing game starts a second copy of itself (hidden crash-dump subcommand) to write the dump from outside, so a lock a stopped thread holds cannot hang the dump and the game; uncomment for the old in-process dump
 # $env:LARP_COMMIT_LIMIT_SURVIVE = "0"  # on by default (larpcity PR #6784): when Windows commit is full (os error 1455) refused commits are retried, recorded for the crash report and explained, streamed data is evicted so the title frees commit, and the crash dump thread stack is precommitted; uncomment for the old behaviour, refusals fail as before with no explanation
-# $env:LARP_DS_TOUCHPAD = "0"  # 2.0.0: touchpad click as View (map); 0 turns it off
 # $env:LARP_DS_PLAYER_INDEX = "0"  # 2.0.0: player LEDs from the slot; 0 turns them off
 if (Test-Path (Join-Path $bin 'shader-replace-200')) { $env:LARP_SHADER_REPLACE = Join-Path $bin 'shader-replace-200' }  # 2.0.0: the build's compiled shader replacements, when the package has them
 if (-not $env:LARP_SHADER_REPLACE) { $env:LARP_SHADER_REPLACE = "0" }  # no compiled replacements in this copy: fall back to the translator instead of stopping
@@ -448,7 +443,10 @@ $env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back
 # $env:LARP_FRAME_WARP_EDGE_PAD = "0"  # mirrored margin in output pixels per side for revealed edges (unset = 96, clamped 256 aligned to 8; 0 = no margin, edge scanline repeats; margin is a reflected edge, not the scene beyond it; read at launch, restart to change)
 # $env:LARP_UPSCALER = "dlss-rr"  # DLSS Ray Reconstruction (picture: NVIDIA's AI denoiser for RT reflections/shadows, cleaner but costs a little GPU). Off; uncomment to try. LARP_DLSS_RR_PRESET picks its model
 # $env:LARP_RR_KEEP_LARGER_GBUFFER = "1"  # opt-in (Causeway, RR fallback investigation): a smaller transient G-buffer bind does not replace a larger fresh one, so DLSS Ray Reconstruction does not briefly fall back to Super Resolution; only with LARP_UPSCALER=dlss-rr, off by default
-# $env:LARP_RR_SPEC_ALBEDO = "envbrdf"  # RR only, experimental: specular guide as the pre-integrated environment BRDF instead of bare F0 (from OP-lite aac3f7b). Off (unset/f0 = current bare decode); A/B on reflections
+# $env:LARP_RR_SPEC_ALBEDO = "f0"  # RR only: environment BRDF guide is on by default (LMB v0.8.1); uncomment to restore bare F0
+# $env:LARP_RR_SANITIZE_COLOR = "0"  # RR only: on by default; sanitize non-finite color/guide inputs before DLSS Ray Reconstruction; uncomment for off
+# $env:LARP_DLSS_RR_MASK = "off"  # RR only: bias mask on by default; uncomment to disable the DLSS Ray Reconstruction bias mask
+# $env:LARP_DLSS_JITTER_32 = "0"  # DLSS only: on by default; use 32-phase jitter sequence for DLSS; uncomment for old phase count
 # $env:LARP_RR_REACTIVE_MASK = "1"  # RR only, experimental: reactive mask guide from bright pixels, saturate((luma-4)/12)*0.85 (from Vodka 08aa0a4 car-glass fix). Off by default; A/B on car paint/glass
 # $env:LARP_RR_MOIRE_FIX = "1"  # RR only, experimental: signed N.V clamped saturate(abs()) inside the env BRDF (from Vodka 8c65543). Pairs with LARP_RR_SPEC_ALBEDO=envbrdf; no effect with bare F0. Off by default
 # $env:LARP_FSR_VERSION = "3.1"  # FSR path only: "3" = first FSR 3.x the runtime lists, "3.1", "4.0.2"; unset = newest offered. A version the runtime lacks falls back to newest (log: "FSR: upscaler version")

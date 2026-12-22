@@ -176,7 +176,8 @@ const INVERTED = [
   'LARP_MENU_COAST', 'LARP_OVERLAY_DIRECT', 'LARP_OVERLAY_FIT',
   'LARP_PROXY_REPORT',
   'LARP_MENU_KEYS', 'LARP_PERF_PAD', 'LARP_PAD_LOST_NOTICE',
-  'LARP_LIVE_MOUSE', 'LARP_BUILTIN_BINDINGS', 'LARP_MNK_TOLERANT', 'LARP_SAMPLER_UPSCALER_BIAS', 'LARP_RR_DECODE_RING', 'LARP_VRAM_PRESSURE', 'LARP_NS_LIVE',
+  'LARP_LIVE_MOUSE', 'LARP_BUILTIN_BINDINGS', 'LARP_MNK_TOLERANT', 'LARP_RR_DECODE_RING', 'LARP_VRAM_PRESSURE', 'LARP_NS_LIVE',
+  'LARP_RR_SANITIZE_COLOR', 'LARP_DLSS_JITTER_32',
   'LARP_COOP_SESSION',
   'LARP_WARM_PROFILES',
   'LARP_RETIRE_GROUPS',
@@ -947,9 +948,10 @@ test('co-op help lines, crash countdown and the ready check notes', () => {
 })
 
 const LIVE = 'C:\\GTA6\\play\\bin\\launch-200-fix.ps1'
+const RETIRED_LIVE = new Set(['LARP_CARD_RESERVE_MB', 'LARP_FINITE_BLOOM', 'LARP_SHARPEN_HDR_HIGHLIGHTS'])
 test('the daily script on this machine: every switch is in the table', { skip: !existsSync(LIVE) && 'no daily script here' }, () => {
   const sw = parse(readFileSync(LIVE, 'utf8').replace(/^\uFEFF/, ''))
-  const unknown = sw.filter(s => !featureOf(s).known).map(s => s.name)
+  const unknown = sw.filter(s => !featureOf(s).known && !RETIRED_LIVE.has(s.name)).map(s => s.name)
   assert.deepEqual(unknown, [], 'switches without a row of their own (they still show, as generic "new" rows)')
   for (const s of sw) {
     const f = featureOf(s)
@@ -981,11 +983,30 @@ test('every packaged switch is named in the player reference', () => {
   assert.deepEqual(shipped.map(s => s.name).filter(name => !names.has(name)), [])
 })
 
-test('the shipped launch.ps1: its parsed switches are known and their on/off round-trips', () => {
+test('the shipped launch.ps1: its parsed switches are known, unique-labeled, tiered and their on/off round-trips', () => {
   const shipped = new URL('../../package/play/bin/launch.ps1', import.meta.url)
   const sw = parse(readFileSync(shipped, 'utf8').replace(/^\uFEFF/, ''))
   assert.ok(sw.length > 40, 'shipped script parsed')
   assert.deepEqual(sw.filter(s => !featureOf(s).known).map(s => s.name), [])
+  const labels = new Map<string, string>()
+  for (const s of sw) {
+    const label = featureOf(s).label
+    assert.ok(!labels.has(label), `duplicate switch label "${label}": ${labels.get(label)} and ${s.name}`)
+    labels.set(label, s.name)
+  }
+  const defaultView = switchMatches(sw, '', false, false)
+  const devView = switchMatches(sw, '', false, false, undefined, true)
+  assert.ok(defaultView.playerTotal >= 65 && defaultView.playerTotal <= 95, `playerTotal=${defaultView.playerTotal}`)
+  assert.equal(defaultView.rows.length, defaultView.playerTotal)
+  assert.ok(defaultView.devHidden > 200, `devHidden=${defaultView.devHidden}`)
+  assert.equal(devView.rows.length, sw.length)
+  assert.equal(devView.devHidden, 0)
+  // Search always finds dev switches even with showDev off.
+  assert.equal(switchMatches(sw, 'LARP_RR_SANITIZE_COLOR', false, false).rows.length, 1)
+  // Changed-only always surfaces overridden dev switches even with showDev off.
+  const modified = sw.map(s => s.name === 'LARP_RR_SANITIZE_COLOR' ? { ...s, overridden: true } : s)
+  assert.equal(switchMatches(modified, '', true, false).rows.length, 1)
+  assert.ok(switchMatches(modified, '', false, false).rows.some(r => r.s.name === 'LARP_RR_SANITIZE_COLOR'))
   for (const s of sw) {
     const c = featureOf(s).control
     const advertised = /\b(on|off) (?:by default|in the script)\b/i.exec(featureOf(s).hint)

@@ -85,12 +85,13 @@ pub struct Preset {
 
 // Every target below is either a real line in package/play/bin/launch.ps1
 // (including its commented optional lines) or a settings.ini row from
-// crates/larp-game/src/settings.rs. Tests keep this list honest.
+// crates/larp-game/src/settings.rs. Tests assert every preset and Beer RR
+// switch is listed here. LARP_FRAME_GENERATOR is intentionally omitted so
+// presets and Beer RR never clobber the player's Streamline/NGX choice.
 static OWNED_SWITCHES: &[&str] = &[
     "LARP_UPSCALER",
     "LARP_UPSCALER_SCALE",
     "LARP_FRAME_GENERATION",
-    "LARP_FRAME_GENERATOR",
     "LARP_RAY_TRACING",
     "LARP_RT_PRESET",
     "LARP_RR_SPEC_ALBEDO",
@@ -102,37 +103,91 @@ static OWNED_SWITCHES: &[&str] = &[
     "LARP_RR_RAW_TITLE",
     "LARP_RR_RT_BLEND",
     "LARP_RT_ULTRA",
+    "LARP_ALIAS_SHARE",
+    "LARP_FULL_REFLECTIONS",
+];
+
+// In-game settings.ini rows that shadow launch.ps1 ($rowVars). Presets always
+// reset these to "default" so applying a preset never triggers the
+// "in-game settings take priority" conflict banner.
+static CLEARED_ROW_VARS: &[&str] = &[
+    "upscaler",
+    "upscaler_mode",
+    "upscaler_sharpening",
+    "frame_generation",
+    "frame_generator",
+    "reflex",
+    "ray_tracing",
+    "graphics",
+    "first_person",
+];
+
+/// Orthogonal Beer RR (Crisp Reflections) switch targets. Toggling ON forces
+/// DLSS-RR, raw Beer reflections, crisp RT Ultra, off RT blend, alias share
+/// disabled (required for raw RR), and full reflections off (prevents the
+/// grid byte check clash).
+pub const BEER_RR_ON: &[SwitchTarget] = &[
+    sw("LARP_UPSCALER", "\"dlss-rr\""),
+    sw("LARP_RR_RAW", "\"1\""),
+    sw("LARP_RR_RAW_TITLE", "\"beer\""),
+    sw("LARP_RT_ULTRA", "\"crisp\""),
+    sw("LARP_RR_RT_BLEND", "\"off\""),
+    sw("LARP_ALIAS_SHARE", "\"0\""),
+    line_off("LARP_FULL_REFLECTIONS"),
+];
+
+/// Turning Beer RR OFF clears only the Beer RR switches without clobbering
+/// quality tiers, resolution, HDR, upscaler, or frame generation.
+pub const BEER_RR_OFF: &[SwitchTarget] = &[
+    line_off("LARP_RR_RAW"),
+    line_off("LARP_RR_RAW_TITLE"),
+    line_off("LARP_RT_ULTRA"),
+    line_off("LARP_RR_RT_BLEND"),
 ];
 
 pub const PRESETS: &[Preset] = &[
     Preset {
-        id: "ps5_pro",
-        label: "PS5 Pro",
-        tag: "12-16 GB · Ray Reconstruction",
-        summary: "DLSS Ray Reconstruction at DLSS Quality, 2x DLSS frame generation, Reflex boost, fast RT preset, high ray-traced detail and 16x filtering. Your resolution, HDR and ultrawide layout stay as you set them.",
+        id: "low_end",
+        label: "Low / 8 GB",
+        tag: "6-8 GB GPUs · Series S · 30 FPS cap · Lighter RT",
+        summary: "Series S at a 30 FPS base cap, Auto upscaler at 0.5x scale, frame generation off, lighter ray tracing, 16x filtering and Beer RR off. Your resolution, HDR, ultrawide layout and frame generator stay as you set them.",
         switches: &[
-            sw("LARP_UPSCALER", "\"dlss-rr\""),
-            sw("LARP_UPSCALER_SCALE", "\"0.66666667\""),
-            sw("LARP_FRAME_GENERATION", "\"2\""),
-            sw("LARP_FRAME_GENERATOR", "\"dlss\""),
+            line_off("LARP_UPSCALER"),
+            sw("LARP_UPSCALER_SCALE", "\"0.5\""),
+            sw("LARP_FRAME_GENERATION", "\"0\""),
+            sw("LARP_RAY_TRACING", "\"reduced\""),
+            line_off("LARP_RT_PRESET"),
+            line_off("LARP_RR_SPEC_ALBEDO"),
+            sw("LARP_ANISOTROPY", "\"16\""),
+            line_off("LARP_KEPT_MIPS_MB"),
+            sw("LARP_WEATHER_FIX", "\"1\""),
+            sw("LARP_RAIN_FIX", "\"1\""),
+            line_off("LARP_RR_RAW"),
+            line_off("LARP_RR_RAW_TITLE"),
+            line_off("LARP_RT_ULTRA"),
+            line_off("LARP_RR_RT_BLEND"),
+        ],
+        settings: &[
+            ("motion_blur", "default"),
+        ],
+        series_s: true,
+        frame_rate: Some(30),
+    },
+    Preset {
+        id: "ps5_pro",
+        label: "Balanced / PS5 Pro",
+        tag: "12-16 GB GPUs · Series X · High RT & detail · Quality upscaling",
+        summary: "Series X with 0.67x Quality upscaling, fast RT preset, high ray-traced detail, 2 GB kept texture cache and 16x filtering. Your frame cap, frame generator, Beer RR, resolution, HDR and ultrawide layout stay as you set them.",
+        switches: &[
+            sw("LARP_UPSCALER_SCALE", "\"0.67\""),
             line_off("LARP_RAY_TRACING"),
             sw("LARP_RT_PRESET", "\"fast\""),
-            sw("LARP_RR_SPEC_ALBEDO", "\"envbrdf\""),
             sw("LARP_ANISOTROPY", "\"16\""),
             sw("LARP_KEPT_MIPS_MB", "\"2048\""),
             sw("LARP_WEATHER_FIX", "\"1\""),
             sw("LARP_RAIN_FIX", "\"1\""),
         ],
         settings: &[
-            ("upscaler", "dlss-rr"),
-            ("upscaler_mode", "quality"),
-            ("upscaler_sharpening", "off"),
-            ("frame_generation", "2x"),
-            ("frame_generator", "dlss"),
-            ("reflex", "boost"),
-            ("ray_tracing", "full"),
-            ("graphics", "default"),
-            ("first_person", "off"),
             ("motion_blur", "off"),
             ("bvh_quality", "ultra"),
             ("rt_directional_shadows", "medium"),
@@ -186,32 +241,19 @@ pub const PRESETS: &[Preset] = &[
     },
     Preset {
         id: "high_end",
-        label: "High End PC",
-        tag: "16-32 GB RTX 4080 class and up",
-        summary: "DLSS Ray Reconstruction at DLSS Quality with 2x DLSS frame generation and Reflex boost, ultra quality tiers, 8 high-detail vehicles and 16x filtering. Your resolution, HDR and ultrawide layout stay as you set them.",
+        label: "Ultra / High-End PC",
+        tag: "16 GB+ GPUs · Series X · Ultra shadows, volumetrics & 8 HD vehicles",
+        summary: "Series X with 0.67x Quality upscaling, ultra shadows and volumetrics, 8 high-detail vehicles, 2 GB kept texture cache and 16x filtering. Your frame cap, frame generator, Beer RR, resolution, HDR and ultrawide layout stay as you set them.",
         switches: &[
-            sw("LARP_UPSCALER", "\"dlss-rr\""),
-            sw("LARP_UPSCALER_SCALE", "\"0.66666667\""),
-            sw("LARP_FRAME_GENERATION", "\"2\""),
-            sw("LARP_FRAME_GENERATOR", "\"dlss\""),
+            sw("LARP_UPSCALER_SCALE", "\"0.67\""),
             line_off("LARP_RAY_TRACING"),
             sw("LARP_RT_PRESET", "\"fast\""),
-            sw("LARP_RR_SPEC_ALBEDO", "\"envbrdf\""),
             sw("LARP_ANISOTROPY", "\"16\""),
             sw("LARP_KEPT_MIPS_MB", "\"2048\""),
             sw("LARP_WEATHER_FIX", "\"1\""),
             sw("LARP_RAIN_FIX", "\"1\""),
         ],
         settings: &[
-            ("upscaler", "dlss-rr"),
-            ("upscaler_mode", "quality"),
-            ("upscaler_sharpening", "0.2"),
-            ("frame_generation", "2x"),
-            ("frame_generator", "dlss"),
-            ("reflex", "boost"),
-            ("ray_tracing", "full"),
-            ("graphics", "default"),
-            ("first_person", "off"),
             ("motion_blur", "on"),
             ("bvh_quality", "ultra"),
             ("rt_directional_shadows", "high"),
@@ -268,124 +310,6 @@ pub const PRESETS: &[Preset] = &[
         series_s: false,
         frame_rate: None,
     },
-    Preset {
-        id: "low_end",
-        label: "Low End",
-        tag: "6 GB · 1080p Series S · 30 FPS",
-        summary: "Series S at a 30 FPS base cap with DLSS Performance and 16x filtering, frame generation off, lighter ray tracing and the other quality rows back to the game's own defaults. Your resolution, HDR and ultrawide layout stay as you set them.",
-        switches: &[
-            sw("LARP_UPSCALER", "\"dlss\""),
-            sw("LARP_UPSCALER_SCALE", "\"0.5\""),
-            sw("LARP_FRAME_GENERATION", "\"0\""),
-            sw("LARP_FRAME_GENERATOR", "\"dlss\""),
-            sw("LARP_RAY_TRACING", "\"reduced\""),
-            line_off("LARP_RT_PRESET"),
-            line_off("LARP_RR_SPEC_ALBEDO"),
-            sw("LARP_ANISOTROPY", "\"16\""),
-            line_off("LARP_KEPT_MIPS_MB"),
-            sw("LARP_WEATHER_FIX", "\"1\""),
-            sw("LARP_RAIN_FIX", "\"1\""),
-        ],
-        settings: &[
-            ("upscaler", "dlss"),
-            ("upscaler_mode", "performance"),
-            ("upscaler_sharpening", "0.2"),
-            ("frame_generation", "off"),
-            ("frame_generator", "dlss"),
-            ("reflex", "on"),
-            ("ray_tracing", "reduced"),
-            ("graphics", "default"),
-            ("first_person", "off"),
-            ("motion_blur", "on"),
-        ],
-        series_s: true,
-        frame_rate: Some(30),
-    },
-    Preset {
-        id: "beer-rr",
-        label: "Beer RR",
-        tag: "RTX · Raw reflections",
-        summary: "Beer RR raw reflections with DLSS Ray Reconstruction",
-        switches: &[
-            sw("LARP_UPSCALER", "\"dlss-rr\""),
-            sw("LARP_UPSCALER_SCALE", "\"0.66666667\""),
-            sw("LARP_FRAME_GENERATION", "\"2\""),
-            sw("LARP_FRAME_GENERATOR", "\"dlss\""),
-            line_off("LARP_RAY_TRACING"),
-            sw("LARP_RT_PRESET", "\"fast\""),
-            sw("LARP_RR_SPEC_ALBEDO", "\"envbrdf\""),
-            sw("LARP_ANISOTROPY", "\"16\""),
-            sw("LARP_KEPT_MIPS_MB", "\"2048\""),
-            sw("LARP_WEATHER_FIX", "\"1\""),
-            sw("LARP_RAIN_FIX", "\"1\""),
-            sw("LARP_RR_RAW", "\"1\""),
-            sw("LARP_RR_RAW_TITLE", "\"beer\""),
-            sw("LARP_RR_RT_BLEND", "\"off\""),
-            sw("LARP_RT_ULTRA", "\"crisp\""),
-            // Raw reflections refuse to arm while the alias pool is shared.
-            sw("LARP_ALIAS_SHARE", "\"0\""),
-        ],
-        settings: &[
-            ("upscaler", "dlss-rr"),
-            ("upscaler_mode", "quality"),
-            ("upscaler_sharpening", "off"),
-            ("frame_generation", "2x"),
-            ("frame_generator", "dlss"),
-            ("reflex", "boost"),
-            ("ray_tracing", "full"),
-            ("graphics", "default"),
-            ("first_person", "off"),
-            ("motion_blur", "off"),
-            ("bvh_quality", "ultra"),
-            ("rt_directional_shadows", "medium"),
-            ("rt_lod_light_shadows", "on"),
-            ("rt_dynamic_shadows", "on"),
-            ("global_illumination_quality", "high"),
-            ("reflection_quality", "high"),
-            ("mirror_quality", "high"),
-            ("directional_shadow_quality", "high"),
-            ("local_shadow_quality", "high"),
-            ("shadow_soft_shadows", "high"),
-            ("directional_screen_space_shadow_quality", "0"),
-            ("lighting_quality", "high"),
-            ("particle_quality", "high"),
-            ("subsurface_scatter_quality", "high"),
-            ("tessellation", "high"),
-            ("volumetrics_quality", "medium"),
-            ("water_quality", "high"),
-            ("async_compute_enabled", "off"),
-            ("damage_models_enabled", "on"),
-            ("decal_quality", "high"),
-            ("decoration_resolution_shift", "0"),
-            ("deepsurface_quality", "high"),
-            ("fur_display_quality", "high"),
-            ("hair_gpu_memory_budget", "high"),
-            ("hair_simulation_quality", "high"),
-            ("texture_streaming_quality", "high"),
-            ("ped_max_texture_quality", "high"),
-            ("ped_prop_max_texture_quality", "high"),
-            ("pom_quality", "high"),
-            ("shadow_alpha_shadow_quality", "high"),
-            ("shadow_alpha_tinted_shadows", "on"),
-            ("shadow_grass_shadows", "high"),
-            ("shadow_long_shadows", "on"),
-            ("shadow_particle_shadows", "on"),
-            ("tree_tessellation_enabled", "off"),
-            ("vehicle_max_texture_quality", "ultra"),
-            ("vehicle_hd_count", "2"),
-            ("volumetrics_lighting_quality", "medium"),
-            ("volumetrics_raymarch_resolution_unclamped", "off"),
-            ("water_lighting_quality", "high"),
-            ("water_simulation_quality", "high"),
-            ("water_surface_wave_sim_quality", "high"),
-            ("weapon_max_texture_quality", "medium"),
-            ("map_msaa", "on"),
-            ("vrs_enabled", "off"),
-            ("timecycle_quality", "medium"),
-        ],
-        series_s: false,
-        frame_rate: None,
-    },
 ];
 
 pub fn find(id: &str) -> Option<&'static Preset> {
@@ -406,10 +330,11 @@ fn owned_settings() -> Vec<&'static str> {
 }
 
 /// The complete settings rows a preset owns, including rows it clears to
-/// "default" so switching from another hardware preset leaves no stale tier.
+/// "default" so switching from another hardware preset leaves no stale tier
+/// and $rowVars keys never shadow launch.ps1.
 fn target_rows(preset: &Preset) -> Vec<(&'static str, &'static str)> {
     let mut out: Vec<(&'static str, &'static str)> = preset.settings.to_vec();
-    for key in owned_settings() {
+    for key in CLEARED_ROW_VARS.iter().copied().chain(owned_settings()) {
         if !out.iter().any(|(k, _)| *k == key) {
             out.push((key, "default"));
         }
@@ -421,52 +346,172 @@ fn target_switch<'a>(preset: &'a Preset, name: &str) -> Option<&'a SwitchTarget>
     preset.switches.iter().find(|s| s.name == name)
 }
 
-fn reset_switch(state: &mut State, daily: &Daily, name: &str) {
-    if let Some(d) = daily.default_of(name).or_else(|| model::optional_default(name)) {
-        let _ = state.set(daily, name, d.on, Some(d.val));
-    } else {
-        state.overrides.remove(name);
-    }
-}
-
 fn same_switch(a: &Value, b: &Value) -> bool {
     a.on == b.on && (!a.on || a.val.eq_ignore_ascii_case(&b.val))
 }
 
-fn switch_target_value(daily: &Daily, preset: &Preset, name: &str) -> Option<Value> {
-    if let Some(t) = target_switch(preset, name) {
-        if t.on {
-            Some(Value { on: true, val: t.val.unwrap_or_default().to_owned() })
-        } else {
-            Some(Value {
-                on: false,
-                val: daily.default_of(name).map(|d| d.val).unwrap_or_default(),
-            })
-        }
+fn switch_target_value(daily: &Daily, target: &SwitchTarget) -> Value {
+    if target.on {
+        Value { on: true, val: target.val.unwrap_or_default().to_owned() }
     } else {
-        daily.default_of(name).or_else(|| model::optional_default(name))
+        Value {
+            on: false,
+            val: daily.default_of(target.name).map(|d| d.val).unwrap_or_default(),
+        }
     }
 }
 
-fn next_state(daily: &Daily, state: &State, preset: &Preset, skipped: &mut usize) -> Result<State> {
+fn apply_targets(
+    daily: &Daily,
+    state: &State,
+    targets: &[SwitchTarget],
+    series_s: Option<bool>,
+    skipped: &mut usize,
+) -> Result<State> {
     let mut next = state.clone();
-    for &name in OWNED_SWITCHES {
-        if !daily.contains(name) && !model::is_optional_switch(name) {
+    for t in targets {
+        if !OWNED_SWITCHES.contains(&t.name) {
+            bail!("{} is not in OWNED_SWITCHES", t.name);
+        }
+        if !daily.contains(t.name) && !model::is_optional_switch(t.name) {
             *skipped += 1;
             continue;
         }
-        match target_switch(preset, name) {
-            Some(t) => {
-                ensure!(
-                    next.set(daily, name, t.on, t.val.map(str::to_owned)),
-                    "That value can't go in the script: {name}"
-                );
-            }
-            None => reset_switch(&mut next, daily, name),
+        ensure!(
+            next.set(daily, t.name, t.on, t.val.map(str::to_owned)),
+            "That value can't go in the script: {}",
+            t.name
+        );
+    }
+    if let Some(s) = series_s {
+        next.series_s = s;
+    }
+    Ok(next)
+}
+
+fn next_state(daily: &Daily, state: &State, preset: &Preset, skipped: &mut usize) -> Result<State> {
+    apply_targets(daily, state, preset.switches, Some(preset.series_s), skipped)
+}
+
+pub fn beer_rr_active(daily: &Daily, state: &State) -> bool {
+    let raw = state.effective(daily, "LARP_RR_RAW");
+    let title = state.effective(daily, "LARP_RR_RAW_TITLE");
+    let raw_on = raw.is_some_and(|v| v.on && v.val.trim_matches('"') == "1");
+    let title_beer = title.is_some_and(|v| v.on && v.val.trim_matches('"').eq_ignore_ascii_case("beer"));
+    raw_on && title_beer
+}
+
+pub fn beer_rr_preview(
+    paths: &Paths,
+    enabled: bool,
+    expected: &str,
+    expected_frame_rate: &str,
+    expected_ini_stamp: &str,
+) -> Result<Preview> {
+    let daily = paths.read_daily()?;
+    let state = paths.load_state_for_edit(&daily)?;
+    state.check_review(&daily, expected).map_err(anyhow::Error::msg)?;
+    let cap_now = paths.frame_rate();
+    if cap_now != expected_frame_rate {
+        bail!("The frame cap changed. Refresh and review the presets again.");
+    }
+    let doc = current_settings_doc(paths)?;
+    if let Some(doc) = &doc && doc.stamp != expected_ini_stamp {
+        return Err(settings_mismatch_error());
+    }
+    let targets = if enabled { BEER_RR_ON } else { BEER_RR_OFF };
+    let mut skipped = 0usize;
+    let next = apply_targets(&daily, &state, targets, None, &mut skipped)?;
+    let mut switches = Vec::new();
+    for t in targets {
+        if !daily.contains(t.name) && !model::is_optional_switch(t.name) {
+            continue;
+        }
+        let before = state.effective(&daily, t.name);
+        let after = next.effective(&daily, t.name);
+        let differs = match (&before, &after) {
+            (Some(a), Some(b)) => !same_switch(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        if differs {
+            switches.push(SwitchChange {
+                name: t.name.to_owned(),
+                before: profiles::display(t.name, before),
+                after: profiles::display(t.name, after),
+                pinned: next.overrides.contains_key(t.name),
+            });
         }
     }
-    next.series_s = preset.series_s;
-    Ok(next)
+    let active = beer_rr_active(&daily, &state) == enabled;
+    let blocked = if rig::game_running() || crate::precompile::active() {
+        Some("Close the game or finish shader preparation first.")
+    } else {
+        None
+    };
+    Ok(Preview {
+        id: "beer-rr",
+        label: "Beer RR (Crisp Reflections)",
+        tag: "RTX · Raw reflections",
+        summary: if enabled {
+            "Turns on DLSS Ray Reconstruction, raw Beer reflections, crisp RT Ultra, off RT blend, disables alias sharing and turns off full-detail reflections to avoid conflicts. Your tier, resolution, HDR and frame generation stay as you set them."
+        } else {
+            "Turns off raw Beer reflections and crisp RT Ultra without changing your quality tier, resolution, HDR, upscaler or frame generation."
+        },
+        switches,
+        settings: Vec::new(),
+        skipped,
+        series_s_before: state.series_s,
+        series_s_after: next.series_s,
+        cap_before: cap_now,
+        cap_after: String::new(),
+        settings_available: doc.is_some(),
+        settings_note: None,
+        ini_stamp: doc.as_ref().map(|d| d.stamp.clone()).unwrap_or_default(),
+        blocked,
+        active,
+    })
+}
+
+pub fn beer_rr_set(
+    paths: &Paths,
+    enabled: bool,
+    expected: &str,
+    expected_frame_rate: &str,
+    expected_ini_stamp: &str,
+) -> Result<Option<Undo>> {
+    if rig::game_running() || crate::precompile::active() {
+        bail!("Close the game or finish shader preparation before toggling Beer RR.");
+    }
+    let daily = paths.read_daily()?;
+    let state = paths.load_state_for_edit(&daily)?;
+    state.check_review(&daily, expected).map_err(anyhow::Error::msg)?;
+    let cap_now = paths.frame_rate();
+    if cap_now != expected_frame_rate {
+        bail!("The frame cap changed. Refresh and review the presets again.");
+    }
+    let doc = current_settings_doc(paths)?;
+    if let Some(doc) = &doc && doc.stamp != expected_ini_stamp {
+        return Err(settings_mismatch_error());
+    }
+    let targets = if enabled { BEER_RR_ON } else { BEER_RR_OFF };
+    let mut skipped = 0usize;
+    let next = apply_targets(&daily, &state, targets, None, &mut skipped)?;
+    if next.overrides == state.overrides && next.series_s == state.series_s && next.intro == state.intro {
+        return Ok(None);
+    }
+    profiles::save_pair(paths, &next, None)?;
+    Ok(Some(Undo {
+        label: if enabled { "Beer RR" } else { "Beer RR off" },
+        before_overrides: state.overrides,
+        before_series_s: state.series_s,
+        before_intro: state.intro,
+        before_cap: cap_now,
+        after_key: next.review_key(&daily),
+        after_cap: paths.frame_rate(),
+        after_ini_stamp: doc.as_ref().map(|d| d.stamp.clone()).unwrap_or_default(),
+        settings: None,
+    }))
 }
 
 fn read_settings(text: &str) -> BTreeMap<String, String> {
@@ -731,7 +776,8 @@ pub fn preview(
     let next = next_state(&daily, &state, preset, &mut skipped)?;
 
     let mut switches = Vec::new();
-    for &name in OWNED_SWITCHES {
+    for target in preset.switches {
+        let name = target.name;
         if !daily.contains(name) && !model::is_optional_switch(name) {
             continue;
         }
@@ -831,11 +877,12 @@ fn is_active(
     if let Some(fps) = preset.frame_rate && frame_rate != fps.to_string() {
         return false;
     }
-    for &name in OWNED_SWITCHES {
+    for target in preset.switches {
+        let name = target.name;
         if !daily.contains(name) && !model::is_optional_switch(name) {
             continue;
         }
-        let Some(want) = switch_target_value(daily, preset, name) else { return false };
+        let want = switch_target_value(daily, target);
         let Some(now) = state.effective(daily, name) else { return false };
         if !same_switch(&now, &want) {
             return false;
@@ -1123,6 +1170,12 @@ mod tests {
         for p in PRESETS {
             let mut seen = BTreeSet::new();
             for target in p.switches {
+                assert!(
+                    OWNED_SWITCHES.contains(&target.name),
+                    "{} in preset {} is missing from OWNED_SWITCHES",
+                    target.name,
+                    p.id
+                );
                 names.insert(target.name);
                 assert!(seen.insert(target.name), "{} listed twice in {}", target.name, p.id);
                 assert!(
@@ -1146,6 +1199,11 @@ mod tests {
                 }
             }
             for &(key, value) in p.settings {
+                assert!(
+                    !CLEARED_ROW_VARS.contains(&key),
+                    "{key} in preset {} must stay default so it never shadows launch.ps1",
+                    p.id
+                );
                 let def = catalog(key).unwrap_or_else(|| panic!("{} is not a settings catalog key", key));
                 assert!(def.works, "{key} is marked not working");
                 assert!(!def.at_launch, "{key} is launch-only");
@@ -1157,12 +1215,44 @@ mod tests {
                 );
             }
         }
-        // Display, HDR, ultrawide layout and unrelated preferences stay alone.
+        // Every Beer RR switch must also be owned and valid.
+        for (list_name, list) in [("BEER_RR_ON", BEER_RR_ON), ("BEER_RR_OFF", BEER_RR_OFF)] {
+            for target in list {
+                assert!(
+                    OWNED_SWITCHES.contains(&target.name),
+                    "{} in {list_name} is missing from OWNED_SWITCHES",
+                    target.name
+                );
+                assert!(
+                    daily.contains(target.name) || model::is_optional_switch(target.name),
+                    "{} is not a launcher switch in {list_name}",
+                    target.name
+                );
+                assert!(
+                    FEATURES_TS.contains(&format!("{name}:", name = target.name)),
+                    "{} has no row in features.ts",
+                    target.name
+                );
+                if let Some(val) = target.val {
+                    assert!(
+                        model::safe_value(&daily, target.name, val),
+                        "{} = {val} is not safe in {list_name}",
+                        target.name
+                    );
+                }
+            }
+        }
+        // Display, HDR, ultrawide layout, frame generator and unrelated preferences stay alone.
         for forbidden in [
             "LARP_HDR", "LARP_HDR_PAPER_WHITE", "LARP_HDR_METADATA", "LARP_RESOLUTION",
             "LARP_ULTRAWIDE_HUD", "LARP_FULLSCREEN", "LARP_DLSS_PRESET", "LARP_DLSS_RR_PRESET",
+            "LARP_FRAME_GENERATOR",
         ] {
             assert!(!names.contains(forbidden), "{forbidden} must stay untouched");
+            assert!(
+                !OWNED_SWITCHES.contains(&forbidden),
+                "{forbidden} must not be in OWNED_SWITCHES"
+            );
         }
         for forbidden in [
             "resolution", "frame_rate", "gamma", "scaling_mode", "sync_interval", "taa",
@@ -1176,30 +1266,27 @@ mod tests {
     }
 
     #[test]
-    fn ps5_pro_maps_lmb_funk_and_tequila_values_to_causeway_controls() {
+    fn three_tier_presets_map_cleanly_without_shadowing_or_clobbering_fg() {
+        assert_eq!(
+            PRESETS.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec!["low_end", "ps5_pro", "high_end"]
+        );
         let p = find("ps5_pro").unwrap();
         let switch = |name: &str| {
             let t = target_switch(p, name).unwrap_or_else(|| panic!("{name} missing"));
             (t.on, t.val.map(|v| v.trim_matches('"')))
         };
-        assert_eq!(switch("LARP_UPSCALER"), (true, Some("dlss-rr")));
-        assert_eq!(switch("LARP_UPSCALER_SCALE"), (true, Some("0.66666667")));
-        assert_eq!(switch("LARP_FRAME_GENERATION"), (true, Some("2")));
-        assert_eq!(switch("LARP_FRAME_GENERATOR"), (true, Some("dlss")));
+        assert!(target_switch(p, "LARP_UPSCALER").is_none());
+        assert!(target_switch(p, "LARP_FRAME_GENERATION").is_none());
+        assert!(target_switch(p, "LARP_FRAME_GENERATOR").is_none());
+        assert_eq!(switch("LARP_UPSCALER_SCALE"), (true, Some("0.67")));
         assert_eq!(switch("LARP_RAY_TRACING"), (false, None));
         assert_eq!(switch("LARP_RT_PRESET"), (true, Some("fast")));
-        assert_eq!(switch("LARP_RR_SPEC_ALBEDO"), (true, Some("envbrdf")));
         assert_eq!(switch("LARP_ANISOTROPY"), (true, Some("16")));
+        assert_eq!(switch("LARP_KEPT_MIPS_MB"), (true, Some("2048")));
         assert_eq!(switch("LARP_WEATHER_FIX"), (true, Some("1")));
         assert_eq!(switch("LARP_RAIN_FIX"), (true, Some("1")));
         let setting = |key: &str| p.settings.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
-        assert_eq!(setting("upscaler"), Some("dlss-rr"));
-        assert_eq!(setting("upscaler_mode"), Some("quality"));
-        assert_eq!(setting("upscaler_sharpening"), Some("off"));
-        assert_eq!(setting("frame_generation"), Some("2x"));
-        assert_eq!(setting("frame_generator"), Some("dlss"));
-        assert_eq!(setting("reflex"), Some("boost"));
-        assert_eq!(setting("ray_tracing"), Some("full"));
         assert_eq!(setting("bvh_quality"), Some("ultra"));
         assert_eq!(setting("global_illumination_quality"), Some("high"));
         assert_eq!(setting("reflection_quality"), Some("high"));
@@ -1213,41 +1300,43 @@ mod tests {
         let low = find("low_end").unwrap();
         assert_eq!(low.series_s, true);
         assert_eq!(low.frame_rate, Some(30));
-        assert!(low.settings.contains(&("frame_generation", "off")));
-        assert!(low.settings.contains(&("ray_tracing", "reduced")));
-        assert_eq!(high_end_uses_dlss_rr(), true);
-    }
+        assert_eq!(
+            target_switch(low, "LARP_UPSCALER").map(|t| t.on),
+            Some(false),
+            "Low / 8 GB must leave upscaler Auto instead of hardcoding dlss"
+        );
+        assert_eq!(
+            target_switch(low, "LARP_FRAME_GENERATION").and_then(|t| t.val),
+            Some("\"0\"")
+        );
+        assert_eq!(
+            target_switch(low, "LARP_RAY_TRACING").and_then(|t| t.val),
+            Some("\"reduced\"")
+        );
 
-    fn high_end_uses_dlss_rr() -> bool {
-        let p = find("high_end").unwrap();
-        p.settings.contains(&("upscaler", "dlss-rr")) && p.settings.contains(&("reflex", "boost"))
+        let high = find("high_end").unwrap();
+        assert_eq!(high.series_s, false);
+        assert_eq!(high.frame_rate, None);
+        assert!(target_switch(high, "LARP_FRAME_GENERATION").is_none());
+        assert!(high.settings.contains(&("vehicle_hd_count", "8")));
+        assert!(high.settings.contains(&("timecycle_quality", "ultra")));
     }
 
     #[test]
-    fn beer_rr_preset_extends_ps5_pro_with_raw_reflection_switches() {
-        let beer = find("beer-rr").unwrap();
-        let ps5 = find("ps5_pro").unwrap();
-        assert_eq!(beer.label, "Beer RR");
-        assert_eq!(beer.summary, "Beer RR raw reflections with DLSS Ray Reconstruction");
-        assert_eq!(beer.settings, ps5.settings);
-        assert_eq!(beer.series_s, ps5.series_s);
-        assert_eq!(beer.frame_rate, ps5.frame_rate);
-        let switch = |name: &str| {
-            let t = target_switch(beer, name).unwrap_or_else(|| panic!("{name} missing"));
+    fn beer_rr_is_orthogonal_and_enforces_alias_and_full_reflections() {
+        let on = |name: &str| {
+            let t = BEER_RR_ON.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} missing"));
             (t.on, t.val.map(|v| v.trim_matches('"')))
         };
-        assert_eq!(switch("LARP_RR_RAW"), (true, Some("1")));
-        assert_eq!(switch("LARP_RR_RAW_TITLE"), (true, Some("beer")));
-        assert_eq!(switch("LARP_RR_RT_BLEND"), (true, Some("off")));
-        assert_eq!(switch("LARP_RT_ULTRA"), (true, Some("crisp")));
-        assert_eq!(switch("LARP_ALIAS_SHARE"), (true, Some("0")));
-        for target in ps5.switches {
-            assert_eq!(
-                switch(target.name),
-                (target.on, target.val.map(|v| v.trim_matches('"')))
-            );
-        }
-        assert_eq!(beer.switches.len(), ps5.switches.len() + 5);
+        assert_eq!(on("LARP_UPSCALER"), (true, Some("dlss-rr")));
+        assert_eq!(on("LARP_RR_RAW"), (true, Some("1")));
+        assert_eq!(on("LARP_RR_RAW_TITLE"), (true, Some("beer")));
+        assert_eq!(on("LARP_RT_ULTRA"), (true, Some("crisp")));
+        assert_eq!(on("LARP_RR_RT_BLEND"), (true, Some("off")));
+        assert_eq!(on("LARP_ALIAS_SHARE"), (true, Some("0")));
+        assert_eq!(on("LARP_FULL_REFLECTIONS"), (false, None));
+        assert!(BEER_RR_OFF.iter().all(|t| !t.on));
+        assert!(BEER_RR_OFF.iter().all(|t| t.name != "LARP_UPSCALER"));
     }
 
     #[test]
@@ -1339,6 +1428,8 @@ mod tests {
         let mut user = p.load_state(&daily);
         assert!(user.set(&daily, "LARP_HDR", true, Some("\"1\"".into())));
         assert!(user.set(&daily, "LARP_ULTRAWIDE_HUD", true, Some("\"1\"".into())));
+        assert!(user.set(&daily, "LARP_FRAME_GENERATION", true, Some("\"4\"".into())));
+        assert!(user.set(&daily, "LARP_FRAME_GENERATOR", true, Some("\"dlss\"".into())));
         p.save_state(&user).unwrap();
         let dir_key = key(&p);
         let stamp = ini_doc(&p).stamp;
@@ -1347,16 +1438,16 @@ mod tests {
         let before_options = fs::read(&p.options).unwrap();
 
         let view = preview(&p, "ps5_pro", &dir_key, "60", &stamp).unwrap();
-        assert_eq!(view.label, "PS5 Pro");
+        assert_eq!(view.label, "Balanced / PS5 Pro");
         assert!(view.settings_available);
         assert!(view.blocked.is_none());
         assert_eq!(view.skipped, 0);
         assert!(!view.active);
         assert_eq!(view.cap_after, "");
         assert_eq!(view.series_s_after, false);
-        assert!(view.switches.iter().any(|c| c.name == "LARP_UPSCALER"));
-        assert!(view.settings.iter().any(|c| c.key == "upscaler" && c.after.as_deref() == Some("dlss-rr")));
-        assert!(view.settings.iter().any(|c| c.key == "reflex" && c.after.as_deref() == Some("boost")));
+        assert!(view.switches.iter().any(|c| c.name == "LARP_UPSCALER_SCALE"));
+        assert!(view.settings.iter().any(|c| c.key == "upscaler" && c.after.is_none()));
+        assert!(view.settings.iter().any(|c| c.key == "water_quality" && c.after.as_deref() == Some("high")));
         assert_eq!(fs::read(ini_path(&p)).unwrap(), before_ini);
         assert_eq!(fs::read(&p.state).unwrap(), before_state);
         assert_eq!(fs::read(&p.options).unwrap(), before_options);
@@ -1368,16 +1459,24 @@ mod tests {
         assert!(apply(&p, "ps5_pro", &dir_key, "60", &stamp).unwrap().is_some());
 
         let applied = p.load_state(&daily);
-        assert!(applied.overrides.contains_key("LARP_UPSCALER"));
+        assert!(applied.overrides.contains_key("LARP_UPSCALER_SCALE"));
         assert!(applied.overrides.contains_key("LARP_HDR"), "display/HDR choices stay");
         assert!(applied.overrides.contains_key("LARP_ULTRAWIDE_HUD"));
+        assert_eq!(
+            applied.overrides.get("LARP_FRAME_GENERATION").map(|v| v.val.as_str()),
+            Some("\"4\""),
+            "4x FG preserved"
+        );
+        assert_eq!(
+            applied.effective(&daily, "LARP_FRAME_GENERATOR").map(|v| v.val).as_deref(),
+            Some("\"dlss\""),
+            "Frame generator override preserved"
+        );
         let settings = fs::read_to_string(ini_path(&p)).unwrap();
         assert!(settings.contains("hdr = on"));
         assert!(settings.contains("resolution = 3840x2160"));
         assert!(settings.contains("mystery = 1"));
-        assert!(settings.contains("upscaler = dlss-rr"));
-        assert!(settings.contains("upscaler_mode = quality"));
-        assert!(settings.contains("reflex = boost"));
+        assert!(settings.contains("upscaler = default"), "$rowVars cleared so no shadow banner");
         assert!(settings.contains("water_quality = high"));
         assert!(settings.contains("volumetrics_raymarch_resolution_unclamped = off"));
         let after_ini = fs::read(ini_path(&p)).unwrap();
@@ -1423,14 +1522,15 @@ mod tests {
         let before_options = fs::read(&p.options).unwrap();
         let undo = apply(&p, "low_end", &dir_key, "60", &stamp).unwrap().unwrap();
         assert_eq!(p.frame_rate(), "30");
-        let applied = p.load_state(&p.read_daily().unwrap());
+        let daily_low = p.read_daily().unwrap();
+        let applied = p.load_state(&daily_low);
         assert!(applied.series_s);
-        assert!(applied.overrides.contains_key("LARP_UPSCALER"));
+        assert_eq!(
+            applied.effective(&daily_low, "LARP_RAY_TRACING").map(|v| v.val).as_deref(),
+            Some("\"reduced\"")
+        );
         let settings = fs::read_to_string(ini_path(&p)).unwrap();
-        assert!(settings.contains("upscaler = dlss"));
-        assert!(settings.contains("upscaler_mode = performance"));
-        assert!(settings.contains("frame_generation = off"));
-        assert!(settings.contains("ray_tracing = reduced"));
+        assert!(settings.contains("upscaler = default"));
         // Rows owned by the preset union but not set by Low End are cleared to default,
         // so nothing from a previous PS5 Pro/High End tier survives.
         assert!(!settings.contains("bvh_quality = ultra"));
@@ -1468,8 +1568,7 @@ mod tests {
         let stamp1 = ini_doc(&p).stamp;
         apply(&p, "low_end", &key1, "60", &stamp1).unwrap().unwrap();
         let settings = fs::read_to_string(ini_path(&p)).unwrap();
-        assert!(settings.contains("upscaler = dlss"));
-        assert!(settings.contains("ray_tracing = reduced"));
+        assert!(settings.contains("upscaler = default"));
         // PS5 Pro's lower-quality rows are cleared to default, not left behind.
         assert!(!settings.contains("bvh_quality = ultra"));
         assert!(!settings.contains("global_illumination_quality = high"));
@@ -1483,8 +1582,7 @@ mod tests {
         let stamp2 = ini_doc(&p).stamp;
         apply(&p, "high_end", &key2, &cap, &stamp2).unwrap().unwrap();
         let settings = fs::read_to_string(ini_path(&p)).unwrap();
-        assert!(settings.contains("upscaler = dlss-rr"));
-        assert!(settings.contains("upscaler_sharpening = 0.2"));
+        assert!(settings.contains("upscaler = default"));
         assert!(settings.contains("bvh_quality = ultra"));
         assert!(settings.contains("vehicle_hd_count = 8"));
         assert!(!settings.contains("upscaler_mode = performance"));
@@ -1495,82 +1593,69 @@ mod tests {
     }
 
     #[test]
-    fn beer_rr_preset_previews_applies_and_restores() {
+    fn beer_rr_toggles_orthogonally_alongside_ps5_pro_and_restores() {
         let p = fixture();
         let daily = p.read_daily().unwrap();
-        let dir_key = key(&p);
-        let stamp = ini_doc(&p).stamp;
-        let before_ini = fs::read(ini_path(&p)).unwrap();
-        let before_state = fs::read(&p.state).unwrap();
+        let mut user = p.load_state(&daily);
+        assert!(user.set(&daily, "LARP_FULL_REFLECTIONS", true, Some("\"1\"".into())));
+        assert!(user.set(&daily, "LARP_ALIAS_SHARE", true, Some("\"1\"".into())));
+        assert!(user.set(&daily, "LARP_FRAME_GENERATION", true, Some("\"4\"".into())));
+        p.save_state(&user).unwrap();
+        let k0 = key(&p);
+        let s0 = ini_doc(&p).stamp;
+        apply(&p, "ps5_pro", &k0, "60", &s0).unwrap().unwrap();
+        let k1 = key(&p);
+        let s1 = ini_doc(&p).stamp;
+        let state_before_beer = fs::read(&p.state).unwrap();
+        let ini_before_beer = fs::read(ini_path(&p)).unwrap();
 
-        let view = preview(&p, "beer-rr", &dir_key, "60", &stamp).unwrap();
-        assert_eq!(view.label, "Beer RR");
+        let view = beer_rr_preview(&p, true, &k1, "60", &s1).unwrap();
         assert!(view.blocked.is_none());
+        assert!(!view.active);
         for name in [
+            "LARP_UPSCALER",
             "LARP_RR_RAW",
             "LARP_RR_RAW_TITLE",
             "LARP_RR_RT_BLEND",
             "LARP_RT_ULTRA",
+            "LARP_ALIAS_SHARE",
+            "LARP_FULL_REFLECTIONS",
         ] {
             assert!(view.switches.iter().any(|c| c.name == name), "{name}");
         }
-        assert!(view.settings.iter().any(|c| {
-            c.key == "reflection_quality" && c.after.as_deref() == Some("high")
-        }));
-        assert!(view.settings.iter().any(|c| {
-            c.key == "upscaler" && c.after.as_deref() == Some("dlss-rr")
-        }));
-        assert_eq!(fs::read(&p.state).unwrap(), before_state);
+        assert!(view.settings.is_empty());
 
-        let undo = apply(&p, "beer-rr", &dir_key, "60", &stamp).unwrap().unwrap();
+        let undo = beer_rr_set(&p, true, &k1, "60", &s1).unwrap().unwrap();
         let state = p.load_state(&daily);
-        assert_eq!(
-            state.overrides.get("LARP_RR_RAW").map(|v| v.val.as_str()),
-            Some("\"1\"")
-        );
-        assert_eq!(
-            state
-                .overrides
-                .get("LARP_RR_RAW_TITLE")
-                .map(|v| v.val.as_str()),
-            Some("\"beer\"")
-        );
-        assert_eq!(
-            state
-                .overrides
-                .get("LARP_RR_RT_BLEND")
-                .map(|v| v.val.as_str()),
-            Some("\"off\"")
-        );
-        assert_eq!(
-            state.overrides.get("LARP_RT_ULTRA").map(|v| v.val.as_str()),
-            Some("\"crisp\"")
-        );
-        let settings = fs::read_to_string(ini_path(&p)).unwrap();
-        assert!(settings.contains("upscaler = dlss-rr"));
-        assert!(settings.contains("reflection_quality = high"));
-        assert!(settings.contains("bvh_quality = ultra"));
-        let run = model::rewrite(&daily, &state).0.join("\n");
-        assert!(run.contains("$env:LARP_RR_RAW = \"1\""));
-        assert!(run.contains("$env:LARP_RR_RAW_TITLE = \"beer\""));
-        assert!(run.contains("$env:LARP_RR_RT_BLEND = \"off\""));
-        assert!(run.contains("$env:LARP_RT_ULTRA = \"crisp\""));
-        let views = views(&p, &daily, &state);
-        assert!(views.iter().find(|v| v.id == "beer-rr").unwrap().active);
-        let after_key = key(&p);
-        let after_cap = p.frame_rate();
-        let after_stamp = ini_doc(&p).stamp;
-        assert!(can_restore(
-            Some(&undo),
-            &state,
-            &daily,
-            &after_cap,
-            &after_stamp
-        ));
-        restore(&p, &undo, &after_key, &after_cap, &after_stamp).unwrap();
-        assert_eq!(fs::read(ini_path(&p)).unwrap(), before_ini);
-        assert_eq!(fs::read(&p.state).unwrap(), before_state);
-        assert_eq!(key(&p), dir_key);
+        assert!(beer_rr_active(&daily, &state));
+        assert_eq!(state.overrides.get("LARP_UPSCALER").map(|v| v.val.as_str()), Some("\"dlss-rr\""));
+        assert_eq!(state.overrides.get("LARP_RR_RAW").map(|v| v.val.as_str()), Some("\"1\""));
+        assert_eq!(state.overrides.get("LARP_RR_RAW_TITLE").map(|v| v.val.as_str()), Some("\"beer\""));
+        assert_eq!(state.overrides.get("LARP_RR_RT_BLEND").map(|v| v.val.as_str()), Some("\"off\""));
+        assert_eq!(state.overrides.get("LARP_RT_ULTRA").map(|v| v.val.as_str()), Some("\"crisp\""));
+        assert_eq!(state.effective(&daily, "LARP_ALIAS_SHARE").map(|v| v.val).as_deref(), Some("\"0\""));
+        assert_eq!(state.effective(&daily, "LARP_FULL_REFLECTIONS").map(|v| v.on), Some(false));
+        assert_eq!(state.overrides.get("LARP_FRAME_GENERATION").map(|v| v.val.as_str()), Some("\"4\""));
+        // Balanced / PS5 Pro remains active orthogonally with Beer RR enabled!
+        let v = views(&p, &daily, &state);
+        assert!(v.iter().find(|x| x.id == "ps5_pro").unwrap().active);
+        assert_eq!(fs::read(ini_path(&p)).unwrap(), ini_before_beer);
+
+        let k2 = key(&p);
+        assert!(can_restore(Some(&undo), &state, &daily, "60", &s1));
+        beer_rr_set(&p, false, &k2, "60", &s1).unwrap().unwrap();
+        let after_off = p.load_state(&daily);
+        assert!(!beer_rr_active(&daily, &after_off));
+        assert!(views(&p, &daily, &after_off).iter().find(|x| x.id == "ps5_pro").unwrap().active);
+        assert_eq!(after_off.overrides.get("LARP_FRAME_GENERATION").map(|v| v.val.as_str()), Some("\"4\""));
+
+        // Restore from undo after re-enabling works cleanly.
+        let k3 = key(&p);
+        let undo2 = beer_rr_set(&p, true, &k3, "60", &s1).unwrap().unwrap();
+        let k4 = key(&p);
+        restore(&p, &undo2, &k4, "60", &s1).unwrap();
+        assert!(!beer_rr_active(&daily, &p.load_state(&daily)));
+        let _ = state_before_beer;
         fs::remove_dir_all(&p.root).unwrap();
     }
 
@@ -1588,11 +1673,11 @@ mod tests {
         assert!(!ini_path(&p).exists(), "the game has not created settings.ini yet");
         let daily = p.read_daily().unwrap();
         let state = p.load_state(&daily);
-        assert!(state.overrides.contains_key("LARP_UPSCALER"));
+        assert!(state.overrides.contains_key("LARP_UPSCALER_SCALE"));
         let after_key = state.review_key(&daily);
         let after_cap = p.frame_rate();
         restore(&p, &undo, &after_key, &after_cap, "").unwrap();
-        assert!(!p.load_state(&daily).overrides.contains_key("LARP_UPSCALER"));
+        assert!(!p.load_state(&daily).overrides.contains_key("LARP_UPSCALER_SCALE"));
         fs::remove_dir_all(&p.root).unwrap();
     }
 }
