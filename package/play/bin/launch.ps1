@@ -373,6 +373,8 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_NGX_RELEASE_ASYNC = "0"  # on by default (layer v51, VIctory-MA b3816bd1): NGX feature release/destroy runs on a worker and replaced features retire past in-flight lists; uncomment for synchronous release
 # $env:LARP_RAIN_ATMOSPHERE_SYNC = "0"  # on by default (layer v51, VODKA #4407): rainy shower types pick their base from the precipitation tag and copy its atmosphere word while LARP_RAIN_FIX is on; uncomment for the old mapping
 # $env:LARP_ANISOTROPY = "16"  # opt-in graphics (layer v51, VODKA #4136): raise 7 title static samplers to 16x; uncomment to enable (first enabled start needs a pipeline re-warm; shader translator cache keys stay valid)
+# $env:LARP_SAMPLER_UPSCALER_BIAS = "0"  # on by default (VODKA texture sharpness): keep the title upscaler LOD bias on material samplers; uncomment for the old softer sampling
+# $env:LARP_FULL_REFLECTIONS = "1"  # opt-in graphics (vodka 951d0324): trace reflections on the full grid at every quality level, as Ultra does; costs GPU time
 # $env:LARP_MENU_SIDES = "0"  # on by default: side blur/darken/fade and cutscene bar carry for a centred 16:9 plane; uncomment to turn menu sides off
 # $env:LARP_SL_PICTURE_EXTENT = "0"  # on by default: Streamline back-buffer and HUD-less tags use the barred picture rectangle; uncomment for the full window extent
 # $env:LARP_COPY_SLABS_LATE_FIX = "0"  # on by default (layer v50, Causeway): rare card copy-slab classes arm low stock only when eligible, low clears before making ends, and a bounded busy card turn counts as answering; uncomment for the old LateStock judgement
@@ -469,6 +471,7 @@ $env:LARP_MAP_MOUSE = "wheel"  # map: wheel zooms, mouse stays captured; LARP_MA
 $env:LARP_MOUSE_SWIPE = "1"  # fast mouse swipes are no longer dropped; LARP_RAWINPUT_THREAD=1 reads the mouse on its own thread
 # $env:LARP_MOUSE_CAMERA_STEADY = "0"  # on by default (larpcity PR #6923, gamingwithhomie, from VODKA): a slow frame up to 250 ms (350 ms with LARP_MOUSE_SWIPE=1) while the mouse keeps moving keeps its motion, a look the game locks adds nothing, play.log gets a 5 s mouse-delivery line; uncomment for the old drop rule and full-sensitivity locked look
 # $env:LARP_MOUSE_RAW_THREAD = "1"  # larpcity PR #6923 name for LARP_RAWINPUT_THREAD=1: read the mouse on its own thread instead of through the game window messages; the thread stops and the game window reads again if another part takes the mouse
+# $env:LARP_MNK_TOLERANT = "0"  # on by default (vodka e9debac0): one unreadable bindings.ini line keeps the rest of the layout on; uncomment for the old strict parser
 $env:LARP_PAD_DEADZONE = "1"  # pad stick/trigger dead zone (1 = XInput default, or 0-0.9)
 $env:LARP_KBM_RETURN = "1"  # ab-1220: keyboard/mouse take control back 1.5 s after the pad goes idle
 $env:LARP_PAD_WAKE = "1"  # a resting pad no longer steals control from keyboard+mouse

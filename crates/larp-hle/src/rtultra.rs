@@ -19,6 +19,14 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicUsize,
 // Retail build ray-tracing quality table (stride 0x100): High (Q2) and Ultra (Q3) rows.
 const Q2: usize = 0x06B4_D960;
 const Q3: usize = 0x06B4_DA60;
+/// Full-detail reflections (VODKA 951d0324): the same table says at which
+/// levels reflections are traced on half the grid. Ultra uses the full grid;
+/// taking that one choice for the levels below it costs no shader change.
+const ROW_STRIDE: usize = Q3 - Q2;
+const TABLE_BASE: usize = Q2 - 2 * ROW_STRIDE;
+const HALF_GRID: usize = 0x20;
+const HALF_GRID_BYTES: [u8; 12] = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+const FULL_GRID_BYTES: [u8; 12] = [0; 12];
 const Q3_PROBE_SPACING: usize = Q3;
 const Q3_PROBE_MULT: usize = Q3 + 0x04;
 const Q3_PROBE_SCALE: usize = Q3 + 0x0C;
@@ -560,9 +568,55 @@ unsafe extern "C" fn on_sr_destroy(_regs: *mut larp_loader::callhook::Regs) {
     }
 }
 
+/// Whether full-detail reflections are asked for (`LARP_FULL_REFLECTIONS=1`,
+/// opt-in like VODKA's `full_reflections` setting). Read once.
+fn full_reflections_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("LARP_FULL_REFLECTIONS").ok().as_deref().map(str::trim) {
+        Some(v) if ["1", "on", "true", "yes"].iter().any(|on| v.eq_ignore_ascii_case(on)) => true,
+        _ => false,
+    })
+}
+
+/// Places in the quality table to write [`FULL_GRID_BYTES`] over
+/// [`HALF_GRID_BYTES`]: every level below Ultra. None if a level is not as
+/// shipped.
+fn half_grids(table: &[u8]) -> Option<[usize; 3]> {
+    let at = |row: usize| row * ROW_STRIDE + HALF_GRID;
+    let is = |row: usize, grid: [u8; 12]| table.get(at(row)..at(row) + grid.len()) == Some(&grid[..]);
+    ((0..3).all(|row| is(row, HALF_GRID_BYTES)) && is(3, FULL_GRID_BYTES))
+        .then_some([at(0), at(1), at(2)])
+}
+
+/// Has reflections traced on the full grid at every quality level when asked
+/// (`LARP_FULL_REFLECTIONS`), if the title's table is the one we know.
+///
+/// # Safety
+/// `base` is the mapped title image, before any title thread runs.
+pub unsafe fn full_reflections(base: usize) {
+    if !full_reflections_on() {
+        return;
+    }
+    let size = 4 * ROW_STRIDE;
+    let table = unsafe { std::slice::from_raw_parts((base + TABLE_BASE) as *const u8, size) };
+    let Some(places) = half_grids(table) else {
+        tracing::warn!("reflections: unrecognized quality table, full detail left off");
+        return;
+    };
+    match places
+        .iter()
+        .try_for_each(|&at| unsafe { larp_loader::patch(base + TABLE_BASE + at, &HALF_GRID_BYTES, &FULL_GRID_BYTES) })
+    {
+        Ok(()) => tracing::info!("reflections: full detail at every quality level"),
+        Err(e) => tracing::warn!("reflections: full detail not set at every level: {e}"),
+    }
+}
+
 /// Installs always-on Q3 guards, SR_RESET/SR_DESTROY hooks, and optional Experimental RT / live preset.
 pub fn install(base: usize) -> bool {
     BASE.store(base, Relaxed);
+    // SAFETY: caller passes the mapped retail title image before its threads run.
+    unsafe { full_reflections(base) };
     let guarded = unsafe { guard_q3(base) };
     let upscale = unsafe { read::<u8>(base, SR_UPSCALE) };
     UPSCALE_OK.store(upscale == 1, Relaxed);
@@ -1318,5 +1372,26 @@ mod tests {
         assert_eq!(RR_LIGHT.hyst, [0.995, 0.95, 0.95]);
         assert_eq!((RR_LIGHT.iters, RR_LIGHT.batch, RR_LIGHT.trace_scale), (1, 8, 1.0));
         assert_eq!(RR_LIGHT.ls, STOCK_LS);
+    }
+
+    #[test]
+    fn full_detail_changes_only_the_half_grids_below_ultra() {
+        let mut table = vec![0xa5u8; 4 * ROW_STRIDE];
+        assert_eq!(half_grids(&table), None, "not as shipped");
+        for row in 0..4 {
+            let at = row * ROW_STRIDE + HALF_GRID;
+            let bytes = if row < 3 { &HALF_GRID_BYTES } else { &FULL_GRID_BYTES };
+            table[at..at + 12].copy_from_slice(bytes);
+        }
+        assert_eq!(
+            half_grids(&table),
+            Some([HALF_GRID, ROW_STRIDE + HALF_GRID, 2 * ROW_STRIDE + HALF_GRID])
+        );
+        assert_eq!(half_grids(&table[..4 * ROW_STRIDE - ROW_STRIDE]), None);
+        for row in 0..4 {
+            let mut other = table.clone();
+            other[row * ROW_STRIDE + HALF_GRID + 4] ^= 1;
+            assert_eq!(half_grids(&other), None, "level {row}");
+        }
     }
 }

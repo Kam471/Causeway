@@ -1791,6 +1791,24 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Lets keys and mouse buttons press the triggers partway, for analog throttle and brake.',
     detail: 'From Darner (commits 7ddf6d7 and de4dd7a, merged in b60715f; trustno1-coder, GPL-3.0-or-later): LARP_KEY_STRENGTH sets how hard keys and mouse buttons press LT and RT, 1 to 100 percent. 100 is a full press as before; unset, 0 or off is also full. With LARP_KEYBOARD_DRIVING, MoveUp (W) is gas (RT) and MoveDown (S) is brake and reverse (LT), so 60 gives 60 percent throttle. Real pads, menu clicks and the map wheel are not scaled. A taste setting, not measured on hardware; no shader-cache impact.',
   },
+  LARP_FULL_REFLECTIONS: {
+    fps: 'not measured', risk: 'safe', why: 'Off: an opt-in picture quality setting from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'sharper reflections',
+    simple: 'Trace reflections at full detail at every quality level.',
+    detail: 'Off by default. Traces ray-traced reflections on the full grid at every quality level, as the title Ultra preset does. Costs GPU time; not measured on this rig yet.',
+  },
+  LARP_MNK_TOLERANT: {
+    fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Keep keyboard and mouse on past one bad bindings.ini line.',
+    detail: 'On by default. At startup one unreadable line in bindings.ini no longer turns the direct keyboard and mouse layout off; readable keys of an action list are kept. A file that says Enabled off stays off. Set to 0 for the old strict parser.',
+  },
+  LARP_SAMPLER_UPSCALER_BIAS: {
+    fps: 'no change', risk: 'safe', why: 'On: keeps the title upscaler bias on material textures.',
+    speed: 'meh', picture: 'good', pictureText: 'sharper textures',
+    simple: 'Keep the title upscaler LOD bias on material textures.',
+    detail: 'On by default. Adds the title second LOD bias word to material samplers, keeping fine detail when upscaling as the title asks. Off ignores that word and looks softer. Runtime-only in the warm manifest; no shader cache change.',
+  },
 }
 
 /** switches with no measurement: a plain sentence, and a fix where reading the comment alone

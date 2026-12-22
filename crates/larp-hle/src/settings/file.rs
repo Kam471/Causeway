@@ -55,6 +55,21 @@ fn entry_with(line: &str, align: bool) -> Option<(&str, &str)> {
     Some((key.trim(), value))
 }
 
+/// The key and the byte range of its value in the line, excluding whitespace
+/// and any trailing comment, so a menu change keeps indentation and comments.
+fn entry_range(line: &str) -> Option<(&str, std::ops::Range<usize>)> {
+    let t = line.trim_start();
+    if t.is_empty() || t.starts_with([';', '#', '[']) {
+        return None;
+    }
+    let (key, rest) = t.split_once('=')?;
+    let rest_start = line.len() - t.len() + key.len() + 1;
+    let value = rest.trim_start();
+    let start = rest_start + (rest.len() - value.len());
+    let value = value.split([';', '#']).next()?.trim_end();
+    Some((key.trim(), start..start + value.len()))
+}
+
 #[test]
 fn quoted_menu_overrides_and_final_defaults_match_the_launch_script() {
     for (line, expected) in [
@@ -157,19 +172,19 @@ impl File {
         })
     }
 
-    /// `key = value` in place of the key's last line; a key the file does
-    /// not have goes at the end of its section, a section it does not have
-    /// at the end of the file.
+    /// Update the key's last line in place, replacing only its value so every
+    /// comment and spacing stays; a key the file does not have goes at the end
+    /// of its section, a section it does not have at the end of the file.
     pub(super) fn set(&mut self, key: &str, value: &str, page: Page) {
-        let line = format!("{key} = {value}");
-        if let Some(i) = self
-            .lines
-            .iter()
-            .rposition(|l| entry(l).is_some_and(|(k, _)| same(k, key, aligned())))
-        {
-            self.lines[i] = line;
-            return;
+        for line in self.lines.iter_mut().rev() {
+            if let Some((k, range)) = entry_range(line)
+                && same(k, key, aligned())
+            {
+                line.replace_range(range, value);
+                return;
+            }
         }
+        let line = format!("{key} = {value}");
         let header = format!("[{}]", section(page));
         match self.lines.iter().position(|l| l.trim() == header) {
             Some(start) => {
@@ -362,5 +377,18 @@ mod reread_tests {
         let mut file = File::parse("[picture]\nreflex = on\n");
         file.reread(Err(std::io::Error::other("gone")));
         assert_eq!(file.text(), "[picture]\nreflex = on\n");
+    }
+
+    #[test]
+    fn a_set_replaces_only_the_value_and_keeps_inline_comments() {
+        let text = "[picture]\nhdr = on ; earlier\n\thdr\t=  off\t# old = off\nfov=80; note\n";
+        let mut file = File::parse(text);
+        file.set("hdr", "default", Page::Picture);
+        file.set("fov", "85", Page::Picture);
+        assert_eq!(
+            file.text(),
+            "[picture]\nhdr = on ; earlier\n\thdr\t=  default\t# old = off\nfov=85; note\n"
+        );
+        assert_eq!(file.entries().last().unwrap().value, "85");
     }
 }

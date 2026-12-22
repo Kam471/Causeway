@@ -158,6 +158,8 @@ export const META: Record<string, Meta> = {
   LARP_WATER_TAA_SKIP: ['No blue streaks on shore lines', 'picture', 'Skips the water reflection resolve', B],
   LARP_WATER_CLEAR: ['Clear water targets', 'picture', 'Zeroes the water simulation targets on the card where the title clears them', ZERO],
   LARP_ANISOTROPY: ['Texture filtering', 'picture', 'Minimum anisotropy on angled textures. Higher levels can cost GPU time', pick(is('2x', '2'), is('4x', '4'), is('8x', '8'), is('16x', '16'), unset('Original'))],
+  LARP_FULL_REFLECTIONS: ['Full-detail reflections', 'picture', 'Trace reflections on the full grid at every quality level. Costs GPU time', B],
+  LARP_SAMPLER_UPSCALER_BIAS: ['Texture sharpness', 'picture', 'On by default. Keep the title upscaler LOD bias on material textures', INV],
   LARP_SAMPLER_POINT_1X: ['One-tap point samplers', 'picture', 'A console point sampler at 1x anisotropy stays a point tap instead of filtering', ZERO],
   LARP_SOFT_RT: ['Software ray tracing', 'picture', 'Skips hardware ray tracing for cards without it (slower). Clear the shader cache', B],
 
@@ -560,6 +562,7 @@ export const META: Record<string, Meta> = {
 
   // input and controller
   LARP_KEYBOARD: ['PC keyboard layout', 'input', 'Direct mouse look with driving, flight and puzzle keys. F2 frees the cursor.', B],
+  LARP_MNK_TOLERANT: ['Keep keys on a bad bindings line', 'input', 'On by default. One unreadable bindings.ini line keeps the rest of the layout on', INV],
   LARP_LIVE_MOUSE: ['Live mouse speed', 'input', 'Adjust look and aim in F10 or the pause menu. 100% keeps your profile.', INV],
   LARP_GYRO_AIM: ['Gyro aim', 'input', 'Hold L2 or LT on foot to fine-tune aim with a motion pad. Requires SDL3.', pick(unset('Off'), is('Gentle', 'gentle'), is('Normal', 'normal'), is('Quick', 'quick'))],
   LARP_BUILTIN_BINDINGS: ['Built-in PC bindings', 'input', 'Use direct look with Mouse + keys. Turn off for standard controls.ini.', INV],

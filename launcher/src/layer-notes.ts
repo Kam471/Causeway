@@ -877,4 +877,19 @@ export const layerNotes: Record<string, Impact> = {
     "Known artifact risk in interior mirrors.",
     'risky', 'can break mirrors',
   ),
+  LARP_FULL_REFLECTIONS: note(
+    "Trace reflections at full detail at every quality level.",
+    "Off by default. Uses the full reflection grid at every quality level, as the title's Ultra preset does. Costs some GPU time.",
+    "Opt-in picture quality; not measured on this rig yet.",
+  ),
+  LARP_MNK_TOLERANT: note(
+    "Keep keyboard and mouse on past one bad bindings line.",
+    "On by default. One unreadable line in bindings.ini no longer turns the direct layout off at startup; readable keys of an action list stay. A file saying Enabled off stays off.",
+    "Turn off for the old strict parser.",
+  ),
+  LARP_SAMPLER_UPSCALER_BIAS: note(
+    "Keep the title upscaler LOD bias on material textures.",
+    "On by default. Adds the title's second LOD bias word to material samplers so fine texture detail stays when upscaling. Turn off to ignore that word and restore the softer old sampling.",
+    "Default on; affects dynamic sampler bias only.",
+  ),
 }

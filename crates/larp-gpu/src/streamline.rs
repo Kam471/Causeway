@@ -1509,6 +1509,21 @@ fn state_accepted(result: i32, most: u32, resume_on: bool) -> bool {
     result == 0 || (result == crate::fgresume::OUT_OF_VRAM && most != 0 && resume_on)
 }
 
+/// DLSS-G's resources freed when frame generation is no longer asked for
+/// (VODKA #4814 / act-mandy eacde9d81): off without the retaining flag once.
+/// Menus, loads and off-and-on cycles still use [`dlssg`] with the retaining
+/// flag, so it comes back without a stall.
+fn let_go_flags() -> u32 {
+    0
+}
+
+pub(crate) fn dlssg_let_go() -> bool {
+    if rearm_release_enabled() && rearm_pending() {
+        return dlssg(false, 1);
+    }
+    try_set_options(false, 1, let_go_flags()) == 0
+}
+
 /// DLSS-G on (`count` frames generated to each of the title's) or off,
 /// for the presents after this; given only where it changes. Its resources
 /// are kept while it is off, so it comes back without a stall. When Streamline
@@ -1997,6 +2012,12 @@ mod port_tests {
         assert!(machine.arm(true, true));
         assert!(!machine.arm(true, true));
         assert_eq!(machine.state, RearmState::NeedOff);
+    }
+
+    #[test]
+    fn released_off_does_not_keep_dlssg_resources() {
+        assert_eq!(super::let_go_flags() & super::RETAIN_RESOURCES_WHEN_OFF, 0);
+        assert_eq!(super::RETAIN_RESOURCES_WHEN_OFF, 1 << 3);
     }
 
     #[test]

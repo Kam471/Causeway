@@ -263,10 +263,17 @@ extern "system" fn token_result(
     block: *mut AsyncBlock,
     size: usize,
     buffer: *mut c_void,
-    _data: *mut *const c_void,
+    data: *mut *const c_void,
     used: *mut usize,
 ) -> HRESULT {
-    xasync::XAsyncGetResult(block, (&raw const TOKEN).cast(), size, buffer, used)
+    let result = xasync::XAsyncGetResult(block, (&raw const TOKEN).cast(), size, buffer, used);
+    if !data.is_null() {
+        // The caller reads the token through this pointer into its buffer, not
+        // through the buffer alone. Offline the call fails; leave null there.
+        // SAFETY: checked non-null out-pointer (Mothercore fd6a3c3).
+        unsafe { data.write(if result == S_OK { buffer.cast_const() } else { std::ptr::null() }) };
+    }
+    result
 }
 
 /// The user never changes and no device is ever associated, so these
@@ -364,5 +371,50 @@ fn note_service(method: &str, url: &str) {
     if seen.len() < 64 && !seen.contains(&key) {
         tracing::info!("xbox service asked for: {key}");
         seen.push(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_result_clears_the_callers_out_pointer_on_failure() {
+        let mut block = AsyncBlock {
+            queue: std::ptr::null(),
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        };
+        assert_eq!(
+            token_async(
+                &OBJECT,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                &mut block,
+            ),
+            S_OK
+        );
+        let mut size = 0usize;
+        assert_eq!(token_size(&OBJECT, &mut block, &mut size), FAILED_TO_GET_TOKEN);
+        let mut buffer = [0u8; 8];
+        let mut data = 0x1234usize as *const c_void;
+        let mut used = 0usize;
+        let hr = token_result(
+            &OBJECT,
+            &mut block,
+            buffer.len(),
+            buffer.as_mut_ptr().cast(),
+            &mut data,
+            &mut used,
+        );
+        assert!(hr < 0, "offline token fails: {hr:#x}");
+        assert!(data.is_null(), "the title must never read through a stale out-pointer");
     }
 }

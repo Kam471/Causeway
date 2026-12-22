@@ -389,6 +389,13 @@ pub(crate) fn adaptive_holding() -> bool {
     framepace::ADAPTIVE_HOLDING.load(Ordering::Relaxed)
 }
 
+// The first generated present can itself depend on an unheld flip. Keep both
+// holds suspended through startup, menu pauses and transient 1x samples.
+// Adapted from VODKA aaca4bfe; this tree has no XeSS frame generation.
+fn generation_owns_flip(layer_effective: bool, observed: bool) -> bool {
+    layer_effective || observed
+}
+
 /// Effective base interval at the last wait, or zero before the first wait.
 pub(crate) fn interval_us() -> u32 {
     INTERVAL_US.load(Ordering::Relaxed)
@@ -552,7 +559,8 @@ pub(crate) extern "system" fn wait(
         let c = clock.get_or_insert_with(|| Clock::new(now, current_interval(), 0));
         let interval = c.interval;
         let poll = limit < interval;
-        let generating = kind == FLIP && crate::dlssfg::generating();
+        let generating = kind == FLIP
+            && generation_owns_flip(crate::dlssfg::generator_effective(), crate::dlssfg::generating());
         if kind == FLIP {
             if generating || !framepace::enabled() {
                 c.pacer = None;
@@ -832,6 +840,14 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn effective_generation_owns_flips_before_and_between_generated_presents() {
+        assert!(generation_owns_flip(true, false));
+        assert!(generation_owns_flip(false, true));
+        assert!(generation_owns_flip(true, true));
+        assert!(!generation_owns_flip(false, false));
     }
 
     #[test]

@@ -205,7 +205,10 @@ impl Drop for Runtime {
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
     /// A reset the title asked that no dispatch has recorded yet (Mothercore
-    /// `a6c4bc1f`, GPL-3.0-or-later).
+    /// `a6c4bc1f`, GPL-3.0-or-later). The next dispatch restarts the history
+    /// unless the one before it is recorded first (`9ab8df8`): motion vectors
+    /// span one frame, so a skipped or failed dispatch must not blend the old
+    /// history across the gap.
     pending_reset: AtomicBool,
 }
 
@@ -215,10 +218,8 @@ impl Context {
     }
 
     fn reset_for(&self, asked: bool) -> bool {
-        if asked {
-            self.pending_reset.store(true, Relaxed);
-        }
-        self.pending_reset.load(Relaxed)
+        // Owed to the next dispatch until this one is recorded.
+        self.pending_reset.swap(true, Relaxed) || asked
     }
 
     fn recorded(&self) {
@@ -566,6 +567,18 @@ mod pending_reset_tests {
         assert!(!ctx.reset_for(false));
         assert!(ctx.reset_for(true));
         assert!(ctx.reset_for(true));
+        ctx.recorded();
+        assert!(!ctx.reset_for(false));
+    }
+
+    #[test]
+    fn a_dispatch_that_records_nothing_resets_the_next_once() {
+        let ctx = Context::new(None);
+        assert!(!ctx.reset_for(false));
+        ctx.recorded();
+        // This one records nothing, and the title asked no reset.
+        assert!(!ctx.reset_for(false));
+        assert!(ctx.reset_for(false));
         ctx.recorded();
         assert!(!ctx.reset_for(false));
     }

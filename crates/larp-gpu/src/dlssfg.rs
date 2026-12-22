@@ -495,7 +495,6 @@ pub fn running() -> Option<Generator> {
 /// actually available to run (including across temporary pauses). Blocked or
 /// restart-pending requests, or requests while the layer upscaler is off,
 /// return `false` so native pacing stays eligible.
-#[allow(dead_code)]
 pub(crate) fn generator_effective() -> bool {
     generator_effective_for(running().is_some(), wanted().1, crate::dlss::on())
 }
@@ -3143,9 +3142,11 @@ fn sl_watch(why: Option<crate::fgresume::Why>, world: bool) {
     }
 }
 
-/// Streamline's frame generation off, its resources kept.
+/// Streamline's frame generation off; user off or switching generator frees
+/// its resources once (VODKA #4814 / act-mandy eacde9d81). Menu/load frames
+/// still call `dlssg(false, count)` with the retaining flag and keep them.
 fn streamline_off() {
-    crate::streamline::dlssg(false, 1);
+    crate::streamline::dlssg_let_go();
     SL_OFF_LEFT.store(fg_off_hold_arm(fg_off_hold()), Relaxed);
     SL_GIVEN_LAST.store(false, Relaxed);
     SL_EACH.store(0, Relaxed);

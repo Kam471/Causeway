@@ -617,6 +617,23 @@ unsafe impl Send for Outputs {}
 unsafe impl Sync for Outputs {}
 
 static OUTPUTS: Mutex<Option<Arc<Outputs>>> = Mutex::new(None);
+
+/// Error returned by [`record`], separating transient allocation/readiness
+/// failures (per-frame fallback, no `RR_BROKEN` latch) from permanent compile
+/// failures (LMB v0.8.1 `RecordError` split).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecordError {
+    Transient(&'static str),
+    Permanent(&'static str),
+}
+
+impl RecordError {
+    pub(crate) fn why(self) -> &'static str {
+        match self {
+            Self::Transient(why) | Self::Permanent(why) => why,
+        }
+    }
+}
 /// Whether converted guide targets may be resident (Tequila v0.5.0, adapted).
 static TARGETS_LIVE: AtomicBool = AtomicBool::new(false);
 
@@ -752,9 +769,15 @@ pub(crate) fn record(
     depth: Option<&ID3D12Resource>,
     planes: [f32; 2],
     depth_inverted: bool,
-) -> Result<(Arc<Outputs>, bool), &'static str> {
-    let pass = pass().ok_or("the guide decode pass is not made (yet)")?;
-    let host = crate::host::host().ok_or("no host device")?;
+) -> Result<(Arc<Outputs>, bool), RecordError> {
+    let pass = pass().ok_or_else(|| {
+        if failed() {
+            RecordError::Permanent("the guide decode pass failed to compile")
+        } else {
+            RecordError::Transient("the guide decode pass is not made (yet)")
+        }
+    })?;
+    let host = crate::host::host().ok_or(RecordError::Transient("no host device"))?;
     let device = &host.device;
     let modes = modes();
     // Set before recording: a failed record may already have made targets.
@@ -775,7 +798,7 @@ pub(crate) fn record(
                         normal_roughness: o.normal_roughness.clone(),
                         specular: o.specular.clone(),
                         hit_distance: o.hit_distance.clone(),
-                        reactive: Some(output(device, size, REACTIVE_FORMAT)?),
+                        reactive: Some(output(device, size, REACTIVE_FORMAT).map_err(RecordError::Transient)?),
                     });
                     *slot = Some(made.clone());
                     made
@@ -787,11 +810,16 @@ pub(crate) fn record(
                 let plan = reactive_plan(modes.reactive, color.is_some(), false, false);
                 let made = Arc::new(Outputs {
                     size,
-                    albedo: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
-                    normal_roughness: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
-                    specular: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
-                    hit_distance: output(device, size, HIT_DISTANCE_FORMAT)?,
-                    reactive: if plan.allocate { Some(output(device, size, REACTIVE_FORMAT)?) } else { None },
+                    albedo: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT).map_err(RecordError::Transient)?,
+                    normal_roughness: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)
+                        .map_err(RecordError::Transient)?,
+                    specular: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT).map_err(RecordError::Transient)?,
+                    hit_distance: output(device, size, HIT_DISTANCE_FORMAT).map_err(RecordError::Transient)?,
+                    reactive: if plan.allocate {
+                        Some(output(device, size, REACTIVE_FORMAT).map_err(RecordError::Transient)?)
+                    } else {
+                        None
+                    },
                 });
                 // The old ones go once the lists that named them have run.
                 *slot = Some(made.clone());
@@ -830,7 +858,7 @@ pub(crate) fn record(
                     NodeMask: 0,
                 })
             };
-            let made = made.map_err(|_| "no descriptor heap for the guide decode")?;
+            let made = made.map_err(|_| RecordError::Transient("no descriptor heap for the guide decode"))?;
             crate::hostmem::descriptor_heap(device, &made);
             heaps.0.push(made);
         }

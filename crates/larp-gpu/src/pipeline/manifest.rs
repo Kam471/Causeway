@@ -261,6 +261,16 @@ const RUNTIME_ONLY: &[&str] = &[
     // Idle key-poll gate (LARP_IDLE_KEY_POLL, VODKA PR #2871): read only by
     // the input module; no pipeline description follows from it.
     "LARP_IDLE_KEY_POLL",
+    // Input compatibility (LARP_MNK_TOLERANT, VODKA e9debac0): startup
+    // parsing only; no pipeline description follows from it.
+    "LARP_MNK_TOLERANT",
+    // Full-detail reflections (LARP_FULL_REFLECTIONS, VODKA 951d0324): writes
+    // the title's quality table in memory at start; no pipeline description follows.
+    "LARP_FULL_REFLECTIONS",
+    // The title's second LOD bias (LARP_SAMPLER_UPSCALER_BIAS, VIvidia /
+    // VODKA texture sharpness): dynamic sampler descriptor bookkeeping only;
+    // no pipeline description follows from it.
+    "LARP_SAMPLER_UPSCALER_BIAS",
     // Lock-free watch fast path (LARP_WATCH_LOCKFREE, VODKA PR #2867):
     // spans bookkeeping only; no pipeline description follows from it.
     "LARP_WATCH_LOCKFREE",

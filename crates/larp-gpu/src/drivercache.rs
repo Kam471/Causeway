@@ -637,7 +637,25 @@ fn warm_views(
 /// set however low the PC's free RAM gets. The pages stay in the system's
 /// file cache and come back when the driver reads them. On its own idle
 /// thread; returns at once, and a pass already running is not doubled.
+/// Shiraz 2.8: once the title's render phases are built with every queued
+/// pipeline made, one pass takes the driver's shader cache out of the
+/// process's working set before the world's streaming burst. The pages stay
+/// in Windows' file cache and return on a soft fault if the driver reads
+/// them. `LARP_DRIVER_CACHE_TRIM=0` keeps them in, restoring the old
+/// use-spare-RAM path exactly.
+pub(crate) fn settle_after_pipelines() {
+    if every() == 0 || crate::host::on_wine() || crate::vendor::vendor() != crate::vendor::NVIDIA {
+        return;
+    }
+    let free_mb = crate::host::available_physical_ram().map_or(0, |b| b >> 20);
+    trim_for(free_mb, "once every pipeline is made (Shiraz 2.8; LARP_DRIVER_CACHE_TRIM=0 keeps it in)");
+}
+
 pub(crate) fn trim_now(free_mb: u64) {
+    trim_for(free_mb, "for low free RAM (low RAM guard)");
+}
+
+fn trim_for(free_mb: u64, why: &'static str) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if crate::host::on_wine() || RUNNING.swap(true, Ordering::AcqRel) {
@@ -655,12 +673,14 @@ pub(crate) fn trim_now(free_mb: u64) {
         for view in &views {
             take_out(view, || {});
         }
+        let free_after_mb = crate::host::available_physical_ram().map(|b| b >> 20);
         tracing::info!(
             pc_ram_free_mb = free_mb,
+            pc_ram_free_after_mb = free_after_mb,
             views = views.len(),
             mapped_mb = mapped >> 20,
             elapsed_ms = t0.elapsed().as_millis(),
-            "driver shader cache: taken out of the working set for low free RAM (low RAM guard)"
+            "driver shader cache: taken out of the working set {why}"
         );
         RUNNING.store(false, Ordering::Release);
     });

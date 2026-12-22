@@ -2612,6 +2612,9 @@ pub fn wait_until_all_made() {
     WARMING_CACHE.store(true, Ordering::Relaxed);
     let _warming = Warming;
     crate::drivercache::warm_at_startup(|| crate::indirect::own_pipeline().is_some());
+    if WAITING.load(Ordering::Relaxed) == 0 {
+        crate::drivercache::settle_after_pipelines();
+    }
 }
 
 /// Pipelines made of those ever queued (by workers and by title threads).
