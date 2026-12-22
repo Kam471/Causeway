@@ -1660,7 +1660,6 @@ pub fn parse_reactive_env(value: Option<&str>) -> ReactiveMode {
 }
 
 /// Returns the live opt-in DLSS SR reactive mask mode (`LARP_DLSS_REACTIVE`, default `Off`).
-#[allow(dead_code)]
 pub fn reactive_mode() -> ReactiveMode {
     static MODE: OnceLock<ReactiveMode> = OnceLock::new();
     *MODE.get_or_init(|| {
@@ -2170,9 +2169,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
     let rr_mask_mode = rr_mask_mode();
     let rr_masks_enabled = ctx.fsr.is_none() && ctx.rr && rr_mask_mode != RrMaskMode::Off;
-    let reactive = if rr_masks_enabled { resource(REACTIVE_MASK_OFFSET) } else { std::ptr::null_mut() };
+    let sr_reactive_enabled =
+        ctx.fsr.is_none() && NGX.get().is_some_and(|n| reactive_mode().binds(false, n.preset));
+    let any_masks_enabled = rr_masks_enabled || sr_reactive_enabled;
+    let reactive = if any_masks_enabled { resource(REACTIVE_MASK_OFFSET) } else { std::ptr::null_mut() };
     let reactive_state: u32 = read(desc, MASK_STATE);
-    let raw_transparency = if rr_masks_enabled {
+    let raw_transparency = if any_masks_enabled {
         resource(TRANSPARENCY_AND_COMPOSITION_OFFSET)
     } else {
         std::ptr::null_mut()
@@ -2489,40 +2491,47 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             safe_scale[0] / render[0].max(1) as f32,
             safe_scale[1] / render[1].max(1) as f32,
         ];
-        // Prepare RR reactive/bias mask + HDR firefly sanitization BEFORE `rr_guides`
-        // (matching LMB v0.8.1) so mask barriers flush cleanly before the guide/decode passes.
-        let mut rr_mask_ptr: *mut c_void = std::ptr::null_mut();
-        let mut rr_color_ptr: *mut c_void = color;
-        let _restore_rr_masks = if rr {
-            let color_res = input_resource(list, title_color);
-            let rr_sanitize = rr_sanitize_color();
-            let rr_mask_fmt = match rr_mask_mode {
+        // Prepare RR reactive/bias mask + HDR firefly sanitization (or SR reactive mask when
+        // `LARP_DLSS_REACTIVE` is enabled) BEFORE `rr_guides` so mask barriers flush cleanly.
+        let sr_reactive_bind = !rr && reactive_mode().binds(false, ngx.preset);
+        let rr_mask_fmt = if rr {
+            match rr_mask_mode {
                 RrMaskMode::Bias => Some(mask_combine::RrMaskFormat::BiasR8Unorm),
                 RrMaskMode::Responsivity => Some(mask_combine::RrMaskFormat::ResponsivityR16Float),
                 RrMaskMode::Off => None,
-            };
-            let reactive_valid = (rr_mask_fmt.is_some()
-                && !reactive.is_null()
-                && crate::resource::host_side(reactive).is_some())
-            .then_some(reactive_state);
-            let reactive_alias = reactive_valid.and_then(|_| crate::resource::alias_of(reactive));
-            let (reactive_tex, restore_reactive) = reactive_input(
-                reactive_valid,
-                reactive_alias.is_some(),
-                |from, to| crate::barriers::title_transition(list, reactive as usize, u32::MAX, from, to),
-                || input_resource(list, reactive),
-            );
-            let transparency_valid = (rr_mask_fmt.is_some()
-                && !transparency.is_null()
-                && crate::resource::host_side(transparency).is_some())
-            .then_some(transparency_state);
-            let transparency_alias = transparency_valid.and_then(|_| crate::resource::alias_of(transparency));
-            let (transparency_tex, restore_transparency) = reactive_input(
-                transparency_valid,
-                transparency_alias.is_some(),
-                |from, to| crate::barriers::title_transition(list, transparency as usize, u32::MAX, from, to),
-                || input_resource(list, transparency),
-            );
+            }
+        } else {
+            None
+        };
+        let want_title_masks = rr_mask_fmt.is_some() || sr_reactive_bind;
+        let reactive_valid = (want_title_masks
+            && !reactive.is_null()
+            && crate::resource::host_side(reactive).is_some())
+        .then_some(reactive_state);
+        let reactive_alias = reactive_valid.and_then(|_| crate::resource::alias_of(reactive));
+        let (reactive_tex, _restore_reactive) = reactive_input(
+            reactive_valid,
+            reactive_alias.is_some(),
+            |from, to| crate::barriers::title_transition(list, reactive as usize, u32::MAX, from, to),
+            || input_resource(list, reactive),
+        );
+        let transparency_valid = (want_title_masks
+            && !transparency.is_null()
+            && crate::resource::host_side(transparency).is_some())
+        .then_some(transparency_state);
+        let transparency_alias = transparency_valid.and_then(|_| crate::resource::alias_of(transparency));
+        let (transparency_tex, _restore_transparency) = reactive_input(
+            transparency_valid,
+            transparency_alias.is_some(),
+            |from, to| crate::barriers::title_transition(list, transparency as usize, u32::MAX, from, to),
+            || input_resource(list, transparency),
+        );
+        let mut rr_mask_ptr: *mut c_void = std::ptr::null_mut();
+        let mut rr_color_ptr: *mut c_void = color;
+        let mut sr_reactive_ptr: *mut c_void = std::ptr::null_mut();
+        if rr {
+            let color_res = input_resource(list, title_color);
+            let rr_sanitize = rr_sanitize_color();
             crate::barriers::flush(list);
             if let Some(color_tex) = color_res
                 && (rr_mask_fmt.is_some() || rr_sanitize)
@@ -2557,10 +2566,29 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 }
                 crate::barriers::flush(list);
             }
-            Some((restore_reactive, restore_transparency))
-        } else {
-            None
-        };
+        } else if sr_reactive_bind && (reactive_tex.is_some() || transparency_tex.is_some()) {
+            crate::barriers::flush(list);
+            if let Some(m) = mask_combine::record(
+                list,
+                state,
+                reactive_tex,
+                transparency_tex,
+                render,
+                wanted_render,
+            ) {
+                sr_reactive_ptr = m;
+                static GIVEN_SR: AtomicBool = AtomicBool::new(false);
+                if !GIVEN_SR.swap(true, Relaxed) {
+                    tracing::info!(
+                        reactive = reactive_tex.is_some(),
+                        transparency = transparency_tex.is_some(),
+                        preset = preset_name(ngx.preset),
+                        "DLSS Super Resolution: title reactive/transparency mask active (LARP_DLSS_REACTIVE)"
+                    );
+                }
+                crate::barriers::flush(list);
+            }
+        }
         // The guides, decoded on this list right before the evaluation.
         let mut raw_hit_recorded = false;
         let guides = match &rr_inputs {
@@ -2651,6 +2679,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 let (bias_ptr, resp_ptr) = rr_mask_binding(rr_mask_mode, effective_mask);
                 map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", bias_ptr);
                 map.set_resource(c"DLSSD.ResponsivityMask", resp_ptr);
+            } else {
+                map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", sr_reactive_ptr);
             }
             map.set_resource(c"Color", if rr { rr_color_ptr } else { color });
             map.set_resource(c"Output", out);

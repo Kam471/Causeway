@@ -285,9 +285,13 @@ fn apply_restore<T>(turned_on: &mut Option<T>, set_on: impl FnOnce(T, bool) -> b
 }
 
 /// At the start, before the swap chain is made: Windows HDR on for the game's monitor if the game is to
-/// show HDR, the monitor can, and it is off.
-#[allow(dead_code)]
+/// show HDR, the monitor can, and it is off. Safe to call more than once (runs at most once per process).
 pub fn start() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(start_once);
+}
+
+fn start_once() {
     let hdr = std::env::var("LARP_HDR").ok();
     let hdr_auto = std::env::var("LARP_HDR_AUTO").ok();
     if !parse_hdr_auto(hdr.as_deref(), hdr_auto.as_deref()) {
@@ -324,7 +328,6 @@ pub fn start() {
 }
 
 /// At the end: Windows HDR off again if [`start`] switched it on.
-#[allow(dead_code)]
 pub fn restore() {
     let mut slot = TURNED_ON.lock().unwrap_or_else(|e| e.into_inner());
     let _ = apply_restore(&mut slot, set);
