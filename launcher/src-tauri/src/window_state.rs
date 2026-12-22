@@ -23,12 +23,15 @@ pub fn install(window: &tauri::WebviewWindow) {
 #[cfg(windows)]
 mod custom_frame {
     use windows::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::{
-            Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+            Dwm::{
+                DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+            },
             Gdi::{
-                GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-                MonitorFromWindow,
+                CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW, HDC, HMONITOR,
+                MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
             },
         },
         UI::{
@@ -216,6 +219,18 @@ mod custom_frame {
         // never enters borderless fullscreen; if fullscreen is ever added, skip
         // clamping while fullscreen because tao keeps WS_MAXIMIZE set.
         unsafe {
+            if msg == WM_ERASEBKGND {
+                let hdc = HDC(w.0 as *mut core::ffi::c_void);
+                let mut rc = RECT::default();
+                if !hdc.0.is_null() && GetClientRect(hwnd, &mut rc).is_ok() {
+                    let brush = CreateSolidBrush(COLORREF(0x0012_0e0d));
+                    if !brush.0.is_null() {
+                        let _ = FillRect(hdc, &rc, brush);
+                        let _ = DeleteObject(brush.into());
+                    }
+                }
+                return LRESULT(1);
+            }
             if msg == WM_STYLECHANGING && w.0 as i32 == GWL_STYLE.0 && l.0 != 0 {
                 (*(l.0 as *mut STYLESTRUCT)).styleNew &= !WS_CAPTION.0;
             } else if msg == WM_NCDESTROY {
@@ -252,9 +267,29 @@ mod custom_frame {
                 let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
             }
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&raw const dark).cast(),
+                size_of_val(&dark) as u32,
+            );
             let corner = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const corner).cast(), size_of_val(&corner) as u32);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner).cast(),
+                size_of_val(&corner) as u32,
+            );
+            // Suppress Windows 11's bright default DWM border around rounded captionless windows;
+            // the webview paints its own theme-matched inner hairline.
+            let border = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&raw const border).cast(),
+                size_of_val(&border) as u32,
+            );
         }
     }
 

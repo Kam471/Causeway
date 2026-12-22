@@ -106,8 +106,6 @@ export interface Snapshot {
   profiles: ProfileView[]
   /** One-click hardware presets with their active state (absent on older backends). */
   hardwarePresets?: HardwarePresetView[]
-  /** Orthogonal Beer RR (Crisp Reflections) toggle state. */
-  beerRrActive?: boolean
   /** Preset label whose previous launcher choices and settings.ini can be restored. */
   presetRestore?: string | null
   frameRate: string
