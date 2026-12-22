@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  beerRrToggleHtml,
   presetButtonsHtml,
   presetHint,
   presetPreviewHtml,
@@ -24,14 +23,14 @@ const switches: SwitchView[] = [
 ]
 
 const presets: HardwarePresetView[] = [
-  { id: 'low_end', label: 'Low / 8 GB', tag: '6-8 GB GPUs', summary: 'Series S', active: true },
-  { id: 'ps5_pro', label: 'Balanced / PS5 Pro', tag: '12-16 GB GPUs', summary: 'High RT & detail', active: false },
-  { id: 'high_end', label: 'Ultra / High-End PC', tag: '16 GB+ GPUs', summary: 'Ultra', active: false },
+  { id: 'low_end', label: 'Low', tag: '6–8 GB GPUs', summary: 'Series S', active: true },
+  { id: 'ps5_pro', label: 'Balanced', tag: '12–16 GB GPUs · Beer RR', summary: 'High RT & Beer RR', active: false },
+  { id: 'high_end', label: 'Ultra', tag: '16 GB+ GPUs · Beer RR', summary: 'Ultra & Beer RR', active: false },
 ]
 
 const snapshot = {
   reviewKey: 'rev', frameRate: '30', seriesS: false, intro: false, profiles: [], switches,
-  hardwarePresets: presets, beerRrActive: false, presetRestore: 'Low / 8 GB',
+  hardwarePresets: presets, presetRestore: 'Low',
   iniShadows: { path: 'settings.ini', stamp: 'ini-1', rows: [] },
 } as unknown as Snapshot
 
@@ -70,28 +69,19 @@ test('preset rows explain switch, game setting, console and cap changes with rea
   assert.deepEqual([reflex.label, reflex.before, reflex.after, reflex.note], ['NVIDIA Reflex', 'Default', 'boost', 'In-game setting'])
 })
 
-test('preset buttons are one-click controls that mark the active preset and orthogonal Beer RR pill', () => {
+test('preset buttons are one-click controls for Low, Balanced, and Ultra', () => {
   const html = presetButtonsHtml(presets, String, false)
   assert.match(html, /data-hw-preset="ps5_pro" aria-pressed="false"/)
   assert.match(html, /data-hw-preset="low_end" aria-pressed="true" disabled/)
   assert.match(html, /data-hw-preset="high_end" aria-pressed="false"/)
   assert.doesNotMatch(html, /data-hw-preset="beer-rr"/)
-  assert.match(html, /title="High RT & detail\n12-16 GB GPUs"/)
-  assert.match(presetButtonsHtml(presets, String, false, 'ps5_pro'), /data-hw-preset="ps5_pro"[^>]*disabled[^>]*>Balanced \/ PS5 Pro\.\.\./)
+  assert.match(html, /title="High RT & Beer RR\n12–16 GB GPUs · Beer RR"/)
+  assert.match(presetButtonsHtml(presets, String, false, 'ps5_pro'), /data-hw-preset="ps5_pro"[^>]*disabled[^>]*>Balanced\.\.\./)
   assert.match(presetButtonsHtml(presets, String, true), /data-hw-preset="ps5_pro"[^>]*disabled/)
   assert.equal(presetButtonsHtml([], String, false), '')
-  assert.equal(presetHint(snapshot), 'Low / 8 GB active · 6-8 GB GPUs')
-  assert.equal(presetHint({ ...snapshot, beerRrActive: true }), 'Low / 8 GB active · 6-8 GB GPUs · Beer RR on')
-  const beerOff = beerRrToggleHtml(false, String, false, false, false)
-  assert.match(beerOff, /data-action="beer-rr-toggle" aria-pressed="false"/)
-  assert.doesNotMatch(beerOff, / disabled/)
-  const beerOn = beerRrToggleHtml(true, String, false, false, false)
-  assert.match(beerOn, /data-action="beer-rr-toggle" aria-pressed="true"/)
-  const beerNoRtx = beerRrToggleHtml(false, String, false, true, false)
-  assert.match(beerNoRtx, / disabled/)
-  assert.match(beerNoRtx, /Requires NVIDIA RTX/)
-  assert.match(presetRestoreButtonHtml('Low / 8 GB', String, false), /data-action="hw-restore"/)
-  assert.match(presetRestoreButtonHtml('Low / 8 GB', String, true), /data-action="hw-restore"[^>]*disabled/)
+  assert.equal(presetHint(snapshot), 'Low active · 6–8 GB GPUs')
+  assert.match(presetRestoreButtonHtml('Low', String, false), /data-action="hw-restore"/)
+  assert.match(presetRestoreButtonHtml('Low', String, true), /data-action="hw-restore"[^>]*disabled/)
 })
 
 test('preset preview shows current and target values, warnings and a disabled apply when blocked', () => {
@@ -109,7 +99,7 @@ test('preset preview shows current and target values, warnings and a disabled ap
   assert.match(active, /data-hw-apply="ps5_pro" disabled>Already applied/)
   const picker = previewPickerHtml(presets, 'ps5_pro', String, false)
   assert.equal(picker.match(/data-hw-pick=/g)?.length, 3)
-  assert.match(picker, /data-hw-pick="low_end"[^>]*>Low \/ 8 GB/)
-  assert.match(picker, /data-hw-pick="ps5_pro"[^>]*>Balanced \/ PS5 Pro/)
-  assert.match(picker, /data-hw-pick="high_end"[^>]*>Ultra \/ High-End PC/)
+  assert.match(picker, /data-hw-pick="low_end"[^>]*>Low/)
+  assert.match(picker, /data-hw-pick="ps5_pro"[^>]*>Balanced/)
+  assert.match(picker, /data-hw-pick="high_end"[^>]*>Ultra/)
 })

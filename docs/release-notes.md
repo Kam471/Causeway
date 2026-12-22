@@ -18,7 +18,8 @@
 
 ### Launcher and presets
 
-- **Three clear hardware tiers + orthogonal Beer RR toggle.** Replaces conflicting preset controls (`Speed or looks` removed) with **Low / 8 GB**, **Balanced / PS5 Pro**, and **Ultra / High-End PC**, plus a separate **Beer RR (Crisp Reflections)** toggle that enforces `LARP_ALIAS_SHARE=0`, clears `LARP_FULL_REFLECTIONS`, preserves Streamline/FG choices, and avoids shadowing `settings.ini` overrides.
+- **Three clean presets with Beer RR built in.** Replaces conflicting preset controls (`Speed or looks` removed) with **Low**, **Balanced**, and **Ultra** — with **Beer RR crisp reflections** included in **Balanced** and **Ultra** (enforcing `LARP_ALIAS_SHARE=0` and clearing `LARP_FULL_REFLECTIONS`, while preserving Streamline/FG choices and avoiding `settings.ini` override banners).
+- **Clean dark window frame.** Sets Windows 11 dark frame / borderless DWM attributes and dark background erase to eliminate bright white border lines on the launcher window.
 - **Progressive disclosure on Switches.** Shows the ~80 curated player settings by default and tucks ~370 internal developer/rollback switches behind a **Developer** filter pill (always revealed when modified or searched via Search / `Ctrl+K`). Fixes duplicate `Swap chain buffers` labels and cleans duplicate/dead entries in `launch.ps1`.
 
 Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.15.0/docs/switches.md).

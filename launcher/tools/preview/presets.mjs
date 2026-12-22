@@ -60,18 +60,10 @@ export async function verifyHardwarePresets(browser, url, mock) {
           state.seriesS = args.id === 'low_end'
           return structuredClone(state)
         }
-        if (cmd === 'beer_rr_set') {
-          window.hwWrites.push([cmd, args])
-          state.beerRrActive = Boolean(args.enabled)
-          state.presetRestore = args.enabled ? 'Beer RR' : 'Beer RR off'
-          state.reviewKey = 'beer-' + String(args.enabled)
-          return structuredClone(state)
-        }
         if (cmd === 'restore_hardware_preset') {
           window.hwWrites.push([cmd, args])
           if (window.rejectRestore) throw Error('Settings changed since the preset was applied. Refresh before restoring.')
           state.hardwarePresets.forEach(x => { x.active = false })
-          state.beerRrActive = false
           state.presetRestore = null
           state.reviewKey = 'restored'
           state.iniShadows.stamp = 'ini-1'
@@ -85,12 +77,11 @@ export async function verifyHardwarePresets(browser, url, mock) {
       }
     })
     const preset = id => page.locator(`[data-hw-preset="${id}"]`)
-    const beerToggle = page.locator('[data-action="beer-rr-toggle"]')
     const restore = page.locator('[data-action="hw-restore"]')
     const review = () => page.locator('[data-action="hw-review"]').first()
     assert.equal(await page.locator('[data-hw-preset]').count(), 3)
-    assert.deepEqual(await page.locator('[data-hw-preset]').allTextContents(), ['Low / 8 GB', 'Balanced / PS5 Pro', 'Ultra / High-End PC'])
-    assert.equal(await beerToggle.getAttribute('aria-pressed'), 'false')
+    assert.deepEqual(await page.locator('[data-hw-preset]').allTextContents(), ['Low', 'Balanced', 'Ultra'])
+    assert.equal(await page.locator('[data-action="beer-rr-toggle"]').count(), 0)
     assert.equal(await restore.count(), 0)
     await preset('ps5_pro').click()
     await page.waitForFunction(() => window.hwWrites.length === 1)
@@ -98,10 +89,10 @@ export async function verifyHardwarePresets(browser, url, mock) {
       'apply_hardware_preset',
       { id: 'ps5_pro', expected: 'test-revision', expectedFrameRate: '30', expectedIniStamp: 'ini-1' },
     ])
-    await page.locator('#notice:has-text("Balanced / PS5 Pro preset applied")').waitFor()
+    await page.locator('#notice:has-text("Balanced preset applied")').waitFor()
     await page.waitForSelector('[data-hw-preset="ps5_pro"][aria-pressed="true"]:disabled')
     await restore.waitFor()
-    assert.match(await page.locator('#canvas').innerText(), /Balanced \/ PS5 Pro active · 12-16 GB/)
+    assert.match(await page.locator('#canvas').innerText(), /Balanced active · 12–16 GB/)
     // Review opens without writing; switching the picker fetches that preset; applying closes it.
     await review().click()
     await page.locator('#hw-preview table').waitFor()
@@ -109,10 +100,10 @@ export async function verifyHardwarePresets(browser, url, mock) {
     assert.match(await page.locator('#hw-preview').innerText(), /NVIDIA Reflex/)
     assert.equal(await page.evaluate(() => window.hwPreviewCalls.at(-1).id), 'ps5_pro')
     await page.locator('[data-hw-pick="high_end"]').click()
-    await page.waitForFunction(() => window.hwPreviewCalls.at(-1)?.id === 'high_end' && document.querySelector('#hw-preview')?.innerText.includes('Apply Ultra / High-End PC'))
+    await page.waitForFunction(() => window.hwPreviewCalls.at(-1)?.id === 'high_end' && document.querySelector('#hw-preview')?.innerText.includes('Apply Ultra'))
     await page.locator('[data-hw-apply="high_end"]').click()
     await page.waitForFunction(() => window.hwWrites.length === 2)
-    await page.locator('#notice:has-text("Ultra / High-End PC preset applied")').waitFor()
+    await page.locator('#notice:has-text("Ultra preset applied")').waitFor()
     await page.waitForSelector('#hw-preview', { state: 'detached' })
     await page.waitForSelector('[data-hw-preset="high_end"][aria-pressed="true"]:disabled')
     assert.ok(await page.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'Play page fits while reviewing')
@@ -120,7 +111,7 @@ export async function verifyHardwarePresets(browser, url, mock) {
     await review().click()
     await page.locator('#hw-preview table').waitFor()
     await page.locator('[data-hw-pick="low_end"]').click()
-    await page.waitForFunction(() => document.querySelector('#hw-preview')?.innerText.includes('Apply Low / 8 GB'))
+    await page.waitForFunction(() => document.querySelector('#hw-preview')?.innerText.includes('Apply Low'))
     assert.match(await page.locator('#hw-preview').innerText(), /1 unavailable switch will be skipped/)
     await page.evaluate(() => { window.rejectApply = true })
     await page.locator('[data-hw-apply="low_end"]').click()
@@ -142,22 +133,8 @@ export async function verifyHardwarePresets(browser, url, mock) {
     const restoreCall = await page.evaluate(() => window.hwWrites.at(-1))
     assert.equal(restoreCall[0], 'restore_hardware_preset')
     assert.equal(restoreCall[1].expected, 'after-high_end')
-    // Beer RR is an orthogonal toggle pill that works independently of the 3 tier presets.
-    await beerToggle.click()
-    await page.waitForFunction(() => window.hwWrites.length === 6)
-    await page.locator('#notice:has-text("Beer RR enabled")').waitFor()
-    assert.equal(await beerToggle.getAttribute('aria-pressed'), 'true')
-    await restore.waitFor()
-    const beerOn = await page.evaluate(() => window.hwWrites.at(-1))
-    assert.equal(beerOn[0], 'beer_rr_set')
-    assert.equal(beerOn[1].enabled, true)
-    await restore.click()
-    await page.locator('#notice:has-text("Previous settings restored")').waitFor()
-    await restore.waitFor({ state: 'detached' })
-    assert.equal(await beerToggle.getAttribute('aria-pressed'), 'false')
-    assert.equal(await page.locator('[data-hw-preset][aria-pressed="true"]').count(), 0)
     assert.deepEqual(errors, [])
-    console.log('Hardware presets (3 tiers + orthogonal Beer RR toggle) review, stale guard and restore passed.')
+    console.log('Hardware presets (Low, Balanced, Ultra with Beer RR) review, stale guard and restore passed.')
   } finally {
     await page.close()
   }

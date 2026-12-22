@@ -113,7 +113,7 @@ import './run-health.css'
 import { gpuAppsHtml, gpuCheck } from './gpu-apps'
 import { canTry, copyName, isTrial, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
 import './profile-review.css'
-import { beerRrToggleHtml, presetButtonsHtml, presetHint, presetPreviewHtml, presetRestoreButtonHtml, presetReviewButtonHtml, previewPickerHtml } from './hardware-presets.ts'
+import { presetButtonsHtml, presetHint, presetPreviewHtml, presetRestoreButtonHtml, presetReviewButtonHtml, previewPickerHtml } from './hardware-presets.ts'
 import type { HardwarePresetPreview } from './types.ts'
 import { fileCurrent, freshName, graphicsHtml, MAX_FILE_BYTES, type FilePanel, type GraphicsFile, type GraphicsReview } from './graphics-file.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
@@ -2102,20 +2102,11 @@ function hardwarePayload() {
   }
 }
 
-function knownNonRtx(): boolean {
-  const gpu = detectedGpu()
-  if (gpu) return gpu.vendor !== 'nvidia' || gpu.series === 'gtx' || gpu.series === ''
-  const seen = runs.map(r => r.summary.gpu).find(Boolean)
-  return !!seen && !/rtx/i.test(seen)
-}
-
 function hardwarePresetRow(): string {
   const presets = snap?.hardwarePresets ?? []
   if (!presets.length) return ''
   const lock = hardwareLock()
-  const beerOn = !!snap?.beerRrActive
-  const beerBusy = hwBusyId === 'beer-rr'
-  const controls = `<div class="hw-preset-controls">${presetButtonsHtml(presets, esc, lock, hwBusyId)}${beerRrToggleHtml(beerOn, esc, lock, knownNonRtx(), beerBusy)}${presetReviewButtonHtml(hwPreviewOpen, lock)}${snap?.presetRestore ? presetRestoreButtonHtml(snap.presetRestore, esc, lock) : ''}</div>`
+  const controls = `<div class="hw-preset-controls">${presetButtonsHtml(presets, esc, lock, hwBusyId)}${presetReviewButtonHtml(hwPreviewOpen, lock)}${snap?.presetRestore ? presetRestoreButtonHtml(snap.presetRestore, esc, lock) : ''}</div>`
   return quickRow('Graphics preset', presetHint(snap!), controls)
 }
 
@@ -2176,26 +2167,6 @@ async function applyHardwarePreset(id: string): Promise<void> {
       hwPreviewError = ''
       hwPreviewId = ''
       setNotice(`${preset.label} preset applied. Restore previous puts your launcher choices and settings.ini back.`)
-    })
-  } finally {
-    hwBusyId = ''
-  }
-  redrawPreservingFocus()
-}
-
-async function toggleBeerRr(): Promise<void> {
-  if (!snap || hardwareLock() || knownNonRtx()) return
-  const want = !snap.beerRrActive
-  hwBusyId = 'beer-rr'
-  redrawPreservingFocus()
-  try {
-    await apply('beer_rr_set', { enabled: want, ...hardwarePayload() }, () => {
-      hwPreviewOpen = false
-      hwPreview = undefined
-      hwPreviewError = ''
-      setNotice(want
-        ? 'Beer RR enabled: DLSS Ray Reconstruction, raw Beer reflections, crisp RT Ultra, alias share off, full reflections off.'
-        : 'Beer RR turned off. Your quality tier, resolution, HDR and frame generation stayed as they were.')
     })
   } finally {
     hwBusyId = ''
@@ -7678,9 +7649,6 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'hw-restore':
       await restoreHardwarePreset()
-      break
-    case 'beer-rr-toggle':
-      await toggleBeerRr()
       break
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')

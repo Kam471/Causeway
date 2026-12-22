@@ -122,34 +122,11 @@ static CLEARED_ROW_VARS: &[&str] = &[
     "first_person",
 ];
 
-/// Orthogonal Beer RR (Crisp Reflections) switch targets. Toggling ON forces
-/// DLSS-RR, raw Beer reflections, crisp RT Ultra, off RT blend, alias share
-/// disabled (required for raw RR), and full reflections off (prevents the
-/// grid byte check clash).
-pub const BEER_RR_ON: &[SwitchTarget] = &[
-    sw("LARP_UPSCALER", "\"dlss-rr\""),
-    sw("LARP_RR_RAW", "\"1\""),
-    sw("LARP_RR_RAW_TITLE", "\"beer\""),
-    sw("LARP_RT_ULTRA", "\"crisp\""),
-    sw("LARP_RR_RT_BLEND", "\"off\""),
-    sw("LARP_ALIAS_SHARE", "\"0\""),
-    line_off("LARP_FULL_REFLECTIONS"),
-];
-
-/// Turning Beer RR OFF clears only the Beer RR switches without clobbering
-/// quality tiers, resolution, HDR, upscaler, or frame generation.
-pub const BEER_RR_OFF: &[SwitchTarget] = &[
-    line_off("LARP_RR_RAW"),
-    line_off("LARP_RR_RAW_TITLE"),
-    line_off("LARP_RT_ULTRA"),
-    line_off("LARP_RR_RT_BLEND"),
-];
-
 pub const PRESETS: &[Preset] = &[
     Preset {
         id: "low_end",
-        label: "Low / 8 GB",
-        tag: "6-8 GB GPUs · Series S · 30 FPS cap · Lighter RT",
+        label: "Low",
+        tag: "6–8 GB GPUs · Series S · 30 FPS · Lighter RT",
         summary: "Series S at a 30 FPS base cap, Auto upscaler at 0.5x scale, frame generation off, lighter ray tracing, 16x filtering and Beer RR off. Your resolution, HDR, ultrawide layout and frame generator stay as you set them.",
         switches: &[
             line_off("LARP_UPSCALER"),
@@ -175,10 +152,11 @@ pub const PRESETS: &[Preset] = &[
     },
     Preset {
         id: "ps5_pro",
-        label: "Balanced / PS5 Pro",
-        tag: "12-16 GB GPUs · Series X · High RT & detail · Quality upscaling",
-        summary: "Series X with 0.67x Quality upscaling, fast RT preset, high ray-traced detail, 2 GB kept texture cache and 16x filtering. Your frame cap, frame generator, Beer RR, resolution, HDR and ultrawide layout stay as you set them.",
+        label: "Balanced",
+        tag: "12–16 GB GPUs · High RT · Beer RR crisp reflections",
+        summary: "Series X with 0.67x Quality upscaling, High RT detail, Beer RR crisp reflections (DLSS Ray Reconstruction, alias share off, full reflections off), 2 GB kept texture cache and 16x filtering. Your frame cap, frame generator, resolution, HDR and ultrawide layout stay as you set them.",
         switches: &[
+            sw("LARP_UPSCALER", "\"dlss-rr\""),
             sw("LARP_UPSCALER_SCALE", "\"0.67\""),
             line_off("LARP_RAY_TRACING"),
             sw("LARP_RT_PRESET", "\"fast\""),
@@ -186,6 +164,12 @@ pub const PRESETS: &[Preset] = &[
             sw("LARP_KEPT_MIPS_MB", "\"2048\""),
             sw("LARP_WEATHER_FIX", "\"1\""),
             sw("LARP_RAIN_FIX", "\"1\""),
+            sw("LARP_RR_RAW", "\"1\""),
+            sw("LARP_RR_RAW_TITLE", "\"beer\""),
+            sw("LARP_RT_ULTRA", "\"crisp\""),
+            sw("LARP_RR_RT_BLEND", "\"off\""),
+            sw("LARP_ALIAS_SHARE", "\"0\""),
+            line_off("LARP_FULL_REFLECTIONS"),
         ],
         settings: &[
             ("motion_blur", "off"),
@@ -241,10 +225,11 @@ pub const PRESETS: &[Preset] = &[
     },
     Preset {
         id: "high_end",
-        label: "Ultra / High-End PC",
-        tag: "16 GB+ GPUs · Series X · Ultra shadows, volumetrics & 8 HD vehicles",
-        summary: "Series X with 0.67x Quality upscaling, ultra shadows and volumetrics, 8 high-detail vehicles, 2 GB kept texture cache and 16x filtering. Your frame cap, frame generator, Beer RR, resolution, HDR and ultrawide layout stay as you set them.",
+        label: "Ultra",
+        tag: "16 GB+ GPUs · Ultra shadows & volumetrics · Beer RR crisp reflections",
+        summary: "Series X with 0.67x Quality upscaling, ultra shadows and volumetrics, 8 high-detail vehicles, Beer RR crisp reflections (DLSS Ray Reconstruction, alias share off, full reflections off), 2 GB kept texture cache and 16x filtering. Your frame cap, frame generator, resolution, HDR and ultrawide layout stay as you set them.",
         switches: &[
+            sw("LARP_UPSCALER", "\"dlss-rr\""),
             sw("LARP_UPSCALER_SCALE", "\"0.67\""),
             line_off("LARP_RAY_TRACING"),
             sw("LARP_RT_PRESET", "\"fast\""),
@@ -252,6 +237,12 @@ pub const PRESETS: &[Preset] = &[
             sw("LARP_KEPT_MIPS_MB", "\"2048\""),
             sw("LARP_WEATHER_FIX", "\"1\""),
             sw("LARP_RAIN_FIX", "\"1\""),
+            sw("LARP_RR_RAW", "\"1\""),
+            sw("LARP_RR_RAW_TITLE", "\"beer\""),
+            sw("LARP_RT_ULTRA", "\"crisp\""),
+            sw("LARP_RR_RT_BLEND", "\"off\""),
+            sw("LARP_ALIAS_SHARE", "\"0\""),
+            line_off("LARP_FULL_REFLECTIONS"),
         ],
         settings: &[
             ("motion_blur", "on"),
@@ -391,127 +382,6 @@ fn apply_targets(
 
 fn next_state(daily: &Daily, state: &State, preset: &Preset, skipped: &mut usize) -> Result<State> {
     apply_targets(daily, state, preset.switches, Some(preset.series_s), skipped)
-}
-
-pub fn beer_rr_active(daily: &Daily, state: &State) -> bool {
-    let raw = state.effective(daily, "LARP_RR_RAW");
-    let title = state.effective(daily, "LARP_RR_RAW_TITLE");
-    let raw_on = raw.is_some_and(|v| v.on && v.val.trim_matches('"') == "1");
-    let title_beer = title.is_some_and(|v| v.on && v.val.trim_matches('"').eq_ignore_ascii_case("beer"));
-    raw_on && title_beer
-}
-
-pub fn beer_rr_preview(
-    paths: &Paths,
-    enabled: bool,
-    expected: &str,
-    expected_frame_rate: &str,
-    expected_ini_stamp: &str,
-) -> Result<Preview> {
-    let daily = paths.read_daily()?;
-    let state = paths.load_state_for_edit(&daily)?;
-    state.check_review(&daily, expected).map_err(anyhow::Error::msg)?;
-    let cap_now = paths.frame_rate();
-    if cap_now != expected_frame_rate {
-        bail!("The frame cap changed. Refresh and review the presets again.");
-    }
-    let doc = current_settings_doc(paths)?;
-    if let Some(doc) = &doc && doc.stamp != expected_ini_stamp {
-        return Err(settings_mismatch_error());
-    }
-    let targets = if enabled { BEER_RR_ON } else { BEER_RR_OFF };
-    let mut skipped = 0usize;
-    let next = apply_targets(&daily, &state, targets, None, &mut skipped)?;
-    let mut switches = Vec::new();
-    for t in targets {
-        if !daily.contains(t.name) && !model::is_optional_switch(t.name) {
-            continue;
-        }
-        let before = state.effective(&daily, t.name);
-        let after = next.effective(&daily, t.name);
-        let differs = match (&before, &after) {
-            (Some(a), Some(b)) => !same_switch(a, b),
-            (None, None) => false,
-            _ => true,
-        };
-        if differs {
-            switches.push(SwitchChange {
-                name: t.name.to_owned(),
-                before: profiles::display(t.name, before),
-                after: profiles::display(t.name, after),
-                pinned: next.overrides.contains_key(t.name),
-            });
-        }
-    }
-    let active = beer_rr_active(&daily, &state) == enabled;
-    let blocked = if rig::game_running() || crate::precompile::active() {
-        Some("Close the game or finish shader preparation first.")
-    } else {
-        None
-    };
-    Ok(Preview {
-        id: "beer-rr",
-        label: "Beer RR (Crisp Reflections)",
-        tag: "RTX · Raw reflections",
-        summary: if enabled {
-            "Turns on DLSS Ray Reconstruction, raw Beer reflections, crisp RT Ultra, off RT blend, disables alias sharing and turns off full-detail reflections to avoid conflicts. Your tier, resolution, HDR and frame generation stay as you set them."
-        } else {
-            "Turns off raw Beer reflections and crisp RT Ultra without changing your quality tier, resolution, HDR, upscaler or frame generation."
-        },
-        switches,
-        settings: Vec::new(),
-        skipped,
-        series_s_before: state.series_s,
-        series_s_after: next.series_s,
-        cap_before: cap_now,
-        cap_after: String::new(),
-        settings_available: doc.is_some(),
-        settings_note: None,
-        ini_stamp: doc.as_ref().map(|d| d.stamp.clone()).unwrap_or_default(),
-        blocked,
-        active,
-    })
-}
-
-pub fn beer_rr_set(
-    paths: &Paths,
-    enabled: bool,
-    expected: &str,
-    expected_frame_rate: &str,
-    expected_ini_stamp: &str,
-) -> Result<Option<Undo>> {
-    if rig::game_running() || crate::precompile::active() {
-        bail!("Close the game or finish shader preparation before toggling Beer RR.");
-    }
-    let daily = paths.read_daily()?;
-    let state = paths.load_state_for_edit(&daily)?;
-    state.check_review(&daily, expected).map_err(anyhow::Error::msg)?;
-    let cap_now = paths.frame_rate();
-    if cap_now != expected_frame_rate {
-        bail!("The frame cap changed. Refresh and review the presets again.");
-    }
-    let doc = current_settings_doc(paths)?;
-    if let Some(doc) = &doc && doc.stamp != expected_ini_stamp {
-        return Err(settings_mismatch_error());
-    }
-    let targets = if enabled { BEER_RR_ON } else { BEER_RR_OFF };
-    let mut skipped = 0usize;
-    let next = apply_targets(&daily, &state, targets, None, &mut skipped)?;
-    if next.overrides == state.overrides && next.series_s == state.series_s && next.intro == state.intro {
-        return Ok(None);
-    }
-    profiles::save_pair(paths, &next, None)?;
-    Ok(Some(Undo {
-        label: if enabled { "Beer RR" } else { "Beer RR off" },
-        before_overrides: state.overrides,
-        before_series_s: state.series_s,
-        before_intro: state.intro,
-        before_cap: cap_now,
-        after_key: next.review_key(&daily),
-        after_cap: paths.frame_rate(),
-        after_ini_stamp: doc.as_ref().map(|d| d.stamp.clone()).unwrap_or_default(),
-        settings: None,
-    }))
 }
 
 fn read_settings(text: &str) -> BTreeMap<String, String> {
@@ -1215,33 +1085,6 @@ mod tests {
                 );
             }
         }
-        // Every Beer RR switch must also be owned and valid.
-        for (list_name, list) in [("BEER_RR_ON", BEER_RR_ON), ("BEER_RR_OFF", BEER_RR_OFF)] {
-            for target in list {
-                assert!(
-                    OWNED_SWITCHES.contains(&target.name),
-                    "{} in {list_name} is missing from OWNED_SWITCHES",
-                    target.name
-                );
-                assert!(
-                    daily.contains(target.name) || model::is_optional_switch(target.name),
-                    "{} is not a launcher switch in {list_name}",
-                    target.name
-                );
-                assert!(
-                    FEATURES_TS.contains(&format!("{name}:", name = target.name)),
-                    "{} has no row in features.ts",
-                    target.name
-                );
-                if let Some(val) = target.val {
-                    assert!(
-                        model::safe_value(&daily, target.name, val),
-                        "{} = {val} is not safe in {list_name}",
-                        target.name
-                    );
-                }
-            }
-        }
         // Display, HDR, ultrawide layout, frame generator and unrelated preferences stay alone.
         for forbidden in [
             "LARP_HDR", "LARP_HDR_PAPER_WHITE", "LARP_HDR_METADATA", "LARP_RESOLUTION",
@@ -1276,7 +1119,7 @@ mod tests {
             let t = target_switch(p, name).unwrap_or_else(|| panic!("{name} missing"));
             (t.on, t.val.map(|v| v.trim_matches('"')))
         };
-        assert!(target_switch(p, "LARP_UPSCALER").is_none());
+        assert_eq!(switch("LARP_UPSCALER"), (true, Some("dlss-rr")));
         assert!(target_switch(p, "LARP_FRAME_GENERATION").is_none());
         assert!(target_switch(p, "LARP_FRAME_GENERATOR").is_none());
         assert_eq!(switch("LARP_UPSCALER_SCALE"), (true, Some("0.67")));
@@ -1286,6 +1129,12 @@ mod tests {
         assert_eq!(switch("LARP_KEPT_MIPS_MB"), (true, Some("2048")));
         assert_eq!(switch("LARP_WEATHER_FIX"), (true, Some("1")));
         assert_eq!(switch("LARP_RAIN_FIX"), (true, Some("1")));
+        assert_eq!(switch("LARP_RR_RAW"), (true, Some("1")));
+        assert_eq!(switch("LARP_RR_RAW_TITLE"), (true, Some("beer")));
+        assert_eq!(switch("LARP_RT_ULTRA"), (true, Some("crisp")));
+        assert_eq!(switch("LARP_RR_RT_BLEND"), (true, Some("off")));
+        assert_eq!(switch("LARP_ALIAS_SHARE"), (true, Some("0")));
+        assert_eq!(switch("LARP_FULL_REFLECTIONS"), (false, None));
         let setting = |key: &str| p.settings.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
         assert_eq!(setting("bvh_quality"), Some("ultra"));
         assert_eq!(setting("global_illumination_quality"), Some("high"));
@@ -1318,25 +1167,12 @@ mod tests {
         assert_eq!(high.series_s, false);
         assert_eq!(high.frame_rate, None);
         assert!(target_switch(high, "LARP_FRAME_GENERATION").is_none());
+        assert_eq!(target_switch(high, "LARP_RR_RAW").and_then(|t| t.val), Some("\"1\""));
+        assert_eq!(target_switch(high, "LARP_RR_RAW_TITLE").and_then(|t| t.val), Some("\"beer\""));
+        assert_eq!(target_switch(high, "LARP_ALIAS_SHARE").and_then(|t| t.val), Some("\"0\""));
+        assert_eq!(target_switch(high, "LARP_FULL_REFLECTIONS").map(|t| t.on), Some(false));
         assert!(high.settings.contains(&("vehicle_hd_count", "8")));
         assert!(high.settings.contains(&("timecycle_quality", "ultra")));
-    }
-
-    #[test]
-    fn beer_rr_is_orthogonal_and_enforces_alias_and_full_reflections() {
-        let on = |name: &str| {
-            let t = BEER_RR_ON.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} missing"));
-            (t.on, t.val.map(|v| v.trim_matches('"')))
-        };
-        assert_eq!(on("LARP_UPSCALER"), (true, Some("dlss-rr")));
-        assert_eq!(on("LARP_RR_RAW"), (true, Some("1")));
-        assert_eq!(on("LARP_RR_RAW_TITLE"), (true, Some("beer")));
-        assert_eq!(on("LARP_RT_ULTRA"), (true, Some("crisp")));
-        assert_eq!(on("LARP_RR_RT_BLEND"), (true, Some("off")));
-        assert_eq!(on("LARP_ALIAS_SHARE"), (true, Some("0")));
-        assert_eq!(on("LARP_FULL_REFLECTIONS"), (false, None));
-        assert!(BEER_RR_OFF.iter().all(|t| !t.on));
-        assert!(BEER_RR_OFF.iter().all(|t| t.name != "LARP_UPSCALER"));
     }
 
     #[test]
@@ -1438,7 +1274,7 @@ mod tests {
         let before_options = fs::read(&p.options).unwrap();
 
         let view = preview(&p, "ps5_pro", &dir_key, "60", &stamp).unwrap();
-        assert_eq!(view.label, "Balanced / PS5 Pro");
+        assert_eq!(view.label, "Balanced");
         assert!(view.settings_available);
         assert!(view.blocked.is_none());
         assert_eq!(view.skipped, 0);
@@ -1593,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn beer_rr_toggles_orthogonally_alongside_ps5_pro_and_restores() {
+    fn balanced_and_ultra_enforce_beer_rr_alias_share_and_full_reflections() {
         let p = fixture();
         let daily = p.read_daily().unwrap();
         let mut user = p.load_state(&daily);
@@ -1604,30 +1440,7 @@ mod tests {
         let k0 = key(&p);
         let s0 = ini_doc(&p).stamp;
         apply(&p, "ps5_pro", &k0, "60", &s0).unwrap().unwrap();
-        let k1 = key(&p);
-        let s1 = ini_doc(&p).stamp;
-        let state_before_beer = fs::read(&p.state).unwrap();
-        let ini_before_beer = fs::read(ini_path(&p)).unwrap();
-
-        let view = beer_rr_preview(&p, true, &k1, "60", &s1).unwrap();
-        assert!(view.blocked.is_none());
-        assert!(!view.active);
-        for name in [
-            "LARP_UPSCALER",
-            "LARP_RR_RAW",
-            "LARP_RR_RAW_TITLE",
-            "LARP_RR_RT_BLEND",
-            "LARP_RT_ULTRA",
-            "LARP_ALIAS_SHARE",
-            "LARP_FULL_REFLECTIONS",
-        ] {
-            assert!(view.switches.iter().any(|c| c.name == name), "{name}");
-        }
-        assert!(view.settings.is_empty());
-
-        let undo = beer_rr_set(&p, true, &k1, "60", &s1).unwrap().unwrap();
         let state = p.load_state(&daily);
-        assert!(beer_rr_active(&daily, &state));
         assert_eq!(state.overrides.get("LARP_UPSCALER").map(|v| v.val.as_str()), Some("\"dlss-rr\""));
         assert_eq!(state.overrides.get("LARP_RR_RAW").map(|v| v.val.as_str()), Some("\"1\""));
         assert_eq!(state.overrides.get("LARP_RR_RAW_TITLE").map(|v| v.val.as_str()), Some("\"beer\""));
@@ -1636,26 +1449,6 @@ mod tests {
         assert_eq!(state.effective(&daily, "LARP_ALIAS_SHARE").map(|v| v.val).as_deref(), Some("\"0\""));
         assert_eq!(state.effective(&daily, "LARP_FULL_REFLECTIONS").map(|v| v.on), Some(false));
         assert_eq!(state.overrides.get("LARP_FRAME_GENERATION").map(|v| v.val.as_str()), Some("\"4\""));
-        // Balanced / PS5 Pro remains active orthogonally with Beer RR enabled!
-        let v = views(&p, &daily, &state);
-        assert!(v.iter().find(|x| x.id == "ps5_pro").unwrap().active);
-        assert_eq!(fs::read(ini_path(&p)).unwrap(), ini_before_beer);
-
-        let k2 = key(&p);
-        assert!(can_restore(Some(&undo), &state, &daily, "60", &s1));
-        beer_rr_set(&p, false, &k2, "60", &s1).unwrap().unwrap();
-        let after_off = p.load_state(&daily);
-        assert!(!beer_rr_active(&daily, &after_off));
-        assert!(views(&p, &daily, &after_off).iter().find(|x| x.id == "ps5_pro").unwrap().active);
-        assert_eq!(after_off.overrides.get("LARP_FRAME_GENERATION").map(|v| v.val.as_str()), Some("\"4\""));
-
-        // Restore from undo after re-enabling works cleanly.
-        let k3 = key(&p);
-        let undo2 = beer_rr_set(&p, true, &k3, "60", &s1).unwrap().unwrap();
-        let k4 = key(&p);
-        restore(&p, &undo2, &k4, "60", &s1).unwrap();
-        assert!(!beer_rr_active(&daily, &p.load_state(&daily)));
-        let _ = state_before_beer;
         fs::remove_dir_all(&p.root).unwrap();
     }
 
