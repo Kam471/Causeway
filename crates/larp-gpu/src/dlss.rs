@@ -450,6 +450,9 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_F`.
+#[doc(hidden)]
+pub const PRESET_F: u32 = 6;
 /// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the transformer model's default
 /// for DLAA, Quality and Balanced.
 const PRESET_M: u32 = 13;
@@ -842,8 +845,8 @@ fn preset() -> u32 {
     }
 }
 
-/// `LARP_DLSS_RR_PRESET`: ray reconstruction's model (`default`, `d`, `e`,
-/// `f`; `NVSDK_NGX_RayReconstruction_Hint_Render_Preset`: A to C are gone,
+/// `LARP_DLSS_RR_PRESET` (preferred) / `LARP_RR_PRESET` (alias): ray reconstruction's model
+/// (`default`, `d`, `e`, `f`; `NVSDK_NGX_RayReconstruction_Hint_Render_Preset`: A to C are gone,
 /// G on revert to the default).
 fn rr_preset(name: &str) -> Option<u32> {
     Some(match name.trim().to_ascii_lowercase().as_str() {
@@ -853,6 +856,13 @@ fn rr_preset(name: &str) -> Option<u32> {
         "f" | "6" => 6,
         _ => return None,
     })
+}
+
+/// Resolves `LARP_DLSS_RR_PRESET` with `LARP_RR_PRESET` as fallback alias (`LARP_DLSS_RR_PRESET`
+/// wins whenever it is set, even if empty or invalid, matching `std::env::var().or_else()` in LMB v0.8.1).
+#[doc(hidden)]
+pub fn resolve_rr_preset_env(primary: Option<&str>, alias: Option<&str>) -> Option<u32> {
+    primary.or(alias).and_then(rr_preset)
 }
 
 /// `NVSDK_NGX_RayReconstruction_Hint_Render_Preset_Default` (`0`, NVIDIA RR2 Model F default).
@@ -1048,9 +1058,9 @@ pub fn prepare() -> Result<String, String> {
     if let Some(why) = &rr_why {
         missing(DLSS_RR, why);
     }
-    let rr_preset = match std::env::var("LARP_DLSS_RR_PRESET") {
+    let rr_preset = match std::env::var("LARP_DLSS_RR_PRESET").or_else(|_| std::env::var("LARP_RR_PRESET")) {
         Ok(name) => rr_preset(&name).unwrap_or_else(|| {
-            tracing::warn!("LARP_DLSS_RR_PRESET={name}: not one of default, d, e, f; the default taken");
+            tracing::warn!("LARP_DLSS_RR_PRESET/LARP_RR_PRESET={name}: not one of default, d, e, f; the default taken");
             0
         }),
         Err(_) => 0,
@@ -1613,6 +1623,52 @@ pub fn resolve_exposure_contract(
         let bind_tex = exposure_given && !sr_auto_exposure;
         (auto_exp, bind_tex)
     }
+}
+
+/// When the title's reactive/transparency masks reach `DLSS.Input.Bias.Current.Color.Mask`
+/// (DLSS Programming Guide §3.15: Preset F only, not for the latest models).
+/// Decoupled from RR's `LARP_DLSS_RR_MASK` (ported from LMB v0.8.1).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReactiveMode {
+    Off,
+    PresetF,
+    Force,
+}
+
+impl ReactiveMode {
+    /// Whether the bias mask is bound on an SR (`rr == false`) or RR evaluation whose SR preset is `sr_preset`.
+    #[doc(hidden)]
+    pub fn binds(self, rr: bool, sr_preset: u32) -> bool {
+        match self {
+            Self::Off => false,
+            Self::PresetF => !rr && sr_preset == PRESET_F,
+            Self::Force => true,
+        }
+    }
+}
+
+/// `LARP_DLSS_REACTIVE`: unset/empty/`0`/`off`/`false` -> [`ReactiveMode::Off`], `1`/`on`/`true`/`yes`
+/// -> [`ReactiveMode::PresetF`], `force`/`all` -> [`ReactiveMode::Force`] on any preset for A/B tests.
+#[doc(hidden)]
+pub fn parse_reactive_env(value: Option<&str>) -> ReactiveMode {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "yes") => ReactiveMode::PresetF,
+        Some("force" | "all") => ReactiveMode::Force,
+        _ => ReactiveMode::Off,
+    }
+}
+
+/// Returns the live opt-in DLSS SR reactive mask mode (`LARP_DLSS_REACTIVE`, default `Off`).
+#[allow(dead_code)]
+pub fn reactive_mode() -> ReactiveMode {
+    static MODE: OnceLock<ReactiveMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let raw = std::env::var("LARP_DLSS_REACTIVE").ok();
+        let mode = parse_reactive_env(raw.as_deref());
+        tracing::info!(?mode, "DLSS: title reactive + transparency masks as DLSS current-color bias (LARP_DLSS_REACTIVE)");
+        mode
+    })
 }
 
 /// DLSS Ray Reconstruction current-color bias / responsivity mask mode (`LARP_DLSS_RR_MASK`).
@@ -3790,6 +3846,42 @@ mod tests {
         // A to C are gone, G on revert to the default: refused.
         assert_eq!(rr_preset("a"), None);
         assert_eq!(rr_preset("g"), None);
+    }
+
+    #[test]
+    fn rr_preset_alias_precedence() {
+        assert_eq!(resolve_rr_preset_env(None, None), None);
+        assert_eq!(resolve_rr_preset_env(None, Some("f")), Some(RR_PRESET_F));
+        assert_eq!(resolve_rr_preset_env(None, Some("E")), Some(RR_PRESET_E));
+        assert_eq!(resolve_rr_preset_env(None, Some("default")), Some(RR_PRESET_DEFAULT));
+        assert_eq!(resolve_rr_preset_env(None, Some("invalid")), None);
+        // Primary LARP_DLSS_RR_PRESET always takes precedence over LARP_RR_PRESET.
+        assert_eq!(resolve_rr_preset_env(Some("d"), Some("f")), Some(RR_PRESET_D));
+        assert_eq!(resolve_rr_preset_env(Some("default"), Some("e")), Some(RR_PRESET_DEFAULT));
+        assert_eq!(resolve_rr_preset_env(Some(""), Some("f")), Some(RR_PRESET_DEFAULT));
+        assert_eq!(resolve_rr_preset_env(Some("invalid"), Some("f")), None);
+    }
+
+    #[test]
+    fn reactive_mode_env_parsing_and_binding_are_decoupled_from_rr() {
+        assert_eq!(parse_reactive_env(None), ReactiveMode::Off);
+        assert_eq!(parse_reactive_env(Some("")), ReactiveMode::Off);
+        assert_eq!(parse_reactive_env(Some("0")), ReactiveMode::Off);
+        assert_eq!(parse_reactive_env(Some("off")), ReactiveMode::Off);
+        assert_eq!(parse_reactive_env(Some("false")), ReactiveMode::Off);
+        for on in ["1", "on", "TRUE", "yes"] {
+            assert_eq!(parse_reactive_env(Some(on)), ReactiveMode::PresetF, "{on}");
+        }
+        for force in ["force", "FORCE", "all"] {
+            assert_eq!(parse_reactive_env(Some(force)), ReactiveMode::Force, "{force}");
+        }
+        assert!(!ReactiveMode::Off.binds(false, PRESET_F));
+        assert!(!ReactiveMode::Off.binds(true, PRESET_F));
+        assert!(ReactiveMode::PresetF.binds(false, PRESET_F));
+        assert!(!ReactiveMode::PresetF.binds(false, PRESET_M));
+        assert!(!ReactiveMode::PresetF.binds(true, PRESET_F));
+        assert!(ReactiveMode::Force.binds(false, PRESET_M));
+        assert!(ReactiveMode::Force.binds(true, PRESET_M));
     }
 
     #[test]

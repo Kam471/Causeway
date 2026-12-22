@@ -76,7 +76,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -235,13 +235,14 @@ pub fn strength() -> f32 {
     f32::from_bits(ASKED.load(Relaxed))
 }
 
-/// Which sharpener runs on DLSS's picture (`LARP_SHARPEN_MODE`).
+/// Which sharpener runs on DLSS's picture (`LARP_SHARPEN_MODE`, `LARP_CAS_SHARPEN`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Mode {
-    /// NVIDIA Image Scaling's sharpen-only pass (`nis`, the default).
-    Nis,
-    /// AMD FidelityFX CAS's sharpen-only pass (`cas`).
-    Cas,
+    /// NVIDIA Image Scaling's sharpen-only pass (`LARP_SHARPEN_MODE=nis` or `LARP_CAS_SHARPEN=0`).
+    Nis = 0,
+    /// AMD FidelityFX CAS's sharpen-only pass (`cas`, the default; `LARP_CAS_SHARPEN=1`).
+    Cas = 1,
 }
 
 impl Mode {
@@ -253,28 +254,88 @@ impl Mode {
     }
 }
 
-/// `LARP_SHARPEN_MODE`'s value: `nis` or `cas`, any case; unset or empty
-/// NIS; anything else NIS, and false.
-fn parse_mode(text: Option<&str>) -> (Mode, bool) {
-    match text.map(str::trim) {
-        None | Some("") => (Mode::Nis, true),
-        Some(t) if t.eq_ignore_ascii_case("nis") => (Mode::Nis, true),
-        Some(t) if t.eq_ignore_ascii_case("cas") => (Mode::Cas, true),
-        Some(_) => (Mode::Nis, false),
+/// Sentinel for `MODE_STATE` before startup environment variables are resolved.
+const MODE_UNSET: u8 = u8::MAX;
+static MODE_STATE: AtomicU8 = AtomicU8::new(MODE_UNSET);
+static DEFAULT_MODE: OnceLock<Mode> = OnceLock::new();
+
+fn parse_mode_name(value: &str) -> Option<Mode> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "cas" | "fidelityfx" | "ffx" | "default" | "auto" => Some(Mode::Cas),
+        "nis" | "nvidia" => Some(Mode::Nis),
+        _ => None,
     }
 }
 
-/// The sharpener for DLSS's picture (`LARP_SHARPEN_MODE`, read once).
-pub fn mode() -> Mode {
-    static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        let text = std::env::var("LARP_SHARPEN_MODE").ok();
-        let (mode, known) = parse_mode(text.as_deref());
-        if !known {
-            tracing::warn!("LARP_SHARPEN_MODE={}: takes nis or cas; NIS is used", text.unwrap_or_default());
+fn parse_cas_flag(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Resolves the sharpening backend from `LARP_SHARPEN_MODE` (takes precedence if recognized)
+/// and `LARP_CAS_SHARPEN` (boolean alias), defaulting to [`Mode::Cas`] (matching LMB v0.8.1).
+#[doc(hidden)]
+pub fn resolve_mode(sharpen_mode: Option<&str>, cas_sharpen: Option<&str>) -> Mode {
+    if let Some(mode) = sharpen_mode.and_then(parse_mode_name) {
+        return mode;
+    }
+    if let Some(cas) = cas_sharpen.and_then(parse_cas_flag) {
+        return if cas { Mode::Cas } else { Mode::Nis };
+    }
+    Mode::Cas
+}
+
+fn default_mode() -> Mode {
+    *DEFAULT_MODE.get_or_init(|| {
+        let mode_env = std::env::var("LARP_SHARPEN_MODE").ok();
+        let cas_env = std::env::var("LARP_CAS_SHARPEN").ok();
+        if let Some(t) = mode_env.as_deref()
+            && !t.trim().is_empty()
+            && parse_mode_name(t).is_none()
+        {
+            tracing::warn!("LARP_SHARPEN_MODE={t}: takes nis or cas; falling back to LARP_CAS_SHARPEN/CAS");
+        }
+        let mode = resolve_mode(mode_env.as_deref(), cas_env.as_deref());
+        if mode == Mode::Cas {
+            tracing::info!("sharpening: FidelityFX CAS enabled for DLSS post-upscale pass");
         }
         mode
     })
+}
+
+/// Current post-DLSS sharpening mode (`Mode::Cas` by default unless `LARP_SHARPEN_MODE=nis`
+/// or `LARP_CAS_SHARPEN=0` is set, or switched via [`set_mode`]).
+pub fn mode() -> Mode {
+    match MODE_STATE.load(Relaxed) {
+        0 => Mode::Nis,
+        1 => Mode::Cas,
+        _ => {
+            let def = default_mode();
+            let _ = MODE_STATE.compare_exchange(MODE_UNSET, def as u8, Relaxed, Relaxed);
+            def
+        }
+    }
+}
+
+/// Switches the post-DLSS sharpening backend at runtime; taken at the next dispatch.
+#[allow(dead_code)]
+pub fn set_mode(mode: Mode) {
+    let _ = default_mode();
+    MODE_STATE.store(mode as u8, Relaxed);
+}
+
+/// Sets the post-DLSS sharpening backend by name (`"cas"`, `"nis"`), or resets to startup default on `None`.
+#[allow(dead_code)]
+pub fn ask_mode(name: Option<&str>) {
+    let def = default_mode();
+    let next = match name {
+        Some(n) => parse_mode_name(n).unwrap_or(def),
+        None => def,
+    };
+    MODE_STATE.store(next as u8, Relaxed);
 }
 
 const NIS_MAIN: &str = include_str!("nis/NIS_Main.hlsl");
@@ -836,12 +897,37 @@ mod tests {
     }
 
     #[test]
-    fn mode_takes_nis_or_cas() {
-        assert_eq!(parse_mode(None), (Mode::Nis, true));
-        assert_eq!(parse_mode(Some("")), (Mode::Nis, true));
-        assert_eq!(parse_mode(Some("nis")), (Mode::Nis, true));
-        assert_eq!(parse_mode(Some(" CAS ")), (Mode::Cas, true));
-        assert_eq!(parse_mode(Some("rcas")), (Mode::Nis, false));
+    fn cas_mode_env_parsing_defaults_to_cas_and_honors_nis_override() {
+        assert_eq!(resolve_mode(None, None), Mode::Cas);
+        assert_eq!(resolve_mode(Some(""), None), Mode::Cas);
+        assert_eq!(resolve_mode(Some("default"), None), Mode::Cas);
+        assert_eq!(resolve_mode(Some(""), Some("0")), Mode::Nis);
+        assert_eq!(resolve_mode(Some("nis"), None), Mode::Nis);
+        assert_eq!(resolve_mode(Some("nis"), Some("1")), Mode::Nis);
+        assert_eq!(resolve_mode(Some("CAS"), None), Mode::Cas);
+        assert_eq!(resolve_mode(Some("fidelityfx"), None), Mode::Cas);
+        assert_eq!(resolve_mode(Some("ffx"), Some("0")), Mode::Cas);
+        assert_eq!(resolve_mode(Some("rcas"), Some("0")), Mode::Nis);
+        assert_eq!(resolve_mode(None, Some("1")), Mode::Cas);
+        assert_eq!(resolve_mode(None, Some("true")), Mode::Cas);
+        assert_eq!(resolve_mode(None, Some("ON")), Mode::Cas);
+        assert_eq!(resolve_mode(None, Some("off")), Mode::Nis);
+        assert_eq!(resolve_mode(None, Some("false")), Mode::Nis);
+        assert_eq!(resolve_mode(None, Some("no")), Mode::Nis);
+    }
+
+    #[test]
+    fn cas_runtime_mode_switch_round_trips() {
+        let prev = mode();
+        set_mode(Mode::Cas);
+        assert_eq!(mode(), Mode::Cas);
+        set_mode(Mode::Nis);
+        assert_eq!(mode(), Mode::Nis);
+        ask_mode(Some("cas"));
+        assert_eq!(mode(), Mode::Cas);
+        ask_mode(None);
+        assert_eq!(mode(), default_mode());
+        set_mode(prev);
     }
 
     /// `CasSetup`'s peak: -1/8 at sharpness 0, -1/5 at 1; no scaling.
