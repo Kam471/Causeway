@@ -34,6 +34,9 @@ pub(crate) const GLASS_OWNERS: Slot = (1, 40);
 pub(crate) const BIAS_BYTES: usize = water::BIAS_AT as usize + 4;
 
 const FRAMES_KEPT: usize = 8;
+/// Bounded sequence lag for matching captures on direct-recording lists where
+/// `RENDER_SEQUENCE` may advance between capture and evaluate.
+const MAX_FRAME_LAG: u64 = 4;
 const SURFACE_FORMATS: &[DXGI_FORMAT] =
     &[DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS];
 const DEPTH_FORMATS: &[DXGI_FORMAT] = &[
@@ -514,8 +517,21 @@ fn prefix_layout0(layouts: &PrefixLayouts, copy: &Arc<HostTexture>) -> Option<u3
 }
 
 pub(in crate::rrraw) fn ordered_layout0(list: &HostList, copy: &Arc<HostTexture>) -> Option<u32> {
-    let prefix = PREFIX_LAYOUTS.with(|layouts| layouts.borrow().as_ref().and_then(|layouts| prefix_layout0(layouts, copy)));
-    list.ordered_layout0(copy, prefix)
+    let has_prefix = PREFIX_LAYOUTS.with(|layouts| layouts.borrow().is_some());
+    let prefix = PREFIX_LAYOUTS.with(|layouts| {
+        layouts
+            .borrow()
+            .as_ref()
+            .and_then(|layouts| prefix_layout0(layouts, copy))
+    });
+    let ordered = list.ordered_layout0(copy, prefix);
+    if has_prefix || copy.pooled() {
+        ordered
+    } else {
+        // Causeway's direct-recording lists do not install PREFIX_LAYOUTS via
+        // `submitted()`, so resolve cross-list layouts via `guide_layout_of_now`.
+        ordered.or_else(|| list.guide_layout_of_now(copy, 0))
+    }
 }
 
 pub(crate) fn submitted<T>(key: FrameKey, layouts: Arc<PrefixLayouts>, run: impl FnOnce() -> T) -> T {
@@ -731,17 +747,85 @@ fn note_views(
 }
 
 fn lookup_frame(frames: &mut Vec<(FrameKey, Held)>, frame: FrameKey, consume: bool) -> Held {
-    let Some(at) = frames.iter().position(|(key, _)| *key == frame) else {
+    lookup_frame_nearest(frames, frame, 0, consume)
+}
+
+fn lookup_frame_nearest(
+    frames: &mut Vec<(FrameKey, Held)>,
+    frame: FrameKey,
+    max_lag: u64,
+    consume: bool,
+) -> Held {
+    let exact = frames.iter().position(|(key, _)| *key == frame);
+    let chosen = exact.or_else(|| {
+        if max_lag == 0 {
+            return None;
+        }
+        let FrameKey::Boot { generation, sequence } = frame else {
+            return None;
+        };
+        frames
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (key, held))| match *key {
+                FrameKey::Boot {
+                    generation: g,
+                    sequence: s,
+                } if g == generation
+                    && s <= sequence
+                    && sequence.saturating_sub(s) <= max_lag
+                    && !held.is_empty() =>
+                {
+                    Some((s, idx))
+                }
+                _ => None,
+            })
+            .max_by_key(|(s, _)| *s)
+            .map(|(_, idx)| idx)
+    });
+    let Some(at) = chosen else {
         return Held::default();
     };
-    if consume { frames.remove(at).1 } else { frames[at].1.clone() }
+    let mut held = if consume {
+        frames.remove(at).1
+    } else {
+        frames[at].1.clone()
+    };
+    // If `WATER_RESOLVE` landed on an adjacent frame within `max_lag`, keep its
+    // owners paired rather than dropping water owners on direct-list timing skew.
+    if max_lag > 0
+        && held.water_seen
+        && !held.water_owners_seen
+        && let FrameKey::Boot { generation, sequence } = frame
+        && let Some((_, donor)) = frames
+            .iter()
+            .filter_map(|(key, h)| match *key {
+                FrameKey::Boot {
+                    generation: g,
+                    sequence: s,
+                } if g == generation
+                    && s <= sequence
+                    && sequence.saturating_sub(s) <= max_lag
+                    && h.water_owners_seen
+                    && h.water_owners.is_some() =>
+                {
+                    Some((s, h))
+                }
+                _ => None,
+            })
+            .max_by_key(|(s, _)| *s)
+    {
+        held.water_owners_seen = true;
+        held.water_owners = donor.water_owners.clone();
+    }
+    held
 }
 
 pub(crate) fn take(frame: FrameKey) -> Held {
     if !frame.current() {
         return Held::default();
     }
-    let mut held = lookup_frame(&mut frames(), frame, false);
+    let mut held = lookup_frame_nearest(&mut frames(), frame, MAX_FRAME_LAG, false);
     LOCAL.with(|local| {
         if let Some(local) = local.borrow().as_ref() {
             held.merge(local.lock().unwrap_or_else(|e| e.into_inner()).clone());
@@ -750,8 +834,9 @@ pub(crate) fn take(frame: FrameKey) -> Held {
     held
 }
 
-/// A Beer evaluate consumes only the submitted app frame (or earlier passes of
-/// its own list). Captures after this evaluate cannot be charged to it.
+/// A Beer evaluate consumes the submitted app frame (or the latest captured
+/// frame within `MAX_FRAME_LAG` when direct-list submission skewed
+/// `RENDER_SEQUENCE`), plus earlier passes of its own list.
 pub(crate) fn take_for_eval(frame: FrameKey) -> Held {
     if matches!(frame, FrameKey::Legacy(_)) {
         return take(frame);
@@ -760,7 +845,7 @@ pub(crate) fn take_for_eval(frame: FrameKey) -> Held {
         RING_MISS.fetch_add(1, Relaxed);
         return Held::default();
     }
-    let mut held = lookup_frame(&mut frames(), frame, true);
+    let mut held = lookup_frame_nearest(&mut frames(), frame, MAX_FRAME_LAG, true);
     LOCAL.with(|local| {
         if let Some(local) = local.borrow().as_ref() {
             held.merge(std::mem::take(&mut *local.lock().unwrap_or_else(|e| e.into_inner())));
@@ -1182,6 +1267,70 @@ mod tests {
         });
         producer.close();
         evaluate.close();
+    }
+
+    #[test]
+    fn rrraw_surfaces_ordered_layout_resolves_cross_list_without_prefix() {
+        let host = crate::host::host().unwrap();
+        let producer = host.new_list().unwrap();
+        let evaluate = host.new_list().unwrap();
+        let resource = crate::rrraw::stable_texture([8, 4], DXGI_FORMAT_R16G16_FLOAT).unwrap();
+        let copy = Arc::new(HostTexture::new_for_test(resource, barriers::LAYOUT_UNDEFINED));
+        let [mut barrier, _] =
+            barriers::around(&copy.texture, [0; 6], barriers::LAYOUT_UNDEFINED, barriers::ACCESS_SHADER_RESOURCE);
+        barrier.layout[1] = SHADER_RESOURCE;
+        producer.stated_all(std::slice::from_ref(&copy), &[barrier], &[(0, false)], false);
+        // Without PREFIX_LAYOUTS (Causeway direct-recording lists), ordered_layout0 falls back
+        // to guide_layout_of_now instead of dropping with None.
+        assert_eq!(ordered_layout0(&evaluate, &copy), Some(SHADER_RESOURCE));
+        // Pooled copies still require a local transition.
+        let pooled_res = crate::rrraw::stable_texture([8, 4], DXGI_FORMAT_R16G16_FLOAT).unwrap();
+        let pooled = Arc::new(HostTexture::new_pooled_for_test(pooled_res, SHADER_RESOURCE));
+        assert_eq!(ordered_layout0(&evaluate, &pooled), None);
+        producer.close();
+        evaluate.close();
+    }
+
+    #[test]
+    fn rrraw_surfaces_nearest_frame_matches_within_bounded_window_and_bridges_owners() {
+        let boot = |sequence| FrameKey::Boot { generation: 1, sequence };
+        let owners_view = || TitleView::of_copy(test_owners_copy(), Kind::Shader);
+        let mut ring = vec![
+            (
+                boot(10),
+                Held {
+                    water_owners_seen: true,
+                    water_owners: Some(owners_view()),
+                    ..Held::default()
+                },
+            ),
+            (
+                boot(11),
+                Held {
+                    water_seen: true,
+                    ..Held::default()
+                },
+            ),
+            (
+                boot(15),
+                Held {
+                    water_seen: true,
+                    ..Held::default()
+                },
+            ),
+        ];
+        // Sequence 12 misses exact key, picks latest <= 12 within MAX_FRAME_LAG (seq 11) and bridges owners from seq 10.
+        let hit = lookup_frame_nearest(&mut ring, boot(12), MAX_FRAME_LAG, true);
+        assert!(hit.water_seen);
+        assert!(hit.water_owners_seen && hit.water_owners.is_some());
+        // Sequence 15 is in the future relative to 12 and must not be consumed.
+        assert_eq!(ring.len(), 2);
+        // Beyond MAX_FRAME_LAG (seq 20 vs remaining seq 15 -> lag 5 > 4) returns empty.
+        let stale = lookup_frame_nearest(&mut ring, boot(20), MAX_FRAME_LAG, true);
+        assert!(stale.is_empty());
+        // Different generation never matches.
+        let other_gen = FrameKey::Boot { generation: 2, sequence: 15 };
+        assert!(lookup_frame_nearest(&mut ring, other_gen, MAX_FRAME_LAG, true).is_empty());
     }
 
     #[test]

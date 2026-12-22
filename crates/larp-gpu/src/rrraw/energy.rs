@@ -297,7 +297,7 @@ struct DescriptorRing {
 
 impl DescriptorRing {
     fn new(device: &ID3D12Device) -> windows::core::Result<Arc<Self>> {
-        let heap = unsafe {
+        let heap: ID3D12DescriptorHeap = unsafe {
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                 NumDescriptors: (SLOTS * STRIDE) as u32,
@@ -305,6 +305,7 @@ impl DescriptorRing {
                 NodeMask: 0,
             })?
         };
+        crate::hostmem::descriptor_heap(device, &heap);
         Ok(Arc::new(Self {
             heap,
             free: Mutex::new((0, [true; SLOTS])),

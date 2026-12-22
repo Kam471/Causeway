@@ -46,7 +46,9 @@ const HEAPS: usize = 16;
 /// Views in a heap: the three targets, the hit distance snapshot and the
 /// depth (t3/t4), the colour for the reactive mask (t5), then the five
 /// outputs (u0..u4).
-const VIEWS: u32 = 10;
+const SRV_COUNT: u32 = 6;
+const UAV_COUNT: u32 = 5;
+const VIEWS: u32 = SRV_COUNT + UAV_COUNT;
 /// Root constants: the size, the flags, the planes, the hit snapshot size,
 /// a pad word, then the camera axes and projection scales (see 'constants').
 const WORDS: u32 = 20;
@@ -77,8 +79,8 @@ cbuffer Constants : register(b0)
     uint hit_width;
     uint hit_height;
     uint padding;
-    float4 cam_right;   // xyz: camera right in the world; w: 1 / projection x scale
-    float4 cam_up;      // xyz: camera up in the world; w: 1 / projection y scale
+    float4 cam_right;   // xyz: camera right in the world; w: projection x scale (to_clip[0][0])
+    float4 cam_up;      // xyz: camera up in the world; w: projection y scale (to_clip[1][1])
     float4 cam_forward; // xyz: camera forward (+Z) in the world; w: 0
 };
 Texture2D<float4> albedo_in : register(t0);
@@ -121,17 +123,22 @@ float valid_sample(float value, float fallback)
     return isfinite(value) && value >= 0.0 ? value : fallback;
 }
 
-// Karis's analytic fit of the pre-integrated environment BRDF (perceptual
-// roughness), clamped to [0, 1]. The caller hands it N.V already clamped
-// the way the moire fix asks (or not).
-float3 env_brdf(float3 f0, float roughness, float nov)
+// Environment BRDF fit used by RR guide conversion (ported from LMB v0.8.1).
+// The input is the material's F0 and GGX alpha (rough * rough); NGX needs the
+// view-dependent specular albedo.
+float3 environment_brdf(float3 f0, float alpha, float n_dot_v)
 {
-    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
-    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
-    float4 r = roughness * c0 + c1;
-    float a004 = min(r.x * r.x, exp2(-9.28 * nov)) * r.x + r.y;
-    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
-    return saturate(f0 * ab.x + ab.y);
+    float nov = saturate(abs(n_dot_v));
+    float3 x = float3(1.0, nov, nov * nov * nov);
+    float3 y = float3(1.0, alpha, alpha * alpha * alpha);
+    float2x2 bias_num = float2x2(0.99044, -1.28514, 1.29678, -0.755907);
+    float3x3 bias_den = float3x3(1.0, 2.92338, 59.4188, 20.3225, -27.0302, 222.592, 121.563, 626.13, 316.627);
+    float2x2 scale_num = float2x2(0.0365463, 3.32707, 9.0632, -9.04756);
+    float3x3 scale_den = float3x3(1.0, 3.59685, -1.36772, 9.04401, -16.3174, 9.22949, 5.56589, 19.7886, -20.2123);
+    float bias = dot(mul(bias_num, x.xy), y.xy) / dot(mul(bias_den, x), y);
+    float scale = dot(mul(scale_num, x.xy), y.xy) / dot(mul(scale_den, float3(1.0, nov * nov, x.z)), y);
+    bias *= saturate(f0.g * 50.0);
+    return f0 * max(0.0, scale) + max(0.0, bias);
 }
 
 // The reactive mask from the upscaler's colour (Vodka 08aa0a4): bright
@@ -183,16 +190,14 @@ void larp_rr_decode(uint3 id : SV_DispatchThreadID)
     float3 spec = 1.0 - a * a;
     if ((flags & 32u) != 0u)
     {
-        // The pixel's centre in clip space (y up), then the direction from
-        // it to the camera: in +Z-forward LH view space (-x / sx, -y / sy, -1),
-        // turned into the world by the camera's axes. The signed N.V (Vodka
-        // 8c65543); clamped here, at the BRDF's door: with the moire fix as
-        // saturate(abs(NoV)), without it the old saturate.
-        float2 ndc = float2((id.x + 0.5) / width * 2.0 - 1.0, 1.0 - (id.y + 0.5) / height * 2.0);
-        float3 v = normalize(-cam_forward.xyz - (ndc.x * cam_right.w) * cam_right.xyz - (ndc.y * cam_up.w) * cam_up.xyz);
-        float signed_nov = dot(n, v);
-        float nov = (flags & 64u) != 0u ? saturate(abs(signed_nov)) : saturate(signed_nov);
-        spec = env_brdf(spec, roughness, nov);
+        // The pixel's centre in clip space (y up), matching LMB v0.8.1's ray
+        // construction: cam_right.w / cam_up.w hold to_clip[0][0] / [1][1].
+        // environment_brdf takes GGX alpha (rough * rough) and saturates abs(N.V).
+        float2 ndc = ((float2(id.xy) + 0.5) / float2(width, height) * 2.0 - 1.0) * float2(1.0, -1.0);
+        float3 ray = normalize(ndc.x / cam_right.w * cam_right.xyz + ndc.y / cam_up.w * cam_up.xyz + cam_forward.xyz);
+        float signed_nov = dot(n, -ray);
+        float nov = (flags & 64u) != 0u ? saturate(abs(signed_nov)) : signed_nov;
+        spec = environment_brdf(spec, roughness * roughness, nov);
     }
     specular_out[id.xy] = float4(spec, 1.0);
 
@@ -329,10 +334,12 @@ pub(crate) struct Modes {
 }
 
 /// The switches from their variable values (testable without the environment).
+/// `LARP_RR_SPEC_ALBEDO` defaults to `envbrdf` (matching LMB v0.8.1); set `f0`
+/// as an explicit rollback opt-out.
 fn modes_from(spec: Option<&str>, reactive: Option<&str>, moire: Option<&str>) -> Modes {
     let one = |v: Option<&str>| v.is_some_and(|v| v.trim() == "1");
     Modes {
-        envbrdf: spec.is_some_and(|v| v.trim().eq_ignore_ascii_case("envbrdf")),
+        envbrdf: !spec.is_some_and(|v| v.trim().eq_ignore_ascii_case("f0")),
         reactive: one(reactive),
         moire: one(moire),
     }
@@ -350,7 +357,7 @@ fn modes() -> Modes {
             spec = if m.envbrdf { "envbrdf" } else { "f0" },
             reactive = m.reactive,
             moire_fix = m.moire,
-            "DLSS Ray Reconstruction guide experiments (LARP_RR_SPEC_ALBEDO=envbrdf|f0, LARP_RR_REACTIVE_MASK=1, LARP_RR_MOIRE_FIX=1; all off by default)"
+            "DLSS Ray Reconstruction guide modes (LARP_RR_SPEC_ALBEDO=envbrdf|f0 [default envbrdf], LARP_RR_REACTIVE_MASK=1, LARP_RR_MOIRE_FIX=1)"
         );
         m
     })
@@ -552,9 +559,10 @@ pub(crate) fn failed() -> bool {
 /// Retires cached RR decode output textures through the host GPU fence when
 /// the last upscaler context is destroyed (ported from LMB v0.8.1).
 pub(crate) fn clear() {
-    TARGETS_LIVE.store(false, Ordering::Relaxed);
     let old = {
-        OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).take()
+        let mut guard = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
+        TARGETS_LIVE.store(false, Ordering::Release);
+        guard.take()
     };
     if let Some(old) = old {
         crate::host::retire(old);
@@ -882,21 +890,26 @@ fn idle_guides_on() -> bool {
     })
 }
 
-fn release_if_live(live: &AtomicBool) -> bool {
-    live.load(Ordering::Relaxed) && live.swap(false, Ordering::Relaxed)
+fn release_if_live_locked<T>(
+    outputs: &Mutex<Option<T>>,
+    live: &AtomicBool,
+) -> Option<T> {
+    let mut guard = outputs.lock().unwrap_or_else(|e| e.into_inner());
+    if live.swap(false, Ordering::AcqRel) {
+        guard.take()
+    } else {
+        None
+    }
 }
 
 /// Lets the cached decoded guide targets go while no Ray Reconstruction
 /// feature reads them (not ready, refused or turned off). Lists that
 /// recorded a decode keep their own references through `list.hold`.
 pub(crate) fn release_unused_targets() {
-    if idle_guides_on() && release_if_live(&TARGETS_LIVE) {
-        let old = {
-            OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).take()
-        };
-        if let Some(old) = old {
-            crate::host::retire(old);
-        }
+    if idle_guides_on()
+        && let Some(old) = release_if_live_locked(&OUTPUTS, &TARGETS_LIVE)
+    {
+        crate::host::retire(old);
     }
 }
 
@@ -1016,10 +1029,11 @@ pub(crate) fn record(
     let host = crate::host::host().ok_or(RecordError::Transient("no host device"))?;
     let device = &host.device;
     let modes = modes();
-    // Set before recording: a failed record may already have made targets.
-    TARGETS_LIVE.store(true, Ordering::Relaxed);
     let want_reactive = modes.reactive && color.is_some();
     let make_outputs = || -> Result<Arc<Outputs>, &'static str> {
+        // Hold OUTPUTS lock while marking TARGETS_LIVE so release_unused_targets()
+        // cannot race between setting TARGETS_LIVE and installing outputs.
+        TARGETS_LIVE.store(true, Ordering::Release);
         Ok(Arc::new(Outputs {
             size,
             albedo: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
@@ -1063,6 +1077,14 @@ pub(crate) fn record(
     drop(discarded);
     for old in retired_rings {
         crate::host::retire(old);
+    }
+    {
+        // Ensure TARGETS_LIVE matches a resident OUTPUTS entry under the same lock
+        // so release_unused_targets() never observes stale false with live outputs.
+        let guard = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            TARGETS_LIVE.store(true, Ordering::Release);
+        }
     }
     // A cached set made without the mask (no colour on its first frame, or
     // an earlier slot in the ring) gains one now that there is colour to
@@ -1196,7 +1218,7 @@ pub(crate) fn record(
             };
             // The mask's slot is a null view when the mask is off.
             let resource = if i == 4 && outputs.reactive.is_none() { None } else { Some(*out) };
-            device.CreateUnorderedAccessView(resource, None::<&ID3D12Resource>, Some(&desc), at(5 + i));
+            device.CreateUnorderedAccessView(resource, None::<&ID3D12Resource>, Some(&desc), at(SRV_COUNT as usize + i));
         }
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         l.ResourceBarrier(&present.iter().map(|o| crate::host::transition(o, READ, uav)).collect::<Vec<_>>());
@@ -1237,12 +1259,29 @@ mod idle_guide_tests {
 
     #[test]
     fn release_only_reports_live_targets_once() {
+        let outputs = Mutex::new(Some(42u32));
         let live = AtomicBool::new(false);
-        assert!(!release_if_live(&live));
-        live.store(true, Ordering::Relaxed);
-        assert!(release_if_live(&live));
-        assert!(!release_if_live(&live));
-        assert!(!live.load(Ordering::Relaxed));
+        assert_eq!(release_if_live_locked(&outputs, &live), None);
+        assert_eq!(*outputs.lock().unwrap(), Some(42));
+        live.store(true, Ordering::Release);
+        assert_eq!(release_if_live_locked(&outputs, &live), Some(42));
+        assert_eq!(release_if_live_locked(&outputs, &live), None);
+        assert!(!live.load(Ordering::Acquire));
+        assert_eq!(*outputs.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn descriptor_heap_slot_layout_matches_root_signature() {
+        assert_eq!(SRV_COUNT, 6);
+        assert_eq!(UAV_COUNT, 5);
+        assert_eq!(VIEWS, 11);
+        assert!(ROOT.contains("SRV(t0, numDescriptors=6)"));
+        assert!(ROOT.contains("UAV(u0, numDescriptors=5)"));
+        let srv_slots: Vec<usize> = (0..SRV_COUNT as usize).collect();
+        let uav_slots: Vec<usize> = (0..UAV_COUNT as usize).map(|i| SRV_COUNT as usize + i).collect();
+        assert_eq!(srv_slots, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(uav_slots, [6, 7, 8, 9, 10]);
+        assert_eq!(*uav_slots.last().unwrap() + 1, VIEWS as usize);
     }
 }
 
@@ -1275,14 +1314,33 @@ mod tests {
         1.0 - a * a
     }
 
-    /// The shader's environment BRDF of one channel, in Rust.
-    fn env_brdf(f0: f32, roughness: f32, nov: f32) -> f32 {
-        let c0 = [-1.0, -0.0275, -0.572, 0.022];
-        let c1 = [1.0, 0.0425, 1.04, -0.04];
-        let r: Vec<f32> = (0..4).map(|i| roughness * c0[i] + c1[i]).collect();
-        let a004 = (r[0] * r[0]).min((-9.28 * nov).exp2()) * r[0] + r[1];
-        let ab = [-1.04 * a004 + r[2], 1.04 * a004 + r[3]];
-        (f0 * ab[0] + ab[1]).clamp(0.0, 1.0)
+    /// The shader's rational-polynomial environment BRDF (ported from LMB v0.8.1), in Rust.
+    fn env_brdf(f0: f32, roughness: f32, n_dot_v: f32) -> f32 {
+        let alpha = roughness * roughness;
+        let nov = n_dot_v.abs().clamp(0.0, 1.0);
+        let x = [1.0, nov, nov * nov * nov];
+        let y = [1.0, alpha, alpha * alpha * alpha];
+        let bias_num = [[0.99044, -1.28514], [1.29678, -0.755907]];
+        let bias_den = [
+            [1.0, 2.92338, 59.4188],
+            [20.3225, -27.0302, 222.592],
+            [121.563, 626.13, 316.627],
+        ];
+        let scale_num = [[0.0365463, 3.32707], [9.0632, -9.04756]];
+        let scale_den = [
+            [1.0, 3.59685, -1.36772],
+            [9.04401, -16.3174, 9.22949],
+            [5.56589, 19.7886, -20.2123],
+        ];
+        let dot2 = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
+        let dot3 = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mul2 = |m: [[f32; 2]; 2], v: [f32; 2]| [dot2(m[0], v), dot2(m[1], v)];
+        let mul3 = |m: [[f32; 3]; 3], v: [f32; 3]| [dot3(m[0], v), dot3(m[1], v), dot3(m[2], v)];
+        let mut bias = dot2(mul2(bias_num, [x[0], x[1]]), [y[0], y[1]]) / dot3(mul3(bias_den, x), y);
+        let scale = dot2(mul2(scale_num, [x[0], x[1]]), [y[0], y[1]])
+            / dot3(mul3(scale_den, [1.0, nov * nov, x[2]]), y);
+        bias *= (f0 * 50.0).clamp(0.0, 1.0);
+        f0 * scale.max(0.0) + bias.max(0.0)
     }
 
     /// The shader's N.V clamp at the BRDF's door, in Rust.
@@ -1350,8 +1408,15 @@ mod tests {
     }
 
     #[test]
-    fn the_switches_default_to_the_old_decode() {
-        assert_eq!(modes_from(None, None, None), Modes::default());
+    fn the_switches_default_to_envbrdf_with_f0_rollback() {
+        assert_eq!(
+            modes_from(None, None, None),
+            Modes { envbrdf: true, reactive: false, moire: false }
+        );
+        assert_eq!(
+            modes_from(Some(""), None, None),
+            Modes { envbrdf: true, reactive: false, moire: false }
+        );
         assert_eq!(modes_from(Some("f0"), Some("0"), Some("0")), Modes::default());
         assert_eq!(modes_from(Some("F0"), Some("yes"), Some("on")), Modes::default());
         assert_eq!(
@@ -1370,15 +1435,18 @@ mod tests {
             for g in 0..=10 {
                 for c in 0..=10 {
                     let v = env_brdf(f as f32 / 10.0, g as f32 / 10.0, c as f32 / 10.0);
-                    assert!((0.0..=1.0).contains(&v), "{f} {g} {c}: {v}");
+                    assert!(v.is_finite() && (0.0..=1.05).contains(&v), "{f} {g} {c}: {v}");
                 }
             }
         }
-        // Smooth, seen head on: about F0.
-        assert!((env_brdf(1.0, 0.0, 1.0) - 1.0).abs() < 0.01);
-        assert!((env_brdf(0.04, 0.0, 1.0) - 0.04).abs() < 0.01);
-        // Rough and grazing: below the bare F0 for a metal, and not F0 for a dielectric.
-        assert!(env_brdf(1.0, 1.0, 0.05) < 0.9);
+        // Smooth, seen head on: about F0 (rational fit evaluates to ~1.042 at exact alpha=0, nov=1).
+        assert!((env_brdf(1.0, 0.0, 1.0) - 1.0).abs() < 0.05);
+        assert!((env_brdf(0.04, 0.0, 1.0) - 0.04).abs() < 0.02);
+        // Back-facing N.V uses abs(N.V) inside environment_brdf.
+        assert!((env_brdf(0.04, 0.5, -0.5) - env_brdf(0.04, 0.5, 0.5)).abs() < 1e-6);
+        // Zero F0 kills bias via saturate(f0.g * 50.0).
+        assert_eq!(env_brdf(0.0, 0.5, 0.1), 0.0);
+        // Rough and grazing: not bare F0 for a dielectric.
         assert!((env_brdf(0.04, 0.5, 0.5) - 0.04).abs() > 0.005);
     }
 
@@ -1562,9 +1630,10 @@ mod tests {
         );
         assert!(s.contains(&format!("[numthreads({GROUP}, {GROUP}, 1)]")));
         assert!(ROOT.contains(&format!("num32BitConstants={WORDS},")));
-        assert!(s.contains("-9.28 * nov") && s.contains("float2(-1.04, 1.04)"));
+        assert!(s.contains("environment_brdf(") && s.contains("0.99044") && s.contains("saturate(f0.g * 50.0)"));
+        assert!(s.contains("ndc.x / cam_right.w") && s.contains("ndc.y / cam_up.w"));
         assert!(s.contains("saturate((luma - 4.0) / 12.0) * 0.85"));
-        assert!(s.contains("saturate(abs(signed_nov))") && s.contains("saturate(signed_nov)"));
+        assert!(s.contains("saturate(abs(signed_nov))") && s.contains("environment_brdf(spec, roughness * roughness, nov)"));
         assert!(s.contains("register(t3)") && s.contains("register(u3)"));
         assert!(s.contains("hit_in : register(t3)") && s.contains("depth_in : register(t4)"));
         assert!(s.contains("hit_distance_out : register(u3)") && s.contains("reactive_out : register(u4)"));

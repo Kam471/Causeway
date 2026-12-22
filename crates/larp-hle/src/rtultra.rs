@@ -588,6 +588,21 @@ fn half_grids(table: &[u8]) -> Option<[usize; 3]> {
         .then_some([at(0), at(1), at(2)])
 }
 
+/// Whether Beer RR raw mode is requested from the environment (in which case
+/// patching the quality table's half-grid bytes breaks the raw-reflection
+/// table check).
+fn beer_raw_requested_from(raw: Option<&str>, title: Option<&str>) -> bool {
+    larp_gpu::rrraw::state::parse_mode(raw) != larp_gpu::rrraw::state::Mode::Off
+        && crate::rrtitle::parse_title_mode(title) == crate::rrtitle::TitleMode::Beer
+}
+
+fn beer_raw_requested() -> bool {
+    beer_raw_requested_from(
+        std::env::var("LARP_RR_RAW").ok().as_deref(),
+        std::env::var("LARP_RR_RAW_TITLE").ok().as_deref(),
+    )
+}
+
 /// Has reflections traced on the full grid at every quality level when asked
 /// (`LARP_FULL_REFLECTIONS`), if the title's table is the one we know.
 ///
@@ -595,6 +610,12 @@ fn half_grids(table: &[u8]) -> Option<[usize; 3]> {
 /// `base` is the mapped title image, before any title thread runs.
 pub unsafe fn full_reflections(base: usize) {
     if !full_reflections_on() {
+        return;
+    }
+    if beer_raw_requested() {
+        tracing::warn!(
+            "reflections: LARP_FULL_REFLECTIONS skipped because Beer RR raw mode is requested (patching the quality table would break the raw table check)"
+        );
         return;
     }
     let size = 4 * ROW_STRIDE;
@@ -1393,5 +1414,15 @@ mod tests {
             other[row * ROW_STRIDE + HALF_GRID + 4] ^= 1;
             assert_eq!(half_grids(&other), None, "level {row}");
         }
+    }
+
+    #[test]
+    fn full_reflections_skips_when_beer_raw_is_requested() {
+        assert!(!beer_raw_requested_from(None, None));
+        assert!(!beer_raw_requested_from(Some("1"), None));
+        assert!(!beer_raw_requested_from(Some("0"), Some("beer")));
+        assert!(!beer_raw_requested_from(Some("1"), Some("hooks")));
+        assert!(beer_raw_requested_from(Some("1"), Some("beer")));
+        assert!(beer_raw_requested_from(Some("arm"), Some(" BEER ")));
     }
 }
