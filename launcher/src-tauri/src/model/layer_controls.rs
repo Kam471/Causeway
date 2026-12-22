@@ -26,7 +26,7 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 pub(super) const CONTROLS: &[Control] = &[
     row(67, "LARP_MNK_TOLERANT", r#""0""#),
     row(67, "LARP_FULL_REFLECTIONS", r#""1""#),
-    row(67, "LARP_SAMPLER_UPSCALER_BIAS", r#""0""#),
+    row(67, "LARP_SAMPLER_UPSCALER_BIAS", r#""1""#),
     row(67, "LARP_RR_CAMERA_RH", r#""1""#),
     row(67, "LARP_RR_DECODE_RING", r#""0""#),
     row(67, "LARP_VRAM_PRESSURE", r#""0""#),
@@ -50,7 +50,6 @@ pub(super) const CONTROLS: &[Control] = &[
     row(64, "LARP_FED_CBV_SNAPSHOT", r#""0""#),
     row(64, "LARP_PROMOTED_CBV_BOUNDS", r#""0""#),
     row(64, "LARP_DRIVER_CACHE_PRESSURE_TRIM", r#""0""#),
-    row(64, "LARP_FINITE_BLOOM", r#""1""#),
     row(64, "LARP_DECAL_FINITE_MATH", r#""0""#),
     row(64, "LARP_ROAD_NORMAL_GRADIENTS", r#""0""#),
     row(64, "LARP_HEAP_PASS_PARALLEL", r#""0""#),
@@ -211,7 +210,6 @@ pub(super) const CONTROLS: &[Control] = &[
     row(49, "LARP_PIECES_OVERLAP_REPORT", r#""1""#),
     row(49, "LARP_BUDGET_FIT", r#""0""#),
     row(49, "LARP_LAYOUT_CACHE", r#""0""#),
-    row(48, "LARP_SHARPEN_HDR_HIGHLIGHTS", r#""1""#),
     row(48, "LARP_PAGER_SLOT_REST", r#""0""#),
     row(47, "LARP_QUAD_FAINT_HIDE", r#""0""#),
     row(47, "LARP_KEPT_HOLE_CREDIT", r#""0""#),
@@ -450,7 +448,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 193);
+        assert_eq!(names.len(), 191);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

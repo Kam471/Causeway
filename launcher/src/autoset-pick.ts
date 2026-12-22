@@ -130,10 +130,10 @@ export function pickProfile(d: Detected, available: Iterable<string>, build?: st
   ops.push(set('LARP_UPSCALER_SCALE', renderScale(d)))
   // ray reconstruction is dlss: only on an rtx card
   if (!rtx) ops.push(off('LARP_UPSCALER'))
-  // weak cards: ray tracing off and a kept-mip cache sized for the card instead of the daily 2 GiB
+  // weak cards: lighter ray tracing (matches Low / 8 GB preset) and a smaller kept-mip cache
   const gb = vramGb(d)
   if (lowEnd(d)) {
-    ops.push(set('LARP_RAY_TRACING', 'off'))
+    ops.push(set('LARP_RAY_TRACING', 'reduced'))
     ops.push(off('LARP_KEPT_MIPS_MB'))
   } else if (gb > 0 && gb <= 12) {
     ops.push(set('LARP_KEPT_MIPS_MB', '1024'))

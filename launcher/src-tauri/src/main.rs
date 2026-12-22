@@ -235,6 +235,7 @@ struct Snapshot {
     intro: bool,
     profiles: Vec<ProfileView>,
     hardware_presets: Vec<presets::PresetView>,
+    beer_rr_active: bool,
     preset_restore: Option<String>,
     frame_rate: String,
     rollbacks: Vec<rig::Rollback>,
@@ -271,7 +272,7 @@ fn snapshot(app: &App) -> Snapshot {
     let frame_rate = p.frame_rate();
     let stamp = p.src_stamp();
     let build = app.build();
-    let (switches, state, profiles, ini_shadows, error, state_note, review_key, hardware_presets, preset_restore) = match p.read_daily() {
+    let (switches, state, profiles, ini_shadows, error, state_note, review_key, hardware_presets, beer_rr_active, preset_restore) = match p.read_daily() {
         Ok(daily) => {
             let (state, state_note) = p.load_state_noted(&daily);
             let mut views: Vec<SwitchView> = daily
@@ -320,6 +321,7 @@ fn snapshot(app: &App) -> Snapshot {
             ini_shadows.can_undo = app.in_game.lock().unwrap_or_else(|e| e.into_inner()).can_undo(&ini_shadows.stamp);
             let review_key = state.review_key(&daily);
             let hardware_presets = presets::views(p, &daily, &state);
+            let beer_rr_active = presets::beer_rr_active(&daily, &state);
             let preset_restore = {
                 let undo = app.preset_undo.lock().unwrap_or_else(|e| e.into_inner());
                 if presets::can_restore(undo.as_ref(), &state, &daily, &frame_rate, &ini_shadows.stamp) {
@@ -328,9 +330,9 @@ fn snapshot(app: &App) -> Snapshot {
                     None
                 }
             };
-            (views, state, profiles, ini_shadows, None, state_note, review_key, hardware_presets, preset_restore)
+            (views, state, profiles, ini_shadows, None, state_note, review_key, hardware_presets, beer_rr_active, preset_restore)
         }
-        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None, String::new(), Vec::new(), None),
+        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None, String::new(), Vec::new(), false, None),
     };
     Snapshot {
         paths: p.clone(),
@@ -343,6 +345,7 @@ fn snapshot(app: &App) -> Snapshot {
         intro: state.intro,
         profiles,
         hardware_presets,
+        beer_rr_active,
         preset_restore,
         frame_rate,
         rollbacks: rig::rollbacks(p),
@@ -686,6 +689,49 @@ fn apply_hardware_preset(
         if let Some(undo) = reply(presets::apply(
             &app.paths,
             &id,
+            &expected,
+            &expected_frame_rate,
+            &expected_ini_stamp,
+        ))? {
+            *app.preset_undo.lock().unwrap_or_else(|e| e.into_inner()) = Some(undo);
+        }
+    }
+    Ok(snapshot(&app))
+}
+
+/// Preview toggling Beer RR (Crisp Reflections) on or off.
+#[tauri::command(async)]
+fn beer_rr_preview(
+    app: State<'_, App>,
+    enabled: bool,
+    expected: String,
+    expected_frame_rate: String,
+    expected_ini_stamp: String,
+) -> Reply<presets::Preview> {
+    let _lock = app.io.lock().unwrap();
+    reply(presets::beer_rr_preview(
+        &app.paths,
+        enabled,
+        &expected,
+        &expected_frame_rate,
+        &expected_ini_stamp,
+    ))
+}
+
+/// Toggle Beer RR (Crisp Reflections) orthogonally alongside any tier preset.
+#[tauri::command(async)]
+fn beer_rr_set(
+    app: State<'_, App>,
+    enabled: bool,
+    expected: String,
+    expected_frame_rate: String,
+    expected_ini_stamp: String,
+) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        if let Some(undo) = reply(presets::beer_rr_set(
+            &app.paths,
+            enabled,
             &expected,
             &expected_frame_rate,
             &expected_ini_stamp,
@@ -1914,6 +1960,8 @@ fn main() {
             manage_profile,
             hardware_preset_preview,
             apply_hardware_preset,
+            beer_rr_preview,
+            beer_rr_set,
             restore_hardware_preset,
             diff,
             runs,

@@ -46,12 +46,16 @@ export type Control =
   /* not understood: the line's own on/off and value */
   | { kind: 'raw' }
 
+export type SwitchTier = 'player' | 'dev'
+
 export interface Feature {
   name: string
   label: string
   hint: string
   /** the section it is listed in */
   group: GroupId
+  /** player-facing switches show by default; dev switches hide behind the Developer toggle */
+  tier: SwitchTier
   isNew: boolean
   /** false: not in the table below (a switch added to the script after this build) */
   known: boolean
@@ -79,7 +83,102 @@ const pick = (...choices: Choice[]): Control => ({ kind: 'enum', choices })
 const is = (label: string, val: string): Choice => ({ label, on: true, val })
 const unset = (label: string): Choice => ({ label, on: false })
 
-type Meta = [label: string, home: GroupId, hint: string, control: Control]
+type Meta = [label: string, home: GroupId, hint: string, control: Control, tier?: SwitchTier]
+
+/* Curated player-facing settings shown by default on the Switches page.
+ * Everything else (rollback INV switches, diagnostics, probes, A/B experiments
+ * and internal tuning) defaults to tier: 'dev' and stays searchable via
+ * Search, Ctrl+K, Changed, or the Developer filter pill. */
+const PLAYER_SWITCHES: ReadonlySet<string> = new Set([
+  // Display
+  'LARP_RESOLUTION',
+  'LARP_WINDOW_MODE',
+  'LARP_FULLSCREEN',
+  'LARP_MONITOR',
+  'LARP_ULTRAWIDE_HUD',
+  'LARP_NO_TEARING',
+  'LARP_SWAPCHAIN_BUFFERS',
+  // Picture
+  'LARP_HDR',
+  'LARP_HDR_PAPER_WHITE',
+  'LARP_HDR_METADATA',
+  'LARP_RAY_TRACING',
+  'LARP_RT_PRESET',
+  'LARP_UPSCALER',
+  'LARP_UPSCALER_SCALE',
+  'LARP_DLSS_PRESET',
+  'LARP_DLSS_RR_PRESET',
+  'LARP_FSR_VERSION',
+  'LARP_FSR_AUTO_EXPOSURE',
+  'LARP_FSR_PRE_EXPOSURE',
+  'LARP_ANISOTROPY',
+  'LARP_FULL_REFLECTIONS',
+  'LARP_FIRST_PERSON',
+  'LARP_RR_RAW',
+  'LARP_RT_ULTRA',
+  // Frame generation & overlay
+  'LARP_FRAME_GENERATION',
+  'LARP_FRAME_GENERATOR',
+  'LARP_SL_BUFFERS',
+  'LARP_VSYNC',
+  'LARP_REFLEX_SLEEP',
+  'LARP_REFLEX_LIMIT',
+  'LARP_FRAME_WARP',
+  'LARP_PERF_OVERLAY',
+  'LARP_PANEL_KEY',
+  'LARP_PANEL_CORNER',
+  'LARP_PANEL_COLOR',
+  'LARP_PANEL_SCALE',
+  'LARP_PANEL_OPACITY',
+  'LARP_PANEL_ROWS',
+  'LARP_SHADER_REPLACE',
+  // Performance & memory
+  'LARP_KEPT_MIPS_MB',
+  'LARP_CORES',
+  'LARP_WARM',
+  'LARP_PIPELINE_WORKERS',
+  // Input & controller
+  'LARP_KEYBOARD',
+  'LARP_CONTROLS',
+  'LARP_PROMPTS',
+  'LARP_KEY_PROMPTS',
+  'LARP_NATIVE_ACTIONS',
+  'LARP_KEYBOARD_DRIVING',
+  'LARP_FLIGHT_KEYS',
+  'LARP_FLIGHT_MOUSE',
+  'LARP_WALK_KEY',
+  'LARP_ADS_SENS',
+  'LARP_MOUSE_SENS_VEHICLE',
+  'LARP_PAD_DEADZONE',
+  'LARP_PAD_TUNE',
+  'LARP_PAD_FACE',
+  'LARP_PAD_VIBRATION',
+  'LARP_RUMBLE',
+  'LARP_GYRO_AIM',
+  'LARP_DS_TOUCHPAD',
+  'LARP_DS_TRIGGERS',
+  'LARP_DS_HAPTICS',
+  'LARP_DS_PS5_FEEL',
+  'LARP_DS_TRIGGER_RUMBLE',
+  'LARP_DS_TRIGGER_STRENGTH',
+  'LARP_FIRST_PERSON_KEY',
+  'LARP_PAD_HIDES_CURSOR',
+  'LARP_MENU_SHORTCUT',
+  // Audio
+  'LARP_AUDIO_GAIN',
+  'LARP_AUDIO_REVERB',
+  'LARP_AUDIO_BUFFER_MS',
+  // Game & world
+  'LARP_WEATHER_FIX',
+  'LARP_RAIN_FIX',
+  'LARP_WEATHER_ROWS',
+  'LARP_EXIT_GAME',
+  'LARP_KEEP_AWAKE',
+  'LARP_NATIVE_MODS',
+  'LARP_COOP',
+  'LARP_COOP_NAME',
+  'LARP_PHOTO',
+])
 
 /* every switch of the daily script (launch-200-fix.ps1 as of ab-1220), read from its lines and
  * their comments. A name that is not here gets a generic row and lands in "new". */
@@ -89,7 +188,6 @@ export const META: Record<string, Meta> = {
   LARP_KEPT_HOLE_CREDIT: ['Texture memory accounting', 'performance', 'Exclude unusable gaps when estimating free space on smaller cards.', INV],
   LARP_DROP_HOLD_MS: ['Texture detail hold', 'performance', 'Keep detail for 2 s with at least 15 GiB of VRAM. Zero turns the hold off.', num('ms', { min: 0, step: 100, unset: '' })],
   LARP_TITLE_WINDOW: ['Game window detection', 'display', 'Prefer the game window when more than one window is open.', INV],
-  LARP_SHARPEN_HDR_HIGHLIGHTS: ['Sharpen HDR highlights', 'picture', 'Experimental. May create halos around bright windows in HDR.', B],
   LARP_HDR_UI_PREMULT: ['HDR menu edges', 'picture', 'Correct transparency around text and interface edges in HDR.', INV],
   LARP_MIPS_COMPLETE_REPAIR: ['Repair streamed textures', 'picture', 'Fill missing levels when a texture finishes loading.', INV],
   LARP_WATCH_AFTER_WRITE: ['Texture write order', 'performance', 'Update texture tracking after a write finishes.', INV],
@@ -159,14 +257,13 @@ export const META: Record<string, Meta> = {
   LARP_WATER_CLEAR: ['Clear water targets', 'picture', 'Zeroes the water simulation targets on the card where the title clears them', ZERO],
   LARP_ANISOTROPY: ['Texture filtering', 'picture', 'Minimum anisotropy on angled textures. Higher levels can cost GPU time', pick(is('2x', '2'), is('4x', '4'), is('8x', '8'), is('16x', '16'), unset('Original'))],
   LARP_FULL_REFLECTIONS: ['Full-detail reflections', 'picture', 'Trace reflections on the full grid at every quality level. Costs GPU time', B],
-  LARP_SAMPLER_UPSCALER_BIAS: ['Texture sharpness', 'picture', 'On by default. Keep the title upscaler LOD bias on material textures', INV],
+  LARP_SAMPLER_UPSCALER_BIAS: ['Texture sharpness', 'picture', 'Off by default. Opt in to keep the title upscaler LOD bias on material samplers', B],
   LARP_RR_CAMERA_RH: ['Right-handed RR camera', 'picture', 'Off by default. Right-handed RR camera matrix A/B sanity check', B],
   LARP_RR_DECODE_RING: ['RR guide decode ring', 'picture', 'On by default. Keep several RR guide output sets by VRAM and render size', INV],
   LARP_SAMPLER_POINT_1X: ['One-tap point samplers', 'picture', 'A console point sampler at 1x anisotropy stays a point tap instead of filtering', ZERO],
   LARP_SOFT_RT: ['Software ray tracing', 'picture', 'Skips hardware ray tracing for cards without it (slower). Clear the shader cache', B],
 
   // performance
-  LARP_CARD_RESERVE_MB: ['Video memory reserve', 'performance', 'Old setting: the current build does not read it', num('MB', { step: 256 })],
   LARP_ALIAS_SHARE: ['Pack alias copies', 'performance', 'Share texture copies to save VRAM. Turn off if surfaces look wrong.', ZERO],
   LARP_VIEW_SLACK: ['View slack past buffer copies', 'performance', 'Views reach up to 4096 bytes past their count, still clamped to the host copy', ZERO],
   LARP_KEPT_OVER_DROP: ['Drop kept textures when over target', 'performance', 'Kept mip textures go oldest first while over target, at most 64 MiB a frame', ZERO],
@@ -230,7 +327,10 @@ export const META: Record<string, Meta> = {
   LARP_SHARPEN_UPSCALED: ['Sharpen upscaled picture', 'picture', 'On by default. No sharpening set means a light 0.2; 0 = old off', INV],
   LARP_SHARPEN_HDR_SAFE: ['Guard HDR sharpening', 'picture', 'On by default. No sharpening on DLSS linear-HDR; 0 = old HDR pass', INV],
   LARP_RR_KEEP_LARGER_GBUFFER: ['Keep larger G-buffer', 'picture', 'Off by default. On: a smaller bind keeps the fresh larger G-buffer', ZERO],
-  LARP_RR_SPEC_ALBEDO: ['RR specular albedo', 'picture', 'Ray Reconstruction only. Environment BRDF guide instead of bare F0', pick(unset('Bare F0 (current)'), is('Environment BRDF', 'envbrdf'), is('F0', 'f0'))],
+  LARP_RR_SPEC_ALBEDO: ['RR specular albedo', 'picture', 'Ray Reconstruction only. Env BRDF is default; F0 restores bare decode', pick(unset('Environment BRDF (default)'), is('Bare F0', 'f0'), is('Environment BRDF', 'envbrdf'))],
+  LARP_RR_SANITIZE_COLOR: ['Sanitize RR color input', 'picture', 'On by default. Sanitize non-finite color/guide inputs for Ray Reconstruction', INV, 'dev'],
+  LARP_DLSS_RR_MASK: ['DLSS RR bias mask', 'picture', 'Bias mask on by default. Set off to disable the RR bias mask', pick(unset('Bias (default)'), is('Off', 'off'), is('Bias', 'bias')), 'dev'],
+  LARP_DLSS_JITTER_32: ['DLSS 32-phase jitter', 'picture', 'On by default. Use the 32-phase jitter sequence for DLSS', INV, 'dev'],
   LARP_RR_REACTIVE_MASK: ['RR reactive mask', 'picture', 'Ray Reconstruction only. Mask from bright pixels; off by default', B],
   LARP_RR_MOIRE_FIX: ['RR moire fix', 'picture', 'Ray Reconstruction only, with envbrdf above. Signed angle fix', B],
   LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'Wait every tick or only when frames queue up. Skip can increase latency.', pick(unset('On'), is('Adaptive', 'depth'), is('Skip', '0'))],
@@ -278,7 +378,7 @@ export const META: Record<string, Meta> = {
   LARP_READBACK_UPLOAD_SNAPSHOT: ['Consistent readback uploads', 'performance', 'On by default. Readback bytes and hash are taken under the seqlock', INV],
   LARP_THIN_LIST_RELEASE: ['Idle list cleanup', 'performance', 'On by default. A finished list lets go of its card-copy notes (Vodka)', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
-  LARP_SL_BUFFERS: ['Swap chain buffers', 'frames', '2 to 8 on every presentation path. The bundled script uses 2.', num('', { min: 2, max: 8, step: 1, unset: 'Auto' })],
+  LARP_SL_BUFFERS: ['Streamline buffers', 'frames', '2 to 8 on Streamline presentation paths. The bundled script uses 2.', num('', { min: 2, max: 8, step: 1, unset: 'Auto' })],
   LARP_CORES: ['CPU cores', 'performance', 'Split puts layer workers on another CCD; fast restores core binding.', pick(unset('Auto'), is('Split CCDs', 'split'), is('Fast cores', 'fast'), is('Title masks', 'title'), is('Free', 'free'))],
   LARP_SHADER_FAST: ['Fast shaders', 'frames', 'Off: rebuilds the shader cache, not measured', B],
   LARP_HOST_FLOAT: ['Host float math', 'frames', 'Off: rebuilds the shader cache, not measured', B],
@@ -674,7 +774,6 @@ export const META: Record<string, Meta> = {
   LARP_FED_CBV_SNAPSHOT: ['Snapshot fed CBVs', 'frames', 'On by default. Snapshot fed frame-heap CBV ranges when lists record.', INV],
   LARP_PROMOTED_CBV_BOUNDS: ['Bound table constant views', 'performance', 'On by default. Bind table constants to their real descriptor size.', INV],
   LARP_DRIVER_CACHE_PRESSURE_TRIM: ['Trim driver cache on RAM pressure', 'performance', 'On by default. Take mapped driver-cache views out when RAM runs low.', INV],
-  LARP_FINITE_BLOOM: ['Finite bloom image reads', 'frames', 'Off by default. Clamp image reads in the bloom and composite programs.', B],
   LARP_DECAL_FINITE_MATH: ['Finite decal roots and reciprocals', 'frames', 'On by default. Guard decal roots and reciprocals against zero or bad input.', INV],
   LARP_HEAP_PASS_PARALLEL: ['Parallel heap pass', 'performance', 'On by default. Build the per-frame GPU heap view pass with a worker pool.', INV],
   LARP_COPY_MEMO: ['Per-list copy memo', 'performance', 'On by default. Remember shadow-copy lookups within a command list.', INV],
@@ -785,6 +884,7 @@ export function featureOf(s: SwitchView, added?: boolean): Feature {
     hint: meta ? meta[2] : hintFrom(s.note) || 'New in the script. No description yet',
     // A release can mark a switch as new without moving it out of its category.
     group: meta ? meta[1] : 'new',
+    tier: meta ? (meta[4] ?? (PLAYER_SWITCHES.has(s.name) ? 'player' : 'dev')) : 'dev',
     isNew: added ?? !meta,
     known: !!meta,
     control: meta ? meta[3] : derive(s),

@@ -113,7 +113,7 @@ import './run-health.css'
 import { gpuAppsHtml, gpuCheck } from './gpu-apps'
 import { canTry, copyName, isTrial, previewHtml, profileRequest, reviewHtml, stillCurrent, type Preview, type Review } from './profile-review.ts'
 import './profile-review.css'
-import { presetButtonsHtml, presetHint, presetPreviewHtml, presetRestoreButtonHtml, presetReviewButtonHtml, previewPickerHtml } from './hardware-presets.ts'
+import { beerRrToggleHtml, presetButtonsHtml, presetHint, presetPreviewHtml, presetRestoreButtonHtml, presetReviewButtonHtml, previewPickerHtml } from './hardware-presets.ts'
 import type { HardwarePresetPreview } from './types.ts'
 import { fileCurrent, freshName, graphicsHtml, MAX_FILE_BYTES, type FilePanel, type GraphicsFile, type GraphicsReview } from './graphics-file.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
@@ -123,7 +123,7 @@ import { buildCommandIndex, isPaletteShortcut, moveSelection, paletteCurrentValu
 import type { CommandItem, SwitchCommandSource } from './command.ts'
 import type { Density } from './density.ts'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
-import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reofferHtml } from './autoset'
+import { autosetSectionHtml, autosetTourHtml, checkReoffer, detectedGpu, initAutoset, reofferHtml } from './autoset'
 import type { TourAction } from './onboarding'
 import { isKeySwitch, isTypingTarget, keyValue, MODIFIER_KEYS, mouseValue, padIgnoredWhileTyping } from './keybind'
 import { newsSince, readSeen, installedHighlights, recentHighlights, SEEN_KEY } from './whatsnew'
@@ -273,36 +273,6 @@ const QUICK: Record<string, QuickToggle[]> = {
   ],
 }
 
-/* ---------------------------------------------------------------------------
- * easy mode: speed or looks. Three stops; each is a list of switches of the daily script.
- * A switch the script does not have at that moment is left out (the backend ignores it too),
- * and every value here is one the script itself names. "daily" puts these switches back.
- * ------------------------------------------------------------------------ */
-
-type SpeedId = 'faster' | 'daily' | 'prettier'
-
-const SPEED_OPS: Record<Exclude<SpeedId, 'daily'>, Op[]> = {
-  faster: [
-    { name: 'LARP_RAY_TRACING', on: true, val: '"reduced"' },
-    { name: 'LARP_UPSCALER_SCALE', on: true, val: '"0.45"' },
-    { name: 'LARP_DEPTH_PSO_WAIT', on: false },
-    { name: 'LARP_TWIN_SKIP', on: true },
-  ],
-  prettier: [
-    { name: 'LARP_RAY_TRACING', on: false },
-    { name: 'LARP_UPSCALER_SCALE', on: true, val: '"0.5"' },
-    { name: 'LARP_DEPTH_PSO_WAIT', on: true },
-    { name: 'LARP_TWIN_SKIP', on: false },
-    { name: 'LARP_HDR_METADATA', on: true },
-  ],
-}
-
-const SPEED_STOPS: { id: SpeedId; label: string; hint: string; icon: string }[] = [
-  { id: 'faster', label: 'Faster', hint: 'More frames, a softer picture', icon: icons.bolt },
-  { id: 'daily', label: 'Usual', hint: 'The tested everyday setup', icon: icons.road },
-  { id: 'prettier', label: 'Prettier', hint: 'Sharper shadows, fewer frames', icon: icons.gem },
-]
-
 const MAX_HISTORY_LINES = 80000
 const MODE_KEY = 'causeway.mode'
 const GROUPED_KEY = 'causeway.grouped'
@@ -353,6 +323,7 @@ let colorSaveTimer: number | undefined
 let copyFeedbackTimer: number | undefined
 let switchSearch = ''
 let changedOnly = false
+let showDev = false
 let logLines: LogLine[] = []
 let logFilter: LogFilter = 'all'
 let logOffset: number | null = null
@@ -1422,6 +1393,7 @@ function updateChrome(): void {
     const n = overrides().length
     pill.hidden = n === 0
     pill.textContent = String(n)
+    pill.title = `${plural(n, 'switch')} changed from usual`
   }
   const setupPill = el('nav-badge-setup')
   if (setupPill) {
@@ -1894,26 +1866,6 @@ function capRow(): string {
   )
 }
 
-function speedRow(): string {
-  const state = speedState()
-  const usable = SPEED_NAMES.some(n => sw(n))
-  const lock = running() || !usable
-  const hint = !usable
-    ? ABSENT
-    : state === 'custom'
-      ? 'Your own mix, set in switches'
-      : (SPEED_STOPS.find(st => st.id === state)?.hint ?? '')
-  return quickRow(
-    'Speed or looks',
-    hint,
-    `<div class="segmented" role="radiogroup" aria-label="Speed or looks">${SPEED_STOPS.map(
-      st =>
-        `<button type="button" class="seg-btn" data-speed="${st.id}" aria-pressed="${st.id === state}" title="${esc(st.hint)}"${lock ? ' disabled' : ''}>${st.label}</button>`,
-    ).join('')}</div>`,
-    { dim: !usable, mod: state !== 'daily' },
-  )
-}
-
 function controlOn(name: string): boolean {
   const row = sw(name)
   const c = row && featureOf(row).control
@@ -2102,16 +2054,9 @@ function promptsRow(): string {
   )
 }
 
-function profileRow(plain: boolean): string {
+function profileRow(_plain: boolean): string {
   const list = snap?.profiles ?? []
-  if (!list.length) {
-    if (plain) return ''
-    return quickRow(
-      'Profile',
-      'No profile yet. A profile is a named set of choices',
-      `<button type="button" class="link-btn" data-tab="profiles"><span>Make one</span>${icons.arrowRight}</button>`,
-    )
-  }
+  if (!list.length) return ''
   const active = list.find(p => p.active)
   const lock = running() || starting
   const label = trialProfile ? 'Next start' : 'Profile'
@@ -2157,12 +2102,21 @@ function hardwarePayload() {
   }
 }
 
+function knownNonRtx(): boolean {
+  const gpu = detectedGpu()
+  if (gpu) return gpu.vendor !== 'nvidia' || gpu.series === 'gtx' || gpu.series === ''
+  const seen = runs.map(r => r.summary.gpu).find(Boolean)
+  return !!seen && !/rtx/i.test(seen)
+}
+
 function hardwarePresetRow(): string {
   const presets = snap?.hardwarePresets ?? []
   if (!presets.length) return ''
   const lock = hardwareLock()
-  const controls = `<div class="hw-preset-controls">${presetButtonsHtml(presets, esc, lock, hwBusyId)}${presetReviewButtonHtml(hwPreviewOpen, lock)}${snap?.presetRestore ? presetRestoreButtonHtml(snap.presetRestore, esc, lock) : ''}</div>`
-  return quickRow('Hardware presets', presetHint(snap!), controls)
+  const beerOn = !!snap?.beerRrActive
+  const beerBusy = hwBusyId === 'beer-rr'
+  const controls = `<div class="hw-preset-controls">${presetButtonsHtml(presets, esc, lock, hwBusyId)}${beerRrToggleHtml(beerOn, esc, lock, knownNonRtx(), beerBusy)}${presetReviewButtonHtml(hwPreviewOpen, lock)}${snap?.presetRestore ? presetRestoreButtonHtml(snap.presetRestore, esc, lock) : ''}</div>`
+  return quickRow('Graphics preset', presetHint(snap!), controls)
 }
 
 function hardwarePreviewPanel(): string {
@@ -2222,6 +2176,26 @@ async function applyHardwarePreset(id: string): Promise<void> {
       hwPreviewError = ''
       hwPreviewId = ''
       setNotice(`${preset.label} preset applied. Restore previous puts your launcher choices and settings.ini back.`)
+    })
+  } finally {
+    hwBusyId = ''
+  }
+  redrawPreservingFocus()
+}
+
+async function toggleBeerRr(): Promise<void> {
+  if (!snap || hardwareLock() || knownNonRtx()) return
+  const want = !snap.beerRrActive
+  hwBusyId = 'beer-rr'
+  redrawPreservingFocus()
+  try {
+    await apply('beer_rr_set', { enabled: want, ...hardwarePayload() }, () => {
+      hwPreviewOpen = false
+      hwPreview = undefined
+      hwPreviewError = ''
+      setNotice(want
+        ? 'Beer RR enabled: DLSS Ray Reconstruction, raw Beer reflections, crisp RT Ultra, alias share off, full reflections off.'
+        : 'Beer RR turned off. Your quality tier, resolution, HDR and frame generation stayed as they were.')
     })
   } finally {
     hwBusyId = ''
@@ -3422,7 +3396,9 @@ function jumpToSwitch(name: string): void {
     setNotice('That switch is not in this script: ' + name, true)
     return
   }
-  closedGroups.delete(featureOf(s).group)
+  const feat = featureOf(s)
+  closedGroups.delete(feat.group)
+  if (feat.tier === 'dev') showDev = true
   newOnly = false
   changedOnly = false
   switchSearch = ''
@@ -3588,7 +3564,7 @@ function renderAdjustments(plain: boolean): string {
       case 'graphics': {
         const picture = plain ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING') : QUICK.picture
         return [
-          speedRow(), seriesRow(), displayRow(), scaleRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
+          seriesRow(), displayRow(), scaleRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
           '<div data-graphics-memory>' + graphicsMemory() + '</div>',
           pillRow('Picture', 'Right-click an option for details', picture, plain),
           valueRowsHtml(false), shaderRow(plain),
@@ -3682,41 +3658,6 @@ function renderPlay(): string {
       <nav class="cw-tiles" id="play-tiles" aria-label="More places">${tilesHtml()}</nav>
       <footer class="facts-bar" id="play-facts">${factsBarHtml()}</footer>
     </div>`
-}
-
-/* ============================================================================
- * speed or looks: the three stops of the home row
- * ============================================================================ */
-
-const SPEED_NAMES = [...new Set([...SPEED_OPS.faster, ...SPEED_OPS.prettier].map(o => o.name))]
-
-function opMatches(o: Op): boolean {
-  const s = sw(o.name)
-  if (!s) return true
-  if (s.eff.on !== o.on) return false
-  return !o.on || !o.val || s.eff.val.toLowerCase() === o.val.toLowerCase()
-}
-
-/** the ops of a stop: its own, and the daily value for every other switch the stops handle */
-function speedOps(id: SpeedId): Op[] {
-  const own = id === 'daily' ? [] : SPEED_OPS[id]
-  const ops: Op[] = []
-  for (const name of SPEED_NAMES) {
-    const s = sw(name)
-    if (!s) continue
-    ops.push(own.find(o => o.name === name) ?? { name, on: s.def.on, val: s.def.val })
-  }
-  return ops
-}
-
-function speedState(): SpeedId | 'custom' {
-  if (!SPEED_NAMES.some(n => sw(n)?.overridden)) return 'daily'
-  for (const id of ['faster', 'prettier'] as const) if (speedOps(id).every(opMatches)) return id
-  return 'custom'
-}
-
-async function applySpeed(id: SpeedId): Promise<void> {
-  await setSwitches(speedOps(id))
 }
 
 /* ============================================================================
@@ -4002,7 +3943,16 @@ function currentMatches(): Matches {
   const last = lastNews()
   const names = last && last.build === snap?.build
     ? last.names : layerRelease(layerBuildNumber(snap?.build))?.addedSwitches
-  return switchMatches(snap?.switches ?? [], switchSearch, changedOnly, newOnly, names && new Set(names))
+  return switchMatches(snap?.switches ?? [], switchSearch, changedOnly, newOnly, names && new Set(names), showDev)
+}
+
+function switchSummaryText(m: Matches): string {
+  const devPart = m.devHidden > 0
+    ? `${m.devHidden} developer switch${m.devHidden === 1 ? '' : 'es'} hidden`
+    : m.devTotal > 0
+      ? `${m.devTotal} developer switch${m.devTotal === 1 ? '' : 'es'} shown`
+      : ''
+  return [`${m.playerTotal} setting${m.playerTotal === 1 ? '' : 's'}`, devPart].filter(Boolean).join(' · ')
 }
 
 function switchListHtml({ rows, words, filtering }: Matches = currentMatches()): string {
@@ -4039,6 +3989,7 @@ function switchListHtml({ rows, words, filtering }: Matches = currentMatches()):
 function renderSwitches(): string {
   if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
   const n = overrides().length
+  const m = currentMatches()
   return `
     <div class="settings-shell">
       <div class="adv-search-row cw-sticky-tools">
@@ -4053,22 +4004,30 @@ function renderSwitches(): string {
             <span>Changed</span><span class="filter-pill-count" id="changed-count">${n}</span>
           </button>
           <button type="button" class="filter-pill" data-action="new-only" aria-pressed="${newOnly}" title="Switches added with the latest update"><span>New</span></button>
+          <button type="button" class="filter-pill" data-action="show-dev" aria-pressed="${showDev}" title="Show internal rollback, diagnostic and engineering switches">
+            <span>Developer</span><span class="filter-pill-count" id="dev-count">${m.devTotal}</span>
+          </button>
           <button type="button" class="filter-pill" data-action="toggle-grouped" aria-pressed="${grouped}" title="Group the switches by what they are for"><span>Grouped</span></button>
           <button type="button" class="btn sm ghost" id="switches-reset" data-action="reset-all"${n && !running() ? '' : ' disabled'}>${icons.revert}<span>Back to usual</span></button>
         </div>
       </div>
-      <div id="switch-list">${switchListHtml()}</div>
+      <p class="cw-ro cw-switches-summary" id="switches-summary">${esc(switchSummaryText(m))}</p>
+      <div id="switch-list">${switchListHtml(m)}</div>
     </div>`
 }
 
 function drawSwitchList(typing = false): void {
   const host = el('switch-list')
+  const next = currentMatches()
   if (host) {
-    const next = currentMatches()
     if (typing && sameNonemptyResults(drawnMatches.get(host), next)) return
     host.innerHTML = switchListHtml(next)
     drawnMatches.set(host, next)
   }
+  const summary = el('switches-summary')
+  if (summary) summary.textContent = switchSummaryText(next)
+  const devCount = el('dev-count')
+  if (devCount) devCount.textContent = String(next.devTotal)
   const count = el('changed-count')
   if (count) count.textContent = String(overrides().length)
   const reset = el<HTMLButtonElement>('switches-reset')
@@ -6407,7 +6366,7 @@ function mfgSectionHtml(): string {
       <div class="flat-rows">
         ${settingRow(
           'External MFG Unlocker',
-          `Optional third-party DLL for multi-frame generation on supported RTX cards. Not bundled. The F10 MFG Unlocker setting still controls whether the layer allows it.${warning ? ` <strong class="cw-warn">${esc(warning)}</strong>` : ''}<br><code class="cw-ro">${esc(mfgStatus(installed))}</code>`,
+          `Layer v64+ includes built-in MFG, so you do not need an external DLL unless overriding. Optional third-party DLL for multi-frame generation on supported RTX cards (not bundled). The F10 MFG Unlocker setting still controls whether the layer allows it.${warning ? ` <strong class="cw-warn">${esc(warning)}</strong>` : ''}<br><code class="cw-ro">${esc(mfgStatus(installed))}</code>`,
           buttons,
         )}
       </div>
@@ -6601,6 +6560,7 @@ function renderSettings(): string {
         </div>
       </div>
       ${cacheCardHtml()}
+      ${prepSectionHtml()}
       <div class="adv-section">
         <h3 class="adv-section-title">Folders</h3>
         <div class="flat-rows">
@@ -6619,7 +6579,6 @@ function renderSettings(): string {
           ${KEYS.map(([k, what]) => `<div class="cw-key"><kbd>${k}</kbd><span>${what}</span></div>`).join('')}
         </div>
       </div>
-      ${prepSectionHtml()}
       <div class="adv-section">
         <h3 class="adv-section-title">Controller check</h3>
         <div class="flat-rows">
@@ -7720,6 +7679,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'hw-restore':
       await restoreHardwarePreset()
       break
+    case 'beer-rr-toggle':
+      await toggleBeerRr()
+      break
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')
       break
@@ -8105,6 +8067,11 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       btn.setAttribute('aria-pressed', String(newOnly))
       drawSwitchList()
       break
+    case 'show-dev':
+      showDev = !showDev
+      btn.setAttribute('aria-pressed', String(showDev))
+      drawSwitchList()
+      break
     case 'news-close':
       closeNews(true)
       break
@@ -8303,6 +8270,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         storeSet(PREP_DRIVER_KEY, null)
         prepNote = prepOrigin = ''
         invalidateCounts()
+        redrawPreservingFocus()
         setNotice(`Shader cache cleared (${bytesText(freed)}). The next play makes it again.`)
       } catch (error) {
         setNotice(`Not cleared: ${friendly(error)}`, true)
@@ -8627,8 +8595,6 @@ function wireEvents(): void {
         selectTab(d.tab as Tab)
       } else if (d.mode) {
         setMode(d.mode as Mode)
-      } else if (d.speed) {
-        if (button.getAttribute('aria-pressed') !== 'true') await applySpeed(d.speed as SpeedId)
       } else if (d.pill) {
         const s = sw(d.pill)
         const ctl = s ? featureOf(s).control : undefined

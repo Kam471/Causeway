@@ -67,11 +67,11 @@
     intro: true,
     profiles: [{ name: 'daily', count: 38, missing: 0, seriesS: false, intro: true, active: true, names: [], frameRate: null, revision: 'daily-id' }],
     hardwarePresets: [
-      { id: 'ps5_pro', label: 'PS5 Pro', tag: '12-16 GB · Ray Reconstruction', summary: 'DLSS Ray Reconstruction, 2x frame generation, Reflex boost and fast RT.', active: false },
-      { id: 'high_end', label: 'High End PC', tag: '16-32 GB RTX 4080 class and up', summary: 'Ultra quality tiers with DLSS Ray Reconstruction and Reflex boost.', active: false },
-      { id: 'low_end', label: 'Low End', tag: '6 GB · 1080p Series S · 30 FPS', summary: 'Series S at 30 FPS with DLSS Performance and frame generation off.', active: false },
-      { id: 'beer-rr', label: 'Beer RR', tag: 'RTX · Raw reflections', summary: 'Beer RR raw reflections with DLSS Ray Reconstruction', active: false },
+      { id: 'low_end', label: 'Low / 8 GB', tag: '6-8 GB GPUs · Series S · 30 FPS cap · Lighter RT', summary: 'Series S at 30 FPS with Auto upscaler and frame generation off.', active: false },
+      { id: 'ps5_pro', label: 'Balanced / PS5 Pro', tag: '12-16 GB GPUs · Series X · High RT & detail · Quality upscaling', summary: 'High ray-traced detail, 0.67x Quality upscaling and fast RT.', active: false },
+      { id: 'high_end', label: 'Ultra / High-End PC', tag: '16 GB+ GPUs · Series X · Ultra shadows, volumetrics & 8 HD vehicles', summary: 'Ultra quality tiers with 0.67x Quality upscaling.', active: false },
     ],
+    beerRrActive: false,
     presetRestore: null,
     iniShadows: { path: 'settings.ini', stamp: 'ini-1', rows: [] },
     frameRate: '30',
@@ -191,6 +191,7 @@
     autoset_detect: () => ({ gpu: { name: 'NVIDIA GeForce RTX 5070 Ti', vendor: 'nvidia', vramMb: 16303, series: 'rtx50' }, cores: 8, threads: 16, ramMb: 32768, width: 5120, height: 1440, refresh: 144 }),
     set_switches: snapshot,
     set_frame_rate: snapshot,
+    beer_rr_set: snapshot,
     hardware_preset_preview: ({ id }) => {
       const preset = snapshot().hardwarePresets.find(p => p.id === id) ?? snapshot().hardwarePresets[0]
       return {
