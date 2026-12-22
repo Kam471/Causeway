@@ -795,10 +795,28 @@ fn sweep() {
     }
 }
 
-/// Logs the `directslab` summary at shutdown (called by shutdown hooks when wired).
-#[allow(dead_code)]
+/// Logs the `directslab` summary at shutdown (called by process exit cleanup).
 pub(crate) fn log_shutdown_directslab() {
     crate::directslab::first_fill_line("shutdown");
+}
+
+/// Registers a one-shot CRT `atexit` handler to restore auto-toggled Windows HDR
+/// and log the `directslab` shutdown summary.
+fn register_shutdown_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        unsafe extern "C" {
+            fn atexit(func: extern "C" fn()) -> i32;
+        }
+        extern "C" fn on_process_exit() {
+            crate::hdrauto::restore();
+            log_shutdown_directslab();
+        }
+        // SAFETY: `on_process_exit` is a static `extern "C"` function that never unwinds.
+        unsafe {
+            let _ = atexit(on_process_exit);
+        }
+    });
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -15250,6 +15268,8 @@ impl Host {
             let oversized = oversized && oversized_composed();
             OVERSIZED_SWAPCHAIN.store(oversized, Ordering::Relaxed);
             TEARING.store(!no_tearing() && !oversized && asked.is_ok() && tearing.as_bool(), Ordering::Relaxed);
+            register_shutdown_hook();
+            crate::hdrauto::start();
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,

@@ -610,6 +610,17 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_CREATED_HINTS_SPLIT",
     "LARP_PIPELINE_LOOKUP_FAST",
     "LARP_RESIDENCY_FAST_SETTLE",
+    // Layer v70 runtime-only switches (LMB v0.8.1 ports): buffer lookup, ReBAR slab
+    // placement, cold shader-cache working-set trim, CAS sharpener default, Windows HDR
+    // auto-toggle, and DLSS SR reactive mask / RR preset alias; none alters shader blobs.
+    "LARP_BUFFER_RADIX",
+    "LARP_FED_DIRECT",
+    "LARP_REBAR_UPLOADED",
+    "LARP_RAM_TRIM",
+    "LARP_CAS_SHARPEN",
+    "LARP_HDR_AUTO",
+    "LARP_DLSS_REACTIVE",
+    "LARP_RR_PRESET",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

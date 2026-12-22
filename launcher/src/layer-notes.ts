@@ -987,4 +987,64 @@ export const layerNotes: Record<string, Impact> = {
     "Accepts auto, on or off. Auto enables extra gather barriers on non-NVIDIA GPUs for safe synchronization.",
     "Leave on auto unless comparing synchronization behavior on your GPU.",
   ),
+  LARP_LOAD_VEC: note(
+    "Align and coalesce scalar raw-buffer shader loads.",
+    "On by default. Propagates proven 8/16-byte alignment and coalesces contiguous float raw-buffer loads into v2/v3/v4 vectors during DXIL translation.",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_PHI_FORWARDERS: note(
+    "Fold trivial empty PHI forwarders during DXIL optimization.",
+    "On by default. Removes 0-ULP empty pass-through PHI blocks to simplify control flow and shrink translated shaders.",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_CBV_REMAT: note(
+    "Rematerialize host CBV loads in high-register-pressure shaders.",
+    "On by default. Reduces register spills in heavy shaders (>= 120 live registers) by rematerializing host constant-buffer reads near their uses.",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_LOCAL_SCHED: note(
+    "Schedule intra-block loads and ALU work for lower GPU latency.",
+    "On by default. Runs latency-aware local instruction scheduling and narrowing sinks on large DXIL blocks (>= 64 instructions).",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_FUSE_CBV_ROWS: note(
+    "Fuse adjacent scalar constant-buffer rows into vector reads.",
+    "On by default. Combines matching scalar cbuffer row reads during DXIL optimization across all shaders.",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_BUFFER_RADIX: note(
+    "Use a lock-free 2-level radix page table for GPU buffer lookups.",
+    "On by default. Replaces contended map locks on the draw/compute hot path with an atomic 64 KiB page table and thread-local cache.",
+    "Turn off to fall back to the legacy locked buffer map.",
+  ),
+  LARP_FED_DIRECT: note(
+    "Sub-allocate small fed buffers in ReBAR GPU_UPLOAD slabs.",
+    "Auto (default) enables 4 MiB GPU_UPLOAD slabs on cards under 16 GiB VRAM (including 16 GB GPUs reporting just under 16 GiB) to reduce copy-slab traffic and VRAM overhead.",
+    "Set to all to force on 24 GB+ GPUs, or 0 to disable.",
+  ),
+  LARP_REBAR_UPLOADED: note(
+    "Back uploaded buffers directly in ReBAR GPU_UPLOAD memory.",
+    "Off by default. Experimental opt-in for resizable-BAR GPUs to place uploaded buffers directly in GPU_UPLOAD heaps.",
+    "Leave off unless testing ReBAR upload behavior.",
+  ),
+  LARP_RAM_TRIM: note(
+    "Incrementally trim cold mapped NVIDIA shader-cache pages from RAM.",
+    "Off by default. Periodically unlocks cold shader-cache working-set slices in 4 MiB chunks (<= 2 ms budget) once pipelines finish compiling.",
+    "Turn on to lower system RAM footprint on 16-32 GB PCs.",
+  ),
+  LARP_CAS_SHARPEN: note(
+    "Default upscaler sharpening to AMD FidelityFX CAS.",
+    "On by default when LARP_SHARPEN_MODE is unset. Uses AMD CAS for cleaner edge sharpening with less ringing than NIS.",
+    "Turn off (0) to default back to NVIDIA Image Scaling (NIS). LARP_SHARPEN_MODE always overrides this switch.",
+  ),
+  LARP_HDR_AUTO: note(
+    "Automatically switch Windows HDR on for the game monitor.",
+    "On by default when HDR is enabled (LARP_HDR=1). Turns Windows HDR on for the chosen monitor if supported and restores SDR when the game exits.",
+    "Turn off (0) to leave Windows HDR unchanged.",
+  ),
+  LARP_DLSS_REACTIVE: note(
+    "Bind title reactive and transparency masks on DLSS Super Resolution.",
+    "Off by default. Set to 1 for DLSS Preset F (per NVIDIA Programming Guide §3.15) or force to test on any SR preset. Independent of Ray Reconstruction masks.",
+    "Leave off for modern transformer presets unless A/B testing ghosting.",
+  ),
 }

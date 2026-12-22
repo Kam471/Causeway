@@ -24,6 +24,18 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(70, "LARP_LOAD_VEC", r#""0""#),
+    row(70, "LARP_PHI_FORWARDERS", r#""0""#),
+    row(70, "LARP_CBV_REMAT", r#""0""#),
+    row(70, "LARP_LOCAL_SCHED", r#""0""#),
+    row(70, "LARP_FUSE_CBV_ROWS", r#""0""#),
+    row(70, "LARP_BUFFER_RADIX", r#""0""#),
+    row(70, "LARP_FED_DIRECT", r#""auto""#),
+    row(70, "LARP_REBAR_UPLOADED", r#""1""#),
+    row(70, "LARP_RAM_TRIM", r#""1""#),
+    row(70, "LARP_CAS_SHARPEN", r#""0""#),
+    row(70, "LARP_HDR_AUTO", r#""0""#),
+    row(70, "LARP_DLSS_REACTIVE", r#""off""#),
     row(69, "LARP_VRAM_TRIM", r#""0""#),
     row(69, "LARP_MID_TIER_COMPACT", r#""0""#),
     row(69, "LARP_COMMIT_GIVE_BACK", r#""0""#),
@@ -350,6 +362,8 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_UPSCALER_ROOM_MB" | "LARP_KEPT_FLOOR_MB" => number(0, 8192),
         "LARP_RT_SPARE_SLABS" => number(0, 32),
         "LARP_GATHER_BARRIERS" => matches!(value, "auto" | "on" | "off"),
+        "LARP_FED_DIRECT" => matches!(value, "auto" | "under16g" | "all" | "1" | "0" | "off"),
+        "LARP_DLSS_REACTIVE" => matches!(value, "off" | "0" | "1" | "on" | "force" | "all"),
         _ => matches!(value, "0" | "1") && get(name).is_some(),
     }
 }
@@ -464,7 +478,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 204);
+        assert_eq!(names.len(), 216);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

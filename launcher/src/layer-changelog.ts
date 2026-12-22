@@ -25,6 +25,17 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 70,
+    addedSwitches: ['LARP_LOAD_VEC', 'LARP_PHI_FORWARDERS', 'LARP_CBV_REMAT', 'LARP_LOCAL_SCHED', 'LARP_FUSE_CBV_ROWS', 'LARP_BUFFER_RADIX', 'LARP_FED_DIRECT', 'LARP_REBAR_UPLOADED', 'LARP_RAM_TRIM', 'LARP_CAS_SHARPEN', 'LARP_HDR_AUTO', 'LARP_DLSS_REACTIVE'],
+    name: 'DXIL shader optimizer, lock-free buffer radix, ReBAR directslab, CAS and auto-HDR',
+    summary: 'Port five generic DXIL bitcode optimizer passes for higher GPU throughput, lock-free 64 KiB buffer radix lookup, ReBAR 4 MiB direct-slab uploads, opt-in cold shader-cache RAM trimming, AMD FidelityFX CAS default sharpening, Windows HDR auto-toggle, and decoupled DLSS-SR reactive mask support from larp-more-better v0.8.1. First launch rebuilds translated shaders once.',
+    groups: [
+      { title: 'DXIL shader optimizer (rebuilds shader cache once)', items: ['Vectorize contiguous scalar raw-buffer loads and propagate proven 8/16-byte alignment (LARP_LOAD_VEC) and fuse adjacent scalar constant-buffer rows (LARP_FUSE_CBV_ROWS).', 'Reduce register spills and GPU latency with 0-ULP PHI-forwarder folding (LARP_PHI_FORWARDERS), high-pressure host-CBV rematerialization (LARP_CBV_REMAT), and latency-aware intra-block load/ALU scheduling (LARP_LOCAL_SCHED).'] },
+      { title: 'CPU draw path and memory efficiency', items: ['Replace contended GPU buffer-table map locks with a lock-free 2-level 64 KiB radix page table and thread-local cache (LARP_BUFFER_RADIX).', 'Sub-allocate small fed buffers in 4 MiB ReBAR GPU_UPLOAD slabs on cards under 16 GiB VRAM (LARP_FED_DIRECT) and add opt-in incremental VirtualUnlock trimming for cold mapped shader-cache pages (LARP_RAM_TRIM).'] },
+      { title: 'Picture quality and HDR', items: ['Default upscaler sharpening to AMD FidelityFX CAS when LARP_SHARPEN_MODE is unset (LARP_CAS_SHARPEN) while keeping HDR safety and idle trimming.', 'Automatically turn Windows HDR on for the chosen monitor when LARP_HDR=1 and restore it on exit only if this run enabled it (LARP_HDR_AUTO).', 'Decouple opt-in DLSS Super Resolution reactive/transparency mask binding (LARP_DLSS_REACTIVE) from Ray Reconstruction masks and accept LARP_RR_PRESET as an alias for LARP_DLSS_RR_PRESET.'] },
+    ],
+  },
+  {
     version: 69,
     addedSwitches: ['LARP_VRAM_TRIM', 'LARP_MID_TIER_COMPACT', 'LARP_COMMIT_GIVE_BACK', 'LARP_CARD_POOL', 'LARP_UPSCALER_ROOM_MB', 'LARP_DLSS_SR_IDLE_RELEASE', 'LARP_LOW_MEMORY', 'LARP_KEPT_FLOOR_MB', 'LARP_KEPT_RAM_GATE', 'LARP_RT_OWN_COMPACTION', 'LARP_RT_SPARE_SLABS', 'LARP_RT_TRANSIENT_POOL', 'LARP_GATHER_BARRIERS'],
     name: 'Beer RR motion fix, VRAM leak fix and Streamline FG recovery',

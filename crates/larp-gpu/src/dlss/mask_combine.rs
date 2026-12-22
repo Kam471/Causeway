@@ -639,6 +639,49 @@ unsafe fn dispatch_into(
     true
 }
 
+/// Runs the SR binary reactive/transparency mask combiner (`LARP_DLSS_REACTIVE`, DLSS §3.15)
+/// into `R8_UNORM`, restoring title recording state afterwards.
+pub(super) fn record(
+    list: &crate::host::HostList,
+    state: &mut crate::draw::State,
+    reactive: Option<&ID3D12Resource>,
+    transparency: Option<&ID3D12Resource>,
+    render: [u32; 2],
+    alloc_render: [u32; 2],
+) -> Option<*mut c_void> {
+    if render[0] == 0 || render[1] == 0 || (reactive.is_none() && transparency.is_none()) {
+        return None;
+    }
+    let host = crate::host::host()?;
+    let device = &host.device;
+    let pass = pass(device)?;
+    let alloc_size = [alloc_render[0].max(render[0]), alloc_render[1].max(render[1])];
+    let tex = acquire_from_pool(&MASK_POOL, device, alloc_size, DXGI_FORMAT_R8_UNORM)?;
+    let heap = acquire_heap(device)?;
+    let args = DispatchArgs {
+        reactive,
+        transparency,
+        color: None,
+        mask_out: Some((&tex, DXGI_FORMAT_R8_UNORM)),
+        color_out: None,
+        continuous_rr: false,
+        responsivity: false,
+        use_firefly: false,
+        render,
+    };
+    list.mark_work();
+    // SAFETY: `list` is open; `reactive` and `transparency` are already in `NON_PIXEL_SHADER_RESOURCE`.
+    let ok = unsafe { dispatch_into(device, &list.list, pass, &heap, &args) };
+    state.after_foreign(list);
+    if !ok {
+        return None;
+    }
+    list.keep(&heap);
+    let raw = tex.as_raw();
+    list.keep(&tex);
+    Some(raw)
+}
+
 /// Runs the fused RR continuous bias/responsivity mask (`max(title_mask, firefly)`) and/or
 /// `InColor` NaN/Inf/negative sanitization pass on `list`, restoring title recording state afterwards.
 pub(super) fn record_rr(
