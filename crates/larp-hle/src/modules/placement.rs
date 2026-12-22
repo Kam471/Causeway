@@ -290,7 +290,7 @@ fn mode() -> Mode {
 /// code runs.
 pub fn start() {
     let selected = placement();
-    if selected.frame_threads.is_some() {
+    if selected.bound.is_some() || selected.layer.is_some() {
         larp_gpu::on_frame_thread(frame_thread);
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(report);
@@ -364,8 +364,6 @@ struct Placement {
     bound: Option<usize>,
     /// Separate frame pool only when the topology allows a hard split.
     layer: Option<usize>,
-    /// Effective logical processor count of the frame pool.
-    frame_threads: Option<usize>,
 }
 
 /// Chooses the title and layer masks for a topology and `allowed` mask.
@@ -396,14 +394,7 @@ fn select_placement(cores: &[(u8, u64)], allowed: u64, preferred: u64, fast: u64
         Mode::Title | Mode::Free => None,
     };
     let layer = split.then_some(frame as usize);
-    let frame_threads = match mode {
-        Mode::Split | Mode::Fast => layer
-            .or(bound)
-            .or_else(|| restrict(frame))
-            .map(|mask| mask.count_ones() as usize),
-        Mode::Title | Mode::Free => None,
-    };
-    Placement { bound, layer, frame_threads }
+    Placement { bound, layer }
 }
 
 /// The processors the title's threads and the layer's frame threads are
@@ -1104,7 +1095,6 @@ mod tests {
         let split = |allowed| select_placement(&cores, allowed, equal, fast, Mode::Split);
         let both = split(fast);
         assert_eq!((both.bound, both.layer), (Some(0xffff), Some(0xffff_0000)));
-        assert_eq!(both.frame_threads, Some(16));
         let x3d = largest_cache_mask(&[(32, first), (96, second)], fast);
         let reversed = select_placement(&cores, fast, x3d, fast, Mode::Split);
         assert_eq!((reversed.bound, reversed.layer), (both.layer, both.bound));
@@ -1112,7 +1102,6 @@ mod tests {
         // Exactly eight spare threads suffice. Seven fall back to fast.
         let partial = split(0xff_ffff);
         assert_eq!(partial.layer, Some(0xff_0000));
-        assert_eq!(partial.frame_threads, Some(8));
         assert_eq!(split(0x7f_ffff).layer, None);
         let restricted = split(second | 1);
         assert_eq!((restricted.bound, restricted.layer), (None, None));
@@ -1127,7 +1116,6 @@ mod tests {
         let preferred = largest_cache_mask(&[(96, 0xfff), (32, 0xff_f000)], fast);
         let six = select_placement(&cores[..12], fast, preferred, fast, Mode::Split);
         assert_eq!((six.bound, six.layer), (Some(0xfff), Some(0xff_f000)));
-        assert_eq!(six.frame_threads, Some(12));
         // 7900X: two small equal domains still keep their existing union.
         let equal = largest_cache_mask(&[(32, 0xfff), (32, 0xff_f000)], fast);
         let all = select_placement(&cores[..12], fast, equal, fast, Mode::Split);
@@ -1138,14 +1126,14 @@ mod tests {
     fn split_leaves_single_ccd_and_hybrid_frame_pools_unchanged() {
         let mut cores: Vec<_> = (0..8).map(|i| (1, 3u64 << (i * 2))).collect();
         let single = select_placement(&cores, 0xffff, 0xffff, 0xffff, Mode::Split);
-        assert_eq!((single.bound, single.layer, single.frame_threads), (None, None, None));
+        assert_eq!((single.bound, single.layer), (None, None));
         cores.extend((16..24).map(|i| (0, 1 << i)));
         let fast = cores.iter().filter(|c| c.0 == 1).fold(0, |all, &(_, mask)| all | mask);
         let hybrid = select_placement(&cores, 0xff_ffff, fast, fast, Mode::Split);
-        assert_eq!((hybrid.bound, hybrid.layer, hybrid.frame_threads), (Some(0xffff), None, Some(16)));
+        assert_eq!((hybrid.bound, hybrid.layer), (Some(0xffff), None));
         assert_eq!(super::spare_cores(0xff_ffff, fast), 0xff_0000);
         let small = select_placement(&cores, 0xff_0fff, fast, fast, Mode::Split);
-        assert_eq!((small.bound, small.layer, small.frame_threads), (None, None, Some(12)));
+        assert_eq!((small.bound, small.layer), (None, None));
     }
 
     #[test]

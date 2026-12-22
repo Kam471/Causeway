@@ -814,11 +814,6 @@ fn refusals_since(seen: &mut u64, total: u64) -> u64 {
     refused
 }
 
-/// Current streaming pressure level (`0..=MOST_PRESSURE`), lock-free.
-pub fn pressure_level() -> u32 {
-    PRESSURE_LEVEL.load(Relaxed)
-}
-
 /// Whether the streamed textures' heaps may grow by `bytes`: the use, with
 /// what those heaps grew by since the frame's look, stays at or under the
 /// target. With no figures, they may.
