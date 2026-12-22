@@ -4,7 +4,7 @@
 
 ### Picture and Ray Reconstruction
 
-- **Full-detail reflections (`LARP_FULL_REFLECTIONS`, off by default).** Traces ray-traced reflections on the full grid at every quality level, as the title's Ultra preset does, by rewriting the quality table at start. Costs some GPU time; set `1` to enable.
+- **Full-detail reflections (`LARP_FULL_REFLECTIONS`, off by default).** Traces ray-traced reflections on the full grid at every quality level, as the title's Ultra preset does, by rewriting the quality table at start. Costs some GPU time; set `1` to enable. Not compatible with Beer RR raw (`LARP_RR_RAW=1` with `LARP_RR_RAW_TITLE=beer`), which validates the stock table bytes and refuses to arm if the table was already rewritten: enable one or the other.
 - **Texture sharpness and 16x anisotropic filtering.** The existing upscaler LOD bias switch is now exposed as `LARP_SAMPLER_UPSCALER_BIAS` (on by default; set `0` for softer old sampling), and `LARP_ANISOTROPY=16` raises anisotropic filtering. No duplicate default-on 16x setting was added.
 - **RR guide decode output ring (`LARP_RR_DECODE_RING`, on by default).** Keeps one to three RR guide output sets sized by VRAM and render size; transient allocation misses fall back for the frame without latching RR broken. Set `0` for the old single set.
 - **RR camera handedness A/B (`LARP_RR_CAMERA_RH`, off by default).** Opt-in algebraically equivalent right-handed camera splice for A/B testing.
