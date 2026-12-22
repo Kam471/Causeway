@@ -509,7 +509,14 @@ pub(super) fn make_buffer(
         )
     }
     .map_err(|_| "raw reflection stamp buffer creation failed")?;
-    resource.ok_or("raw reflection stamp buffer creation returned no resource")
+    let resource = resource.ok_or("raw reflection stamp buffer creation returned no resource")?;
+    let pool = match heap.Type {
+        D3D12_HEAP_TYPE_READBACK => crate::hostmem::Pool::ReadBack,
+        D3D12_HEAP_TYPE_UPLOAD => crate::hostmem::Pool::Upload,
+        _ => crate::hostmem::Pool::Sharpen,
+    };
+    crate::hostmem::committed(pool, &heap, &resource);
+    Ok(resource)
 }
 
 fn write<const N: usize>(

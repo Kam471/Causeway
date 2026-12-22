@@ -949,7 +949,14 @@ impl WordBuffers {
                 )
             }
             .map_err(|_| "raw reflection word-count buffer creation failed")?;
-            resource.ok_or("raw reflection word-count buffer creation returned no resource")
+            let resource = resource.ok_or("raw reflection word-count buffer creation returned no resource")?;
+            let pool = if heap.Type == D3D12_HEAP_TYPE_READBACK {
+                crate::hostmem::Pool::ReadBack
+            } else {
+                crate::hostmem::Pool::Sharpen
+            };
+            crate::hostmem::committed(pool, &heap, &resource);
+            Ok(resource)
         };
         let output = make(
             D3D12_HEAP_TYPE_DEFAULT,

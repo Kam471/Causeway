@@ -16,10 +16,11 @@
 //! Slots 0 to 2 go through [`crate::rrdecode`] before they are handed to
 //! ray reconstruction.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use crate::object::This;
+use crate::resource::HostTexture;
 
 // DXGI formats of the title's deferred pass.
 const RGBA8_UNORM: u32 = 28;
@@ -132,8 +133,9 @@ pub(crate) fn watching() -> bool {
 }
 
 /// The last G-buffer bound: the title resources in the guide slots, whether
-/// the albedo target was bound sRGB, its size, frame, and paired `(vectors, depth)` resources.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// the albedo target was bound sRGB, its size, frame, and paired `(vectors, depth)` resources
+/// along with weak references to their host backing textures for safe alias matching.
+#[derive(Clone)]
 struct Seen {
     slots: [usize; 3],
     albedo_srgb: bool,
@@ -141,6 +143,8 @@ struct Seen {
     frame: u64,
     vectors: usize,
     depth: usize,
+    vectors_backing: Option<Weak<HostTexture>>,
+    depth_backing: Option<Weak<HostTexture>>,
     /// The nine formats the bind was recognised by (eight colour, then
     /// depth), kept so a size change can tell a same-layout bind from a
     /// differently laid-out one without logging resource ids.
@@ -177,11 +181,11 @@ fn should_keep_seen(old: Option<&Seen>, new: &Seen, enabled: bool, now: u64, fre
 /// The seen G-buffer after a bind: old kept under should_keep_seen, else
 /// the new bind (same size refreshes its frame; larger or differently laid
 /// out or stale replaces it).
-fn next_seen(old: Option<Seen>, new: Seen, enabled: bool, now: u64, fresh: u64) -> Seen {
-    if should_keep_seen(old.as_ref(), &new, enabled, now, fresh) {
-        old.expect("kept seen")
+fn next_seen(old: Option<&Seen>, new: &Seen, enabled: bool, now: u64, fresh: u64) -> Seen {
+    if should_keep_seen(old, new, enabled, now, fresh) {
+        old.expect("kept seen").clone()
     } else {
-        new
+        new.clone()
     }
 }
 
@@ -221,7 +225,7 @@ fn keep_usable_gbuffer() -> bool {
 /// usable: the caller reports `usable(latest)`'s error as before.
 fn usable_picks(
     history: &[Seen],
-    latest: Seen,
+    latest: &Seen,
     now: u64,
     render: [u32; 2],
     window: u64,
@@ -229,7 +233,7 @@ fn usable_picks(
     keep_usable: bool,
 ) -> Vec<Seen> {
     if usable_within(latest.frame, now, latest.size, render, fresh).is_ok() {
-        return vec![latest];
+        return vec![latest.clone()];
     }
     if !keep_usable {
         return Vec::new();
@@ -242,7 +246,7 @@ fn usable_picks(
                 && now.saturating_sub(e.frame) <= window
                 && usable_within(e.frame, now, e.size, render, fresh).is_ok()
         })
-        .copied()
+        .cloned()
         .collect()
 }
 
@@ -274,12 +278,30 @@ fn area(size: [u32; 2]) -> u64 {
     u64::from(size[0]) * u64::from(size[1])
 }
 
+#[cfg(test)]
 fn same_target(seen: usize, named: usize) -> bool {
-    // Exact resource-handle match; avoids dereferencing potentially freed
-    // handles without a `resource::same_backing` live-table check.
     seen != 0 && seen == named
 }
 
+fn same_target_backing(
+    seen: usize,
+    seen_backing: Option<&Weak<HostTexture>>,
+    named: usize,
+    named_backing: Option<&Arc<HostTexture>>,
+) -> bool {
+    if seen == 0 || named == 0 {
+        return false;
+    }
+    if seen == named {
+        return true;
+    }
+    let (Some(seen_weak), Some(named_arc)) = (seen_backing, named_backing) else {
+        return false;
+    };
+    seen_weak.upgrade().is_some_and(|seen_arc| Arc::ptr_eq(&seen_arc, named_arc))
+}
+
+#[cfg(test)]
 fn pairs(seen: (usize, usize), dispatch: (usize, usize)) -> bool {
     same_target(seen.0, dispatch.0) && same_target(seen.1, dispatch.1)
 }
@@ -287,12 +309,89 @@ fn pairs(seen: (usize, usize), dispatch: (usize, usize)) -> bool {
 /// Like [`pairs`], but when the caller (`draw.rs`) has not yet passed the bound
 /// depth (`seen.depth == 0`), matches on `vectors` alone so transient secondary
 /// passes with different motion vectors cannot hijack the main scene G-buffer.
+#[cfg(test)]
 fn pairs_or_vectors(seen: (usize, usize), dispatch: (usize, usize)) -> bool {
     if seen.1 != 0 {
         pairs(seen, dispatch)
     } else {
         same_target(seen.0, dispatch.0)
     }
+}
+
+fn pairs_or_vectors_backing(
+    seen: &Seen,
+    dispatch: (usize, usize),
+    dispatch_backings: (Option<&Arc<HostTexture>>, Option<&Arc<HostTexture>>),
+) -> bool {
+    let v_match = same_target_backing(
+        seen.vectors,
+        seen.vectors_backing.as_ref(),
+        dispatch.0,
+        dispatch_backings.0,
+    );
+    if !v_match {
+        return false;
+    }
+    if seen.depth != 0 {
+        same_target_backing(
+            seen.depth,
+            seen.depth_backing.as_ref(),
+            dispatch.1,
+            dispatch_backings.1,
+        )
+    } else {
+        true
+    }
+}
+
+/// Weak backing pair for the last matched main scene G-buffer dispatch.
+#[derive(Clone)]
+struct MainPair {
+    vectors: usize,
+    depth: usize,
+    vectors_backing: Option<Weak<HostTexture>>,
+    depth_backing: Option<Weak<HostTexture>>,
+}
+
+impl MainPair {
+    fn matches(&self, seen: &Seen) -> bool {
+        let v_live = seen.vectors_backing.as_ref().and_then(Weak::upgrade);
+        let d_live = seen.depth_backing.as_ref().and_then(Weak::upgrade);
+        let v_match = same_target_backing(
+            self.vectors,
+            self.vectors_backing.as_ref(),
+            seen.vectors,
+            v_live.as_ref(),
+        );
+        if !v_match {
+            return false;
+        }
+        if self.depth != 0 && seen.depth != 0 {
+            same_target_backing(
+                self.depth,
+                self.depth_backing.as_ref(),
+                seen.depth,
+                d_live.as_ref(),
+            )
+        } else {
+            true
+        }
+    }
+}
+
+/// True when `new` is a transient secondary bind (different `(vectors, depth)` pair)
+/// while a fresh `prior` matching the active main scene pair is already tracked.
+fn is_secondary_bind(
+    prior: Option<&Seen>,
+    new: &Seen,
+    main: Option<&MainPair>,
+    now: u64,
+    fresh: u64,
+) -> bool {
+    let (Some(prior), Some(main)) = (prior, main) else {
+        return false;
+    };
+    now.saturating_sub(prior.frame) <= fresh && main.matches(prior) && !main.matches(new)
 }
 
 #[derive(Clone, Copy)]
@@ -351,13 +450,15 @@ fn not_own_taken(seen: (usize, usize), dispatch: (usize, usize), size: [u32; 2])
     }
 }
 
-/// What the bind history holds: the last seen G-buffer and the recent binds.
+/// What the bind history holds: the last seen main G-buffer, the recent binds,
+/// and the last matched main scene `(vectors, depth)` pair.
 struct SeenState {
     latest: Option<Seen>,
     history: Vec<Seen>,
+    main: Option<MainPair>,
 }
 
-static SEEN: Mutex<SeenState> = Mutex::new(SeenState { latest: None, history: Vec::new() });
+static SEEN: Mutex<SeenState> = Mutex::new(SeenState { latest: None, history: Vec::new(), main: None });
 
 /// What the size-change logger remembers: under `LARP_RR_GBUFFER_LOG_MS=0`
 /// only the last key (old behaviour: a repeated kept-larger bind logs once);
@@ -442,6 +543,13 @@ pub(crate) fn targets_bound_with_depth(formats: &[u32; 9], slots: &[usize; 8], d
     };
     // SAFETY: a live texture.
     let desc = unsafe { first.GetDesc() };
+    let live_backing = |handle: usize| {
+        if handle == 0 {
+            None
+        } else {
+            crate::resource::host_copy(handle as This).map(|copy| Arc::downgrade(&copy))
+        }
+    };
     let seen = Seen {
         slots: GUIDE_SLOTS.map(|s| slots[s]),
         albedo_srgb: formats[0] == RGBA8_UNORM_SRGB,
@@ -449,17 +557,26 @@ pub(crate) fn targets_bound_with_depth(formats: &[u32; 9], slots: &[usize; 8], d
         frame: crate::frame::current(),
         vectors: slots[MOTION_SLOT],
         depth,
+        vectors_backing: live_backing(slots[MOTION_SLOT]),
+        depth_backing: live_backing(depth),
         formats: *formats,
     };
+    let fresh = fresh_frames();
     let mut state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let prior = state.latest;
-    record_history(&mut state.history, seen);
-    match prior {
+    record_history(&mut state.history, seen.clone());
+    // Transient secondary binds (e.g. [2560,736] or [1024,1024] with different
+    // motion vectors/depth) stay in history for explicit queries without displacing
+    // the fresh main scene G-buffer or spamming size-change logs.
+    if is_secondary_bind(state.latest.as_ref(), &seen, state.main.as_ref(), seen.frame, fresh) {
+        return;
+    }
+    let prior = state.latest.clone();
+    match prior.as_ref() {
         None => {
             tracing::info!(size = ?seen.size, ?formats, "DLSS Ray Reconstruction: the title's G-buffer found (its guides come from it)");
         }
         Some(old) if old.size != seen.size => {
-            let keep = should_keep_seen(Some(&old), &seen, keep_larger_gbuffer(), seen.frame, fresh_frames());
+            let keep = should_keep_seen(Some(old), &seen, keep_larger_gbuffer(), seen.frame, fresh);
             let key = (old.size, seen.size, keep);
             let log = size_change_to_log(
                 &mut SIZE_CHANGE_LOGGED.lock().unwrap_or_else(|e| e.into_inner()),
@@ -481,13 +598,13 @@ pub(crate) fn targets_bound_with_depth(formats: &[u32; 9], slots: &[usize; 8], d
         }
         Some(_) => {}
     }
-    let keep = should_keep_seen(prior.as_ref(), &seen, keep_larger_gbuffer(), seen.frame, fresh_frames());
+    let keep = should_keep_seen(prior.as_ref(), &seen, keep_larger_gbuffer(), seen.frame, fresh);
     if !keep {
         for (target, &resource) in GUIDE_TARGETS.iter().zip(&seen.slots) {
             target.store(resource, Relaxed);
         }
     }
-    state.latest = Some(next_seen(prior, seen, keep_larger_gbuffer(), seen.frame, fresh_frames()));
+    state.latest = Some(next_seen(prior.as_ref(), &seen, keep_larger_gbuffer(), crate::frame::current(), fresh));
 }
 
 /// The last seen G-buffer's size and frame, for fallback diagnostics (no
@@ -496,6 +613,7 @@ pub(crate) fn last_seen() -> Option<([u32; 2], u64)> {
     SEEN.lock()
         .unwrap_or_else(|e| e.into_inner())
         .latest
+        .as_ref()
         .map(|s| (s.size, s.frame))
 }
 
@@ -527,7 +645,10 @@ fn guides_from(seen: &Seen) -> Result<Guides, &'static str> {
 pub(crate) fn guides_for(render: [u32; 2], vectors: usize, depth: usize) -> Result<Guides, &'static str> {
     let now = crate::frame::current();
     let fresh = fresh_frames();
-    let state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    // Resolve live dispatch backing copies outside SEEN lock.
+    let vectors_copy = (vectors != 0).then(|| crate::resource::host_copy(vectors as This)).flatten();
+    let depth_copy = (depth != 0).then(|| crate::resource::host_copy(depth as This)).flatten();
+    let mut state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if state.history.is_empty() {
         return Err("no G-buffer bound yet");
     }
@@ -537,16 +658,30 @@ pub(crate) fn guides_for(render: [u32; 2], vectors: usize, depth: usize) -> Resu
         .map(|s| Sighting {
             frame: s.frame,
             size: s.size,
-            own: pairs_or_vectors((s.vectors, s.depth), (vectors, depth)),
+            own: pairs_or_vectors_backing(
+                s,
+                (vectors, depth),
+                (vectors_copy.as_ref(), depth_copy.as_ref()),
+            ),
         })
         .collect();
     let at = pick(&sightings, now, render, fresh)?;
-    let seen = &state.history[at];
-    if !sightings[at].own {
-        not_own_taken((seen.vectors, seen.depth), (vectors, depth), seen.size);
+    let (seen_vectors, seen_depth, seen_size, seen_slots) = {
+        let seen = &state.history[at];
+        (seen.vectors, seen.depth, seen.size, seen.slots)
+    };
+    let g = guides_from(&state.history[at])?;
+    if sightings[at].own {
+        state.main = Some(MainPair {
+            vectors,
+            depth,
+            vectors_backing: vectors_copy.as_ref().map(Arc::downgrade),
+            depth_backing: depth_copy.as_ref().map(Arc::downgrade),
+        });
+    } else {
+        not_own_taken((seen_vectors, seen_depth), (vectors, depth), seen_size);
     }
-    let g = guides_from(seen)?;
-    for (target, &resource) in GUIDE_TARGETS.iter().zip(&seen.slots) {
+    for (target, &resource) in GUIDE_TARGETS.iter().zip(&seen_slots) {
         target.store(resource, Relaxed);
     }
     Ok(g)
@@ -557,10 +692,10 @@ pub(crate) fn guides_for(render: [u32; 2], vectors: usize, depth: usize) -> Resu
 pub(crate) fn guides(render: [u32; 2]) -> Result<Guides, &'static str> {
     let now = crate::frame::current();
     let state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let latest = state.latest.ok_or("no G-buffer bound yet")?;
+    let latest = state.latest.clone().ok_or("no G-buffer bound yet")?;
     let picks = usable_picks(
         &state.history,
-        latest,
+        &latest,
         now,
         render,
         USABLE_GBUFFER_FRAMES,
@@ -620,6 +755,8 @@ mod tests {
             frame,
             vectors: slots[0] + 0x100,
             depth: slots[0] + 0x200,
+            vectors_backing: None,
+            depth_backing: None,
             formats,
         }
     }
@@ -662,35 +799,35 @@ mod tests {
         let old = seen_at([2560, 720], 100, slots, formats);
         let small = seen_at([1280, 720], 105, slots, formats);
         // First bind: nothing to keep.
-        assert_eq!(next_seen(None, small, true, 105, 30).size, small.size);
+        assert_eq!(next_seen(None, &small, true, 105, 30).size, small.size);
         // Larger then smaller, fresh and on: the larger seen survives,
         // with its own frame (not refreshed by the smaller bind).
-        let kept = next_seen(Some(old), small, true, 105, 30);
+        let kept = next_seen(Some(&old), &small, true, 105, 30);
         assert_eq!((kept.size, kept.frame), (old.size, old.frame));
         // Switch off: the smaller bind overwrites, as before.
-        let replaced = next_seen(Some(old), small, false, 105, 30);
+        let replaced = next_seen(Some(&old), &small, false, 105, 30);
         assert_eq!((replaced.size, replaced.frame), (small.size, small.frame));
         // Stale larger seen (older than fresh): overwritten.
         let stale = seen_at([2560, 720], 100, slots, formats);
-        assert_eq!(next_seen(Some(stale), small, true, 100 + 31, 30).size, small.size);
+        assert_eq!(next_seen(Some(&stale), &small, true, 100 + 31, 30).size, small.size);
         // Exactly at the freshness edge it is still kept.
-        assert_eq!(next_seen(Some(stale), small, true, 100 + 30, 30).size, old.size);
+        assert_eq!(next_seen(Some(&stale), &small, true, 100 + 30, 30).size, old.size);
         // Smaller then larger: always overwritten by the larger bind.
         let big = seen_at([2560, 720], 105, slots, formats);
-        assert_eq!(next_seen(Some(small), big, true, 105, 30).frame, 105);
+        assert_eq!(next_seen(Some(&small), &big, true, 105, 30).frame, 105);
         // Same size: overwritten, refreshing the frame.
         let same = seen_at([2560, 720], 120, slots, formats);
-        assert_eq!(next_seen(Some(old), same, true, 120, 30).frame, 120);
+        assert_eq!(next_seen(Some(&old), &same, true, 120, 30).frame, 120);
         // Wider but shorter is not "smaller": overwritten.
         let mixed = seen_at([3000, 600], 105, slots, formats);
-        assert_eq!(next_seen(Some(old), mixed, true, 105, 30).size, [3000, 600]);
+        assert_eq!(next_seen(Some(&old), &mixed, true, 105, 30).size, [3000, 600]);
         // Differing guide slots or formats: overwritten, opt-in or not.
         let other_slots = seen_at([1280, 720], 105, [21, 22, 23], formats);
-        assert_eq!(next_seen(Some(old), other_slots, true, 105, 30).size, other_slots.size);
+        assert_eq!(next_seen(Some(&old), &other_slots, true, 105, 30).size, other_slots.size);
         let mut other_formats = formats;
         other_formats[0] = RGBA8_UNORM;
         let other_layout = seen_at([1280, 720], 105, slots, other_formats);
-        assert_eq!(next_seen(Some(old), other_layout, true, 105, 30).size, other_layout.size);
+        assert_eq!(next_seen(Some(&old), &other_layout, true, 105, 30).size, other_layout.size);
     }
 
     #[test]
@@ -719,33 +856,109 @@ mod tests {
         let scene = seen_at([2560, 720], 100, [11, 12, 13], formats);
         let scene_aux = seen_at([2560, 736], 104, [31, 32, 33], formats);
         let probe = seen_at([1024, 1024], 105, [41, 42, 43], formats);
-        let history = [scene, scene_aux, probe];
+        let history = [scene.clone(), scene_aux, probe.clone()];
         // Latest usable: only the latest bind is picked (old behaviour).
-        let picks = usable_picks(&history, scene, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true);
+        let picks = usable_picks(&history, &scene, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true);
         assert_eq!(picks.len(), 1);
         assert_eq!(picks[0].size, [2560, 720]);
         // A 1024x1024 blip: the newest history bind at least the scene's
         // size (the 736 aux, bound in frame 104) is picked, not the probe.
-        let picks = usable_picks(&history, probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true);
+        let picks = usable_picks(&history, &probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true);
         assert_eq!(picks.len(), 1);
         assert_eq!(picks[0].size, [2560, 736]);
         assert_eq!(picks[0].slots, [31, 32, 33]);
         // With the switch off: no fallback at all.
-        assert!(usable_picks(&history, probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, false).is_empty());
+        assert!(usable_picks(&history, &probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, false).is_empty());
         // A real lower resolution: the old larger bind is used only inside
         // the short window; past it, fall back to Super Resolution as before.
-        let scene_recent = seen_at([2560, 720], 101, [11, 12, 13], formats);
-        assert!(!usable_picks(&[scene_recent], probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
-        assert!(!usable_picks(&[scene_recent], probe, 101 + USABLE_GBUFFER_FRAMES, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
-        assert!(usable_picks(&[scene_recent], probe, 101 + USABLE_GBUFFER_FRAMES + 1, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        let scene_recent = [seen_at([2560, 720], 101, [11, 12, 13], formats)];
+        assert!(!usable_picks(&scene_recent, &probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        assert!(!usable_picks(&scene_recent, &probe, 101 + USABLE_GBUFFER_FRAMES, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        assert!(usable_picks(&scene_recent, &probe, 101 + USABLE_GBUFFER_FRAMES + 1, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
         // Different layout: not used as a substitute.
         let mut other_formats = formats;
         other_formats[0] = RGBA8_UNORM;
         let other = seen_at([2560, 720], 104, [11, 12, 13], other_formats);
         let probe_srgb = seen_at([1024, 1024], 105, [41, 42, 43], formats);
-        assert!(usable_picks(&[other], probe_srgb, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        assert!(usable_picks(&[other], &probe_srgb, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
         // Stale latest beyond fresh frames stays unusable.
-        assert!(usable_picks(&[], scene, 100 + 31, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        assert!(usable_picks(&[], &scene, 100 + 31, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+    }
+
+    #[test]
+    fn aliased_views_match_via_shared_host_copy_backing() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let host = crate::host::host().unwrap();
+        let make_tex = || {
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: 4,
+                Height: 4,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_R16G16_FLOAT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                ..Default::default()
+            };
+            let mut resource = None;
+            unsafe {
+                host.device
+                    .CreateCommittedResource(
+                        &heap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &desc,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        None,
+                        &mut resource,
+                    )
+                    .unwrap();
+            }
+            resource.unwrap()
+        };
+        let tex_a = make_tex();
+        let tex_b = make_tex();
+        let shared = Arc::new(HostTexture::new_for_test(tex_a, crate::barriers::LAYOUT_COMMON));
+        let other = Arc::new(HostTexture::new_for_test(tex_b, crate::barriers::LAYOUT_COMMON));
+        let weak_shared = Arc::downgrade(&shared);
+        // Different title handles sharing the same HostTexture match via Arc::ptr_eq.
+        assert!(same_target_backing(0x100, Some(&weak_shared), 0x200, Some(&shared)));
+        // Different HostTextures do not match.
+        assert!(!same_target_backing(0x100, Some(&weak_shared), 0x200, Some(&other)));
+        // Dropped HostTexture never matches a different handle.
+        let dropped_weak = {
+            let temp = Arc::new(HostTexture::new_for_test(other.texture.clone(), crate::barriers::LAYOUT_COMMON));
+            Arc::downgrade(&temp)
+        };
+        assert!(!same_target_backing(0x100, Some(&dropped_weak), 0x200, Some(&other)));
+        // Exact handle match still succeeds without backing.
+        assert!(same_target_backing(0x100, None, 0x100, None));
+        assert!(!same_target_backing(0, None, 0, None));
+    }
+
+    #[test]
+    fn secondary_736_and_1024_binds_do_not_displace_fresh_main_720_gbuffer() {
+        let formats = [29, 28, 28, 28, 34, 28, 0, 0, 45];
+        let main_720 = seen_at([2560, 720], 100, [11, 12, 13], formats);
+        let aux_736 = seen_at([2560, 736], 100, [31, 32, 33], formats);
+        let aux_1024 = seen_at([1024, 1024], 100, [41, 42, 43], formats);
+        let main = MainPair {
+            vectors: main_720.vectors,
+            depth: main_720.depth,
+            vectors_backing: None,
+            depth_backing: None,
+        };
+        // Transient 2560x736 and 1024x1024 with different (vectors, depth) are classified as secondary.
+        assert!(is_secondary_bind(Some(&main_720), &aux_736, Some(&main), 100, 30));
+        assert!(is_secondary_bind(Some(&main_720), &aux_1024, Some(&main), 100, 30));
+        // Another bind of the main pair itself is NOT secondary (refreshes main).
+        let main_next = seen_at([2560, 720], 101, [11, 12, 13], formats);
+        assert!(!is_secondary_bind(Some(&main_720), &main_next, Some(&main), 101, 30));
+        // Once the main G-buffer goes stale past fresh frames, a new bind may replace it.
+        assert!(!is_secondary_bind(Some(&main_720), &aux_736, Some(&main), 131, 30));
+        // Before the first matched dispatch (main == None), do not suppress binds.
+        assert!(!is_secondary_bind(Some(&main_720), &aux_736, None, 100, 30));
     }
 
     #[test]
