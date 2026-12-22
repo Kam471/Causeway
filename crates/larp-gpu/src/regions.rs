@@ -494,35 +494,6 @@ pub(crate) fn taken_in(from: usize, to: usize) -> Vec<(usize, usize)> {
     meeting(&owned, from, to).filter(|r| r.2 == Owner::Taken).map(|(s, e, _)| (s.max(from), e.min(to))).collect()
 }
 
-/// The parts of `[from, to)` in no taken buffer, in order: what a window
-/// of title memory outside buffers may copy from title memory
-/// (`crate::shadow`), the rest being bytes the GPU keeps in a buffer's own
-/// copy. All of it while no buffer is taken (CNF Inevitable Build 1.0.17).
-pub(crate) fn outside_taken(from: usize, to: usize) -> Vec<(usize, usize)> {
-    if from >= to {
-        return Vec::new();
-    }
-    if !ANY_TAKEN.load(Acquire) {
-        return vec![(from, to)];
-    }
-    let owned = owned_map();
-    let mut parts = Vec::new();
-    let mut at = from;
-    // Lowest first (`meeting` gives them highest first).
-    let mut met: Vec<(usize, usize)> = meeting(&owned, from, to).filter(|r| r.2 == Owner::Taken).map(|r| (r.0, r.1)).collect();
-    met.reverse();
-    for (s, e) in met {
-        if s > at {
-            parts.push((at, s));
-        }
-        at = at.max(e);
-    }
-    if at < to {
-        parts.push((at, to));
-    }
-    parts
-}
-
 /// Clamps candidate loose window `[start, start + len)` to the maximal gap
 /// inside it containing `[address, end)` that overlaps no `Owner::Taken` range.
 /// Returns `None` if `[address, end)` itself touches a taken buffer.
@@ -1244,7 +1215,7 @@ pub(crate) fn refused(kind: Refused, at: usize, len: usize) {
 /// An ask of `[at, at + len)` made at `asker` that no buffer holds reaches
 /// into a taken buffer: it is answered with the window `[start, start +
 /// bytes)` of title memory outside buffers, which never copies title memory
-/// inside a taken buffer ([`outside_taken`]): what the ask reads there is not
+/// inside a taken buffer: what the ask reads there is not
 /// what the GPU holds (CNF Inevitable Build 1.0.17). Counted with [`REFUSED`]
 /// and said as an error, the first [`SAID_EACH`] one by one with the buffers
 /// met and the frame.
@@ -1674,27 +1645,6 @@ mod clamp_tests {
             clamp_in_map(&map, 0x3000_5000, 0x3000_6000, 0x3000_0000, 0x40_0000),
             None
         );
-    }
-
-    #[test]
-    fn outside_taken_returns_only_parts_in_no_taken_buffer() {
-        let base = 0x6b00_0000_0000usize;
-        let a = base;
-        let taken1 = base + 0x1000;
-        let taken2 = base + 0x2000;
-        assert!(take(taken1, 0x1000));
-        assert!(take(taken2, 0x1000));
-        assert_eq!(
-            outside_taken(a, a + 0x8000),
-            vec![(a, taken1), (taken2 + 0x1000, a + 0x8000)]
-        );
-        assert!(outside_taken(taken1 + 0x100, taken1 + 0x200).is_empty());
-        assert!(outside_taken(taken1 + 0x800, taken2 + 0x800).is_empty());
-        assert_eq!(outside_taken(taken1 - 0x800, taken2 + 0x800), vec![(taken1 - 0x800, taken1)]);
-        assert!(outside_taken(a, a).is_empty());
-        assert!(untake(taken1));
-        assert!(untake(taken2));
-        assert_eq!(outside_taken(a, a + 0x8000), vec![(a, a + 0x8000)]);
     }
 
     #[test]

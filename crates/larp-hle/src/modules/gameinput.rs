@@ -52,10 +52,6 @@ mod pad_tune;
 mod pad_poll;
 mod feel;
 mod haptics;
-// `ps5_feel_choice` normalizes the LARP_DS_PS5_FEEL switch for settings
-// wiring; this tree's settings/overlay modules do not call it yet.
-#[allow(unused_imports)]
-pub(crate) use feel::ps5_feel_choice;
 mod playstation;
 mod ps5_trigger;
 mod script;

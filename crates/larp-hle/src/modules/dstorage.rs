@@ -356,9 +356,6 @@ thread_local! {
 #[repr(C, align(8))]
 struct AlignedHint(windows_sys::Win32::Storage::FileSystem::FILE_IO_PRIORITY_HINT_INFO);
 
-static LOW_IO_PRIO_ACCEPTED: AtomicUsize = AtomicUsize::new(0);
-static LOW_IO_PRIO_REJECTED: AtomicUsize = AtomicUsize::new(0);
-
 /// Wine maps I/O priority hints to nothing useful and some versions reject
 /// them; keep its handles as they are.
 fn on_wine() -> bool {
@@ -373,9 +370,14 @@ fn on_wine() -> bool {
     })
 }
 
-/// A default-on switch: unset or anything but `0` / `off` is on.
+/// A default-on switch: unset or anything other than `""`/`0`/`off`/`false`/`no` is on.
 fn enabled(value: Option<&str>) -> bool {
-    value.map(str::trim).is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+    value.is_none_or(|v| {
+        !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "off" | "false" | "no"
+        )
+    })
 }
 
 fn default_on(flag: &OnceLock<bool>, name: &str) -> bool {
@@ -407,10 +409,10 @@ fn mip_normal_priority_enabled() -> bool {
     default_on(&ON, "LARP_DSTORAGE_MIP_NORMAL_PRIO")
 }
 
-/// Whether a read goes at normal I/O priority: texture mips (into a mip
-/// handle's transient buffer) and High/Realtime lanes.
+/// Whether a read goes at normal I/O priority: High/Realtime lanes always,
+/// and texture mips (into a mip handle's transient buffer) when `mip_normal` is on.
 fn read_is_foreground(mip_normal: bool, class: usize, into: Option<&Destination>) -> bool {
-    mip_normal && (class >= 2 || matches!(into, Some(Destination::Buffer(_))))
+    class >= 2 || (mip_normal && matches!(into, Some(Destination::Buffer(_))))
 }
 
 /// Which of a file's two reader pools a read uses: 0 bulk (low priority when
@@ -436,8 +438,6 @@ fn hint_low_io_priority(reader: &std::fs::File) {
             size_of::<FILE_IO_PRIORITY_HINT_INFO>() as u32,
         )
     } != 0;
-    let count = if accepted { &LOW_IO_PRIO_ACCEPTED } else { &LOW_IO_PRIO_REJECTED };
-    count.fetch_add(1, Ordering::Relaxed);
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
         tracing::info!(
@@ -2166,12 +2166,8 @@ fn fill_direct_plain(request: &Request, size: usize, out: &mut [u8]) -> Result<u
     Ok(size)
 }
 
-/// `ERROR_NO_SYSTEM_RESOURCES`: a short read under commit pressure can fail
-/// with it instead of returning bytes (vodka pull request 2619, skuza-oss).
-/// Windows also refuses reads for want of memory with these codes (act-mandy
+/// Windows refuses reads for want of memory with these codes (act-mandy
 /// f02ca7f2c, VODKA #4657): 8, 14, 1450 to 1453 and 1455.
-const NO_SYSTEM_RESOURCES: i32 = 1450;
-
 fn short_of_memory(error: &std::io::Error) -> bool {
     error.raw_os_error().is_some_and(|code| {
         [8, 14, 1450, 1451, 1452, 1453, 1455].contains(&code)
@@ -2493,25 +2489,28 @@ mod queue_tests {
         use super::{
             Destination, enabled, low_io_priority_enabled_from, read_is_foreground, reader_pool_index,
         };
-        // Default-on parser (LARP_DSTORAGE_MIP_NORMAL_PRIO): unset/anything but 0/off is on.
+        // Default-on parser (LARP_DSTORAGE_MIP_NORMAL_PRIO): unset/truthy is on.
         for on in [None, Some("1"), Some("on"), Some(" yes ")] {
             assert!(enabled(on), "{on:?}");
         }
-        for off in [Some("0"), Some("off"), Some(" OFF ")] {
+        for off in [Some(""), Some("0"), Some("off"), Some(" OFF "), Some("false"), Some(" no ")] {
             assert!(!enabled(off), "{off:?}");
         }
         // LARP_DSTORAGE_LOW_IO_PRIO is off unless explicitly set; Wine keeps normal handles.
         assert!(!low_io_priority_enabled_from(None, false));
         assert!(!low_io_priority_enabled_from(Some("0"), false));
+        assert!(!low_io_priority_enabled_from(Some(""), false));
+        assert!(!low_io_priority_enabled_from(Some("false"), false));
         assert!(!low_io_priority_enabled_from(Some("1"), true));
         assert!(low_io_priority_enabled_from(Some("1"), false));
         assert!(low_io_priority_enabled_from(Some(" ON "), false));
-        // Mip (transient buffer) and High/Realtime lane reads take the normal-priority handle.
+        // Mip (transient buffer) when mip_normal is on, and High/Realtime lane reads always.
         assert!(!read_is_foreground(true, 1, None));
         assert!(!read_is_foreground(true, 0, Some(&Destination::Title)));
         assert!(read_is_foreground(true, 2, None));
         assert!(read_is_foreground(true, 3, Some(&Destination::Title)));
-        assert!(!read_is_foreground(false, 3, None));
+        assert!(read_is_foreground(false, 3, None));
+        assert!(!read_is_foreground(false, 1, None));
         // Split: pool 0 bulk (low), pool 1 foreground (normal); off: one pool.
         assert_eq!(reader_pool_index(false, false), 0);
         assert_eq!(reader_pool_index(false, true), 0);
