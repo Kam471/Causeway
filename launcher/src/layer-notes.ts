@@ -922,4 +922,69 @@ export const layerNotes: Record<string, Impact> = {
     "On by default. Keeps a 32-phase minimum jitter sequence for Ray Reconstruction even at higher render scales.",
     "Turn off to restore the older 8-phase minimum.",
   ),
+  LARP_VRAM_TRIM: note(
+    "Trim idle video memory proactively in the background.",
+    "Age-tiered background trimmer releases stale caches, cold shadow buffers, cold textures and spare ray tracing slabs before VRAM reaches hard budget limits.",
+    "Reduces spikes during long sessions on 12 to 16 GB cards; turn off to compare older eviction timing.",
+  ),
+  LARP_MID_TIER_COMPACT: note(
+    "Compact fragmented 32 MiB streamed texture heaps on cards under 16 GiB.",
+    "On by default on 8 to 16 GB cards. Relocates textures out of sparse 32 MiB heaps into fuller ones so emptied heaps return to the driver.",
+    "Reclaims hundreds of megabytes of stranded texture-heap holes during long drives; turn off to compare.",
+  ),
+  LARP_COMMIT_GIVE_BACK: note(
+    "Reclaim spare pools and retry once after an out-of-memory refusal.",
+    "When a GPU heap allocation is refused, the layer reclaims spare cached memory once and retries the allocation before failing.",
+    "Helps avoid spurious out-of-memory refusals under transient spikes; turn off to fail immediately.",
+  ),
+  LARP_CARD_POOL: note(
+    "Pack small device-local buffers into shared 4 MiB heaps.",
+    "On by default. Places small overwrite-before-read UAV buffers into shared 4 MiB heaps so individual allocations do not waste VRAM or kernel handles.",
+    "Turn off to fall back to individual committed buffers for comparison.",
+  ),
+  LARP_UPSCALER_ROOM_MB: note(
+    "Reserve VRAM headroom for upscaler and frame generation under the placement cap.",
+    "Sets how many megabytes of headroom to keep below the card placement cap for frame generation and upscaler working sets.",
+    "Auto reserves room on smaller budgets under 16 GiB; set explicitly to tune headroom on any card.",
+  ),
+  LARP_DLSS_SR_IDLE_RELEASE: note(
+    "Release the idle DLSS Super Resolution feature while Ray Reconstruction runs.",
+    "Frees the unused Super Resolution working set when Ray Reconstruction is active so both denoisers do not sit in VRAM together.",
+    "Saves VRAM under DLSS-RR; turn off to keep SR allocated for faster toggling.",
+  ),
+  LARP_LOW_MEMORY: note(
+    "Enable low-memory VRAM guards and tighter feature retention.",
+    "Treats the session as memory-constrained so optional upscaler and cache headroom checks act conservatively.",
+    "Leave off unless diagnosing or playing on a tight VRAM budget.",
+  ),
+  LARP_KEPT_FLOOR_MB: note(
+    "Keep a small retained mip cache floor even over the VRAM budget.",
+    "Sets the minimum megabytes of kept texture mips preserved during over-budget eviction. Default 0 allows full eviction under pressure.",
+    "Raising the floor trades VRAM headroom against repeated texture reloads.",
+  ),
+  LARP_KEPT_RAM_GATE: note(
+    "Gate the large kept texture mip cache on free system RAM and commit.",
+    "On by default. Scales down or skips large kept-mip caches when system RAM or commit headroom is tight.",
+    "Turn off to ignore host RAM headroom when sizing the kept mip cache.",
+  ),
+  LARP_RT_OWN_COMPACTION: note(
+    "Compact static ray-tracing BLAS structures to save VRAM.",
+    "On by default on supported GPUs. Compacts static acceleration structures after build, reducing BLAS VRAM substantially.",
+    "Turn off to keep uncompacted static BLAS allocations for comparison.",
+  ),
+  LARP_RT_SPARE_SLABS: note(
+    "Cap how many spare ray-tracing slabs stay pooled.",
+    "Limits retained spare RT slabs and lets the VRAM trimmer release idle ones when pressure rises. Default 4, capped at 32.",
+    "Lower values save VRAM; higher values reduce slab reallocations during heavy streaming.",
+  ),
+  LARP_RT_TRANSIENT_POOL: note(
+    "Reuse transient UAV scratch buffers across ray-tracing recording calls.",
+    "Pools temporary ray-tracing UAV buffers between recording passes instead of creating and dropping them each frame.",
+    "Reduces allocation churn and transient VRAM spikes.",
+  ),
+  LARP_GATHER_BARRIERS: note(
+    "Choose barrier grouping for BVH gather dispatches.",
+    "Accepts auto, on or off. Auto enables extra gather barriers on non-NVIDIA GPUs for safe synchronization.",
+    "Leave on auto unless comparing synchronization behavior on your GPU.",
+  ),
 }

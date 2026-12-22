@@ -25,6 +25,17 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 69,
+    addedSwitches: ['LARP_VRAM_TRIM', 'LARP_MID_TIER_COMPACT', 'LARP_COMMIT_GIVE_BACK', 'LARP_CARD_POOL', 'LARP_UPSCALER_ROOM_MB', 'LARP_DLSS_SR_IDLE_RELEASE', 'LARP_LOW_MEMORY', 'LARP_KEPT_FLOOR_MB', 'LARP_KEPT_RAM_GATE', 'LARP_RT_OWN_COMPACTION', 'LARP_RT_SPARE_SLABS', 'LARP_RT_TRANSIENT_POOL', 'LARP_GATHER_BARRIERS'],
+    name: 'Beer RR motion fix, VRAM leak fix and Streamline FG recovery',
+    summary: 'Fix Beer RR stale surface-guide correlation during camera motion, fix a monotonic fed-CBV prelude slab VRAM leak, port larp-more-better v0.8.1 VRAM trimming, live texture-heap compaction and RT optimizations, stop Streamline result-39 frame-gen storms, and fix preset conflicts.',
+    groups: [
+      { title: 'Beer RR and Ray Reconstruction', items: ['Match Beer RR glass and water surface captures by exact BootFrame key instead of a 4-frame lag window so moving cameras and cars never reuse stale glass guides.', 'Keep multi-frame prepass ray bindings across concurrent recording threads, wire opt-in MotionVectorsReflection (LARP_RR_RAW_SPECMV), require exact render size for RR feature reuse, run mask_combine before guide decode, and stop transient secondary G-buffer binds from hijacking the main G-buffer.'] },
+      { title: 'VRAM leak fix and LMB v0.8.1 optimizations', items: ['Fix an unbounded VRAM leak in fed-CBV prelude snapshots that orphaned 64 KiB device-local slabs across command-list resets during long sessions.', 'Port live 32 MiB texture-heap compaction (LARP_MID_TIER_COMPACT), full age-tiered background VRAM trimming of cold textures, shadow buffers, kept mips and empty heaps (LARP_VRAM_TRIM), OOM reclaim and retry (LARP_COMMIT_GIVE_BACK), small device-local buffer pooling (LARP_CARD_POOL), idle DLSS-SR release and 512 MiB FG placement headroom (LARP_UPSCALER_ROOM_MB).', 'Port static ray-tracing BLAS compaction (LARP_RT_OWN_COMPACTION), RT optimization and scratch reuse passes, bounded RT spare slabs and transient pool, and fix RT staging slot retention and over-budget mip hole-crediting on 16 GB cards.'] },
+      { title: 'Frame generation and launcher presets', items: ['Back off repeated Streamline result-39 refusals, stop same-frame multi-call step-down spam, release FG buffers on sustained VRAM exhaustion, and restore full FG multiplier once VRAM headroom returns.', 'Remove LARP_RT_PRESET=fast and LARP_RT_ULTRA=crisp conflicts from Balanced and Ultra presets and cap kept mip presets to 512 MiB (256 MiB on Low with LARP_ALIAS_SHARE=1).'] },
+    ],
+  },
+  {
     version: 68,
     addedSwitches: ['LARP_RR_SANITIZE_COLOR', 'LARP_DLSS_RR_MASK', 'LARP_DLSS_JITTER_32'],
     name: 'Beer RR 1:1 fix, shader compiler correctness and launcher cleanup',
