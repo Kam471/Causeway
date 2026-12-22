@@ -888,9 +888,9 @@ export const layerNotes: Record<string, Impact> = {
     "Turn off for the old strict parser.",
   ),
   LARP_SAMPLER_UPSCALER_BIAS: note(
-    "Keep the title upscaler LOD bias on material textures.",
-    "On by default. Adds the title's second LOD bias word to material samplers so fine texture detail stays when upscaling. Turn off to ignore that word and restore the softer old sampling.",
-    "Default on; affects dynamic sampler bias only.",
+    "Add the title's extra upscaler LOD bias to material textures.",
+    "Off by default. Adds the title's second LOD bias word to dynamic samplers. Can sharpen distant textures under upscaling, or add shimmer and moire with DLSS Ray Reconstruction.",
+    "Default off; opt in if you want sharper mip selection.",
   ),
   LARP_RR_CAMERA_RH: note(
     "Use a right-handed RR camera matrix sanity check.",
@@ -906,5 +906,20 @@ export const layerNotes: Record<string, Impact> = {
     "Lower streamed texture detail under sustained VRAM pressure.",
     "On by default. Adapts streamed texture detail under sustained allocation refusals, over-target or over-budget card use, with hysteresis and recovery.",
     "Not measured on this rig yet; turn off to keep fixed texture detail.",
+  ),
+  LARP_RR_SANITIZE_COLOR: note(
+    "Clamp NaN, Inf and extreme HDR pixels before DLSS Ray Reconstruction.",
+    "On by default. Sanitizes the HDR color buffer before NGX so invalid raw-reflection pixels cannot poison temporal history into bright noisy blobs.",
+    "Turn off only for A/B debugging.",
+  ),
+  LARP_DLSS_RR_MASK: note(
+    "Feed combined reactive, transparency and HDR firefly masks to DLSS Ray Reconstruction.",
+    "Defaults to bias mode. Combines the title's reactive and transparency masks with a 3x3 HDR firefly guard into DLSS-RR's bias mask.",
+    "Set off to disable the mask pass, or responsivity for alternate binding.",
+  ),
+  LARP_DLSS_JITTER_32: note(
+    "Use at least 32 jitter phases for DLSS Ray Reconstruction.",
+    "On by default. Keeps a 32-phase minimum jitter sequence for Ray Reconstruction even at higher render scales.",
+    "Turn off to restore the older 8-phase minimum.",
   ),
 }

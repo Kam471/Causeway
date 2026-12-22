@@ -4566,7 +4566,7 @@ impl State {
         });
         if watch_gbuffer {
             gbuffer.0[8] = u32::from(self.depth != 0);
-            crate::gbuffer::targets_bound(&gbuffer.0, &gbuffer.1);
+            crate::gbuffer::targets_bound_with_depth(&gbuffer.0, &gbuffer.1, self.depth);
         }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
         // SAFETY: an open list; the views were just made.
