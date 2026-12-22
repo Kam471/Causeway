@@ -477,6 +477,11 @@ pub(crate) fn capture_view_lease<R>(make: impl FnOnce() -> R) -> (R, Option<Arc<
     if crate::host::host_if_initialized().is_some_and(|host| !capture_enabled(host)) {
         return (make(), None);
     }
+    capture_view_lease_unconditional(make)
+}
+
+#[inline]
+fn capture_view_lease_unconditional<R>(make: impl FnOnce() -> R) -> (R, Option<Arc<DirectLease>>) {
     let _scope = ViewLeaseScope(VIEW_LEASE.replace(Some(None)));
     let result = make();
     (result, VIEW_LEASE.take().flatten())
@@ -877,24 +882,25 @@ mod tests {
 
     #[test]
     fn capture_view_lease_retains_reusability_and_fullest_slab_drains_sparse() {
-        let lease = Arc::new(DirectLease {
+        // Wrap in ManuallyDrop so a synthetic slab_id never touches the global
+        // UPLOADED pool on Drop (including during unwind).
+        let lease = std::mem::ManuallyDrop::new(Arc::new(DirectLease {
             kind: PoolKind::Uploaded,
             slab_id: 999_999,
             offset: 0,
             alloc_len: ALIGN,
             rebar: false,
             exported: AtomicBool::new(false),
-        });
-        let ((), captured) = capture_view_lease(|| note_view_lease(&lease));
-        let captured = captured.expect("capture_view_lease must capture the exact DirectLease");
+        }));
+        let ((), captured) = capture_view_lease_unconditional(|| note_view_lease(&lease));
+        let captured = std::mem::ManuallyDrop::new(
+            captured.expect("capture_view_lease_unconditional must capture the exact DirectLease"),
+        );
         assert!(Arc::ptr_eq(&captured, &lease));
         assert!(!lease.exported.load(Ordering::Relaxed), "captured view lease must NOT mark slice exported");
         // Resource-only observation marks exported.
         note_view_lease(&lease);
         assert!(lease.exported.load(Ordering::Relaxed), "uncaptured view lease must mark slice exported");
-        // Avoid touching global UPLOADED pool on Drop in this unit test.
-        std::mem::forget(captured);
-        std::mem::forget(lease);
 
         let mut pool = SlabPool::<()>::new();
         pool.slabs.insert(1, Slab { backing: (), ranges: SlabRanges::default() });
