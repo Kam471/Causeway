@@ -892,4 +892,19 @@ export const layerNotes: Record<string, Impact> = {
     "On by default. Adds the title's second LOD bias word to material samplers so fine texture detail stays when upscaling. Turn off to ignore that word and restore the softer old sampling.",
     "Default on; affects dynamic sampler bias only.",
   ),
+  LARP_RR_CAMERA_RH: note(
+    "Use a right-handed RR camera matrix sanity check.",
+    "Off by default. An opt-in algebraically equivalent right-handed camera pair for A/B testing of DLSS Ray Reconstruction cameras.",
+    "A/B only; leave off for normal play.",
+  ),
+  LARP_RR_DECODE_RING: note(
+    "Keep several RR guide output sets sized by VRAM and render size.",
+    "On by default. A VRAM and render-size gated output ring for RR guide decode; transient allocation misses fall back for the frame without latching RR broken.",
+    "Turn off to restore the old single output set.",
+  ),
+  LARP_VRAM_PRESSURE: note(
+    "Lower streamed texture detail under sustained VRAM pressure.",
+    "On by default. Adapts streamed texture detail under sustained allocation refusals, over-target or over-budget card use, with hysteresis and recovery.",
+    "Not measured on this rig yet; turn off to keep fixed texture detail.",
+  ),
 }

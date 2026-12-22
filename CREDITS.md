@@ -328,3 +328,13 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ### Causeway 2.13.2
 
 - [GimzzyLarp](https://git.gtahub.st/gimzzy/GimzzyLarp) `a70cd23` (Palmline, DismalWraps, GPL-3.0, commit `b7661fc`) supplied the steady full-press latch for DualSense triggers, adapted to Causeway's existing 95% full-press stretch on the HID and SDL pad paths behind the existing `LARP_DS_FULL_PRESS` switch.
+
+### Causeway 2.14.0
+
+- [VODKA v0.9.0](https://github.com/skuza-oss/vodka) morning commits (skuza and contributors, GPL-3.0-or-later): `8f6d27d9` null XTaskQueueGetPort guard; `ff08ad60`/`e9debac0` raw mouse reclaim and tolerant bindings startup; `ed4f9fb6` settings inline comments and key aliases; `aaca4bfe` effective-FG pacing suspension; `951d0324` full-detail reflections (adapted to existing RT Ultra table); `4740ce7b` launcher unreadable-config backup adapted; `b968b0ac` DXCache repeat probe adapted.
+- [Mothercore](https://github.com/motherforge/mothercore) v0.4.0-rc3..rc6 (GPL-3.0-or-later): `9ab8df8` FSR reset after an unrecorded/failed dispatch; `fd6a3c3` achievements token out-pointer; `d9da3bc` unused-upscaler reporting hunk.
+- [larpcity/larp](https://github.com/larpcity/larp) PR #691 (`97906ba0`, contributors, GPL-3.0-or-later): shared xasync monitor snapshots (perf only).
+- [Shiraz 2.8](https://github.com/2archiver/Shiraz) `1c58a3e` (2archiver, GPL-3.0-or-later): driver-cache working-set settle after pipelines.
+- [act-mandy](https://github.com/act-mandy) morning commits (contributors, GPL-3.0-or-later): `4a3b82255` jitter phase rounding; `f874678c2` HDR display selection and SDR range (Darner `75bc2fe2`/`01760cfa`); `57795626d` missing MicrosoftGame.config fallback (Darner `4d2c35a2`); `f02ca7f2c` memory-refused DirectStorage reads (VODKA #4657); `eacde9d81` DLSS-G resource release on turn-off (VODKA #4814).
+- [larp-more-better v0.8.1](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.8.1) (Beer, GPL-3.0-or-later): `RecordError` split, `LARP_RR_CAMERA_RH`, RR decode output ring (`LARP_RR_DECODE_RING`) and adapted streaming pressure state machine (`LARP_VRAM_PRESSURE`).
+- [Darner](https://github.com/TrustNo1/Darner) #1168 compact pixel exports already covered in `larp-shader`; #1160 lighting modules absent here.

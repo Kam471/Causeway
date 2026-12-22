@@ -24,6 +24,12 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(67, "LARP_MNK_TOLERANT", r#""0""#),
+    row(67, "LARP_FULL_REFLECTIONS", r#""1""#),
+    row(67, "LARP_SAMPLER_UPSCALER_BIAS", r#""0""#),
+    row(67, "LARP_RR_CAMERA_RH", r#""1""#),
+    row(67, "LARP_RR_DECODE_RING", r#""0""#),
+    row(67, "LARP_VRAM_PRESSURE", r#""0""#),
     row(64, "LARP_MFG_BUILTIN", r#""0""#),
     row(64, "LARP_D3D12_BG_MODE", r#""default""#),
     row(64, "LARP_SAVE_RETRY", r#""0""#),
@@ -444,7 +450,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 187);
+        assert_eq!(names.len(), 193);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
