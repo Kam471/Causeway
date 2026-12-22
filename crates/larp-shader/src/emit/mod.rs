@@ -296,7 +296,7 @@ pub(crate) fn host_nvidia() -> bool {
 }
 
 /// Whether the host GPU is AMD (PCI vendor 0x1002).
-pub(crate) fn host_is_amd() -> bool {
+pub fn host_is_amd() -> bool {
     HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed) == AMD
 }
 
