@@ -1809,6 +1809,24 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep the title upscaler LOD bias on material textures.',
     detail: 'On by default. Adds the title second LOD bias word to material samplers, keeping fine detail when upscaling as the title asks. Off ignores that word and looks softer. Runtime-only in the warm manifest; no shader cache change.',
   },
+  LARP_RR_CAMERA_RH: {
+    fps: 'not measured', risk: 'safe', why: 'Off: an opt-in camera convention A/B check.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Use a right-handed RR camera matrix sanity check.',
+    detail: 'Off by default. Converts the left-handed WorldToView and ViewToClip pair by diag(1, 1, -1, 1), algebraically equivalent, for A/B testing. No title data or shader change.',
+  },
+  LARP_RR_DECODE_RING: {
+    fps: 'not measured', risk: 'safe', why: 'On: bounded RR guide output ring sized by VRAM and render size.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Keep several RR guide output sets sized by VRAM and render size.',
+    detail: 'On by default. A VRAM and render-size gated output ring for RR guide decode: one set on 12 GiB or less or 4K on 16 GiB, two on 16 GiB below 4K, three on larger cards below 4K. Transient allocation failures fall back for the frame without latching RR broken. Set to 0 for the old single set.',
+  },
+  LARP_VRAM_PRESSURE: {
+    fps: 'not measured', risk: 'watch', why: 'On: adapts streamed texture detail under sustained VRAM pressure.',
+    speed: 'meh', picture: 'meh', pictureText: 'may lower detail under pressure',
+    simple: 'Lower streamed texture detail under sustained VRAM pressure.',
+    detail: 'On by default. A streaming pressure state machine lowers texture detail under sustained allocation refusals, over-target or over-budget use, with hysteresis and recovery. Off keeps every band at texture detail. Not measured on this rig yet.',
+  },
 }
 
 /** switches with no measurement: a plain sentence, and a fix where reading the comment alone

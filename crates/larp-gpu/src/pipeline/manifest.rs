@@ -271,6 +271,15 @@ const RUNTIME_ONLY: &[&str] = &[
     // VODKA texture sharpness): dynamic sampler descriptor bookkeeping only;
     // no pipeline description follows from it.
     "LARP_SAMPLER_UPSCALER_BIAS",
+    // RR camera handedness A/B (LARP_RR_CAMERA_RH, LMB v0.8.1): NGX parameter
+    // math only; no pipeline description follows from it.
+    "LARP_RR_CAMERA_RH",
+    // RR guide decode output ring (LARP_RR_DECODE_RING, LMB v0.8.1): resource
+    // retention only; no pipeline description follows from it.
+    "LARP_RR_DECODE_RING",
+    // Streaming card-memory pressure state (LARP_VRAM_PRESSURE, LMB v0.8.1):
+    // title quality-table detail selection only; no pipeline description follows.
+    "LARP_VRAM_PRESSURE",
     // Lock-free watch fast path (LARP_WATCH_LOCKFREE, VODKA PR #2867):
     // spans bookkeeping only; no pipeline description follows from it.
     "LARP_WATCH_LOCKFREE",

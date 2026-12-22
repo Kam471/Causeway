@@ -25,6 +25,17 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 67,
+    addedSwitches: ['LARP_FULL_REFLECTIONS', 'LARP_MNK_TOLERANT', 'LARP_SAMPLER_UPSCALER_BIAS', 'LARP_RR_CAMERA_RH', 'LARP_RR_DECODE_RING', 'LARP_VRAM_PRESSURE'],
+    name: 'Morning upstream fixes, RR guide ring and streaming pressure',
+    summary: 'Port the morning fork fixes from VODKA, Mothercore, larpcity, Shiraz and act-mandy, plus full-detail reflections, tolerant bindings, an RR guide output ring and streaming memory pressure from larp-more-better v0.8.1.',
+    groups: [
+      { title: 'Picture and Ray Reconstruction', items: ['Full-detail reflections trace on the full grid at every quality level (LARP_FULL_REFLECTIONS, off by default); texture sharpness and 16x anisotropic filtering are exposed.', 'The RR guide decode output ring is sized by VRAM and render size, and transient decode misses fall back without latching RR broken.', 'DLSS jitter phases round up to NVIDIA\'s 18 Quality and 24 Balanced phases; DLSS-G frees its resources when turned off; effective frame generation suspends adaptive pacing and VSync holds.'] },
+      { title: 'Loading, memory and stability', items: ['Streaming texture pressure adapts detail under sustained allocation refusals or over-target card use with hysteresis and recovery (LARP_VRAM_PRESSURE, on by default).', 'Driver-cache settle after pipelines, FSR history reset after skipped/failed dispatches, DirectStorage memory-refused read retries, missing MicrosoftGame.config fallback and HDR display selection.', 'Shared xasync monitor snapshots, null XTaskQueueGetPort guard and achievements token out-pointer.'] },
+      { title: 'Input and launcher', items: ['Tolerant bindings.ini startup keeps keyboard and mouse on past one bad line (LARP_MNK_TOLERANT, on by default), and MB4/MB5/BKSP aliases work.', 'Raw mouse reclaim after overlays, settings menu inline comments preserved, and unreadable launcher.json bytes backed up before overwrite.'] },
+    ],
+  },
+  {
     version: 66,
     name: 'Steady DualSense triggers at full press',
     summary: 'A DualSense trigger held at its end now stays full until let back below 80% of its travel, so trigger resistance and vibration cannot make the throttle flicker or the automatic gearbox shift by itself.',
