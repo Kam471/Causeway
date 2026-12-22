@@ -388,6 +388,49 @@ fn check_nvprofile(paths: &Paths) -> Check {
 }
 
 const DEFENDER_MARKER: &str = ".causeway-defender-excluded";
+const DEFENDER_PROCESS_MARKER: &str = ".causeway-defender-process-excluded";
+
+/// Whether the marker file names `exe` as the game layer path already excluded from Defender's
+/// process scans (adapted from larp-rtx `c5d6ac55`: a process exclusion skips the files that
+/// program opens, while other programs' access to them is still scanned).
+fn defender_process_marked(exe: &Path, marker: &Path) -> bool {
+    std::fs::read_to_string(marker)
+        .ok()
+        .is_some_and(|text| text.lines().next().is_some_and(|line| line.trim() == exe.to_string_lossy()))
+}
+
+fn defender_process_check(paths: &Paths, cache: Option<&Path>) -> Check {
+    let title = "Defender and the game process";
+    if !paths.found || !paths.exe.is_file() {
+        return Check::new("defender-process", title, Tone::Info, "The game layer executable was not found.");
+    }
+    let Some(dir) = cache else {
+        return Check::new("defender-process", title, Tone::Info, "The daily script names no cache folder.");
+    };
+    if defender_process_marked(&paths.exe, &dir.join(DEFENDER_PROCESS_MARKER)) {
+        return Check::new(
+            "defender-process",
+            title,
+            Tone::Ok,
+            format!("Excluded from Windows Defender process scans (set from this launcher): {}.", paths.exe_name()),
+        );
+    }
+    Check::new(
+        "defender-process",
+        title,
+        Tone::Info,
+        format!(
+            "Defender scans the game files {} reads and the shader cache it writes. A process exclusion makes Defender skip the files {} itself opens; other programs' access is still scanned. Windows asks for administrator rights once.",
+            paths.exe_name(),
+            paths.exe_name()
+        ),
+    )
+    .fix("Exclude the game", true, false)
+}
+
+fn check_defender_process(paths: &Paths) -> Check {
+    defender_process_check(paths, rig::cache_dir(paths).as_deref())
+}
 
 fn check_defender(paths: &Paths) -> Check {
     let title = "Defender and the shader cache";
@@ -1065,6 +1108,7 @@ pub fn run_checks(paths: &Paths) -> Vec<Check> {
         check_hags(paths),
         check_pagefile(),
         check_defender(paths),
+        check_defender_process(paths),
         check_apps(&procs),
         check_disk(paths),
     ];
@@ -1113,6 +1157,20 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join(DEFENDER_MARKER), b"excluded from Windows Defender by Causeway PC setup\n");
             Ok(format!("Defender now skips {}.", dir.display()))
+        }
+        "defender-process" => {
+            let Some(dir) = rig::cache_dir(paths) else { bail!("The daily script names no cache folder") };
+            if !paths.exe.is_file() {
+                bail!("The game layer executable was not found");
+            }
+            let exe = paths.exe.to_string_lossy();
+            let code = elevated(&format!("Add-MpPreference -ExclusionProcess {}", quote_ps(&exe)))?;
+            if code != 0 {
+                bail!("Defender refused the exclusion (exit {code})");
+            }
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join(DEFENDER_PROCESS_MARKER), format!("{exe}\n"));
+            Ok(format!("Defender now skips files {} opens.", paths.exe_name()))
         }
         "hags" => {
             let code = elevated(&format!("Set-ItemProperty -Path 'Registry::{GRAPHICS_KEY}' -Name HwSchMode -Type DWord -Value 2"))?;
@@ -1178,6 +1236,16 @@ fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
             (
                 format!("Add-MpPreference -ExclusionPath {} -ErrorAction Stop", quote_ps(&dir.to_string_lossy())),
                 "Defender skips the shader cache.".into(),
+            )
+        }
+        "defender-process" => {
+            let Some(_dir) = rig::cache_dir(paths) else { bail!("The daily script names no cache folder") };
+            if !paths.exe.is_file() {
+                bail!("The game layer executable was not found");
+            }
+            (
+                format!("Add-MpPreference -ExclusionProcess {} -ErrorAction Stop", quote_ps(&paths.exe.to_string_lossy())),
+                format!("Defender skips files {} opens.", paths.exe_name()),
             )
         }
         "hags" => (
@@ -1282,6 +1350,37 @@ mod tests {
         assert!(check.detail.contains("OptiScaler") && check.detail.contains("bin\\OptiScaler.ini"), "{}", check.detail);
         assert_eq!(check.fix, Some("Move them aside"));
         assert!(!check.admin && !check.reboot);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn defender_process_row_is_optional_and_tracks_the_excluded_exe() {
+        let root = std::env::temp_dir().join(format!("causeway-defender-pcsetup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("play").join("bin");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(bin.join("launch-200-fix.ps1"), b"").unwrap();
+        std::fs::write(bin.join("larp-200-fix.exe"), b"").unwrap();
+        let paths = Paths::at(root.clone());
+        let fresh = defender_process_check(&paths, Some(&cache));
+        assert_eq!(fresh.id, "defender-process");
+        assert_eq!(fresh.tone, Tone::Info);
+        assert_eq!(fresh.fix, Some("Exclude the game"));
+        assert!(fresh.admin && !fresh.reboot);
+        assert!(fresh.detail.contains("larp-200-fix.exe"), "{}", fresh.detail);
+        // A marker naming another path (a moved folder) asks again.
+        let marker = cache.join(DEFENDER_PROCESS_MARKER);
+        std::fs::write(&marker, "D:\\Old\\play\\bin\\larp-200-fix.exe\n").unwrap();
+        assert_eq!(defender_process_check(&paths, Some(&cache)).tone, Tone::Info);
+        std::fs::write(&marker, format!("{}\n", paths.exe.display())).unwrap();
+        let done = defender_process_check(&paths, Some(&cache));
+        assert_eq!(done.tone, Tone::Ok);
+        assert!(done.fix.is_none() && done.detail.contains("larp-200-fix.exe"));
+        assert_eq!(defender_process_check(&paths, None).tone, Tone::Info);
+        std::fs::remove_file(paths.exe.as_path()).unwrap();
+        assert_eq!(defender_process_check(&paths, Some(&cache)).tone, Tone::Info);
         let _ = std::fs::remove_dir_all(&root);
     }
 
