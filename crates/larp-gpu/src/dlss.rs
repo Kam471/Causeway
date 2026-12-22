@@ -295,10 +295,18 @@ pub fn render_frame_begins(token: u64) {
 /// before it was told anything (for the settings menu): [`OWN`], [`DLSS`]
 /// or [`FSR`].
 pub(crate) fn upscaler() -> u32 {
-    upscaler_of(match TAKEN.load(Relaxed) {
+    let told = match TAKEN.load(Relaxed) {
         NOT_TAKEN => asked_for(),
         taken => taken,
-    })
+    };
+    shown_as(wanted() && NOT_USED.get().is_none(), upscaler_of(told))
+}
+
+/// The upscaler shown for `told`: the title's own where the layer's is not
+/// used in this run (off by the variable, or not hooked), as [`answers`] has it.
+/// Mothercore d9da3bc.
+fn shown_as(used: bool, told: u32) -> u32 {
+    if used { told } else { OWN }
 }
 
 /// DLSS or FSR answers as the title was last told, or as asked before it
@@ -1436,8 +1444,7 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             if render == 0 || out.is_null() {
                 return FFX_PARAMETER;
             }
-            // As FSR: 8 times the ratio of pixel areas.
-            let count = (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32;
+            let count = phase_count(render, display);
             // SAFETY: the title's out pointer.
             unsafe { out.write(count) };
             FFX_OK
@@ -1477,6 +1484,16 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             FFX_UNKNOWN_DESCTYPE
         }
     }
+}
+
+/// Jitter phases for a render width and an output width: 8 times the ratio
+/// of the pixel areas, rounded up. NVIDIA's DLSS guide lists 18 for Quality,
+/// 24 for Balanced and 32 for Performance; rounded down, Quality had 17 and
+/// Balanced 23. In whole numbers, so an exact ratio stays exact.
+/// From act-mandy 4a3b82255 (Darner b5efc9e3).
+fn phase_count(render: u32, display: u32) -> i32 {
+    let phases = (8 * u128::from(display).pow(2)).div_ceil(u128::from(render).pow(2));
+    i32::try_from(phases).unwrap_or(i32::MAX)
 }
 
 fn once_unknown(call: &str, kind: u64) {
@@ -1986,7 +2003,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                         }
                         Some((outputs, has_hit))
                     }
-                    Err(why) => {
+                    Err(error) => {
+                        let why = error.why();
                         // A raw evaluate that fails leaves stock Ray Reconstruction
                         // alone; a boot raw failure also taints its boot frame.
                         if let Some(frame) = boot_raw {
@@ -1995,10 +2013,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                         } else if raw_route {
                             raw_rr_failed(why, None);
                         } else {
-                            // An RR feature without guides is not evaluated: this
-                            // frame keeps the last picture, the next ones go to
-                            // Super Resolution.
-                            rr_broke(why);
+                            handle_rrdecode_error(
+                                error,
+                                |why| rr_broke(why),
+                                |why| rr_fell_back(Some(why), render, None),
+                            );
                         }
                         state.after_foreign(list);
                         return;
@@ -2015,7 +2034,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             if let (Some((outputs, has_hit)), Some((_, camera))) = (&guides, &rr_inputs) {
                 let reactive = outputs.reactive.as_ref().map(ID3D12Resource::as_raw);
                 let mut kept = feature.camera.lock().unwrap_or_else(|e| e.into_inner());
-                *kept = *camera;
+                *kept = if rr_camera_rh() { apply_rr_camera_rh(*camera) } else { *camera };
                 // The feature's own copy: it lives as long as the map.
                 bind_rr_guide_params(
                     &map,
@@ -2197,6 +2216,20 @@ fn rr_broke(why: &'static str) {
     crate::rrdecode::release_unused_targets();
     if latch_rr_broken(false, &RR_BROKEN, &RR_EVER_BROKEN) {
         tracing::warn!("DLSS Ray Reconstruction failed ({why}); DLSS Super Resolution does the upscaling from now on");
+    }
+}
+
+/// Routes a guide decode failure: transient allocation/readiness misses fall
+/// back for this frame without latching RR broken; compile failures latch it
+/// (LMB v0.8.1 `RecordError` split).
+fn handle_rrdecode_error(
+    error: crate::rrdecode::RecordError,
+    on_permanent: impl FnOnce(&'static str),
+    on_transient: impl FnOnce(&'static str),
+) {
+    match error {
+        crate::rrdecode::RecordError::Transient(why) => on_transient(why),
+        crate::rrdecode::RecordError::Permanent(why) => on_permanent(why),
     }
 }
 
@@ -2639,6 +2672,41 @@ fn note_raw_camera_origin(
 /// Unconditionally writes `DLSSD.SpecularHitDistance` (to null when the
 /// hit-distance guide is disabled or unavailable this frame) so stale bindings
 /// never persist across frames or resizes (ported from LMB v0.8.1).
+/// `LARP_RR_CAMERA_RH=1`: opt-in right-handed (`-Z` forward) view/clip
+/// matrix sanity check for A/B testing (LMB v0.8.1).
+#[doc(hidden)]
+pub fn parse_rr_camera_rh(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes" | "rh")
+    )
+}
+
+fn rr_camera_rh() -> bool {
+    static RH: OnceLock<bool> = OnceLock::new();
+    *RH.get_or_init(|| {
+        let on = parse_rr_camera_rh(std::env::var("LARP_RR_CAMERA_RH").ok().as_deref());
+        if on {
+            tracing::info!("DLSS Ray Reconstruction: using right-handed camera convention (LARP_RR_CAMERA_RH=1)");
+        }
+        on
+    })
+}
+
+/// Converts a left-handed row-vector `[WorldToView, ViewToClip]` pair into an
+/// algebraically equivalent right-handed pair by multiplying by
+/// `diag(1, 1, -1, 1)` (LMB v0.8.1).
+#[doc(hidden)]
+pub fn apply_rr_camera_rh([mut to_view, mut to_clip]: [[[f32; 4]; 4]; 2]) -> [[[f32; 4]; 4]; 2] {
+    for row in &mut to_view {
+        row[2] = -row[2];
+    }
+    for col in &mut to_clip[2] {
+        *col = -*col;
+    }
+    [to_view, to_clip]
+}
+
 fn bind_rr_guide_params(
     map: &Map,
     guides: [*mut std::ffi::c_void; 3],
@@ -2729,10 +2797,12 @@ fn rr_guides(
     list: &crate::host::HostList,
     guides: &crate::gbuffer::Guides,
     call: &GuideCall<'_>,
-) -> Result<(Arc<crate::rrdecode::Outputs>, bool), &'static str> {
+) -> Result<(Arc<crate::rrdecode::Outputs>, bool), crate::rrdecode::RecordError> {
+    use crate::rrdecode::RecordError;
+    let transient = RecordError::Transient;
     let [albedo, normals, specular] = guides.targets.map(|t| input_resource(list, t));
     let (Some(albedo), Some(normals), Some(specular)) = (albedo, normals, specular) else {
-        return Err("a G-buffer target has no host copy");
+        return Err(transient("a G-buffer target has no host copy"));
     };
     let (outputs, decoded_hit) = crate::rrdecode::record(
         list,
@@ -2754,13 +2824,14 @@ fn rr_guides(
         hit: &outputs.hit_distance,
     };
     let has_hit = if let Some(frame) = call.boot_raw {
-        let depth = call.raw_depth.ok_or("the raw evaluate has no scene depth")?;
+        let depth = call.raw_depth.ok_or_else(|| transient("the raw evaluate has no scene depth"))?;
         let trace = crate::rrraw::boot_hit_trace(
             frame,
             depth,
             call.render,
             call.trace_camera.unwrap_or_else(|| crate::rrraw::hit::Camera::from_lh(*call.camera)),
-        )?;
+        )
+        .map_err(transient)?;
         crate::rrraw::record_surface_chain(
             list,
             &trace,
@@ -2770,7 +2841,8 @@ fn rr_guides(
             call.title_jitter,
             frame.token,
             call.surface_key,
-        )?;
+        )
+        .map_err(transient)?;
         true
     } else {
         crate::rrraw::guide_hit(
@@ -2832,6 +2904,68 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jitter_phases_are_rounded_up_as_nvidia_lists_them() {
+        assert_eq!(phase_count(1280, 2560), 32);
+        assert_eq!(phase_count(1485, 2560), 24);
+        assert_eq!(phase_count(1707, 2560), 18);
+        assert_eq!(phase_count(1712, 2560), 18);
+        assert_eq!(phase_count(2560, 2560), 8);
+        assert_eq!(phase_count(1280, 3840), 72);
+        assert_eq!(phase_count(1478, 2560), 25);
+        assert_eq!(phase_count(1, u32::MAX), i32::MAX);
+    }
+
+    #[test]
+    fn right_handed_camera_splice_keeps_the_matrix_product_and_is_opt_in() {
+        assert!(!parse_rr_camera_rh(None));
+        assert!(!parse_rr_camera_rh(Some("0")));
+        for on in ["1", "on", "TRUE", "yes", "rh"] {
+            assert!(parse_rr_camera_rh(Some(on)), "{on}");
+        }
+        let lh: [[[f32; 4]; 4]; 2] = [
+            [[0.8, 0.1, -0.3, 0.0], [-0.2, 0.9, 0.4, 0.0], [0.5, -0.2, 0.7, 0.0], [12.0, 3.0, -4.0, 1.0]],
+            [[1.3, 0.0, 0.0, 0.0], [0.0, 1.8, 0.0, 0.0], [0.0, 0.0, -1.002, -1.0], [0.0, 0.0, -0.2, 0.0]],
+        ];
+        let rh = apply_rr_camera_rh(lh);
+        for i in 0..4 {
+            for j in 0..4 {
+                let prod_lh: f32 = (0..4).map(|k| lh[0][i][k] * lh[1][k][j]).sum();
+                let prod_rh: f32 = (0..4).map(|k| rh[0][i][k] * rh[1][k][j]).sum();
+                assert!((prod_lh - prod_rh).abs() < 1e-4, "WTV*VTC mismatch at ({i},{j}): {prod_lh} vs {prod_rh}");
+            }
+        }
+        assert_eq!(apply_rr_camera_rh(lh), rh, "transform is deterministic");
+    }
+
+    #[test]
+    fn transient_rrdecode_failure_does_not_latch_rr_broken() {
+        let (mut permanent, mut transient) = (None, None);
+        handle_rrdecode_error(
+            crate::rrdecode::RecordError::Transient("no texture for the decoded guides"),
+            |why| permanent = Some(why),
+            |why| transient = Some(why),
+        );
+        assert_eq!(permanent, None);
+        assert_eq!(transient, Some("no texture for the decoded guides"));
+        let (mut permanent, mut transient) = (None, None);
+        handle_rrdecode_error(
+            crate::rrdecode::RecordError::Permanent("the guide decode pass failed to compile"),
+            |why| permanent = Some(why),
+            |why| transient = Some(why),
+        );
+        assert_eq!(permanent, Some("the guide decode pass failed to compile"));
+        assert_eq!(transient, None);
+    }
+
+    #[test]
+    fn an_unused_upscaler_is_shown_as_the_titles_own() {
+        assert_eq!(shown_as(false, DLSS), OWN);
+        assert_eq!(shown_as(false, FSR), OWN);
+        assert_eq!(shown_as(true, DLSS), DLSS);
+        assert_eq!(shown_as(true, OWN), OWN);
+    }
 
     #[test]
     fn unavailable_reports_only_the_selected_runtime_error() {

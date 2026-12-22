@@ -903,3 +903,11 @@ Layer v65 / launcher 2.13.0 carries bounded follow-ups from larp-more-better v0.
 | `LARP_WINDOW_CLEAR_OF_TAKEN` | On | Changed in v65: loose windows outside buffers leave taken sub-ranges out of every copy (including windows whose own ask meets a taken buffer), a buffer taken over a loose window retires it so later asks make clipped windows or find the buffer's own copy, and an ask whose memory was taken while its lookup ran is looked up again. `0` or `off` restores the previous clamp-only behaviour. From CNF Inevitable Build 1.0.17. |
 
 Non-switch fixes in layer v65: DLSS Ray Reconstruction sustained-fallback denoiser handback (`RR_DENOISING`), sticky boot failure latch (`RR_EVER_BROKEN`), last-valid camera carry with GPU-synchronous and stock resolve camera matrices, live-context RR flag refresh on frame reset, guide-decode failure latching; XMem scatter snapshot scratch reuse (larpcity #655) and allocation-free device-type registry name comparison (larpcity #660).
+
+## Layer v67
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_FULL_REFLECTIONS` | Off | Off by default. Traces ray-traced reflections on the full grid at every quality level, as the title Ultra preset does, by rewriting the title quality table at start; costs GPU time. From VODKA `951d0324` (`full_reflections`). Set to `1` to enable; unset or `0` leaves the table as shipped. Runtime-only in the warm manifest. |
+| `LARP_MNK_TOLERANT` | On | On by default. At startup one unreadable `bindings.ini` line no longer turns the direct keyboard and mouse layout off: readable keys of an action list are kept and bad settings are left at their defaults; a file that says `Enabled = 0` or an unreadable `Enabled` still keeps direct input off. Set to `0` or `off` for the old strict parser. From VODKA `e9debac0`. Runtime-only in the warm manifest. |
+| `LARP_SAMPLER_UPSCALER_BIAS` | On | On by default. Adds the title's second LOD bias word to material samplers so fine detail stays when upscaling. Set to `0` or `off` to ignore it and restore the softer old sampling. From VIvidia `f96e81f` via VODKA texture sharpness (`951d0324`). Runtime-only in the warm manifest. |

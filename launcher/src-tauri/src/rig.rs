@@ -179,10 +179,18 @@ impl Paths {
 
     /// Writes launcher.json safely: the new text goes to launcher.json.tmp first and is renamed
     /// over the old file, so a crash mid-write never leaves half a file. The old file, when it
-    /// still reads as JSON, is kept as launcher.json.bak (one copy).
+    /// still reads as JSON, is kept as launcher.json.bak (one copy). Unreadable bytes are
+    /// preserved first as launcher.json.unreadable[.N] so a save never loses the user's data.
     pub fn save_state(&self, state: &State) -> Result<()> {
         if let Some(dir) = self.state.parent() {
             fs::create_dir_all(dir)?;
+        }
+        let existing = read_existing_state(&self.state)?;
+        if let Some(bytes) = &existing {
+            let parseable = std::str::from_utf8(bytes).ok().and_then(State::parse_json).is_some();
+            if !parseable {
+                backup_unreadable_state(&self.state, bytes)?;
+            }
         }
         let tmp = state_sibling(&self.state, ".tmp");
         let bak = state_sibling(&self.state, ".bak");
@@ -193,7 +201,9 @@ impl Paths {
             f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
         }
         // a damaged launcher.json is not kept: it would push out the last good copy
-        if fs::read_to_string(&self.state).ok().and_then(|t| State::parse_json(&t)).is_some() {
+        if let Some(bytes) = &existing
+            && std::str::from_utf8(bytes).ok().and_then(State::parse_json).is_some()
+        {
             let _ = fs::copy(&self.state, &bak);
         }
         fs::rename(&tmp, &self.state).with_context(|| format!("Writing {}", self.state.display()))
@@ -2574,6 +2584,49 @@ pub fn cache_info(paths: &Paths) -> CacheInfo {
     info
 }
 
+/// Reads launcher.json bytes, retrying a transient lock from a scanner or sync client.
+fn read_existing_state(path: &Path) -> Result<Option<Vec<u8>>> {
+    let mut retries = 20;
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && retries > 0 => {
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(error) => return Err(error).with_context(|| format!("Opening {}", path.display())),
+        }
+    }
+}
+
+/// Preserves unreadable launcher.json bytes in a new numbered sibling before a save.
+fn backup_unreadable_state(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    for index in 0u64.. {
+        let name = if index == 0 {
+            "launcher.json.unreadable".to_owned()
+        } else {
+            format!("launcher.json.unreadable.{index}")
+        };
+        let backup = path.with_file_name(name);
+        let context = || format!("Preserving unreadable {} as {}", path.display(), backup.display());
+        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error).with_context(context),
+        };
+        if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&backup);
+            return Err(error).with_context(context);
+        }
+        eprintln!("Preserved unreadable {} as {}", path.display(), backup.display());
+        return Ok(());
+    }
+    unreachable!("a free backup name always exists")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3489,6 +3542,27 @@ mod tests {
         let (got, note) = paths.read_state_file();
         assert_eq!(got, State::default());
         assert!(note.is_some_and(|n| n.contains("back to daily")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_preserves_unreadable_config_bytes_before_overwriting() {
+        let root = std::env::temp_dir().join(format!("causeway-test-unreadable-{}-{}", std::process::id(), nanos(Some(SystemTime::now()))));
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(paths.state.parent().unwrap()).unwrap();
+        let corrupt = b"{\"overrides\":{\"LARP_X\":";
+        fs::write(&paths.state, corrupt).unwrap();
+        let state = State { series_s: true, ..State::default() };
+        paths.save_state(&state).unwrap();
+        let backup = paths.state.with_file_name("launcher.json.unreadable");
+        assert_eq!(fs::read(&backup).unwrap(), corrupt);
+        assert_eq!(paths.read_state_file(), (state.clone(), None));
+        paths.save_state(&state).unwrap();
+        assert!(!paths.state.with_file_name("launcher.json.unreadable.1").exists(), "a parseable save adds no backup");
+        fs::write(&paths.state, b"\xff\xfe not json").unwrap();
+        paths.save_state(&state).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), corrupt);
+        assert_eq!(fs::read(paths.state.with_file_name("launcher.json.unreadable.1")).unwrap(), b"\xff\xfe not json");
         let _ = fs::remove_dir_all(&root);
     }
 

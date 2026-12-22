@@ -233,7 +233,8 @@ impl Pool {
 /// handle add and drop a reference.
 pub struct Queue {
     ports: [Arc<Port>; 2],
-    monitors: Mutex<Vec<(u64, usize, usize)>>,
+    // Delivery clones only an Arc; writers copy on mutation while a callback is in flight.
+    monitors: Mutex<Arc<Vec<(u64, usize, usize)>>>,
     terminated: AtomicBool,
 }
 
@@ -241,7 +242,7 @@ impl Queue {
     fn new(ports: [Arc<Port>; 2]) -> Arc<Queue> {
         Arc::new(Queue {
             ports,
-            monitors: Mutex::default(),
+            monitors: Mutex::new(Arc::new(Vec::new())),
             terminated: AtomicBool::new(false),
         })
     }
@@ -276,14 +277,23 @@ impl Queue {
         if !self.ports[port as usize].submit(task, &self.terminated) {
             return false;
         }
-        // Copied out: a monitor may unregister itself.
-        let monitors = lock(&self.monitors).clone();
-        for (_, context, callback) in monitors {
+        if let Some(monitors) = self.monitor_snapshot() {
+            self.invoke_monitors(port, monitors);
+        }
+        true
+    }
+
+    fn monitor_snapshot(&self) -> Option<Arc<Vec<(u64, usize, usize)>>> {
+        let monitors = lock(&self.monitors);
+        (!monitors.is_empty()).then(|| Arc::clone(&monitors))
+    }
+
+    fn invoke_monitors(self: &Arc<Self>, port: u32, monitors: Arc<Vec<(u64, usize, usize)>>) {
+        for &(_, context, callback) in monitors.iter() {
             // SAFETY: stored from a `MonitorCallback` in `register_monitor`.
             let callback: MonitorCallback = unsafe { std::mem::transmute(callback) };
             callback(context as *mut c_void, Arc::as_ptr(self), port);
         }
-        true
     }
 }
 
@@ -333,12 +343,12 @@ pub fn XTaskQueueCreate(work: u32, completion: u32, out: *mut *const Queue) -> H
 
 /// A port handle points at the port, which its queue keeps alive.
 pub fn XTaskQueueGetPort(handle: *const Queue, port: u32, out: *mut *const c_void) -> HRESULT {
+    if handle.is_null() || port > COMPLETION || out.is_null() {
+        return E_INVALIDARG;
+    }
     let Some(queue) = queue(handle) else {
         return E_INVALIDARG;
     };
-    if port > COMPLETION || out.is_null() {
-        return E_INVALIDARG;
-    }
     // SAFETY: checked non-null.
     unsafe { out.write(Arc::as_ptr(&queue.ports[port as usize]).cast()) };
     S_OK
@@ -461,7 +471,9 @@ pub fn XTaskQueueRegisterMonitor(
         return E_INVALIDARG;
     }
     let id = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    lock(&queue.monitors).push((id, context as usize, callback as usize));
+    let mut monitors = lock(&queue.monitors);
+    Arc::make_mut(&mut *monitors).push((id, context as usize, callback as usize));
+    drop(monitors);
     // SAFETY: checked non-null.
     unsafe { token.write(id) };
     S_OK
@@ -469,7 +481,8 @@ pub fn XTaskQueueRegisterMonitor(
 
 pub fn XTaskQueueUnregisterMonitor(handle: *const Queue, token: u64) {
     if let Some(queue) = queue(handle) {
-        lock(&queue.monitors).retain(|m| m.0 != token);
+        let mut monitors = lock(&queue.monitors);
+        Arc::make_mut(&mut *monitors).retain(|m| m.0 != token);
     }
 }
 
@@ -1431,5 +1444,45 @@ mod tests {
         assert!(zeroed(at));
         assert_eq!(XAsyncBegin(&mut *block, std::ptr::null_mut(), id, std::ptr::null(), Some(left_provider)), S_OK);
         lock(&CALLS).remove(&(at as usize));
+    }
+
+    extern "system" fn noop_monitor(_: *mut c_void, _: *const Queue, _: u32) {}
+
+    #[test]
+    fn monitor_snapshot_survives_unregister_until_delivery_finishes() {
+        let queue = Queue::new([Port::new(Mode::Manual), Port::new(Mode::Manual)]);
+        let handle = Arc::into_raw(Arc::clone(&queue));
+        let mut token = 0;
+        assert_eq!(
+            XTaskQueueRegisterMonitor(handle, std::ptr::null_mut(), Some(noop_monitor), &mut token),
+            S_OK
+        );
+        let Some(snapshot) = queue.monitor_snapshot() else {
+            panic!("registered monitor must be visible in a delivery snapshot");
+        };
+        XTaskQueueUnregisterMonitor(handle, token);
+        assert_eq!(snapshot.len(), 1, "in-flight delivery keeps its old snapshot");
+        assert!(queue.monitor_snapshot().is_none(), "new deliveries see the unregister");
+        XTaskQueueCloseHandle(handle);
+    }
+
+    #[test]
+    fn get_port_rejects_null_handle_and_leaves_out_untouched() {
+        let sentinel = 0x1234usize as *const c_void;
+        for port in [WORK, COMPLETION, COMPLETION + 1] {
+            let mut out = sentinel;
+            assert_eq!(XTaskQueueGetPort(std::ptr::null(), port, &mut out), E_INVALIDARG);
+            assert_eq!(out, sentinel);
+        }
+        assert_eq!(XTaskQueueGetPort(std::ptr::null(), WORK, std::ptr::null_mut()), E_INVALIDARG);
+        let q = manual_queue();
+        let mut out = sentinel;
+        assert_eq!(XTaskQueueGetPort(q, COMPLETION + 1, &mut out), E_INVALIDARG);
+        assert_eq!(out, sentinel);
+        assert_eq!(XTaskQueueGetPort(q, WORK, std::ptr::null_mut()), E_INVALIDARG);
+        let mut port = std::ptr::null();
+        assert_eq!(XTaskQueueGetPort(q, WORK, &mut port), S_OK);
+        assert!(!port.is_null());
+        XTaskQueueCloseHandle(q);
     }
 }
