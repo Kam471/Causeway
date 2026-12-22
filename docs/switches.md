@@ -262,6 +262,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_CARD_WAIT_WATCH` | log long card waits | logging only | on: 1 |
 | `LARP_MEM_ACCOUNT` | log the video memory account | while over the memory target | on: 1 |
 | `LARP_STALL_S` | stall report after | a report when the game hangs this long | on: 5 |
+| `LARP_STALL_STACKS_MAX` | stall stack limit | maximum threads the stall-triggered stack dump walks (default 128; `0` = no limit). Threads named `audio_client_timer` (Wine's winecoreaudio timer flood) are skipped and the skipped count is reported. Crash-path and scheduled stack dumps are unchanged. | off (layer default 128) |
 | `LARP_LONG_FRAME_MS` | long frame log | a line for each frame longer than this. 0 = off | on: 250 |
 | `LARP_CACHE_DIR` | shader cache folder | where the shader and pipeline cache is | on: Join-Path $here 'cache' |
 | `LARP_DATA_DIR` | saves and settings folder | where saves and settings are | on: Join-Path $here 'data' |

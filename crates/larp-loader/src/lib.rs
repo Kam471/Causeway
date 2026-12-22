@@ -123,7 +123,7 @@ pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for
 pub use hooks::{watchdog_heartbeat, watchdog_quit_flag};
 pub use resolve::{ImportResolver, Provenance, Resolution};
 #[cfg(windows)]
-pub use stacks::{dump_stacks, dump_stacks_on_schedule};
+pub use stacks::{dump_stacks, dump_stacks_for_stall, dump_stacks_on_schedule};
 #[cfg(windows)]
 pub use threads::disable_thread_calls;
 #[cfg(windows)]

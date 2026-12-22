@@ -259,8 +259,9 @@ pub fn run(
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::runtime::use_console_timers();
-    // Every thread's stack when the title stops for good (the stall observer).
-    larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
+    // Every thread's stack when the title stops for good (the stall observer;
+    // skips the wine audio_client_timer flood and caps the walk).
+    larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks_for_stall);
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.

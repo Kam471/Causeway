@@ -1874,6 +1874,18 @@ you need and keep the Wine log private. To turn off the extra per-second
 records, F9 monitor and power readings for the next Play, clear
 **Settings → Wine → Runtime → Frame monitor** (`LARP_FPS_MONITOR=0`).
 
+### Stall stack dumps on Apple Wine
+
+When `LARP_STALL_S` reports a stalled frame during **Play**, the stall observer asks
+`larp_loader` to unwind every thread once per run. Under CrossOver/Apple Wine,
+`winecoreaudio.so` can leak many `audio_client_timer` threads in a long session; unwinding
+each one can freeze the picture for minutes. The stall-triggered dump now skips threads named
+`audio_client_timer` and walks at most 128 other threads by default
+(`LARP_STALL_STACKS_MAX`, `0` = no limit), reporting how many were skipped. Crash-path stack
+dumps and scheduled `LARP_STACKS` dumps are unchanged. Set `LARP_STALL_S=0` to turn the stall
+observer off entirely, for example while measuring a loading hang; record the switch choice
+with any logs you keep.
+
 ### Compare Play sessions
 
 After Play, choose **Session history** on the Play page or in Console.
