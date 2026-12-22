@@ -324,3 +324,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ### Causeway 2.13.1
 
 - [LarpRTX](https://github.com/cixxwastaken/larp-rtx) `c5d6ac55` (whysoparasocial, GPL-3.0) inspired the launcher PC setup row offering an optional Windows Defender process exclusion for the game layer executable; Causeway implements the check, marker and fix in its own `pcsetup.rs` and keeps the existing shader-cache folder exclusion.
+
+### Causeway 2.13.2
+
+- [GimzzyLarp](https://git.gtahub.st/gimzzy/GimzzyLarp) `a70cd23` (Palmline, DismalWraps, GPL-3.0, commit `b7661fc`) supplied the steady full-press latch for DualSense triggers, adapted to Causeway's existing 95% full-press stretch on the HID and SDL pad paths behind the existing `LARP_DS_FULL_PRESS` switch.

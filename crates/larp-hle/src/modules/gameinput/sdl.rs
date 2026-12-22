@@ -535,6 +535,8 @@ struct Pad {
     triggers: Option<(Triggers, Instant)>,
     exit_reset: ExitReset,
     dualsense: bool,
+    /// Which DualSense triggers are held at full across reports.
+    full_hold: playstation::FullHold,
     /// A DualShock 4 or a DualSense: its presses pick PlayStation prompts.
     playstation: bool,
     /// The light bar colour it was sent last (`LARP_DS_LIGHTBAR_TITLE`).
@@ -777,6 +779,7 @@ impl Thread<'_> {
                     .then(|| (playstation::UNKNOWN_TRIGGERS, Instant::now() + EFFECT_GAP)),
                 exit_reset: ExitReset::First,
                 dualsense: is_dualsense,
+                full_hold: playstation::FullHold::default(),
                 playstation: is_playstation,
                 lightbar: None,
                 touchpad: super::touchpad::TouchpadTracker::new(),
@@ -842,9 +845,10 @@ impl Thread<'_> {
             let now = Instant::now();
             let mut state = raw.state();
             // A DualSense trigger stops a few percent short of its end (the HID path's
-            // 95% rule, larpcity 088add1, `LARP_DS_FULL_PRESS`).
+            // 95% rule, larpcity 088add1, `LARP_DS_FULL_PRESS`), and a trigger held at
+            // its end stays full until let back below 80% (GimzzyLarp a70cd23).
             if pad.dualsense && playstation::full_press_on() {
-                playstation::full_press_short_of_end(&mut state);
+                pad.full_hold.apply(&mut state);
             }
             if let Some((buttons, until)) = pad.pulse {
                 if now < until {
