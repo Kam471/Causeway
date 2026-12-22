@@ -883,6 +883,16 @@ Layer v64 / launcher 2.12.0 ports bounded fixes from larp-more-better v0.8.1, VO
 
 Non-switch fixes in layer v64: the launcher clamps and refits a maximized captionless window to the monitor work area (VODKA `c5da06e4`, `92e401b8`); the launcher adds one-click PS5 Pro, Beer RR, High End PC and Low End hardware presets with preview, backup and restore (the Beer RR preset also sets LARP_ALIAS_SHARE=0 so raw reflections can arm); F9 reports retained host pipelines from kept counters; descriptor heaps and query heaps get separate VRAM accounting; and the translator keeps DXIL screen-space derivative intrinsics lane-dependent and gives the quad-mask pixel stage a dynamic user-data row with `LARP_NV_USER_ZERO=1`. The v64 build also carries the Beer RR raw-reflection host modules (`rrraw`, `rrhit`), title hooks (`rrtitle`), RT Ultra helpers (`rtultra`) and RR hit-distance decode and source controls behind the switches above.
 
+## Layer v66
+
+Layer v66 / launcher 2.13.2 carries one bounded input fix from GimzzyLarp `a70cd23` / Palmline `b7661fc`. No new switches and no shader/title-data changes.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_DS_FULL_PRESS` | On | Changed in v66: a DualSense trigger reads full at 95% of its travel as before, and once it reaches its end it stays full until let back below 80%, on both the HID and SDL pad paths. Pulls that never reach the end stay proportional. Set to `0` or `off` to restore raw travel. |
+
+No other layer changes in v66; the launcher is 2.13.2 with the PC setup Defender process-exclusion row from 2.13.1 and the updated switch description.
+
 ## Layer v65
 
 Layer v65 / launcher 2.13.0 carries bounded follow-ups from larp-more-better v0.8.1, Tequila v0.5.x, larpcity and CNF Inevitable Build 1.0.17. No new switches and no shader/title-data changes.

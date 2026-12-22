@@ -25,6 +25,14 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 66,
+    name: 'Steady DualSense triggers at full press',
+    summary: 'A DualSense trigger held at its end now stays full until let back below 80% of its travel, so trigger resistance and vibration cannot make the throttle flicker or the automatic gearbox shift by itself.',
+    groups: [
+      { title: 'Input', items: ['DualSense triggers read full at 95% of their travel, and once a trigger reaches its end it stays full until released past 80%, on both the HID and SDL pad paths.', 'Pulls that never reach the end stay proportional; LARP_DS_FULL_PRESS=0 restores the raw travel.'] },
+    ],
+  },
+  {
     version: 65,
     name: 'Ray Reconstruction completeness and memory-window safety',
     summary: 'Complete the DLSS Ray Reconstruction port from larp-more-better v0.8.1, keep loose memory windows clear of GPU-owned buffers, re-trim the driver cache while RAM pressure lasts, and remove two per-call allocations.',

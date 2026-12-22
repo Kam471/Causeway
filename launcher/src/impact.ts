@@ -535,7 +535,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'DualSense triggers count as fully pressed a bit earlier.',
-    detail: 'DualSense triggers read full at 95% press. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
+    detail: 'DualSense triggers read full at 95% press, and a trigger held at its end stays full until let back below 80% so trigger resistance or vibration cannot make the throttle flicker. From upstream kit 2 (larpcity, Vodka, somerandomgame) and GimzzyLarp a70cd23/Palmline b7661fc, ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
   LARP_MENU_TAB_SOLID: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
