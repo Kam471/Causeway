@@ -15,7 +15,7 @@
 ### Loading, memory and stability
 
 - **Streaming texture pressure (`LARP_VRAM_PRESSURE`, on by default).** Adapts streamed texture detail under sustained allocation refusals, over-target or over-budget use, with 150/300-frame hysteresis and 12 GiB+ in-reserve recovery. Set `0` to keep fixed texture detail.
-- **Driver-cache settle after pipelines.** One idle pass takes the NVIDIA DXCache mapping out of the working set once every queued pipeline is made; `LARP_DRIVER_CACHE_TRIM=0` keeps it in.
+- **Driver-cache settle after pipelines.** One idle pass takes the NVIDIA DXCache mapping out of the working set once every queued pipeline is made; `LARP_DRIVER_CACHE_TRIM=0` keeps it in. Repeat launches with a large mapped cache view also probe a second unmapped cache file when RAM headroom allows, and low-RAM starts keep pipeline clamps on workers.
 - **FSR history reset after a skipped or failed dispatch.** The next recorded dispatch resets history so stale motion vectors do not smear.
 - **DirectStorage memory-refused reads** (Windows errors 8, 14, 1450-1453, 1455) retry after cache release and bounded waits instead of failing the archive read.
 - **Start without `MicrosoftGame.config`.** Falls back to the title's own id and 2048 MiB storage with one warning; existing ids are kept.
