@@ -127,7 +127,7 @@ pub const PRESETS: &[Preset] = &[
         id: "low_end",
         label: "Low",
         tag: "6–8 GB GPUs · Series S · 30 FPS · Lighter RT",
-        summary: "Series S at a 30 FPS base cap, Auto upscaler at 0.5x scale, frame generation off, lighter ray tracing, 16x filtering and Beer RR off. Your resolution, HDR, ultrawide layout and frame generator stay as you set them.",
+        summary: "Series S at a 30 FPS base cap, Auto upscaler at 0.5x scale, frame generation off, lighter ray tracing, alias share on, 256 MB kept texture cache, 16x filtering and Beer RR off. Your resolution, HDR, ultrawide layout and frame generator stay as you set them.",
         switches: &[
             line_off("LARP_UPSCALER"),
             sw("LARP_UPSCALER_SCALE", "\"0.5\""),
@@ -136,13 +136,14 @@ pub const PRESETS: &[Preset] = &[
             line_off("LARP_RT_PRESET"),
             line_off("LARP_RR_SPEC_ALBEDO"),
             sw("LARP_ANISOTROPY", "\"16\""),
-            line_off("LARP_KEPT_MIPS_MB"),
+            sw("LARP_KEPT_MIPS_MB", "\"256\""),
             sw("LARP_WEATHER_FIX", "\"1\""),
             sw("LARP_RAIN_FIX", "\"1\""),
             line_off("LARP_RR_RAW"),
             line_off("LARP_RR_RAW_TITLE"),
             line_off("LARP_RT_ULTRA"),
             line_off("LARP_RR_RT_BLEND"),
+            sw("LARP_ALIAS_SHARE", "\"1\""),
         ],
         settings: &[
             ("motion_blur", "default"),
@@ -153,20 +154,20 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "ps5_pro",
         label: "Balanced",
-        tag: "12–16 GB GPUs · High RT · Beer RR crisp reflections",
-        summary: "Series X with 0.67x Quality upscaling, High RT detail, Beer RR crisp reflections (DLSS Ray Reconstruction, alias share off, full reflections off), 2 GB kept texture cache and 16x filtering. Your frame cap, frame generator, resolution, HDR and ultrawide layout stay as you set them.",
+        tag: "12–16 GB GPUs · High RT · Beer RR raw reflections",
+        summary: "Series X with 0.67x Quality upscaling, High RT detail, Beer RR raw reflections (DLSS Ray Reconstruction, RT Ultra off, alias share off, full reflections off), 512 MB kept texture cache and 16x filtering. Your frame cap, frame generator, resolution, HDR and ultrawide layout stay as you set them.",
         switches: &[
             sw("LARP_UPSCALER", "\"dlss-rr\""),
             sw("LARP_UPSCALER_SCALE", "\"0.67\""),
             line_off("LARP_RAY_TRACING"),
-            sw("LARP_RT_PRESET", "\"fast\""),
+            line_off("LARP_RT_PRESET"),
             sw("LARP_ANISOTROPY", "\"16\""),
-            sw("LARP_KEPT_MIPS_MB", "\"2048\""),
+            sw("LARP_KEPT_MIPS_MB", "\"512\""),
             sw("LARP_WEATHER_FIX", "\"1\""),
             sw("LARP_RAIN_FIX", "\"1\""),
             sw("LARP_RR_RAW", "\"1\""),
             sw("LARP_RR_RAW_TITLE", "\"beer\""),
-            sw("LARP_RT_ULTRA", "\"crisp\""),
+            line_off("LARP_RT_ULTRA"),
             sw("LARP_RR_RT_BLEND", "\"off\""),
             sw("LARP_ALIAS_SHARE", "\"0\""),
             line_off("LARP_FULL_REFLECTIONS"),
@@ -226,20 +227,20 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "high_end",
         label: "Ultra",
-        tag: "16 GB+ GPUs · Ultra shadows & volumetrics · Beer RR crisp reflections",
-        summary: "Series X with 0.67x Quality upscaling, ultra shadows and volumetrics, 8 high-detail vehicles, Beer RR crisp reflections (DLSS Ray Reconstruction, alias share off, full reflections off), 2 GB kept texture cache and 16x filtering. Your frame cap, frame generator, resolution, HDR and ultrawide layout stay as you set them.",
+        tag: "16 GB+ GPUs · Ultra shadows & volumetrics · Beer RR raw reflections",
+        summary: "Series X with 0.67x Quality upscaling, ultra shadows and volumetrics, 8 high-detail vehicles, Beer RR raw reflections (DLSS Ray Reconstruction, RT Ultra off, alias share off, full reflections off), 512 MB kept texture cache and 16x filtering. Your frame cap, frame generator, resolution, HDR and ultrawide layout stay as you set them.",
         switches: &[
             sw("LARP_UPSCALER", "\"dlss-rr\""),
             sw("LARP_UPSCALER_SCALE", "\"0.67\""),
             line_off("LARP_RAY_TRACING"),
-            sw("LARP_RT_PRESET", "\"fast\""),
+            line_off("LARP_RT_PRESET"),
             sw("LARP_ANISOTROPY", "\"16\""),
-            sw("LARP_KEPT_MIPS_MB", "\"2048\""),
+            sw("LARP_KEPT_MIPS_MB", "\"512\""),
             sw("LARP_WEATHER_FIX", "\"1\""),
             sw("LARP_RAIN_FIX", "\"1\""),
             sw("LARP_RR_RAW", "\"1\""),
             sw("LARP_RR_RAW_TITLE", "\"beer\""),
-            sw("LARP_RT_ULTRA", "\"crisp\""),
+            line_off("LARP_RT_ULTRA"),
             sw("LARP_RR_RT_BLEND", "\"off\""),
             sw("LARP_ALIAS_SHARE", "\"0\""),
             line_off("LARP_FULL_REFLECTIONS"),
@@ -1124,19 +1125,20 @@ mod tests {
         assert!(target_switch(p, "LARP_FRAME_GENERATOR").is_none());
         assert_eq!(switch("LARP_UPSCALER_SCALE"), (true, Some("0.67")));
         assert_eq!(switch("LARP_RAY_TRACING"), (false, None));
-        assert_eq!(switch("LARP_RT_PRESET"), (true, Some("fast")));
+        assert_eq!(switch("LARP_RT_PRESET"), (false, None));
         assert_eq!(switch("LARP_ANISOTROPY"), (true, Some("16")));
-        assert_eq!(switch("LARP_KEPT_MIPS_MB"), (true, Some("2048")));
+        assert_eq!(switch("LARP_KEPT_MIPS_MB"), (true, Some("512")));
         assert_eq!(switch("LARP_WEATHER_FIX"), (true, Some("1")));
         assert_eq!(switch("LARP_RAIN_FIX"), (true, Some("1")));
         assert_eq!(switch("LARP_RR_RAW"), (true, Some("1")));
         assert_eq!(switch("LARP_RR_RAW_TITLE"), (true, Some("beer")));
-        assert_eq!(switch("LARP_RT_ULTRA"), (true, Some("crisp")));
+        assert_eq!(switch("LARP_RT_ULTRA"), (false, None));
         assert_eq!(switch("LARP_RR_RT_BLEND"), (true, Some("off")));
         assert_eq!(switch("LARP_ALIAS_SHARE"), (true, Some("0")));
         assert_eq!(switch("LARP_FULL_REFLECTIONS"), (false, None));
         let setting = |key: &str| p.settings.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
         assert_eq!(setting("bvh_quality"), Some("ultra"));
+        assert_eq!(setting("shadow_soft_shadows"), Some("high"));
         assert_eq!(setting("global_illumination_quality"), Some("high"));
         assert_eq!(setting("reflection_quality"), Some("high"));
         assert_eq!(setting("mirror_quality"), Some("high"));
@@ -1162,15 +1164,23 @@ mod tests {
             target_switch(low, "LARP_RAY_TRACING").and_then(|t| t.val),
             Some("\"reduced\"")
         );
+        assert_eq!(target_switch(low, "LARP_RT_PRESET").map(|t| t.on), Some(false));
+        assert_eq!(target_switch(low, "LARP_KEPT_MIPS_MB").and_then(|t| t.val), Some("\"256\""));
+        assert_eq!(target_switch(low, "LARP_ALIAS_SHARE").and_then(|t| t.val), Some("\"1\""));
 
         let high = find("high_end").unwrap();
         assert_eq!(high.series_s, false);
         assert_eq!(high.frame_rate, None);
         assert!(target_switch(high, "LARP_FRAME_GENERATION").is_none());
+        assert_eq!(target_switch(high, "LARP_RT_PRESET").map(|t| t.on), Some(false));
+        assert_eq!(target_switch(high, "LARP_KEPT_MIPS_MB").and_then(|t| t.val), Some("\"512\""));
+        assert_eq!(target_switch(high, "LARP_RT_ULTRA").map(|t| t.on), Some(false));
         assert_eq!(target_switch(high, "LARP_RR_RAW").and_then(|t| t.val), Some("\"1\""));
         assert_eq!(target_switch(high, "LARP_RR_RAW_TITLE").and_then(|t| t.val), Some("\"beer\""));
         assert_eq!(target_switch(high, "LARP_ALIAS_SHARE").and_then(|t| t.val), Some("\"0\""));
         assert_eq!(target_switch(high, "LARP_FULL_REFLECTIONS").map(|t| t.on), Some(false));
+        assert!(high.settings.contains(&("bvh_quality", "ultra")));
+        assert!(high.settings.contains(&("shadow_soft_shadows", "ultra")));
         assert!(high.settings.contains(&("vehicle_hd_count", "8")));
         assert!(high.settings.contains(&("timecycle_quality", "ultra")));
     }
@@ -1435,6 +1445,8 @@ mod tests {
         let mut user = p.load_state(&daily);
         assert!(user.set(&daily, "LARP_FULL_REFLECTIONS", true, Some("\"1\"".into())));
         assert!(user.set(&daily, "LARP_ALIAS_SHARE", true, Some("\"1\"".into())));
+        assert!(user.set(&daily, "LARP_RT_PRESET", true, Some("\"fast\"".into())));
+        assert!(user.set(&daily, "LARP_RT_ULTRA", true, Some("\"crisp\"".into())));
         assert!(user.set(&daily, "LARP_FRAME_GENERATION", true, Some("\"4\"".into())));
         p.save_state(&user).unwrap();
         let k0 = key(&p);
@@ -1445,7 +1457,9 @@ mod tests {
         assert_eq!(state.overrides.get("LARP_RR_RAW").map(|v| v.val.as_str()), Some("\"1\""));
         assert_eq!(state.overrides.get("LARP_RR_RAW_TITLE").map(|v| v.val.as_str()), Some("\"beer\""));
         assert_eq!(state.overrides.get("LARP_RR_RT_BLEND").map(|v| v.val.as_str()), Some("\"off\""));
-        assert_eq!(state.overrides.get("LARP_RT_ULTRA").map(|v| v.val.as_str()), Some("\"crisp\""));
+        assert_eq!(state.effective(&daily, "LARP_RT_PRESET").map(|v| v.on), Some(false));
+        assert_eq!(state.effective(&daily, "LARP_RT_ULTRA").map(|v| v.on), Some(false));
+        assert_eq!(state.effective(&daily, "LARP_KEPT_MIPS_MB").map(|v| v.val).as_deref(), Some("\"512\""));
         assert_eq!(state.effective(&daily, "LARP_ALIAS_SHARE").map(|v| v.val).as_deref(), Some("\"0\""));
         assert_eq!(state.effective(&daily, "LARP_FULL_REFLECTIONS").map(|v| v.on), Some(false));
         assert_eq!(state.overrides.get("LARP_FRAME_GENERATION").map(|v| v.val.as_str()), Some("\"4\""));

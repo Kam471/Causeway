@@ -24,6 +24,19 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(69, "LARP_VRAM_TRIM", r#""0""#),
+    row(69, "LARP_MID_TIER_COMPACT", r#""0""#),
+    row(69, "LARP_COMMIT_GIVE_BACK", r#""0""#),
+    row(69, "LARP_CARD_POOL", r#""0""#),
+    row(69, "LARP_UPSCALER_ROOM_MB", r#""512""#),
+    row(69, "LARP_DLSS_SR_IDLE_RELEASE", r#""0""#),
+    row(69, "LARP_LOW_MEMORY", r#""1""#),
+    row(69, "LARP_KEPT_FLOOR_MB", r#""0""#),
+    row(69, "LARP_KEPT_RAM_GATE", r#""0""#),
+    row(69, "LARP_RT_OWN_COMPACTION", r#""0""#),
+    row(69, "LARP_RT_SPARE_SLABS", r#""4""#),
+    row(69, "LARP_RT_TRANSIENT_POOL", r#""0""#),
+    row(69, "LARP_GATHER_BARRIERS", r#""auto""#),
     row(67, "LARP_MNK_TOLERANT", r#""0""#),
     row(67, "LARP_FULL_REFLECTIONS", r#""1""#),
     row(67, "LARP_SAMPLER_UPSCALER_BIAS", r#""1""#),
@@ -334,6 +347,9 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
             "off" | "0" | "false" | "stock" | "keep" | "auto" | "crisp" | "max" | "raw" | "rr"
         ),
         "LARP_RT_Q3_PROBES" => matches!(value, "32" | "16" | "8"),
+        "LARP_UPSCALER_ROOM_MB" | "LARP_KEPT_FLOOR_MB" => number(0, 8192),
+        "LARP_RT_SPARE_SLABS" => number(0, 32),
+        "LARP_GATHER_BARRIERS" => matches!(value, "auto" | "on" | "off"),
         _ => matches!(value, "0" | "1") && get(name).is_some(),
     }
 }
@@ -448,7 +464,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 191);
+        assert_eq!(names.len(), 204);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

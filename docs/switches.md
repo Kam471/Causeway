@@ -917,3 +917,23 @@ Non-switch fixes in layer v65: DLSS Ray Reconstruction sustained-fallback denois
 | `LARP_RR_SANITIZE_COLOR` | On | On by default. Sanitizes non-finite color and guide inputs before DLSS Ray Reconstruction. Set to `0` to turn off. |
 | `LARP_DLSS_RR_MASK` | `bias` | Bias mask on by default for DLSS Ray Reconstruction. Set to `off` to disable. |
 | `LARP_DLSS_JITTER_32` | On | On by default. Uses the 32-phase jitter sequence for DLSS. Set to `0` to restore the old phase count. |
+
+## Layer v69
+
+Layer v69 / launcher 2.15.1 fixes Beer RR stale surface-guide correlation during camera motion, ports larp-more-better v0.8.1 VRAM trimming, compaction and pooling optimizations to prevent 16 GB VRAM exhaustion, stops Streamline result-39 frame-generation refusal storms, and cleans up preset conflicts.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_VRAM_TRIM` | On | On by default. Age-tiered background VRAM trimmer (`larp-vram-trim`) that proactively evicts cold kept mips, cold title textures and cold card-backed shadow buffers, and drains empty texture/card heaps, card slabs, small buffer pool heaps and RT spare slabs before VRAM hits hard budget limits. Zero work below 70% VRAM. Set to `0` or `off` to disable. From LMB v0.8.1. |
+| `LARP_MID_TIER_COMPACT` | On | On by default. Uses 32 MiB texture heaps and live texture-heap compaction on cards under 16 GiB (relocating textures out of sparse heaps into fuller ones so emptied heaps return to the driver). Set to `0` or `off` to disable mid-tier compaction. From LMB v0.8.1. |
+| `LARP_COMMIT_GIVE_BACK` | On | On by default. Catches GPU allocation out-of-memory / commitment refusals, runs one re-entrancy-safe emergency cache reclaim pass, and retries the allocation once before failing. Set to `0` or `off` to disable. From LMB v0.8.1. |
+| `LARP_CARD_POOL` | On | On by default. Packs small overwrite-before-read device-local UAV buffers (up to 256 KiB) into shared 4 MiB heaps (64 KiB slots) with refcount-gated reclamation and empty-heap trimming. Set to `0` or `off` for individual committed buffers. From LMB v0.8.1. |
+| `LARP_UPSCALER_ROOM_MB` | Auto (`512` under 16 GiB) | Megabytes of VRAM headroom reserved below the card placement cap when frame generation is active. Auto reserves 512 MiB on budgets under 16 GiB; set an explicit whole number of MB to override on any card. From LMB v0.8.1. |
+| `LARP_DLSS_SR_IDLE_RELEASE` | On (tight cards) | Releases the idle DLSS Super Resolution feature when Ray Reconstruction runs on tight or memory-pressed cards so both denoisers do not sit in VRAM together. Set to `0` or `off` to keep SR resident. From LMB v0.8.1. |
+| `LARP_LOW_MEMORY` | Off | Off by default. Treats the session as memory-constrained so optional upscaler and cache retention guards act conservatively. Set to `1` to enable. From LMB v0.8.1. |
+| `LARP_KEPT_FLOOR_MB` | `0` | Minimum megabytes of kept texture mips preserved during over-budget eviction (`0` allows full eviction under VRAM pressure). From LMB v0.8.1. |
+| `LARP_KEPT_RAM_GATE` | On | On by default. Scales down or skips large kept texture mip caches when free physical RAM or commit headroom is tight. Set to `0` or `off` to ignore host RAM headroom. From LMB v0.8.1. |
+| `LARP_RT_OWN_COMPACTION` | On (non-AMD) | On by default on non-AMD GPUs. Compacts static ray-tracing BLAS structures after build to reduce static BLAS VRAM substantially. Set to `0` or `off` to keep uncompacted static BLAS allocations. From LMB v0.8.1. |
+| `LARP_RT_SPARE_SLABS` | `4` | Maximum number of spare ray-tracing slabs kept pooled (`0` to `32`, default `4`); idle slabs are also released under VRAM pressure by `LARP_VRAM_TRIM` and `LARP_COMMIT_GIVE_BACK`. From LMB v0.8.1. |
+| `LARP_RT_TRANSIENT_POOL` | On | On by default. Reuses temporary ray-tracing UAV scratch buffers across recording passes instead of creating and dropping them each frame. Set to `0` or `off` for per-call allocation. From LMB v0.8.1. |
+| `LARP_GATHER_BARRIERS` | `auto` | BVH gather barrier grouping (`auto`, `on`, `off`). Auto enables extra gather barriers on non-NVIDIA GPUs for safe synchronization. From LMB v0.8.1. |

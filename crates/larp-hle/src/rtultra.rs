@@ -297,6 +297,7 @@ static STOCK_OK: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static TUNING: AtomicBool = AtomicBool::new(false);
 static WROTE: AtomicU32 = AtomicU32::new(0);
+static WARNED_RR_CONFLICT: AtomicBool = AtomicBool::new(false);
 static LIVE_FIXES: AtomicU32 = AtomicU32::new(0);
 static DOUBLE_FREES: AtomicU32 = AtomicU32::new(0);
 
@@ -723,6 +724,10 @@ fn install_tuning(base: usize, guarded: u32, hooks_in: bool) {
     }
 }
 
+fn warns_rr_conflict(explicit_mode: u32, which: u32, beer_armed: bool, rr_denoising: bool) -> bool {
+    explicit_mode != 0 && matches!(which, 1 | 2) && (beer_armed || rr_denoising)
+}
+
 fn tune_for_mode(m: u32) -> (u32, Tune) {
     match m {
         2 => (2, MAX),
@@ -939,6 +944,18 @@ pub fn frame() {
     match effective_tune(mode(), explicit_mode_configured(), rr_denoiser(), larp_gpu::dlss::rr_denoising()) {
         Some((which, t)) => {
             unsafe { apply_tune(base, t) };
+            let beer_armed = crate::rrtitle::armed();
+            let rr_denoising = larp_gpu::dlss::rr_denoising();
+            if warns_rr_conflict(mode(), which, beer_armed, rr_denoising)
+                && !WARNED_RR_CONFLICT.swap(true, Relaxed)
+            {
+                tracing::warn!(
+                    preset = ["", "crisp", "max"][which as usize],
+                    beer_rr_armed = beer_armed,
+                    dlss_rr_denoising = rr_denoising,
+                    "RT Ultra: explicit LARP_RT_ULTRA preset lowers GI hysteresis (and modifies reflections when Beer RR is not holding them) while DLSS Ray Reconstruction is active; unset LARP_RT_ULTRA or set LARP_RT_ULTRA=off to avoid fighting RR"
+                );
+            }
             if WROTE.swap(which, Relaxed) != which {
                 if q3_ready() {
                     unsafe { write_q3_row(base, false) };
@@ -1424,5 +1441,16 @@ mod tests {
         assert!(!beer_raw_requested_from(Some("1"), Some("hooks")));
         assert!(beer_raw_requested_from(Some("1"), Some("beer")));
         assert!(beer_raw_requested_from(Some("arm"), Some(" BEER ")));
+    }
+
+    #[test]
+    fn rr_conflict_warning_targets_explicit_crisp_and_max_with_rr() {
+        assert!(!warns_rr_conflict(0, 4, true, true));
+        assert!(!warns_rr_conflict(1, 1, false, false));
+        assert!(!warns_rr_conflict(3, 3, true, true));
+        assert!(warns_rr_conflict(1, 1, true, false));
+        assert!(warns_rr_conflict(1, 1, false, true));
+        assert!(warns_rr_conflict(2, 2, false, true));
+        assert!(warns_rr_conflict(4, 1, true, true));
     }
 }
