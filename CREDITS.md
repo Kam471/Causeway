@@ -320,3 +320,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 - [Tequila](https://github.com/recompdev/tequila) `23e524a` (recompdev and contributors, GPL-3.0) supplied the periodic driver-cache re-trim under sustained physical RAM pressure, adapted to this tree's `drivercache.rs`.
 - [larpcity/larp](https://github.com/larpcity/larp) PRs #655 (`44045d79`) and #660 (`549ef71a`) (larpcity contributors, GPL-3.0-or-later) supplied the XMem scatter snapshot scratch reuse and the allocation-free device-type registry name comparison.
 - [CNF Inevitable Build](https://git.gtahub.st/Thanontos/CNF-Inevitable-Build) 1.0.17 (Thanontos, cnf and contributors, GPL-3.0-or-later) supplied the loose-window handling over taken buffers: `outside_taken`, retiring non-owned loose windows when a buffer is taken, re-looking up asks whose memory was taken during lookup, and leaving taken sub-ranges out of window copies.
+
+### Causeway 2.13.1
+
+- [LarpRTX](https://github.com/cixxwastaken/larp-rtx) `c5d6ac55` (whysoparasocial, GPL-3.0) inspired the launcher PC setup row offering an optional Windows Defender process exclusion for the game layer executable; Causeway implements the check, marker and fix in its own `pcsetup.rs` and keeps the existing shader-cache folder exclusion.
