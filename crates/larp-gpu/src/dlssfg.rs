@@ -222,13 +222,14 @@ pub(crate) mod report;
 /// 3 MVFG, 4 DLSS through Streamline, 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
-fn asks_dlss_at_start(asked: u32, generator: u32) -> bool {
-    (asked != 0 && matches!(generator, 0 | 1)) || generator == 4
+fn asks_dlss_at_start(_asked: u32, generator: u32) -> bool {
+    generator == 4
 }
 
 /// Settings are loaded before the gameplay device is made. Streamline is
-/// started for Auto/DLSS frame generation, or when Streamline's generator
-/// is explicitly chosen so F10 can turn generation on later.
+/// started only when Streamline's generator (`Generator::Streamline == 4`)
+/// is explicitly chosen so F10 can turn generation on later; direct NGX
+/// (`Generator::Dlss == 1`) does not need Streamline.
 pub(crate) fn dlss_asked_at_start() -> bool {
     asks_dlss_at_start(ASKED.load(Relaxed), ASKED_GENERATOR.load(Relaxed))
 }
@@ -696,14 +697,15 @@ fn input_sizes_fit(render: [u32; 2], vectors: [u32; 2], made_for: [(u64, u32, i3
 
 #[cfg(test)]
 #[test]
-fn streamline_start_is_requested_only_for_dlss_or_explicit_streamline() {
-    assert!(asks_dlss_at_start(1, 0));
-    assert!(asks_dlss_at_start(3, 1));
+fn streamline_start_is_requested_only_for_explicit_streamline() {
+    // Auto (0) and direct NGX DLSS (1) do not need Streamline at startup.
+    assert!(!asks_dlss_at_start(1, 0));
+    assert!(!asks_dlss_at_start(3, 1));
     assert!(!asks_dlss_at_start(0, 0));
     assert!(!asks_dlss_at_start(0, 1));
     assert!(!asks_dlss_at_start(1, 2));
     assert!(!asks_dlss_at_start(1, 3));
-    // Explicit Streamline generator is kept so F10 can enable it live.
+    // Explicit Streamline generator (4) is kept so F10 can enable it live.
     assert!(asks_dlss_at_start(0, 4));
     assert!(asks_dlss_at_start(2, 4));
 }

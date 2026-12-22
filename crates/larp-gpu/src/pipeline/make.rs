@@ -1130,11 +1130,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             super::created::note_drawn(&p.key);
         }
     }
-    if p.made.get().is_some() {
-        if super::created::cold::enabled() && matches!(p.made.get(), Some(Some(_))) {
+    if let Some(slot) = p.made.get() {
+        if super::created::cold::enabled() && slot.is_some() {
             cold_touch(p);
         }
-        return p.made.get()?.as_deref();
+        return slot.as_deref();
     }
     start(p, REQUESTED);
     let cull = p.shaders.iter().any(|s| s.cull) && crate::cullfirst::on();
@@ -2544,22 +2544,23 @@ static AT_PHASES: AtomicBool = AtomicBool::new(false);
 static WARMING_CACHE: AtomicBool = AtomicBool::new(false);
 
 // The render-phase fence has cleared AT_PHASES and the queue can be
-// empty. Keep feeding through the first clamp creation on every schedule.
-fn startup_hold(adaptive: bool, warm: impl FnOnce(), clamp: impl FnOnce()) {
+// empty. Keep feeding through the startup cache warm. Never call the indirect
+// clamp synchronously on the title thread when warming is disabled or skipped
+// (it would run without the probe worker's ProbeGuard and deadline).
+fn startup_hold(adaptive: bool, warm: impl FnOnce()) {
     struct Warming;
     impl Drop for Warming {
         fn drop(&mut self) {
             WARMING_CACHE.store(false, Ordering::Relaxed);
         }
     }
+    if !adaptive {
+        return;
+    }
     feeder();
     WARMING_CACHE.store(true, Ordering::Relaxed);
     let _warming = Warming;
-    if adaptive {
-        warm();
-    }
-    // The clamp's OnceLock also covers a successful warm on the probe worker.
-    clamp();
+    warm();
 }
 
 /// Returns when no pipeline is queued or being made: called on the
@@ -2621,19 +2622,13 @@ pub fn wait_until_all_made() {
         );
     }
     // The render-phase fence has cleared AT_PHASES and the queue can be
-    // empty. Keep feeding through the cache scan and the first creation of
-    // the indirect clamp; the clamp is made once even when the cache warm is
-    // disabled or skipped.
+    // empty. Keep feeding through the cache scan and probe-worker clamp warm;
+    // when warming is disabled or skipped on low RAM, do not create the clamp
+    // synchronously on the title thread without ProbeGuard or a deadline.
     startup_hold(
         crate::drivercache::adaptive(),
         || crate::drivercache::warm_at_startup(|| crate::indirect::own_pipeline().is_some()),
-        || {
-            let _ = crate::indirect::own_pipeline();
-        },
     );
-    if WAITING.load(Ordering::Relaxed) == 0 {
-        crate::drivercache::settle_after_pipelines();
-    }
 }
 
 /// Pipelines made of those ever queued (by workers and by title threads).
@@ -3730,8 +3725,8 @@ fn evict(chosen: &[Arc<Pending>], now_us: u64, after_us: u64) -> usize {
                     p.warmed.store(true, Ordering::Relaxed);
                 }
                 taken.push(held);
+                p.cold.store(COLD_UNTRACKED, Ordering::Relaxed);
             }
-            p.cold.store(COLD_UNTRACKED, Ordering::Relaxed);
         }
     }
     let let_go = taken.len();
@@ -4787,35 +4782,16 @@ mod driver_cache_watchdog_tests {
     }
 
     #[test]
-    fn startup_hold_covers_the_clamp_with_trim_disabled_or_warm_skipped_or_completed() {
+    fn startup_hold_skips_when_not_adaptive_and_runs_warm_under_watchdog() {
         use std::cell::Cell;
-        use std::sync::OnceLock;
 
-        for (adaptive, warm_clamp) in [(false, false), (true, false), (true, true)] {
-            let pipeline = OnceLock::new();
-            let creations = Cell::new(0);
-            let calls = Cell::new(0);
+        for adaptive in [false, true] {
             let warmed = Cell::new(false);
-            let clamp = || {
+            startup_hold(adaptive, || {
                 assert!(WARMING_CACHE.load(Ordering::Relaxed));
-                calls.set(calls.get() + 1);
-                pipeline.get_or_init(|| creations.set(creations.get() + 1));
-            };
-            startup_hold(
-                adaptive,
-                || {
-                    assert!(WARMING_CACHE.load(Ordering::Relaxed));
-                    assert_eq!(calls.get(), 0);
-                    warmed.set(true);
-                    if warm_clamp {
-                        clamp();
-                    }
-                },
-                clamp,
-            );
+                warmed.set(true);
+            });
             assert_eq!(warmed.get(), adaptive);
-            assert_eq!(calls.get(), if warm_clamp { 2 } else { 1 });
-            assert_eq!(creations.get(), 1);
             assert!(!WARMING_CACHE.load(Ordering::Relaxed));
         }
     }

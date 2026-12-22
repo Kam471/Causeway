@@ -1973,7 +1973,7 @@ fn create() -> windows::core::Result<Host> {
         // generation was requested at startup or explicitly preloaded; the
         // F10 row explains a restart when it is needed later.
         let requested = crate::dlssfg::dlss_asked_at_start() || crate::streamline::preload_requested();
-        if crate::vendor::vendor() == crate::vendor::NVIDIA && !requested {
+        if crate::vendor::vendor() != crate::vendor::NVIDIA || !requested {
             crate::streamline::skip_for_fg_off();
         } else {
             crate::streamline::init(&device);
@@ -11734,7 +11734,7 @@ impl HostList {
             // in the common state again.
             (c.1, c.2) = (0, false);
         }
-        *self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner()) = PreludeSnapshots::default();
+        self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner()).reset();
         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
         {
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -12409,7 +12409,11 @@ impl HostList {
         let at = *used;
         *used += room;
         // A recycled slab's tail past the payload must read as zero.
-        let pad = if crate::perf_flags::fed_cbv_snapshot() { room - len } else { 0 };
+        let pad = if cardpad::enabled() && crate::perf_flags::fed_cbv_snapshot() {
+            cardpad::pad_len(len)
+        } else {
+            0
+        };
         let zeros = if pad != 0 { crate::shadow::zeros_buffer() } else { None };
         // Read as a constant buffer (a root view) and through a raw view (a
         // table's constants): every read state a shader's buffer takes.
@@ -12422,8 +12426,6 @@ impl HostList {
                 | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
         };
-        let pad = if cardpad::enabled() { cardpad::pad_len(len) } else { 0 };
-        let zeros = if pad != 0 { cardpad::zeros(host) } else { None };
         // SAFETY: an open list; both buffers are live and the ranges inside
         // them (checked above).
         unsafe {

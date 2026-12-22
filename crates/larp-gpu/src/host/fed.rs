@@ -13,6 +13,19 @@ pub(super) struct PreludeSnapshots {
     pending: FedSnapshots,
 }
 
+impl PreludeSnapshots {
+    /// Reset per-list bookkeeping after every submission of the list has
+    /// completed while keeping the private 64 KiB slabs for reuse.
+    pub(super) fn reset(&mut self) {
+        self.used = 0;
+        self.slots.clear();
+        self.pending.sources.clear();
+        self.pending.copies.clear();
+        self.pending.destinations.clear();
+        self.pending.zeros = None;
+    }
+}
+
 /// The copies one prelude records: from fed-heap card buffers into the
 /// list's private snapshot slabs, zero-padding each slot's tail.
 #[derive(Default)]

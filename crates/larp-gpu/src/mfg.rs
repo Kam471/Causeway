@@ -700,35 +700,6 @@ pub(crate) fn loaded_module_version(module: windows_sys::Win32::Foundation::HMOD
     loaded_layout(base).ok().and_then(|layout| module_version(base, &layout))
 }
 
-/// Retains all local/unversioned items plus only those OTA items matching the
-/// newest discovered version so old cached 100+ MB NGX OTA `.bin` images are
-/// immediately unloaded instead of staying pinned in memory for the run.
-/// (Upstream LMB uses this from its Streamline library list; Causeway keeps
-/// the pure helper and its ported test.)
-#[allow(dead_code)]
-pub(crate) fn retain_newest_ota_providers<T>(items: Vec<(T, bool, Option<[u16; 4]>)>) -> Vec<T> {
-    let newest_ota = items
-        .iter()
-        .filter(|(_, is_ota, _)| *is_ota)
-        .filter_map(|(_, _, v)| *v)
-        .max();
-    let mut kept_unversioned_ota = false;
-    let mut out = Vec::with_capacity(items.len().min(4));
-    for (item, is_ota, version) in items {
-        if !is_ota {
-            out.push(item);
-        } else if let Some(newest) = newest_ota {
-            if version == Some(newest) {
-                out.push(item);
-            }
-        } else if !kept_unversioned_ota {
-            kept_unversioned_ota = true;
-            out.push(item);
-        }
-    }
-    out
-}
-
 fn inspect_and_patch_module(module: windows_sys::Win32::Foundation::HMODULE) -> (PatchOutcome, PatchOutcome) {
     use windows_sys::Win32::System::Diagnostics::Debug::RtlLookupFunctionEntry;
 
@@ -1057,8 +1028,9 @@ pub(crate) fn effective_max_generated_with(
     gate_max: u32,
     builtin: bool,
 ) -> u32 {
-    if !builtin {
-        // Rollback switch (`LARP_MFG_BUILTIN=0`/`off`): the old 4x cap.
+    if !builtin && !external {
+        // Rollback switch (`LARP_MFG_BUILTIN=0`/`off`): the old 4x cap, without
+        // capping an external MFG Unlocker DLL.
         return native_most.clamp(1, LEGACY_MOST_GENERATED);
     }
     if !enabled && !external {
@@ -1504,7 +1476,7 @@ mod tests {
         assert_eq!(effective_max_generated_with(5, Arch::Blackwell, true, false, false, false, false, 5, false), 3);
         assert_eq!(effective_max_generated_with(5, Arch::Ada, true, false, true, false, false, 5, false), 3);
         assert_eq!(effective_max_generated_with(1, Arch::Ada, true, false, true, false, false, 5, false), 1);
-        assert_eq!(effective_max_generated_with(5, Arch::AmpereTuring, true, true, false, false, false, 5, false), 3);
+        assert_eq!(effective_max_generated_with(5, Arch::AmpereTuring, true, true, false, false, false, 5, false), 5);
         assert_eq!(effective_max_generated_with(3, Arch::Other, false, false, false, false, false, 5, true), 3);
     }
 
@@ -1667,24 +1639,6 @@ mod tests {
         );
         assert!(status_note_with(Arch::Blackwell, true, false, false, false, false, 5).is_some());
         assert!(status_note_with(Arch::AmpereTuring, false, true, false, false, false, 5).is_some());
-    }
-
-    #[test]
-    fn retain_newest_ota_providers_drops_stale_cached_ota_bins() {
-        let items = vec![
-            ("local_dll", false, Some([310, 2, 1, 0])),
-            ("ota_310_9", true, Some([310, 9, 16, 0])),
-            ("ota_310_5", true, Some([310, 5, 0, 0])),
-            ("ota_310_2", true, Some([310, 2, 1, 0])),
-        ];
-        assert_eq!(retain_newest_ota_providers(items), vec!["local_dll", "ota_310_9"]);
-
-        let unversioned = vec![
-            ("local_dll", false, None),
-            ("ota_a", true, None),
-            ("ota_b", true, None),
-        ];
-        assert_eq!(retain_newest_ota_providers(unversioned), vec!["local_dll", "ota_a"]);
     }
 
     #[test]

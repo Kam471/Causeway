@@ -1241,11 +1241,11 @@ pub(crate) fn frame_load(load: Load) {
     let held = sleep_held();
     let Some(change) = watch.frame(api, load, held, current_stamp) else { return };
     CPU_BOUND.store(if change == Change::Begins { watch.generation } else { 0 }, Relaxed);
-    let sleeps = pace_nvapi(api);
     let reading = watch.reading;
     let present_us = watch.bound.present_us();
     let need = watch.bound.need;
     drop(watch);
+    let sleeps = pace_nvapi(api, false);
     match (change, sleeps) {
         (Change::Begins, false) => tracing::info!(
             ?reading,
@@ -1273,7 +1273,7 @@ pub(crate) fn frame_load(load: Load) {
 
 /// Pause or resume the driver's low latency mode for the automatic policy;
 /// returns whether its ticks sleep now (the state the driver really has).
-fn pace_nvapi(api: &Api) -> bool {
+fn pace_nvapi(api: &Api, log_transition: bool) -> bool {
     let held = sleep_held();
     let policy = cpu_sleep_policy();
     let verdict = CPU_BOUND.load(Relaxed);
@@ -1300,12 +1300,14 @@ fn pace_nvapi(api: &Api) -> bool {
         let status = unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) };
         if status == 0 {
             PAUSED.store(!sleeps, Relaxed);
-            if sleeps {
-                tracing::info!("Reflex: low latency mode resumed, the driver's sleep is back before each game tick");
-            } else {
-                tracing::info!(
-                    "Reflex: the processor limits the frame rate; low latency mode paused, game ticks go without the driver's sleep"
-                );
+            if log_transition {
+                if sleeps {
+                    tracing::info!("Reflex: low latency mode resumed, the driver's sleep is back before each game tick");
+                } else {
+                    tracing::info!(
+                        "Reflex: the processor limits the frame rate; low latency mode paused, game ticks go without the driver's sleep"
+                    );
+                }
             }
         } else {
             REFUSED.fetch_add(1, Relaxed);
@@ -1354,7 +1356,7 @@ pub fn tick_begin() {
     // Pause/resume the driver's low latency mode for the automatic CPU-load
     // policy before taking any token (lock order: GIVING alone).
     let driver_sleeps = match api {
-        Backend::Nvapi(api) => pace_nvapi(api),
+        Backend::Nvapi(api) => pace_nvapi(api, true),
         Backend::Streamline => true,
     };
     // Sampled before this tick's number: the frames ticked and not yet

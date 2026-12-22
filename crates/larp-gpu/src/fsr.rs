@@ -416,20 +416,17 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     let _zone = larp_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
+    // Asked for, or owed from an earlier dispatch that recorded nothing (including
+    // one skipped below before the API/runtime check): decided before any early exit
+    // so a skipped dispatch still owes a reset to the next recorded one.
+    let reset = ctx.reset_for(title.reset != 0);
     let Some(api) = ffx::api() else {
-        if title.reset != 0 {
-            let _ = ctx.reset_for(true);
-        }
         return ffx::ERROR;
     };
     let Some(runtime) = ctx.runtime.clone() else {
-        if title.reset != 0 {
-            let _ = ctx.reset_for(true);
-        }
         SKIPPED.fetch_add(1, Relaxed);
         return ffx::ERROR;
     };
-    let reset = ctx.reset_for(title.reset != 0);
     let mut code = ffx::ERROR;
     let mut ran = false;
     crate::list::with_state(title_list, |list, state| {
@@ -555,7 +552,7 @@ pub(crate) fn report(frames: f64) -> String {
 
 #[cfg(test)]
 mod pending_reset_tests {
-    use super::Context;
+    use super::{Context, DispatchUpscale, This, dispatch, ffx};
 
     #[test]
     fn a_reset_asked_when_nothing_was_recorded_waits_for_the_next_dispatch() {
@@ -578,6 +575,21 @@ mod pending_reset_tests {
         ctx.recorded();
         // This one records nothing, and the title asked no reset.
         assert!(!ctx.reset_for(false));
+        assert!(ctx.reset_for(false));
+        ctx.recorded();
+        assert!(!ctx.reset_for(false));
+    }
+
+    #[test]
+    fn an_early_skipped_dispatch_owes_a_reset_to_the_next_one() {
+        let ctx = Context::new(None);
+        // SAFETY: DispatchUpscale is a plain C layout; all-zero is a null list with
+        // reset = 0 and no resources, valid to read without touching any title pointer.
+        let title: DispatchUpscale = unsafe { std::mem::zeroed() };
+        let desc = std::ptr::from_ref(&title).cast::<u8>();
+        // No API or no runtime: dispatch returns before with_state and records nothing.
+        assert_eq!(dispatch(&ctx, 0, desc, std::ptr::null() as This), ffx::ERROR);
+        // The next dispatch must carry the reset even though this one asked for none.
         assert!(ctx.reset_for(false));
         ctx.recorded();
         assert!(!ctx.reset_for(false));
