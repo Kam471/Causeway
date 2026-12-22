@@ -1,39 +1,26 @@
-## Causeway 2.14.0 - Layer v67
+## Causeway 2.15.0 - Layer v68
 
-**Layer v67 brings the morning upstream fixes from VODKA, Mothercore, larpcity, Shiraz and act-mandy, plus the remaining bounded larp-more-better v0.8.1 pieces: full-detail reflections, tolerant bindings, an RR guide output ring and streaming memory pressure.** The launcher is 2.14.0. Your play folder, profiles, settings and saves stay as they are.
+**Causeway 2.15.0 / layer v68 fixes Beer RR Ray Reconstruction 1:1 against larp-more-better v0.8.1, resolves shader compiler data races and recent layer defects, and declutters the launcher presets and switch list.** Your play folder, profiles, settings and saves stay as they are. Because shader optimizer bugs were fixed, the first launch rebuilds translated shaders once.
 
-### Picture and Ray Reconstruction
+### Beer RR and Ray Reconstruction
 
-- **Full-detail reflections (`LARP_FULL_REFLECTIONS`, off by default).** Traces ray-traced reflections on the full grid at every quality level, as the title's Ultra preset does, by rewriting the quality table at start. Costs some GPU time; set `1` to enable. Not compatible with Beer RR raw (`LARP_RR_RAW=1` with `LARP_RR_RAW_TITLE=beer`), which validates the stock table bytes and refuses to arm if the table was already rewritten: enable one or the other.
-- **Texture sharpness and 16x anisotropic filtering.** The existing upscaler LOD bias switch is now exposed as `LARP_SAMPLER_UPSCALER_BIAS` (on by default; set `0` for softer old sampling), and `LARP_ANISOTROPY=16` raises anisotropic filtering. No duplicate default-on 16x setting was added.
-- **RR guide decode output ring (`LARP_RR_DECODE_RING`, on by default).** Keeps one to three RR guide output sets sized by VRAM and render size; transient allocation misses fall back for the frame without latching RR broken. Set `0` for the old single set.
-- **RR camera handedness A/B (`LARP_RR_CAMERA_RH`, off by default).** Opt-in algebraically equivalent right-handed camera splice for A/B testing.
-- **DLSS jitter phases rounded up.** Quality uses 18 phases and Balanced 24 as NVIDIA lists them.
-- **DLSS-G resources freed when turned off.** Turning frame generation off or switching generator releases Streamline's retained DLSS-G resources once; menus and loads keep them for fast return.
-- **Effective frame generation suspends adaptive pacing and VSync holds** from the first requested frame, including menu pauses and 1x samples (`LARP_FRAME_PACING=0` restores old pacing).
+- **Fixed RR guide decode descriptor alignment.** Fixed an off-by-one descriptor heap bug (`VIEWS = 11`, UAVs at slots `6..10`) that previously overwrote `t5` and shifted diffuse albedo, normals/roughness, specular albedo and hit distance outputs.
+- **Environment BRDF specular albedo by default (`LARP_RR_SPEC_ALBEDO`).** Uses larp-more-better v0.8.1's Environment BRDF fit and fixed camera projection scaling by default (`f0` remains available as opt-out).
+- **InColor sanitization and reactive/firefly mask combine (`LARP_RR_SANITIZE_COLOR`, `LARP_DLSS_RR_MASK`).** Clamps NaN/Inf/negative HDR values before NGX and combines the title's reactive mask, transparency/composition mask and a 3×3 HDR firefly guard into `DLSS.Input.Bias.Current.Color.Mask` by default.
+- **Correct NGX exposure contract, Preset F and 32-phase jitter floor (`LARP_DLSS_JITTER_32`).** Stops setting `DLSS_AUTO_EXPOSURE` alongside `ExposureTexture` on Ray Reconstruction, maps default RR preset to Preset F on NVIDIA drivers ≥ 580 (`E` below), and raises the RR jitter phase floor to 32.
+- **G-buffer pairing and water/glass surface guide recovery.** Pairs G-buffers to the dispatch's `(motion_vectors, depth)` with explicit guide barrier bracketing, fixes direct-list `ring_miss` and cross-list layout drops for water/glass surfaces, and skips `LARP_FULL_REFLECTIONS` table patching with a warning when Beer RR raw is requested.
 
-### Loading, memory and stability
+### Shader compiler, GPU and stability
 
-- **Streaming texture pressure (`LARP_VRAM_PRESSURE`, on by default).** Adapts streamed texture detail under sustained allocation refusals, over-target or over-budget use, with 150/300-frame hysteresis and 12 GiB+ in-reserve recovery. Set `0` to keep fixed texture detail.
-- **Driver-cache settle after pipelines.** One idle pass takes the NVIDIA DXCache mapping out of the working set once every queued pipeline is made; `LARP_DRIVER_CACHE_TRIM=0` keeps it in. Repeat launches with a large mapped cache view also probe a second unmapped cache file when RAM headroom allows, and low-RAM starts keep pipeline clamps on workers.
-- **FSR history reset after a skipped or failed dispatch.** The next recorded dispatch resets history so stale motion vectors do not smear.
-- **DirectStorage memory-refused reads** (Windows errors 8, 14, 1450-1453, 1455) retry after cache release and bounded waits instead of failing the archive read.
-- **Start without `MicrosoftGame.config`.** Falls back to the title's own id and 2048 MiB storage with one warning; existing ids are kept.
-- **HDR display selection.** HDR range is read from the display that holds the game window across all adapters/outputs, and declining HDR writes an SDR range into the title's structure.
-- **Shared xasync monitor snapshots** (perf only) and a null-handle guard in `XTaskQueueGetPort`.
-- **Achievements token out-pointer** now receives the result pointer or null on failure.
+- **Shader optimizer correctness.** Preserves live WAR TGSM barriers in `optimize_tgsm_barriers` (`LARP_WAVEC_BARRIERS`), checks operand uniformity before promoting `cbufferLoadLegacy` / `createHandleFromBinding` in `promote_uniform_registers` (`LARP_REG_OPT`), guards negative-constant `-0.0` sign flips in `simplify_finite_legacy_muls`, checks the 32 KiB TGSM cap in `LARP_EXCHANGE_BANKS`, and includes `host_is_amd` in the shader cache key.
+- **Visual and sampler cleanup.** Defaults `LARP_SAMPLER_UPSCALER_BIAS` off (opt-in `1`) to avoid unvalidated aggressive LOD bias shimmer, and removes broken `LARP_FINITE_BLOOM` and `LARP_SHARPEN_HDR_HIGHLIGHTS`.
+- **GPU and HLE fixes.** Fixes Streamline start-skip generator detection, cold-PSO TOCTOU eviction race, DXCache startup probe and pressure-trim locking, FSR early-exit history reset, `LARP_MFG_BUILTIN=0` capping external MFG DLLs, `present_policy` effective FG gating, `HostList` prelude snapshot reuse, F10 overlay key guard, `waits.rs` critical-section headroom hook, and DirectStorage priority/switch parsing.
 
-### Input and launcher
+### Launcher and presets
 
-- **Tolerant `bindings.ini` startup (`LARP_MNK_TOLERANT`, on by default).** One bad line no longer turns direct keyboard and mouse off; readable keys of an action list stay, `Enabled = 0` still keeps input off. Set `0` for the strict parser. Key aliases `MB4`, `MB5` and `BKSP` are accepted.
-- **Raw mouse reclaim after overlays.** The opt-in raw-input thread parks for a live foreign owner and reclaims transient redirects after focus returns, including an overlay that unregisters the mouse while its window stays open.
-- **Settings menu keeps inline comments** and indentation when changing a value.
-- **Launcher preserves unreadable `launcher.json` bytes** as numbered `launcher.json.unreadable` backups before overwriting them.
+- **Three clear hardware tiers + orthogonal Beer RR toggle.** Replaces conflicting preset controls (`Speed or looks` removed) with **Low / 8 GB**, **Balanced / PS5 Pro**, and **Ultra / High-End PC**, plus a separate **Beer RR (Crisp Reflections)** toggle that enforces `LARP_ALIAS_SHARE=0`, clears `LARP_FULL_REFLECTIONS`, preserves Streamline/FG choices, and avoids shadowing `settings.ini` overrides.
+- **Progressive disclosure on Switches.** Shows the ~80 curated player settings by default and tucks ~370 internal developer/rollback switches behind a **Developer** filter pill (always revealed when modified or searched via Search / `Ctrl+K`). Fixes duplicate `Swap chain buffers` labels and cleans duplicate/dead entries in `launch.ps1`.
 
-### Unchanged
+Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.15.0/docs/switches.md).
 
-- No shader translator or title-data changes. Your profiles, saves, HDR, ultrawide, weather and custom settings are preserved. The layer is v67; the launcher is 2.14.0.
-
-Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.14.0/docs/switches.md#layer-v67).
-
-[Port notes](https://github.com/Kam471/Causeway/blob/v2.14.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.14.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.14.0/CREDITS.md)
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.15.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.15.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.15.0/CREDITS.md)

@@ -25,6 +25,17 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 68,
+    addedSwitches: ['LARP_RR_SANITIZE_COLOR', 'LARP_DLSS_RR_MASK', 'LARP_DLSS_JITTER_32'],
+    name: 'Beer RR 1:1 fix, shader compiler correctness and launcher cleanup',
+    summary: 'Fix Beer RR descriptor alignment, Environment BRDF, reactive/firefly mask combine, NGX exposure/Preset F and surface guides; fix shader WAR barrier and uniform promotion bugs; simplify launcher presets and hide developer rollback switches by default.',
+    groups: [
+      { title: 'Beer RR and Ray Reconstruction', items: ['Fix RR guide decode descriptor slot alignment (VIEWS=11, UAVs at slots 6..10) so albedo, normals/roughness, specular and hit distance land in the right outputs.', 'Port Environment BRDF specular albedo (new default), InColor NaN/Inf sanitization (LARP_RR_SANITIZE_COLOR), reactive/transparency/firefly bias mask (LARP_DLSS_RR_MASK), RR exposure contract, driver-gated Preset F, 32-phase jitter floor (LARP_DLSS_JITTER_32), G-buffer depth pairing and water/glass surface guide recovery from larp-more-better v0.8.1.', 'Guard Full-detail reflections so it skips table patching when Beer RR raw is requested instead of breaking raw arming.'] },
+      { title: 'Shader compiler and stability', items: ['Fix WAR TGSM barrier elimination and non-uniform cbuffer/handle promotion in the shader optimizer, guard exchange bank TGSM size, and remove broken LARP_FINITE_BLOOM and LARP_SHARPEN_HDR_HIGHLIGHTS.', 'Default LARP_SAMPLER_UPSCALER_BIAS off to avoid unvalidated aggressive LOD bias shimmer; fix Streamline start-skip, cold PSO TOCTOU race, DXCache probe/retrim locking, FSR early-exit reset, external MFG cap, waits headroom hook and DirectStorage priority parsing.'] },
+      { title: 'Launcher presets and switches', items: ['Replace overlapping preset controls with three clear hardware tiers (Low / 8 GB, Balanced / PS5 Pro, Ultra / High-End PC) plus an orthogonal Beer RR toggle that preserves Streamline/FG and enforces LARP_ALIAS_SHARE=0.', 'Hide ~370 internal developer/rollback switches behind a Developer filter pill while keeping all switches searchable via Search and Ctrl+K.'] },
+    ],
+  },
+  {
     version: 67,
     addedSwitches: ['LARP_FULL_REFLECTIONS', 'LARP_MNK_TOLERANT', 'LARP_SAMPLER_UPSCALER_BIAS', 'LARP_RR_CAMERA_RH', 'LARP_RR_DECODE_RING', 'LARP_VRAM_PRESSURE'],
     name: 'Morning upstream fixes, RR guide ring and streaming pressure',
