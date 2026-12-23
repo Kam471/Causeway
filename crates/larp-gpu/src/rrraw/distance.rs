@@ -54,7 +54,14 @@ pub(crate) fn plan<'a>(
     serial: u16,
 ) -> Result<Plan<'a>, &'static str> {
     let (reads, [output], words) = bindings(trace, depth, normals, output, render, jitter)?;
-    let mismatch = mismatch_ring()?.acquire()?;
+    let ring = mismatch_ring()?;
+    let mismatch = match ring.acquire() {
+        Ok(slot) => slot,
+        Err(_) => {
+            super::poll_stamps();
+            ring.acquire()?
+        }
+    };
     let pass = pass()?.plan(
         reads,
         [output, mismatch.view()],

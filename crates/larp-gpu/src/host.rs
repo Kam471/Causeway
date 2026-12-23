@@ -13678,6 +13678,29 @@ impl Host {
             crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now, &mut reflex);
         crate::hitch::note_us(crate::hitch::DLSSFG, dlssfg_started.elapsed().as_micros() as u64);
         if dlssfg_presented {
+            if crate::rrraw::armed() {
+                // Direct NGX / FSR / MVFG present bypasses the copy path below;
+                // still drain stamp readbacks and advance the raw-reflection GPU
+                // clock on the graphics queue every frame so the stamp ring
+                // never fills and forces periodic DLSS-RR history resets.
+                let finished = FINISHED.load(Ordering::Acquire);
+                let slot = p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
+                    let list = self.new_list().ok()?;
+                    list.close();
+                    p.ahead.push((list, 0));
+                    Some(p.ahead.len() - 1)
+                });
+                if let Some(i) = slot {
+                    let tick = &p.ahead[i].0;
+                    tick.reset();
+                    crate::rrraw::present(tick);
+                    tick.close();
+                    let flown = self.execute_own(tick, &mut reflex);
+                    p.ahead[i].1 = flown;
+                } else {
+                    crate::rrraw::poll_stamps();
+                }
+            }
             crate::frame::hold_to_vblanks(None);
             p.meter.frame(p.hwnd);
             return Some(false);

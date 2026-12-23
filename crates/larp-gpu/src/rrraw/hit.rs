@@ -221,7 +221,7 @@ fn prune(routes: &mut VecDeque<Route>, frame: u64) {
 static TIMELINE: OnceLock<Result<Timeline, &'static str>> = OnceLock::new();
 static STAMP_MISMATCHES: AtomicU64 = AtomicU64::new(0);
 
-const MISMATCH_SLOTS: usize = 8;
+const MISMATCH_SLOTS: usize = 32;
 static MISMATCH: OnceLock<Result<MismatchRing, &'static str>> = OnceLock::new();
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
