@@ -122,7 +122,7 @@ pub(crate) fn load() {
             }
             Some(_) => {}
         }
-        match load_one(&path) {
+        match load_library(&path) {
             Ok(()) => println!("mods           loaded {name}"),
             Err(code) => println!("mods           {name} not loaded (error {code})"),
         }
@@ -247,29 +247,6 @@ pub(crate) fn load_xinput() -> anyhow::Result<()> {
 #[cfg(not(windows))]
 pub(crate) fn load_xinput() -> anyhow::Result<()> {
     Ok(())
-}
-
-/// Loads one DLL by full path; its own dependencies resolve from its folder first.
-#[cfg(windows)]
-fn load_one(path: &Path) -> Result<(), u32> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: a NUL-terminated full path. Loading runs the mod's DllMain: the mod is code the
-    // player chose to put in the folder, as with any DLL mod.
-    let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-    if module.is_null() {
-        // SAFETY: no other call in between.
-        return Err(unsafe { GetLastError() });
-    }
-    // Never freed: the mod lives as long as the process.
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn load_one(_path: &Path) -> Result<(), u32> {
-    Err(0)
 }
 
 #[cfg(all(test, windows))]

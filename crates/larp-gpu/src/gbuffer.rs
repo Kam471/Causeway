@@ -528,6 +528,7 @@ fn size_change_to_log(
 /// Render targets were bound (`crate::draw`): forwards to
 /// [`targets_bound_with_depth`] with `depth = 0` so callers outside this module
 /// keep compiling until wired to pass `self.depth`.
+#[allow(dead_code)]
 pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
     targets_bound_with_depth(formats, slots, 0);
 }

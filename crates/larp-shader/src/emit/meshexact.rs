@@ -31,6 +31,7 @@ pub enum MeshExact {
 
 impl MeshExact {
     /// The switch's value for this mode.
+    #[allow(dead_code)]
     pub fn name(self) -> &'static str {
         match self {
             MeshExact::Off => "0",

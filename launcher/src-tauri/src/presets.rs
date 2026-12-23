@@ -25,6 +25,7 @@ pub struct CatalogSetting {
     pub page: &'static str,
     pub at_launch: bool,
     pub works: bool,
+    pub default_val: Option<&'static str>,
     pub choices: &'static [&'static str],
 }
 
@@ -577,6 +578,7 @@ pub struct SettingChange {
     pub label: String,
     pub before: Option<String>,
     pub after: Option<String>,
+    pub default_val: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -683,11 +685,13 @@ pub fn preview(
                     _ => false,
                 };
                 if !same {
+                    let info = catalog(key);
                     out.push(SettingChange {
                         key: key.to_owned(),
-                        label: catalog(key).map_or(key, |s| s.label).to_owned(),
+                        label: info.map_or(key, |s| s.label).to_owned(),
                         before,
                         after,
+                        default_val: info.and_then(|s| s.default_val),
                     });
                 }
             }

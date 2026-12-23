@@ -1214,9 +1214,9 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState, cfg: Config) {
                     e.add(2).write_unaligned(0);
                 }
                 let id = [ctl as u8, (ctl >> 8) as u8, stamp, 0];
-                // SAFETY: the constructor's prologue was checked; the context is a live
-                // `INPUT_JUMP` owner and the set is ours.
-                let m = unsafe { ctor(ctx as usize, set, id.as_ptr()) } as u64;
+                // The constructor's prologue was checked and the transmute above asserts
+                // its ABI; the context is a live `INPUT_JUMP` owner and the set is ours.
+                let m = ctor(ctx as usize, set, id.as_ptr()) as u64;
                 if ptr_ok(m) {
                     SLOT_USES_BUTTON[slot].store(true, Ordering::Release);
                     st.created.push(CreatedMap { hash, slot, mapping: m, label });

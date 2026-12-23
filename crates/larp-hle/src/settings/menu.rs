@@ -73,11 +73,15 @@ fn stick_release() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_F10_STICK_RELEASE"))
 }
 
-/// F10 is available with or without the optional NativeSettings plugin.
-/// Disable it to leave the key to the title or a different overlay.
+/// Legacy F10 settings overlay (opt-in; off by default). Use the native
+/// in-game Settings tab (VISE + NativeSettings) otherwise.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch_on("LARP_MENU"))
+    *ON.get_or_init(|| enabled_of(std::env::var("LARP_MENU").ok().as_deref()))
+}
+
+fn enabled_of(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
 pub fn menu_keys() -> bool {
@@ -1286,9 +1290,18 @@ mod tests {
         assert_eq!(reset_pick(1, Some(1), None, true), None);
     }
 
-    /// `LARP_MENU=0`: F10 never opens the menu; a menu already open still closes.
+    /// `LARP_MENU`: opt-in (off by default); only 1/on/true/yes enable F10.
     #[test]
     fn toggle_opens_only_when_enabled() {
+        assert!(!enabled_of(None));
+        assert!(!enabled_of(Some("")));
+        assert!(!enabled_of(Some("0")));
+        assert!(!enabled_of(Some("off")));
+        assert!(!enabled_of(Some("false")));
+        assert!(enabled_of(Some("1")));
+        assert!(enabled_of(Some(" ON ")));
+        assert!(enabled_of(Some("True")));
+        assert!(enabled_of(Some("yes")));
         assert!(toggle_on(false, true));
         assert!(!toggle_on(false, false));
         assert!(toggle_on(true, false));

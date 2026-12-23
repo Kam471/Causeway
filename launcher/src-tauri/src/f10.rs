@@ -10,6 +10,7 @@ struct OptionSet {
     key: &'static str,
     label: &'static str,
     variable: Option<&'static str>,
+    default_val: Option<&'static str>,
     values: &'static [(&'static str, f64)],
 }
 include!(concat!(env!("OUT_DIR"), "/f10_choices.rs"));
@@ -158,6 +159,7 @@ pub struct Row {
     key: &'static str,
     label: &'static str,
     variable: Option<&'static str>,
+    default_val: Option<&'static str>,
     choices: Vec<&'static str>,
     selected: Option<&'static str>,
     repeated: bool,
@@ -228,6 +230,7 @@ pub fn rows(text: &str) -> Vec<Row> {
                 key: def.key,
                 label: def.label,
                 variable: def.variable,
+                default_val: def.default_val,
                 choices: def
                     .values
                     .iter()

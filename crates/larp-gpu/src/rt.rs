@@ -161,12 +161,12 @@ fn switch_or(raw: Option<&str>, default: bool) -> bool {
     parse_switch_word(raw).unwrap_or(default)
 }
 
-fn own_compaction_for(raw: Option<&str>, vendor: Option<u32>) -> bool {
-    switch_or(raw, vendor != Some(AMD_VENDOR_ID))
+fn own_compaction_for(raw: Option<&str>, vendor: Option<u32>, blackwell: bool) -> bool {
+    switch_or(raw, vendor != Some(AMD_VENDOR_ID) && !blackwell)
 }
 
 /// Whether to compact rehydrated static bottom levels after their build
-/// (`LARP_RT_OWN_COMPACTION`, ported from LMB v0.8.1: default ON on non-AMD GPUs).
+/// (`LARP_RT_OWN_COMPACTION`, default OFF on AMD and RTX 50 Blackwell GPUs).
 pub(crate) fn own_compaction() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     if let Some(&on) = ON.get() {
@@ -183,11 +183,13 @@ pub(crate) fn own_compaction() -> bool {
         // Before device init, respect explicit env overrides without caching an unknown default.
         return switch_or(raw.as_deref(), false);
     }
+    let blackwell = crate::vendor::blackwell().unwrap_or(false);
     *ON.get_or_init(|| {
-        let on = own_compaction_for(raw.as_deref(), vendor);
+        let on = own_compaction_for(raw.as_deref(), vendor, blackwell);
         tracing::info!(
             on,
             amd = vendor == Some(AMD_VENDOR_ID),
+            blackwell,
             "host ray tracing: static BLAS compaction (LARP_RT_OWN_COMPACTION)"
         );
         on
@@ -2168,6 +2170,33 @@ struct Lease {
     gpu: u64,
     /// Non-zero while an owned static compaction copy has reserved this lease as its source.
     compacting: AtomicU32,
+    /// Non-zero while a title copy has pinned this lease as its source.
+    readers: AtomicU32,
+}
+
+impl Lease {
+    fn can_land(&self) -> bool {
+        self.readers.load(Ordering::Acquire) == 0
+    }
+
+    fn can_compact(&self) -> bool {
+        self.can_land() && self.compacting.load(Ordering::Acquire) == 0
+    }
+}
+
+struct ReaderPin(Arc<Lease>);
+
+impl ReaderPin {
+    fn new(lease: Arc<Lease>) -> Self {
+        lease.readers.fetch_add(1, Ordering::AcqRel);
+        Self(lease)
+    }
+}
+
+impl Drop for ReaderPin {
+    fn drop(&mut self) {
+        self.0.readers.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -2213,7 +2242,15 @@ impl Lease {
         let (resource, gpu) = (b.resource.clone(), b.gpu + at);
         s.leases += 1;
         s.leased += len;
-        Some(Lease { slab: id, at, len, resource, gpu, compacting: AtomicU32::new(0) })
+        Some(Lease {
+            slab: id,
+            at,
+            len,
+            resource,
+            gpu,
+            compacting: AtomicU32::new(0),
+            readers: AtomicU32::new(0),
+        })
     }
 }
 
@@ -3698,6 +3735,10 @@ fn commit_static_compactions(entries: Vec<CompactCopy<Lease>>) {
                 if owns_compact_source(s, old_lease, expected_record_id)
                     && s.submitted.load(Ordering::Acquire)
                 {
+                    if !old_lease.can_land() {
+                        // A title copy pinned this source since we claimed it; preserve the snapshot.
+                        return (CompactCommitOutcome::RequeueProvisional, Some(new_lease));
+                    }
                     C[C_COMPACTED].fetch_add(1, Ordering::Relaxed);
                     C[C_COMPACTED_FROM].fetch_add(s.size, Ordering::Relaxed);
                     C[C_COMPACTED_TO].fetch_add(new_lease.len, Ordering::Relaxed);
@@ -3758,7 +3799,7 @@ fn plan_ready_static_compactions(finished: u64) -> Option<StaticCompactions> {
             if !owns_compact_source(s, old_lease, generation) {
                 return CompactEligibility::Discard;
             }
-            if !s.submitted.load(Ordering::Acquire) || old_lease.compacting.load(Ordering::Acquire) != 0 {
+            if !s.submitted.load(Ordering::Acquire) || !old_lease.can_compact() {
                 return CompactEligibility::Waiting;
             }
             let Some(slot) = &s.compacted else {
@@ -3785,6 +3826,7 @@ fn plan_ready_static_compactions(finished: u64) -> Option<StaticCompactions> {
             m.as_ref().and_then(|m| m.get(at)).is_some_and(|s| {
                 owns_compact_source(s, old, *generation)
                     && s.submitted.load(Ordering::Acquire)
+                    && old.can_land()
                     && old.compacting.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
             })
         });
@@ -3955,7 +3997,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             C[C_COMPACTED_FROM].fetch_add(from.size, Ordering::Relaxed);
             C[C_COMPACTED_TO].fetch_add(n, Ordering::Relaxed);
         }
-        let (from_resource, from_span) = (from.resource.clone(), from.span.clone());
+        let (from_resource, from_span, from_lease) =
+            (from.resource.clone(), from.span.clone(), from.lease.clone());
         let (from_range, ranges) = (from.range.clone(), from.ranges.clone());
         let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
             gone(m, dest);
@@ -4013,6 +4056,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             } else {
                 l4.ResourceBarrier(&[uav_barrier_for(&resource)]);
             }
+        }
+        if let Some(lease) = from_lease {
+            l.hold(Box::new(ReaderPin::new(lease)));
         }
         l.keep(&from_resource);
         l.keep(&resource);
@@ -8606,14 +8652,32 @@ mod lmb_opt_and_leak_tests {
 
     #[test]
     fn own_compaction_vendor_gating_and_env_overrides() {
-        assert!(!own_compaction_for(None, Some(AMD_VENDOR_ID)));
-        assert!(own_compaction_for(None, Some(crate::vendor::NVIDIA)));
-        assert!(own_compaction_for(None, Some(crate::vendor::INTEL)));
-        assert!(own_compaction_for(None, None));
-        assert!(own_compaction_for(Some("1"), Some(AMD_VENDOR_ID)));
-        assert!(own_compaction_for(Some("on"), Some(AMD_VENDOR_ID)));
-        assert!(!own_compaction_for(Some("0"), Some(crate::vendor::NVIDIA)));
-        assert!(!own_compaction_for(Some("off"), Some(crate::vendor::NVIDIA)));
+        assert!(!own_compaction_for(None, Some(AMD_VENDOR_ID), false));
+        assert!(!own_compaction_for(None, Some(crate::vendor::NVIDIA), true));
+        assert!(own_compaction_for(None, Some(crate::vendor::NVIDIA), false));
+        assert!(own_compaction_for(None, Some(crate::vendor::INTEL), false));
+        assert!(own_compaction_for(None, None, false));
+        assert!(own_compaction_for(Some("1"), Some(AMD_VENDOR_ID), false));
+        assert!(own_compaction_for(Some("1"), Some(crate::vendor::NVIDIA), true));
+        assert!(own_compaction_for(Some("on"), Some(AMD_VENDOR_ID), false));
+        assert!(!own_compaction_for(Some("0"), Some(crate::vendor::NVIDIA), false));
+        assert!(!own_compaction_for(Some("off"), Some(crate::vendor::NVIDIA), false));
+    }
+
+    #[test]
+    fn compaction_blocks_when_readers_pin_source() {
+        fn can_land(readers: u32) -> bool {
+            readers == 0
+        }
+        fn can_compact(readers: u32, compacting: u32) -> bool {
+            can_land(readers) && compacting == 0
+        }
+        assert!(can_land(0));
+        assert!(!can_land(1));
+        assert!(can_compact(0, 0));
+        assert!(!can_compact(1, 0));
+        assert!(!can_compact(0, 1));
+        assert!(!can_compact(1, 1));
     }
 
     #[test]

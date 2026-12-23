@@ -1047,4 +1047,9 @@ export const layerNotes: Record<string, Impact> = {
     "Off by default. Set to 1 for DLSS Preset F (per NVIDIA Programming Guide §3.15) or force to test on any SR preset. Independent of Ray Reconstruction masks.",
     "Leave off for modern transformer presets unless A/B testing ghosting.",
   ),
+  LARP_TITLE_PRIORITY_MAX: note(
+    "Cap title job thread priority on smaller CPU pools.",
+    "Defaults to 0 (Normal) on 6-core/12-thread and smaller pools so layer threads keep headroom; audio threads at TIME_CRITICAL are always preserved. Set to 1 for Above Normal or off/none to unclamp.",
+    "On larger CPUs this is unclamped unless set explicitly.",
+  ),
 }

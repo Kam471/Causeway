@@ -2072,6 +2072,7 @@ fn fed_table_constants(
 /// checks a table CBV against the view's size and reads zeros past it; the
 /// title heap raw view and the old 256-byte-rounded raw copy would return
 /// the neighbouring bytes instead (`LARP_PROMOTED_CBV_BOUNDS`).
+#[cfg(test)]
 fn constant_needs_bound(reads: &[(u32, u32, u32)], dword: u32, size: u32) -> bool {
     reads
         .iter()
@@ -2214,9 +2215,13 @@ fn table_constants(
         // buffer where it is, as a root view is; else filled from title
         // memory below.
         if shadow.room(address) >= u64::from(size).next_multiple_of(256)
-            && let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256))
+            && shadow
+                .offset_in(address)
+                .map(|_| shadow.buffer_offset(address))
+                .is_some_and(|at| at.is_multiple_of(256))
         {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
+            let offset = shadow.offset(address);
             return Some(Constants::At(shadow.buffer.clone(), offset));
         }
         #[cfg(feature = "diagnostics")]
@@ -2255,8 +2260,13 @@ fn table_constants(
         } else if shadow.room(address) < u64::from(size).next_multiple_of(256) {
             count_card_constants(Some(which + 2));
             "no room for the view in the host buffer"
-        } else if let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256)) {
+        } else if shadow
+            .offset_in(address)
+            .map(|_| shadow.buffer_offset(address))
+            .is_some_and(|at| at.is_multiple_of(256))
+        {
             count_card_constants(Some(which));
+            let offset = shadow.offset(address);
             return Some(Constants::At(shadow.buffer.clone(), offset));
         } else {
             "not on 256 bytes of the host buffer's own bytes"
@@ -2926,6 +2936,7 @@ impl<T> Picks<T> {
 
     /// [`Picks::update`] without its shortcut: the slot is taken and put
     /// again even where nothing changed.
+    #[cfg(test)]
     fn replace_always(&mut self, slot: u32, now: Option<Picked<T>>) {
         self.take(slot);
         if let Some(now) = now {
@@ -5202,8 +5213,9 @@ impl State {
         // address is another host pipeline (the list keeps the old one).
         let pso = p.bound_pso(raw_token);
         if self.host_pipeline != pso.as_raw() as usize {
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(pso) };
+            // SAFETY: an open list and a live pipeline. A PSO's first bind is
+            // serialized across deferred list threads (`FirstBind`).
+            p.first_bind.run(pso.as_raw() as usize, || unsafe { l.SetPipelineState(pso) });
             self.host_pipeline = pso.as_raw() as usize;
             list.used_pipeline(&p.name);
             // The title may release the pipeline before it submits the list.

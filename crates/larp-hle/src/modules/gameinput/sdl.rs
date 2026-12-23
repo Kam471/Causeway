@@ -370,6 +370,7 @@ pub(super) struct Sdl {
 static POWER: Mutex<[Option<(i32, i32)>; PADS]> = Mutex::new([None; PADS]);
 
 /// The battery of the pad in `slot`: SDL's percentage and power state.
+#[allow(dead_code)]
 pub(super) fn power(slot: usize) -> Option<(i32, i32)> {
     if slot >= PADS {
         return None;

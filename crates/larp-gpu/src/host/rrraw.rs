@@ -72,6 +72,7 @@ impl Host {
 impl HostList {
     /// Records a title barrier call's texture entries as LMB v0.8.1 does (`stated_all`), keeping
     /// this fork's three-field entry table (host copy, subresource range, layout).
+    #[allow(dead_code)]
     pub(crate) fn stated_all(
         &self,
         copies: &[std::sync::Arc<crate::resource::HostTexture>],
@@ -155,6 +156,7 @@ impl HostList {
 
     /// Overlay the layouts left by this closed predecessor in the same submission (ported from
     /// LMB v0.8.1).
+    #[allow(dead_code)]
     pub(crate) fn raw_surface_prefix_layouts(&self, views: &mut crate::rrraw::guides::surfaces::PrefixLayouts) {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         for (copy, sub, layout) in entries.iter() {

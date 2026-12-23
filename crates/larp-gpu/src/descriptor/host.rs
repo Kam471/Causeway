@@ -697,11 +697,19 @@ pub(crate) fn probe_view_limit() {
 /// UAVs' one-view tables and the runs of title memory's copies
 /// (`crate::memory`). A list holds the slots it took until its submissions
 /// have run, or it is reset or released.
-const SINGLES: u32 = 1 << 17;
+///
+/// High-draw-count scenes across concurrent deferred lists can exhaust
+/// 131,072 single slots while staged views stay well under 196,608. Expanding
+/// `SINGLES` inside the fixed dynamic reservation preserves total heap size
+/// and leaves the shader-baked title clamp untouched (ported from VIctory-MA
+/// `d6e5ab1f`).
+const SINGLES: u32 = 196_608;
 
 /// The slots of the view heap made first that hold the staged views
 /// (`super::stage`), past the single slots.
-const STAGED: u32 = 1 << 18;
+const STAGED: u32 = 196_608;
+
+const _: () = assert!(SINGLES == 196_608 && STAGED == 196_608 && SINGLES + STAGED == (1 << 17) + (1 << 18));
 
 /// Where the title's slots end in a host view heap of
 /// `size` slots whose last one is null. The slot there is null too, what
@@ -6766,5 +6774,12 @@ mod view_slack_tests {
         assert!(!parse_slack(Some(" 0 ")));
         assert!(!parse_slack(Some("off")));
         assert!(!parse_slack(Some("OFF")));
+    }
+
+    #[test]
+    fn singles_and_staged_preserve_total_dynamic_slots() {
+        use crate::descriptor::host::{SINGLES, STAGED};
+        assert_eq!((SINGLES, STAGED), (196_608, 196_608));
+        assert_eq!(SINGLES + STAGED, (1 << 17) + (1 << 18));
     }
 }

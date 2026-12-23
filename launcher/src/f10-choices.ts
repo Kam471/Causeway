@@ -5,6 +5,7 @@ export type MenuChoice = {
   key: string
   label: string
   variable: string | null
+  defaultVal?: string | null
   choices: string[]
   selected: string | null
   repeated: boolean
@@ -80,7 +81,7 @@ const names: Record<string, string> = {
 
 export function menuLabel(key: string, token: string | null): string {
   if (token == null) return 'Unrecognized value'
-  if (token === 'default') return 'Default'
+  if (token === 'default') return 'Game default'
   if (key === 'frame_rate') return token + ' FPS'
   if (key === 'frame_generator' && token === 'dlss') return 'DLSS · Direct NGX'
   if (key === 'haptics_gain') return token + ' dB'
@@ -88,6 +89,41 @@ export function menuLabel(key: string, token: string | null): string {
   if (key === 'resolution') return token.replace('x', ' × ')
   if (/^[234]x$/.test(token)) return token.replace('x', '×')
   return Object.hasOwn(names, token) ? names[token] : token.charAt(0).toUpperCase() + token.slice(1)
+}
+
+export function isBoolChoice(row: MenuChoice): boolean {
+  return row.choices.length === 2
+    && row.choices.includes('off')
+    && row.choices.includes('on')
+}
+
+export type ResolvedDefault = {
+  /** Normalized choice token ('on', 'off', etc.) if statically or launcher-known. */
+  token: string | null
+  /** Human-readable label (never bare "Default"). */
+  label: string
+  source: 'launcher' | 'layer' | 'game'
+}
+
+export function resolveDefault(row: MenuChoice, launcherValue: string): ResolvedDefault {
+  const raw = launcherValue.trim()
+  if (raw) {
+    if (isBoolChoice(row)) {
+      const lower = raw.toLowerCase()
+      if (['1', 'on', 'true', 'yes'].includes(lower)) return { token: 'on', label: 'On (launcher)', source: 'launcher' }
+      if (['0', 'off', 'false', 'no'].includes(lower)) return { token: 'off', label: 'Off (launcher)', source: 'launcher' }
+    }
+    const matched = row.choices.find(c => c.toLowerCase() === raw.toLowerCase())
+    const text = matched ? menuLabel(row.key, matched) : raw
+    return { token: matched ?? null, label: `${text} (launcher)`, source: 'launcher' }
+  }
+  const layer = row.defaultVal?.trim()
+  if (layer && layer.toLowerCase() !== 'default') {
+    const matched = row.choices.find(c => c.toLowerCase() === layer.toLowerCase())
+    const text = matched ? menuLabel(row.key, matched) : menuLabel(row.key, layer)
+    return { token: matched ?? null, label: `${text} (default)`, source: 'layer' }
+  }
+  return { token: null, label: 'Game default', source: 'game' }
 }
 
 // Keep the content adjacent to each potentially expensive or ambiguous choice.

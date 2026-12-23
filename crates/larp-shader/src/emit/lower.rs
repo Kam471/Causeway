@@ -523,8 +523,10 @@ struct Lower<'a> {
     /// Per IR block whether every lane runs it ([`all_lane_blocks`]); None with an indirect
     /// exit. Computed lazily on the first descriptor join so programs without descriptor phis
     /// pay zero post-dominator cost.
+    #[allow(dead_code)]
     whole_blocks: std::cell::OnceCell<Option<Vec<bool>>>,
     /// Memoized [`Self::joined_alike`] results by `Source` pointer so shared DAG nodes are O(1).
+    #[allow(dead_code)]
     joined_alike_memo: std::cell::RefCell<HashMap<*const Source, bool>>,
     /// Set by [`Self::split_join`] when at least one widenable descriptor join was recorded via
     /// [`need`]; checked after lowering all blocks (before `self.s.finish()`) so every split-join
@@ -1169,6 +1171,7 @@ thread_local! {
 /// each lane's own, a non-uniform handle ([`Lower::split_join`]), not asked of the retry that
 /// takes the branch wave-wide: the form after that retry failed. The setting before is back
 /// when `f` returns or unwinds (a compile worker that catches a panic goes on with it).
+#[allow(dead_code)]
 pub(super) fn with_split_joins<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
@@ -9832,10 +9835,12 @@ impl<'a> Lower<'a> {
     /// host wave on its own; a program with an indirect exit, whose per-lane regions are not
     /// known), or where the retry failed ([`with_split_joins`]), each lane keeps its own
     /// descriptor and the handle is non-uniform (`NonUniformResourceIndex`).
+    #[allow(dead_code)]
     fn whole_blocks(&self) -> Option<&[bool]> {
         self.whole_blocks.get_or_init(|| all_lane_blocks(self.x.st)).as_deref()
     }
 
+    #[allow(dead_code)]
     fn split_join(&self, src: &Source) -> Result<bool, Why> {
         if self.joined_alike(src) {
             return Ok(false);
@@ -9893,6 +9898,7 @@ impl<'a> Lower<'a> {
     /// lanes run (as for [`lane_uniform`]). The choice of a select is SCC,
     /// the same in every lane. A handle made from a descriptor that is not
     /// alike is marked non-uniform (`NonUniformResourceIndex`).
+    #[allow(dead_code)]
     fn joined_alike(&self, src: &Source) -> bool {
         let key = src as *const Source;
         if let Some(&cached) = self.joined_alike_memo.borrow().get(&key) {

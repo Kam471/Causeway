@@ -1582,13 +1582,12 @@ pub fn jitter_phase_count_for(render: u32, display: u32, dlss_active: bool, rr: 
 }
 
 fn jitter_phase_count_with(render: u32, display: u32, dlss: bool, floor_32: bool) -> i32 {
-    let ratio = display as f32 / render.max(1) as f32;
-    let area = 8.0f32 * ratio * ratio;
+    let phases = phase_count(render.max(1), display);
     if !dlss {
-        return (area as i32).max(LEGACY_MIN_PHASES);
+        return phases.max(LEGACY_MIN_PHASES);
     }
     let min_phases = if floor_32 { RR_MIN_PHASES } else { LEGACY_MIN_PHASES };
-    (area.ceil() as i32).max(min_phases)
+    phases.max(min_phases)
 }
 
 fn jitter_32_override() -> Option<bool> {

@@ -151,7 +151,8 @@ impl HostList {
         if need == 0 || need > 65536 || copy_len > need || need - copy_len > 0x1_0000 {
             return None;
         }
-        let src_offset = shadow.offset_in(address)?;
+        shadow.offset_in(address)?;
+        let src_offset = shadow.buffer_offset(address);
         if shadow.left(address) < copy_len {
             return None;
         }

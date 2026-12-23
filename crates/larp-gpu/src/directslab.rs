@@ -1000,4 +1000,49 @@ mod tests {
         assert!(mem[start..2 * start].iter().all(|&b| b == 0));
         assert!(mem[..start].iter().chain(&mem[2 * start..]).all(|&b| b == 0x91));
     }
+
+    #[test]
+    fn nonzero_base_offset_slice_room_and_view_lease_capture() {
+        let base_offset = 3 * ALIGN;
+        let alloc_len = 2 * ALIGN; // 3072 bytes (< 64 KiB)
+        let start = 0x4000_0000u64;
+        let len = 2048u64;
+        let buffer_gpu = 0x8000_0000u64;
+        let slice_gpu = buffer_gpu + base_offset;
+
+        let lease = std::mem::ManuallyDrop::new(Arc::new(DirectLease {
+            kind: PoolKind::Uploaded,
+            slab_id: 999_998,
+            offset: base_offset,
+            alloc_len,
+            rebar: false,
+            exported: AtomicBool::new(false),
+        }));
+
+        // Internal buffer_offset must never alias 0 and must not pin the slice.
+        let internal_off = crate::shadow::backing_offset(slice_gpu, buffer_gpu, start, start);
+        assert_eq!(internal_off, base_offset);
+        assert!(!lease.exported.load(Ordering::Relaxed));
+
+        // Room uses alloc_len rather than 64 KiB so adjacent slices are never overrun.
+        assert_eq!(crate::shadow::copy_room(true, len, Some(alloc_len), start, start), alloc_len);
+        assert_eq!(
+            crate::shadow::copy_room(true, len, Some(alloc_len), start, start + 512),
+            alloc_len - 512
+        );
+
+        // Descriptor offset captures the exact lease without marking it exported when captured.
+        let (off, captured) = capture_view_lease_unconditional(|| {
+            note_view_lease(&lease);
+            crate::shadow::backing_offset(slice_gpu, buffer_gpu, start, start + 256)
+        });
+        let captured = std::mem::ManuallyDrop::new(captured.expect("lease must be captured"));
+        assert_eq!(off, base_offset + 256);
+        assert!(Arc::ptr_eq(&captured, &lease));
+        assert!(!lease.exported.load(Ordering::Relaxed));
+
+        // Uncaptured descriptor use marks exported so the slice cannot be reused prematurely.
+        note_view_lease(&lease);
+        assert!(lease.exported.load(Ordering::Relaxed));
+    }
 }

@@ -24,6 +24,7 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(71, "LARP_TITLE_PRIORITY_MAX", r#""0""#),
     row(70, "LARP_LOAD_VEC", r#""0""#),
     row(70, "LARP_PHI_FORWARDERS", r#""0""#),
     row(70, "LARP_CBV_REMAT", r#""0""#),
@@ -179,7 +180,7 @@ pub(super) const CONTROLS: &[Control] = &[
     row(52, "LARP_F9_GUIDE", r#""0""#),
     row(52, "LARP_WARM", r#""all""#),
     row(52, "LARP_BUFFER_GUARD", r#""0""#),
-    row(52, "LARP_MENU", r#""0""#),
+    row(52, "LARP_MENU", r#""1""#),
     row(52, "LARP_LIVE_MOUSE", r#""0""#),
     row(52, "LARP_BUILTIN_BINDINGS", r#""0""#),
     row(52, "LARP_CONTROLS", r#""pad""#),
@@ -364,6 +365,7 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_GATHER_BARRIERS" => matches!(value, "auto" | "on" | "off"),
         "LARP_FED_DIRECT" => matches!(value, "auto" | "under16g" | "all" | "1" | "0" | "off"),
         "LARP_DLSS_REACTIVE" => matches!(value, "off" | "0" | "1" | "on" | "force" | "all"),
+        "LARP_TITLE_PRIORITY_MAX" => matches!(value, "0" | "1" | "off" | "none"),
         _ => matches!(value, "0" | "1") && get(name).is_some(),
     }
 }
@@ -478,7 +480,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 216);
+        assert_eq!(names.len(), 217);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

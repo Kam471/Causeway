@@ -81,7 +81,7 @@ $env:LARP_VODKA_VAS_SKIP = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 o
 $env:LARP_VODKA_SCRATCH_WORDS = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_BYTE_VIEWS = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_VBIB_DEDUP = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
-$env:LARP_VODKA_AVX2_COPY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_AVX2_COPY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain (also disables LARP_SAFECOPY_NT below)
 # $env:LARP_WATCH_LOCKFREE = "0"  # on by default (VODKA PR #2867, skuza-oss/vodka): a title-memory read that cannot overlap a mapping change registers lock-free and drops without the spans lock; uncomment for the old locked path
 # $env:LARP_SAFECOPY_NT = "0"  # on by default (VODKA PR #2869, skuza-oss/vodka): copies of 4096 bytes or more use AVX2 non-temporal streaming stores so a large upload does not evict hot title/layer data from CPU cache; only with LARP_VODKA_AVX2_COPY on (off above); uncomment for the old plain AVX2 stores
 $env:LARP_VODKA_MIPS_WAVE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
@@ -162,18 +162,18 @@ $env:LARP_AUDIO_BUFFER_MS = "100"  # 60 ms of XMA decoded ahead crackled at ~26 
 $env:LARP_AUDIO_LOCK = "1"  # keep the APU heap in the working set (long-session crackle)
 # $env:LARP_XMA_BLOCK_COPY = "0"  # VODKA fcffdc1. Copy decoded samples in blocks at normal volume. Set to 0 for the original loop.
 $env:LARP_MEM_ACCOUNT = "1"  # the card account at info while over the target
-$env:LARP_FULLSCREEN = "on"  # borderless over the monitor
+$env:LARP_FULLSCREEN = "on"  # legacy borderless alias (set LARP_WINDOW_MODE for windowed, borderless or fullscreen)
 # $env:LARP_HDR = "1"  # quality: HDR10 output when Windows HDR is on
 $env:LARP_HDR_PAPER_WHITE = "150"  # quality: SDR UI brightness on the HDR10 output, nits (80..500)
-$env:LARP_RAY_TRACING = "reduced"  # perf: ray-traced dynamic shadows off, RT lighting on (remove to restore medium shadows)
+# $env:LARP_RAY_TRACING = "reduced"  # optional: disables RT dynamic shadows (commented to avoid conflicting with LARP_RT_PRESET below)
 $env:LARP_RT_FAST_TRACE = "1"  # perf: structures built to be walked, not to be built (same geometry and hits; 0 = the title flags, 2 = every build)
 # $env:LARP_RT_UPDATE_REVALIDATE = "1"  # deep-dive-13 (larpcity PR #6887): ray tracing updates are rechecked when recorded and a fallback full build reacquires its span; on by default, 0/off restores the old reserved-size build
 # $env:LARP_RT_TABLE_RELEASE = "0"  # on by default (VODKA PR 2892): a stale ray tracing instance table is handed to host retirement between builds once it has been obsolete for a sweep, instead of being held until the next build; uncomment for the old keep-until-next-build behaviour
 # $env:LARP_RT_SKIP_SMALL_RUNS = "0"  # on by default (VODKA PR 2954): ray tracing allocation searches skip free ranges too small for the request instead of rescanning them; uncomment for the old scan-from-the-start behaviour
 $env:LARP_F16_NATIVE = "1"  # perf: the 16-bit narrowing by a shorter sequence, bit-identical to the emulation (GIMZZY 3.0 port; first start rebuilds the shader cache)
-$env:LARP_MESH_EXACT = "1"
+$env:LARP_MESH_EXACT = "1"  # perf: mesh programs pass their own vertex/primitive counts, not the declared maxima (GIMZZY 3.0 port; no plan = today's path)
 $env:LARP_WEATHER_FIX = "1"  # 12-09: weather and seasons move again (sov87/DILIH #209); the season catch-up is saved: data backed up first
-$env:LARP_RAIN_FIX = "1"  # 12-09 (ab-1212: no more 2 s hitch): rainy weather types given a preset that rains (KetcappDev, MIT); memory only, nothing saved  # perf: mesh programs pass their own vertex/primitive counts, not the declared maxima (GIMZZY 3.0 port; no plan = today's path)
+$env:LARP_RAIN_FIX = "1"  # 12-09 (ab-1212: no more 2 s hitch): rainy weather types given a preset that rains (KetcappDev, MIT); memory only, nothing saved
 # --- Extras (12-09): performance items from the Extras package and the Delusion view-finish guard; folded into the daily launcher 12-09 17:25 ---
 $env:LARP_BUFFER_AHEAD = "1"
 $env:LARP_HEAP_AHEAD = "1"
@@ -210,7 +210,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_F9_GUIDE = "0"  # v52 Show a p95 interval, budget headroom and 1x reasons in F9. Shift+F9 hides or restores the panel. Ctrl+F9 resets the graph and lows. Set to 0 for the earlier view.
 # $env:LARP_WARM = "all"  # v52 Auto queues previously used pipelines once there is enough history. all = previous full queue, used = short list even on first launch, 0 = none.
 # $env:LARP_BUFFER_GUARD = "0"  # v52 Guard ahead buffer copies against stale writes and duplicate budget charges. Set to 0 for previous behavior.
-# $env:LARP_MENU = "0"  # v52 Show the F10 settings overlay by default, even without VISE. Set to 0 to release F10.
+# $env:LARP_MENU = "1"  # v52 Legacy F10 settings overlay (off by default). Uncomment to enable F10; use the native in-game Settings tab otherwise.
 # $env:LARP_LIVE_MOUSE = "0"  # v52 Mouse look and aim scales apply live in F10 or through NativeSettings. Set to 0 to keep only launch values.
 # $env:LARP_BUILTIN_BINDINGS = "0"  # v52 Use the built-in direct layout when Mouse + keys is selected. Set to 0 for controls.ini.
 # $env:LARP_CONTROLS = "pad"  # v52 Mouse capture policy. Auto when unset, mnk for mouse, pad to leave the cursor alone.
@@ -396,6 +396,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_CAS_SHARPEN = "0"  # on by default (LMB v0.8.1): AMD FidelityFX CAS sharpener default when LARP_SHARPEN_MODE is unset; uncomment for NIS
 # $env:LARP_HDR_AUTO = "0"  # on by default when LARP_HDR=1 (LMB v0.8.1): auto-toggle Windows HDR on for the game monitor and restore on exit; uncomment to disable
 # $env:LARP_DLSS_REACTIVE = "off"  # opt-in (LMB v0.8.1): bind title reactive/transparency masks on DLSS Super Resolution (off, 1 for Preset F, force for any preset)
+# $env:LARP_TITLE_PRIORITY_MAX = "0"  # v71: cap title job threads at normal priority on <=12-thread pools (audio stays time-critical)
 # $env:LARP_SAMPLER_UPSCALER_BIAS = "1"  # opt-in (VODKA texture sharpness): off by default; uncomment to keep the title upscaler LOD bias on material samplers
 # $env:LARP_FULL_REFLECTIONS = "1"  # opt-in graphics (vodka 951d0324): trace reflections on the full grid at every quality level, as Ultra does; costs GPU time
 # $env:LARP_RR_CAMERA_RH = "1"  # opt-in A/B (LMB v0.8.1): right-handed DLSS RR camera matrix splice; algebraically equivalent, off by default
@@ -439,7 +440,7 @@ $env:LARP_MESH_WARM = "1"  # ab-1209 fps (Bandaid): mesh pipelines warmed on the
 $env:LARP_MIPS_PRECREATE = "1"  # ab-1209 fps (LarpCeption): mip textures made on the DirectStorage worker, fewer streaming stalls
 $env:LARP_FRAME_SPIN = "1500"  # A positive margin selects precise frame waits. Zero sleeps normally.
 # $env:LARP_SHORT_SPIN = "0"  # v56 Spin for the chosen margin instead of yielding for the last 250 microseconds.
-$env:LARP_TWIN_SKIP = "1"  # ab-1214 gpu (OceanDrive): skip depth copies nothing reads; PICTURE RISK if wrong (depth flicker): try and compare
+# $env:LARP_TWIN_SKIP = "1"  # off by default (depth flicker risk with RR); uncomment to skip unused depth copies
 $env:LARP_HDR_METADATA = "1"  # ab-1214 picture (VODKA): send HDR10 mastering metadata; the monitor may tone map differently: compare
 $env:LARP_DEPTH_PSO_WAIT = "1"  # ab-1214 picture (VODKA): shadows wait for their shaders, no missing shadows early on, but can STUTTER on a cold cache
 # $env:LARP_RT_BATCH = "0"  # ab-1214 (OceanDrive): 0 = old ray-tracing instance upload (the new batched one is on by default)
