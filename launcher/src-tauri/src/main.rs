@@ -1913,8 +1913,11 @@ fn main() {
             let window = &app.config().app.windows[0];
             let built = tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
             #[cfg(windows)]
-            if !window.decorations {
-                window_state::install(&built);
+            {
+                let _ = built.set_background_color(Some(tauri::window::Color(0x0c, 0x12, 0x20, 0xff)));
+                if !window.decorations {
+                    window_state::install(&built);
+                }
             }
             Ok(())
         })
