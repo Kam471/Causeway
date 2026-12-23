@@ -239,7 +239,12 @@ float4 texel_place(Corner c) {
             return float4(lerp(menu_background(c.uv), under, smoothstep(0.0, FADE, d)), 1.0);
         }
         [branch]
-        if (d < 0 && letterbox() && (inset_y() || black_row(c.uv.y))) return float4(0, 0, 0, 1);
+        if (letterbox() && (inset_y() || black_row(c.uv.y))) {
+            uint width, height;
+            scene.GetDimensions(width, height);
+            float seam_overlap = 2.0 / max(float(width), 1.0);
+            if (d < seam_overlap) return float4(0, 0, 0, 1);
+        }
     }
     return o;
 }
@@ -758,6 +763,8 @@ mod tests {
         assert!(new.contains("float3 lin709 = pow(straight, 2.2);"));
         assert!(new.contains("col.rgb = linear_to_pq(lin2020 * paper_white_nits) * col.a;"));
         assert!(new.contains("float4 o = clean(area_plane(f));"));
+        assert!(new.contains("float seam_overlap = 2.0 / max(float(width), 1.0);"));
+        assert!(new.contains("if (d < seam_overlap) return float4(0, 0, 0, 1);"));
         let old = source(false, false);
         assert!(old.contains("#define LARP_HDR_UI_PREMULT 0"));
         assert!(old.contains("#define LARP_UI_AREA_FILTER 0"));

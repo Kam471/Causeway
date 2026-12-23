@@ -151,6 +151,31 @@ fn retrims_on_pressure(was: bool, now: bool, headroom: Option<(u64, u64)>, secon
 static LOW_RAM: AtomicBool = AtomicBool::new(false);
 /// A pressure-triggered trim thread is in flight.
 static PRESSURE_TRIM_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Seconds a pressure-triggered burst trim has been deferred while pipelines compile.
+static PRESSURE_TRIM_DEFERRED_S: AtomicU32 = AtomicU32::new(0);
+/// Whether a pressure-triggered burst trim is waiting for pipeline builds to drain.
+static PRESSURE_TRIM_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn should_defer_burst_trim(making: u64, waiting: u64, deferred_s: u32, max_wait_s: u32) -> bool {
+    (making > 0 || waiting > 0) && deferred_s < max_wait_s
+}
+
+fn defer_if_busy(due: bool, making: u64, waiting: u64, pending: &mut bool, deferred_s: &mut u32, max_wait_s: u32) -> bool {
+    if due {
+        *pending = true;
+    }
+    if !*pending {
+        *deferred_s = 0;
+        return false;
+    }
+    if should_defer_burst_trim(making, waiting, *deferred_s, max_wait_s) {
+        *deferred_s = deferred_s.saturating_add(1);
+        return false;
+    }
+    *pending = false;
+    *deferred_s = 0;
+    true
+}
 
 /// Samples physical RAM headroom once a second (the frame line) and asks
 /// the driver cache to trim once on the onset of physical RAM pressure.
@@ -168,7 +193,17 @@ fn pressure_second() {
         PRESSURE_SECONDS.store(0, Ordering::Relaxed);
         0
     };
-    if retrims_on_pressure(was, now, headroom, seconds) {
+    let due = retrims_on_pressure(was, now, headroom, seconds);
+    let [_, _, making, waiting] = crate::pipeline::host_counts();
+    let mut pending = PRESSURE_TRIM_PENDING.load(Ordering::Relaxed);
+    let mut deferred_s = PRESSURE_TRIM_DEFERRED_S.load(Ordering::Relaxed);
+    let run = defer_if_busy(due, making, waiting, &mut pending, &mut deferred_s, DEFAULT_EVERY as u32);
+    PRESSURE_TRIM_PENDING.store(pending, Ordering::Relaxed);
+    PRESSURE_TRIM_DEFERRED_S.store(deferred_s, Ordering::Relaxed);
+    if pending && due {
+        tracing::debug!(making, waiting, deferred_s, "driver shader cache: deferring burst trim while pipelines compile");
+    }
+    if run {
         retrim_under_pressure();
     }
 }
@@ -1147,6 +1182,36 @@ mod tests {
         for on in [None, Some(""), Some("1"), Some("on"), Some("true")] {
             assert!(parse_pressure_trim(on), "{on:?}");
         }
+    }
+
+    #[test]
+    fn burst_trim_defers_while_pipelines_compile_until_bound() {
+        let mut pending = false;
+        let mut deferred_s = 0;
+        // Not due, nothing runs.
+        assert!(!defer_if_busy(false, 2, 0, &mut pending, &mut deferred_s, 60));
+        assert!(!pending);
+        assert_eq!(deferred_s, 0);
+        // Due while compiling: deferred, counter advances.
+        assert!(!defer_if_busy(true, 1, 0, &mut pending, &mut deferred_s, 60));
+        assert!(pending);
+        assert_eq!(deferred_s, 1);
+        // Still queued on subsequent tick: stays deferred.
+        assert!(!defer_if_busy(false, 0, 3, &mut pending, &mut deferred_s, 60));
+        assert!(pending);
+        assert_eq!(deferred_s, 2);
+        // Drains while pending: fires immediately and resets state.
+        assert!(defer_if_busy(false, 0, 0, &mut pending, &mut deferred_s, 60));
+        assert!(!pending);
+        assert_eq!(deferred_s, 0);
+        // Hard upper bound at 60 s fires even when pipelines remain busy.
+        for _ in 0..60 {
+            assert!(!defer_if_busy(true, 1, 1, &mut pending, &mut deferred_s, 60));
+        }
+        assert_eq!(deferred_s, 60);
+        assert!(defer_if_busy(false, 1, 1, &mut pending, &mut deferred_s, 60));
+        assert!(!pending);
+        assert_eq!(deferred_s, 0);
     }
 
     #[test]

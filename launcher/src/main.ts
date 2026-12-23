@@ -192,7 +192,12 @@ import './coast.css'
 import './welcome.css'
 import { coastArt } from './coast'
 import './play-look.css'
+import './glass-coast.css'
 import { playLook, lookPicker, shortcutIcon, artFor } from './play-look'
+import { evaluateSwitchGuard } from './switch-guard'
+import { estimateVramBudget } from './vram-budget'
+import { diagnoseHitches } from './hitch-coach'
+import { DUALSENSE_PRESETS, activePresetId, dsSwitchBool, dsSwitchInt, filterPresetOps, padConnectionBadge, type PadStatus } from './dualsense-deck'
 import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
 import { frameReport } from './frame-report.ts'
 import { previewFrameReport } from './frame-report-image.ts'
@@ -1440,6 +1445,23 @@ function updateChrome(): void {
 
   const ver = el('rail-ver')
   if (ver && snap?.version) ver.textContent = `v${snap.version}`
+
+  const gpuBadge = el('rail-gpu-badge')
+  if (gpuBadge) {
+    const gpu = detectedGpu() ?? iniAuditDetected?.gpu ?? null
+    if (gpu?.name) {
+      const vram = gpu.vramMb >= 1024 ? ` · ${Math.round(gpu.vramMb / 1024)} GB` : ''
+      const drvCheck = pcChecks?.find(c => c.id === 'driver')?.detail ?? ''
+      const drvMatch = /\b\d{3}\.\d{2}\b/.exec(drvCheck)
+      const driver = drvMatch ? ` · ${drvMatch[0]}` : ''
+      gpuBadge.hidden = false
+      const text = gpuBadge.querySelector<HTMLElement>('.gc-rail-gpu-text')
+      if (text) text.textContent = gpu.name.replace(/^NVIDIA GeForce\s+/i, '').replace(/^AMD Radeon\s+/i, '') + vram + driver
+      gpuBadge.title = `${gpu.name}${vram}${driver}`
+    } else {
+      gpuBadge.hidden = true
+    }
+  }
 
   const title = el('topbar-title')
   const meta = el('topbar-meta')
@@ -3191,6 +3213,146 @@ function recapToolsHtml(withSummary = true): string {
   return `<span class="cw-recap-tools">${densityToggleHtml()}<button type="button" class="btn sm ghost" data-action="recap-refresh" title="Read the newest session log again"${recapLoading ? ' disabled' : ''}>${recapLoading ? 'Reading...' : 'Refresh'}</button>${withSummary ? '<button type="button" class="btn sm ghost" data-action="recap-copy" title="Copy a plain summary (paths and codes scrubbed)">Copy summary</button><button type="button" class="btn sm ghost" data-action="recap-export" title="Download the summary as a text file">Export</button>' : ''}</span>`
 }
 
+/* ---- Glass Coast live helpers: Flight-Check, VRAM bar, Hitch Coach, DualSense Deck ---- */
+
+let livePadStatus: PadStatus | null = null
+let padStatusBusy = false
+
+async function refreshPadStatus(): Promise<void> {
+  if (padStatusBusy) return
+  padStatusBusy = true
+  try {
+    const next = await invoke<PadStatus | null>('pad_status')
+    livePadStatus = next ?? null
+  } catch {
+    livePadStatus = null
+  } finally {
+    padStatusBusy = false
+  }
+  const host = el('gc-ds-deck')
+  if (host && snap) host.outerHTML = dualSenseDeckHtml()
+}
+
+function gpuInfoNow(): { name?: string | null; vramMb?: number | null } | null {
+  const g = detectedGpu() ?? iniAuditDetected?.gpu ?? null
+  return g ? { name: g.name, vramMb: g.vramMb } : null
+}
+
+function vramBudgetHtml(): string {
+  if (!snap) return ''
+  const gpu = gpuInfoNow()
+  const b = estimateVramBudget(snap.switches, gpu?.vramMb ?? null)
+  const label = b.status === 'over' ? 'Over budget' : b.status === 'tight' ? 'Tight' : 'Headroom OK'
+  const capNote = b.detected ? `${b.budgetGb.toFixed(1)} GB usable` : `~${b.budgetGb.toFixed(0)} GB est.`
+  const colors: Record<string, string> = {
+    base: '#60a5fa',
+    rtRr: '#a78bfa',
+    fg: '#34d399',
+    keptMips: b.status === 'over' ? 'var(--danger)' : '#fbbf24',
+    free: 'color-mix(in srgb, var(--fg) 10%, transparent)',
+  }
+  return `<div class="gc-vram is-${b.status}" data-vram-bar>
+    <div class="gc-vram-head">
+      <span class="gc-vram-title">Estimated VRAM headroom · ${label}</span>
+      <span class="gc-vram-stats">${b.usedGb.toFixed(1)} / ${capNote}</span>
+    </div>
+    <div class="gc-vram-track" role="img" aria-label="Estimated VRAM ${b.usedGb.toFixed(1)} of ${b.budgetGb.toFixed(1)} GB">
+      ${b.segments.map(seg => seg.pct > 0 ? `<span class="gc-vram-seg seg-${seg.id}" style="width:${seg.pct}%" title="${esc(seg.label)}: ${seg.gb.toFixed(2)} GB"></span>` : '').join('')}
+    </div>
+    <div class="gc-vram-legend">
+      ${b.segments.map(seg => `<span class="gc-vram-key"><span class="gc-vram-swatch" style="background:${colors[seg.id]}"></span>${esc(seg.label)} ${seg.gb.toFixed(1)} GB</span>`).join('')}
+    </div>
+  </div>`
+}
+
+function flightCheckHtml(): string {
+  if (!snap) return ''
+  const gpu = gpuInfoNow()
+  const report = evaluateSwitchGuard(snap.switches, { gpuName: gpu?.name ?? null, vramMb: gpu?.vramMb ?? null })
+  const vram = estimateVramBudget(snap.switches, gpu?.vramMb ?? null)
+  const vramTone = vram.status === 'over' ? 'is-conflict' : vram.status === 'tight' ? 'is-warn' : 'is-ok'
+  const vramPill = `<span class="gc-pill ${vramTone}" title="Estimated VRAM footprint (${vram.detected ? 'detected GPU' : '16 GB estimate'})"><span class="gc-pill-dot"></span><span class="gc-num">VRAM ${vram.usedGb.toFixed(1)}/${vram.budgetGb.toFixed(0)} GB</span></span>`
+  const lock = running() || starting
+  const actionable = report.findings.filter(f => f.severity === 'conflict' || f.severity === 'warn')
+  const infoNotes = report.findings.filter(f => f.severity === 'info')
+  const synergyPills = report.synergies.map(s =>
+    `<span class="gc-pill is-synergy" title="${esc(s.detail)}"><span class="gc-pill-dot"></span>${esc(s.label)}</span>`).join('')
+  if (!actionable.length) {
+    const infoPills = infoNotes.map(n =>
+      `<span class="gc-pill is-info" title="${esc(n.detail)}"><span class="gc-pill-dot"></span>${esc(n.title)}</span>`).join('')
+    return `<div class="gc-flight is-clear" id="gc-flight" aria-label="Pre-launch check">
+      <span class="gc-pill is-ok"><span class="gc-pill-dot"></span>Flight check clear</span>
+      ${vramPill}
+      ${synergyPills}
+      ${infoPills}
+    </div>`
+  }
+  const cls = report.conflictCount > 0 ? 'has-conflict' : 'has-warn'
+  const rows = actionable.map(f => `<div class="gc-flight-row is-${f.severity}">
+    <div class="gc-flight-copy">
+      <span class="gc-flight-title">${esc(f.title)}</span>
+      <span class="gc-flight-detail">${esc(f.detail)}</span>
+    </div>
+    ${f.fix ? `<button type="button" class="btn sm gc-flight-fix" data-action="guard-fix" data-guard-id="${esc(f.id)}"${lock ? ' disabled' : ''}>${esc(f.fix.label)}</button>` : ''}
+  </div>`).join('')
+  return `<div class="gc-flight ${cls}" id="gc-flight" aria-label="Pre-launch check">
+    <span class="gc-pill ${report.conflictCount > 0 ? 'is-conflict' : 'is-warn'}"><span class="gc-pill-dot"></span>${report.conflictCount ? `${report.conflictCount} conflict${report.conflictCount === 1 ? '' : 's'}` : `${report.warnCount} warning${report.warnCount === 1 ? '' : 's'}`}</span>
+    ${vramPill}
+    ${synergyPills}
+    <div class="gc-flight-rows">${rows}</div>
+  </div>`
+}
+
+function hitchCoachHtml(r: SessionRecap): string {
+  const cards = diagnoseHitches({ recap: r, pad: latestPad })
+  if (!cards.length) return ''
+  return `<div class="gc-coach" aria-label="Why did it hitch">
+    <span class="gc-coach-head">Why did it hitch?</span>
+    ${cards.map(c => `<div class="gc-coach-card is-${c.confidence.toLowerCase()}">
+      <div class="gc-coach-copy">
+        <span class="gc-coach-title"><span class="gc-coach-badge">${esc(c.confidence)}</span>${esc(c.title)}</span>
+        <span class="gc-coach-detail">${esc(c.detail)}</span>
+      </div>
+      ${c.action ? `<button type="button" class="btn sm" data-action="coach-action" data-coach-kind="${esc(c.action.kind)}" data-coach-target="${esc(c.action.target)}">${esc(c.action.label)}</button>` : ''}
+    </div>`).join('')}
+  </div>`
+}
+
+function dualSenseDeckHtml(): string {
+  if (!snap) return ''
+  const lock = running() || starting
+  const badge = padConnectionBadge(livePadStatus)
+  const active = activePresetId(snap.switches)
+  const hasAny = (names: string[]) => names.some(n => !!sw(n))
+  const btBuf = dsSwitchInt(snap.switches, 'LARP_DS_BT_BUFFER_MS', 64)
+  const rumbleSynth = dsSwitchBool(snap.switches, 'LARP_DS_RUMBLE_SYNTH', false)
+  const idleMin = dsSwitchInt(snap.switches, 'LARP_DS_IDLE_MINUTES', 0)
+  const lowPulse = dsSwitchBool(snap.switches, 'LARP_DS_LOW_BATTERY_PULSE', true)
+  const hasV72Controls = hasAny(['LARP_DS_BT_BUFFER_MS', 'LARP_DS_RUMBLE_SYNTH', 'LARP_DS_IDLE_MINUTES', 'LARP_DS_LOW_BATTERY_PULSE'])
+  return `<section class="gc-ds-deck" id="gc-ds-deck" aria-label="DualSense Live Deck">
+    <div class="gc-ds-top">
+      <span class="gc-ds-title">DualSense Live Deck</span>
+      <div class="gc-ds-meta">
+        <span class="gc-pill is-${badge.tone === 'muted' ? 'info' : badge.tone === 'warn' ? 'warn' : badge.tone === 'ok' ? 'ok' : 'synergy'}"><span class="gc-pill-dot"></span>${esc(badge.label)}</span>
+        <span>Battery ${esc(badge.batteryText)}</span>
+        <span>· ${esc(badge.rateText)}</span>
+      </div>
+    </div>
+    <div class="gc-ds-presets">
+      ${DUALSENSE_PRESETS.map(p => `<button type="button" class="gc-ds-preset" data-action="ds-preset" data-ds-preset="${esc(p.id)}" aria-pressed="${active === p.id}"${lock ? ' disabled' : ''}>
+        <span class="gc-ds-preset-label">${esc(p.label)}</span>
+        <span class="gc-ds-preset-sub">${esc(p.tagline)}</span>
+      </button>`).join('')}
+    </div>
+    ${hasV72Controls ? `<div class="gc-ds-controls">
+      ${sw('LARP_DS_BT_BUFFER_MS') ? `<div class="gc-ds-ctl"><label for="gc-ds-bt-buf">BT buffer (ms)</label><input id="gc-ds-bt-buf" class="input" type="number" min="8" max="255" step="4" value="${btBuf}" data-ds-num="LARP_DS_BT_BUFFER_MS"${lock ? ' disabled' : ''}></div>` : ''}
+      ${sw('LARP_DS_IDLE_MINUTES') ? `<div class="gc-ds-ctl"><label for="gc-ds-idle">Idle off (min)</label><input id="gc-ds-idle" class="input" type="number" min="0" max="240" step="5" value="${idleMin}" data-ds-num="LARP_DS_IDLE_MINUTES"${lock ? ' disabled' : ''}></div>` : ''}
+      ${sw('LARP_DS_RUMBLE_SYNTH') ? `<div class="gc-ds-ctl"><label for="gc-ds-synth">Ducked rumble synth</label>${toggle('id="gc-ds-synth" data-ds-bool="LARP_DS_RUMBLE_SYNTH"', rumbleSynth, lock)}</div>` : ''}
+      ${sw('LARP_DS_LOW_BATTERY_PULSE') ? `<div class="gc-ds-ctl"><label for="gc-ds-pulse">Low-battery pulse</label>${toggle('id="gc-ds-pulse" data-ds-bool="LARP_DS_LOW_BATTERY_PULSE" data-ds-inv="1"', lowPulse, lock)}</div>` : ''}
+    </div>` : ''}
+  </section>`
+}
+
 function recapCardHtml(): string {
   const r = recapShown()
   if (!r) {
@@ -3234,6 +3396,7 @@ function recapCardHtml(): string {
     ${runHealth(r.perf, -1, r.frameCap)}
     ${monitorHint(r)}
     ${memoryTrail(r.memoryTrail)}
+    ${hitchCoachHtml(r)}
     ${primaryHtml}
     ${panel}
   </section>`
@@ -3504,6 +3667,7 @@ function showGameSection(next: GameSection): void {
   else redrawPreservingFocus()
   el('game-' + next)?.focus({ preventScroll: true })
   if (next === 'graphics' && !running() && !starting) void loadRecap()
+  if (next === 'input') void refreshPadStatus()
   document.querySelector('[data-action="home-more"]')?.scrollIntoView({ block: 'start' })
 }
 
@@ -3536,6 +3700,7 @@ function renderAdjustments(plain: boolean): string {
         return [
           seriesRow(), displayRow(), scaleRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
           '<div data-graphics-memory>' + graphicsMemory() + '</div>',
+          vramBudgetHtml(),
           pillRow('Picture', 'Right-click an option for details', picture, plain),
           valueRowsHtml(false), shaderRow(plain),
           f10Row(),
@@ -3544,6 +3709,7 @@ function renderAdjustments(plain: boolean): string {
       }
       case 'input':
         return [
+          dualSenseDeckHtml(),
           inputRow(),
           quickRow('Controller test', 'Check both sticks, triggers and face buttons before playing.', testButton()),
           dpadRow(), triggerKeysRow(), throttleRow(), gameKeys(), promptsRow(),
@@ -3609,6 +3775,7 @@ function renderPlay(): string {
       ${fgWarnHtml()}
       ${coopWarnHtml()}
       ${iniShadowHtml()}
+      ${flightCheckHtml()}
       <div class="quick-grid play-basics">${everyday}</div>
       ${hardwarePreviewPanel()}
       <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Game settings">
@@ -6548,6 +6715,9 @@ function renderSettings(): string {
         </div>
       </div>
       <div class="adv-section">
+        ${dualSenseDeckHtml()}
+      </div>
+      <div class="adv-section">
         <h3 class="adv-section-title">Controller check</h3>
         <div class="flat-rows">
           ${settingRow('Pressed now', '<span id="pad-check">Press any button on the controller.</span>', testButton())}
@@ -7324,7 +7494,10 @@ function renderPane(): void {
         void loadCache()
         void loadCacheCard()
       }
-      if (settingsSection === 'controls') startPadCheck()
+      if (settingsSection === 'controls') {
+        startPadCheck()
+        void refreshPadStatus()
+      }
       break
   }
   updateChrome()
@@ -7657,6 +7830,41 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'pad-test':
       testController(btn)
       break
+    case 'guard-fix': {
+      if (!snap || running() || starting) break
+      const gpu = gpuInfoNow()
+      const finding = evaluateSwitchGuard(snap.switches, { gpuName: gpu?.name ?? null, vramMb: gpu?.vramMb ?? null }).findings.find(f => f.id === btn.dataset.guardId)
+      if (!finding?.fix?.ops.length) break
+      await setSwitches(finding.fix.ops, () => setNotice(`Fixed: ${finding.fix!.label}`))
+      break
+    }
+    case 'coach-action': {
+      const kind = btn.dataset.coachKind
+      const target = btn.dataset.coachTarget ?? ''
+      if (kind === 'prepare-shaders') {
+        showSettings('storage')
+      } else if (kind === 'check-gpu-apps') {
+        selectTab('setup', true)
+      } else if (kind === 'open-controls') {
+        showGameSection('input')
+        void refreshPadStatus()
+      } else if (kind === 'switch-search' && target) {
+        openSwitchesSearch(target)
+      }
+      break
+    }
+    case 'ds-preset': {
+      if (!snap || running() || starting) break
+      const preset = DUALSENSE_PRESETS.find(p => p.id === btn.dataset.dsPreset)
+      if (!preset) break
+      const ops = filterPresetOps(preset, snap.switches)
+      if (!ops.length) {
+        setNotice('Those DualSense switches are not in this script.')
+        break
+      }
+      await setSwitches(ops, () => setNotice(`Applied DualSense feel: ${preset.label}`))
+      break
+    }
     case 'ini-focus': {
       const s = snap?.iniShadows
       const row = s?.rows.find(r => r.row === btn.dataset.iniFocus)
@@ -8750,6 +8958,25 @@ function wireEvents(): void {
       }, () => setNotice(`Set a ${pair.base} FPS base cap and ${pair.mult}× generation for the next run. Undo restores both.`))
       return
     }
+    if (t.hasAttribute('data-ds-num')) {
+      const name = t.dataset.dsNum!
+      if (!sw(name) || running() || starting || busy) return
+      const min = Number((t as HTMLInputElement).min || '0')
+      const max = Number((t as HTMLInputElement).max || '255')
+      const val = Math.round(Math.min(max, Math.max(min, Number(t.value) || 0)))
+      void setSwitches([{ name, on: true, val: quote(String(val)) }])
+      return
+    }
+    if (t.hasAttribute('data-ds-bool')) {
+      const name = t.dataset.dsBool!
+      if (!sw(name) || running() || starting || busy) return
+      const inv = t.dataset.dsInv === '1'
+      const op = inv
+        ? (checked ? { name, on: false } : { name, on: true, val: '"0"' })
+        : (checked ? { name, on: true, val: '"1"' } : { name, on: false })
+      void setSwitches([op])
+      return
+    }
     if (t.hasAttribute('data-render-scale')) {
       const v = t.value
       if (!sw('LARP_UPSCALER_SCALE') || running() || starting || busy || (v && !scaleModes.some(m => m.value === v))) return
@@ -9241,6 +9468,7 @@ function mountShell(): void {
             </div>
           </div>
           <div class="rail-footer cw-rail-foot">
+            <div class="gc-rail-gpu" id="rail-gpu-badge" hidden><span class="gc-rail-gpu-dot" aria-hidden="true"></span><span class="gc-rail-gpu-text"></span></div>
             <button type="button" class="cw-foot-link" data-action="older-builds" title="About Causeway, in settings"><span id="rail-ver">Causeway</span> · About</button>
             <button type="button" class="cw-foot-link cw-collapse" id="rail-collapse" data-action="rail-collapse" aria-pressed="${railCollapsed}">${icons.collapse}<span>Collapse</span></button>
           </div>

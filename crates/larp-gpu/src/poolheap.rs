@@ -476,20 +476,40 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
         // `let_go_ready`).
         let live = crate::regions::pool_ranges();
         let keep = |l: &Layout| l.placement == placement && live.contains(&l.range);
+        let mut demote: Vec<ID3D12Heap> = Vec::new();
+        let mut retiring: Vec<ID3D12Heap> = Vec::new();
         if let_go_on() {
-            let gone: Vec<Vec<usize>> = s
+            let gone: Vec<(Vec<usize>, Vec<ID3D12Heap>)> = s
                 .layouts
                 .iter()
                 .filter(|l| !keep(l))
-                .map(|l| l.heaps.iter().map(|h| h.as_raw() as usize).collect())
+                .map(|l| (l.heaps.iter().map(|h| h.as_raw() as usize).collect(), l.heaps.clone()))
                 .collect();
             if !gone.is_empty() {
                 let from = crate::host::submissions().0;
                 let mut lg = LET_GO.lock().unwrap_or_else(|e| e.into_inner());
-                for heaps in gone {
+                for (heaps, owned) in gone {
+                    demote.extend(owned.iter().cloned());
+                    retiring.extend(owned);
                     lg.push(LetGo { heaps, from });
                 }
             }
+        } else {
+            for l in s.layouts.iter().filter(|l| !keep(l)) {
+                demote.extend(l.heaps.iter().cloned());
+                retiring.extend(l.heaps.iter().cloned());
+            }
+        }
+        if !demote.is_empty()
+            && let Some(host) = crate::host::host()
+        {
+            for heap in &demote {
+                crate::residprio::set_heap(&host.device, heap, crate::residprio::Priority::Low);
+            }
+        }
+        // Wait for the GPU to pass the current submission before releasing the last heap ref.
+        for heap in retiring {
+            crate::host::retire(heap);
         }
         s.layouts.retain(keep);
         s.refused.retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
@@ -1079,6 +1099,20 @@ pub(crate) fn castable_info(host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC
     // SAFETY: one description, its one list of `count` formats.
     let info = unsafe { device.GetResourceAllocationInfo3(0, 1, &desc1, Some(&count), Some(&list), None) };
     (info.SizeInBytes != u64::MAX && info.Alignment != 0).then_some((info.SizeInBytes, info.Alignment))
+}
+
+/// Diagnostic summary of live and superseded alias-pool heaps held.
+pub(crate) fn held_line() -> String {
+    let (layouts, held, peak_isolated) = state().as_ref().map_or((0usize, 0u64, 0u64), |s| {
+        let held = s.layouts.iter().map(|l| l.held).sum::<u64>();
+        (s.layouts.len(), held, s.peak_isolated)
+    });
+    let draining = LET_GO.try_lock().map_or(0usize, |lg| lg.iter().map(|e| e.heaps.len()).sum());
+    format!(
+        "alias_pool: layouts={layouts} held_mb={} draining_heaps={draining} peak_isolated_mb={}",
+        held >> 20,
+        peak_isolated >> 20,
+    )
 }
 
 /// The diagnostics report's line.

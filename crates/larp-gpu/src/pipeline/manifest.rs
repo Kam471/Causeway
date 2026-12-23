@@ -69,6 +69,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FG_REPORT",
     "LARP_FPS_MONITOR",
     "LARP_F9_GUIDE",
+    // Background VRAM counter polling logs only; no pipeline description follows.
+    "LARP_GPU_COUNTERS",
     // Which entries to queue. Pipeline descriptions are unchanged.
     "LARP_WARM",
     "LARP_XMA_BLOCK_COPY",

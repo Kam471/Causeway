@@ -898,6 +898,45 @@ fn pc_checks(app: State<'_, App>) -> Vec<pcsetup::Check> {
     pcsetup::run_checks(&app.paths)
 }
 
+/// Live DualSense status written by the layer into `<data_dir>/pad-status.json`.
+/// Returns `None` cleanly when absent, unreadable, or older than 15 seconds.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PadStatus {
+    connection: String,
+    #[serde(default, alias = "battery_pct")]
+    battery_pct: Option<u8>,
+    #[serde(default)]
+    charging: bool,
+    #[serde(default, alias = "bt_rate_hz")]
+    bt_rate_hz: Option<u32>,
+    #[serde(default, alias = "bt_haptics_active")]
+    bt_haptics_active: bool,
+    #[serde(default, alias = "updated_at")]
+    updated_at: Option<u64>,
+    #[serde(default, alias = "device_name")]
+    device_name: Option<String>,
+}
+
+fn read_pad_status_file(path: &Path, max_age_secs: u64) -> Option<PadStatus> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let age = std::time::SystemTime::now().duration_since(modified).ok()?;
+    if age.as_secs() > max_age_secs {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > 16 * 1024 {
+        return None;
+    }
+    serde_json::from_slice::<PadStatus>(&bytes).ok()
+}
+
+#[tauri::command(async)]
+fn pad_status(app: State<'_, App>) -> Option<PadStatus> {
+    read_pad_status_file(&rig::saves_dir(&app.paths).join("pad-status.json"), 15)
+}
+
 #[tauri::command(async)]
 fn pc_fix(app: State<'_, App>, id: String) -> Reply<String> {
     reply(pcsetup::apply(&app.paths, &id))
@@ -1942,6 +1981,7 @@ fn main() {
             save_thumb,
             restore_saves,
             pc_checks,
+            pad_status,
             gpu_apps::gpu_apps,
             pc_fix,
             pc_fix_all,

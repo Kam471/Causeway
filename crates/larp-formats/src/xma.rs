@@ -282,17 +282,28 @@ impl Bits<'_> {
     }
 }
 
-/// First-level VLC lookup width in bits (2048 entries x 4 bytes = 8 KiB/table).
+/// First-level VLC lookup width in bits (2048 entries x 2 bytes = 4 KiB/table).
 const VLC_PRIMARY_BITS: usize = 11;
-const VLC_SUBTABLE_FLAG: u32 = 0x8000_0000;
-const VLC_SYM_BIAS: i32 = 128;
+const VLC_SUBTABLE_FLAG: u16 = 0x8000;
+const VLC_SYM_BIAS: i32 = 60;
+const VLC_PRIMARY_MAX_SYM: i32 = 0x07ff;
+
+#[derive(Clone, Copy)]
+struct VlcSub {
+    base: usize,
+    bits: usize,
+}
 
 /// A two-level O(1) prefix code table built like FFmpeg's `ff_vlc_init_from_lengths`:
 /// codes are handed out in table order, each the next free one of its length.
+///
+/// The primary table stores compact `u16` entries (`4 KiB` per table, 2x smaller
+/// than `u32` for L1 cache fit):
+/// - leaf: `(len << 11) | (sym + VLC_SYM_BIAS)` when `len <= 11` and `0 <= sym + 60 < 2048`
+/// - subtable or wide leaf: `VLC_SUBTABLE_FLAG | sub_info_index`
 struct Vlc {
-    /// Packed primary entries: leaf `(len << 24) | ((sym + VLC_SYM_BIAS) & 0x00ff_ffff)`,
-    /// or subtable `VLC_SUBTABLE_FLAG | (sub_bits << 24) | (base & 0x00ff_ffff)`.
-    primary: [u32; 1 << VLC_PRIMARY_BITS],
+    primary: [u16; 1 << VLC_PRIMARY_BITS],
+    sub_info: Vec<VlcSub>,
     sub: Vec<u32>,
     #[cfg(test)]
     codes: Vec<(u32, u8, i32)>,
@@ -306,9 +317,10 @@ impl Vlc {
             codes.push((code as u32, len, symbol));
             code += 1 << (32 - len);
         }
-        let mut primary = [0u32; 1 << VLC_PRIMARY_BITS];
+        let mut primary = [0u16; 1 << VLC_PRIMARY_BITS];
+        let mut sub_info = Vec::new();
         let mut sub = Vec::new();
-        let pack_leaf = |sym: i32, len: u8| -> u32 {
+        let pack_sub_leaf = |sym: i32, len: u8| -> u32 {
             debug_assert!(len > 0 && len < 64);
             let biased = sym + VLC_SYM_BIAS;
             debug_assert!((0..0x0100_0000).contains(&biased));
@@ -329,7 +341,19 @@ impl Vlc {
                 1u64 << 32
             };
             if next_start >= hi {
-                *slot = pack_leaf(codes[idx].2, codes[idx].1);
+                let sym = codes[idx].2;
+                let len = codes[idx].1;
+                let biased = sym + VLC_SYM_BIAS;
+                if (0..=VLC_PRIMARY_MAX_SYM).contains(&biased) && usize::from(len) <= VLC_PRIMARY_BITS {
+                    *slot = (u16::from(len) << VLC_PRIMARY_BITS) | (biased as u16);
+                } else {
+                    let info_idx = sub_info.len();
+                    assert!(info_idx < 0x8000, "too many VLC subtable descriptors");
+                    let base = sub.len();
+                    sub.push(pack_sub_leaf(sym, len));
+                    sub_info.push(VlcSub { base, bits: 0 });
+                    *slot = VLC_SUBTABLE_FLAG | (info_idx as u16);
+                }
                 continue;
             }
             let mut j = idx;
@@ -354,33 +378,71 @@ impl Vlc {
                 .min(hi);
                 let a = ((start - lo) >> sub_shift) as usize;
                 let b = ((end - lo) >> sub_shift) as usize;
-                let entry = pack_leaf(codes[k].2, codes[k].1);
+                let entry = pack_sub_leaf(codes[k].2, codes[k].1);
                 sub[base + a..base + b].fill(entry);
                 k += 1;
             }
-            *slot = VLC_SUBTABLE_FLAG | ((sub_bits as u32) << 24) | (base as u32);
+            let info_idx = sub_info.len();
+            assert!(info_idx < 0x8000, "too many VLC subtable descriptors");
+            sub_info.push(VlcSub { base, bits: sub_bits });
+            *slot = VLC_SUBTABLE_FLAG | (info_idx as u16);
         }
         Vlc {
             primary,
+            sub_info,
             sub,
             #[cfg(test)]
             codes,
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn read_sub(&self, v: u32, e: u16) -> (i32, usize) {
+        let info = self.sub_info[(e & 0x7fff) as usize];
+        let idx = if info.bits == 0 {
+            0
+        } else {
+            ((v << VLC_PRIMARY_BITS) >> (32 - info.bits)) as usize
+        };
+        let se = self.sub[info.base + idx];
+        ((se & 0x00ff_ffff) as i32 - VLC_SYM_BIAS, (se >> 24) as usize)
+    }
+
     #[inline(always)]
     fn read(&self, bits: &mut Bits) -> i32 {
         let v = bits.peek32();
         let p = (v >> (32 - VLC_PRIMARY_BITS)) as usize;
-        let mut e = self.primary[p];
+        let e = self.primary[p];
         if e & VLC_SUBTABLE_FLAG != 0 {
-            let sub_bits = (e >> 24) & 0x7f;
-            let base = (e & 0x00ff_ffff) as usize;
-            let idx = ((v << VLC_PRIMARY_BITS) >> (32 - sub_bits)) as usize;
-            e = self.sub[base + idx];
+            let (sym, len) = self.read_sub(v, e);
+            bits.pos += len;
+            return sym;
         }
-        bits.pos += (e >> 24) as usize;
-        (e & 0x00ff_ffff) as i32 - VLC_SYM_BIAS
+        bits.pos += (e >> VLC_PRIMARY_BITS) as usize;
+        (e & (VLC_PRIMARY_MAX_SYM as u16)) as i32 - VLC_SYM_BIAS
+    }
+
+    /// Reads a run-level code and, when `code > 1`, fuses the trailing sign
+    /// bit from the same `peek32()` word without a second bitstream peek.
+    #[inline(always)]
+    fn read_run(&self, bits: &mut Bits) -> (i32, bool) {
+        let v = bits.peek32();
+        let p = (v >> (32 - VLC_PRIMARY_BITS)) as usize;
+        let e = self.primary[p];
+        let (sym, len) = if e & VLC_SUBTABLE_FLAG != 0 {
+            self.read_sub(v, e)
+        } else {
+            ((e & (VLC_PRIMARY_MAX_SYM as u16)) as i32 - VLC_SYM_BIAS, (e >> VLC_PRIMARY_BITS) as usize)
+        };
+        if sym > 1 && len < 32 {
+            let negative = ((v >> (31 - len)) & 1) == 0;
+            bits.pos += len + 1;
+            (sym, negative)
+        } else {
+            bits.pos += len;
+            (sym, false)
+        }
     }
 }
 
@@ -1132,10 +1194,9 @@ impl Decoder {
             let mask = subframe_len - 1;
             let mut offset = cur;
             while offset < subframe_len {
-                let code = codes.coef[table].read(b);
+                let (code, negative) = codes.coef[table].read_run(b);
                 if code > 1 {
                     offset += run[code as usize] as usize;
-                    let negative = !b.bit();
                     let v = level[code as usize];
                     ch.coeffs[offset & mask] = if negative { -v } else { v };
                 } else if code == 1 {

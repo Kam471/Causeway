@@ -74,6 +74,7 @@ mod hdrauto;
 mod ramtrim;
 mod hostmem;
 mod drivercache;
+mod gpucounters;
 mod poolheap;
 mod placedrt;
 pub mod heapfeed;

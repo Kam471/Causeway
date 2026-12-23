@@ -1052,4 +1052,34 @@ export const layerNotes: Record<string, Impact> = {
     "Defaults to 0 (Normal) on 6-core/12-thread and smaller pools so layer threads keep headroom; audio threads at TIME_CRITICAL are always preserved. Set to 1 for Above Normal or off/none to unclamp.",
     "On larger CPUs this is unclamped unless set explicitly.",
   ),
+  LARP_GPU_COUNTERS: note(
+    "Warn when other apps use substantial video memory during play.",
+    "Off by default. Polls Windows GPU counters every 10 seconds and logs a warning if another process holds 300 MiB or more of VRAM.",
+    "Helpful for spotting browser tabs, recorders or overlays eating headroom.",
+  ),
+  LARP_DS_BT_BUFFER_MS: note(
+    "Set the wireless DualSense Bluetooth haptics buffer size.",
+    "Defaults to 64 ms (range 8 to 255 ms; previously 255 ms). Lower values cut haptics latency over Bluetooth; raise if audio crackles on weak links.",
+    "Applies only when DualSense haptics run over Bluetooth.",
+  ),
+  LARP_DS_BT_MIN_RATE: note(
+    "Pause Bluetooth haptics if the wireless report rate drops too low.",
+    "Defaults to 100 Hz with a 10-second recovery window so a congested Bluetooth radio does not stall input. Set 0 to disable the guard.",
+    "Wired USB connections are unaffected.",
+  ),
+  LARP_DS_RUMBLE_SYNTH: note(
+    "Blend synthesized rumble without muting game audio haptics.",
+    "Off by default. Uses ducked USB/Bluetooth rumble synthesis so standard motor rumble events layer gently under DualSense audio haptics instead of muting them.",
+    "Turn on for richer tactile feedback in games mixing rumble and audio haptics.",
+  ),
+  LARP_DS_LOW_BATTERY_PULSE: note(
+    "Pulse the lightbar gently when wireless DualSense battery is low.",
+    "On by default. Flashes a subtle lightbar pulse when an uncharged Bluetooth DualSense drops to 15% battery or below. Set 0 to turn it off.",
+    "Has no effect while plugged in over USB.",
+  ),
+  LARP_DS_IDLE_MINUTES: note(
+    "Auto-power-off an idle wireless DualSense controller.",
+    "Off by default (0). Powers off a Bluetooth DualSense after N idle minutes (up to 240), ignoring tiny gyro drift.",
+    "Helps preserve battery between sessions.",
+  ),
 }

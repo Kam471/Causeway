@@ -2240,7 +2240,7 @@ fn table_constants(
     // writes, read on the CPU from its system copy.
     let on_card = |shadow: &std::sync::Arc<crate::shadow::Shadow>, which: usize| {
         shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
-        let gpu = shadow.gpu(address);
+        let gpu = shadow.gpu_untracked(address);
         let reason = if !gpu.is_multiple_of(256) {
             if address.is_multiple_of(256) {
                 count_card_constants(Some(7));
@@ -8596,8 +8596,9 @@ impl State {
                     Some(index) => index,
                     None => {
                         let index = self.single(heap_key, host)?;
-                        if let Some(resource) = host.make_held(index, &view) {
-                            self.held.push(HeldResource(resource, None));
+                        let (resource, lease) = crate::directslab::capture_view_lease(|| host.make_held(index, &view));
+                        if let Some(resource) = resource {
+                            self.held.push(HeldResource(resource, lease));
                         }
                         index
                     }
@@ -8651,8 +8652,9 @@ impl State {
             return Some(index);
         }
         let index = self.single(heap_key, host)?;
-        if let Some(resource) = host.make_held(index, &view) {
-            self.held.push(HeldResource(resource, None));
+        let (resource, lease) = crate::directslab::capture_view_lease(|| host.make_held(index, &view));
+        if let Some(resource) = resource {
+            self.held.push(HeldResource(resource, lease));
         }
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
@@ -8677,8 +8679,9 @@ impl State {
         kind: ResourceType,
     ) -> Option<u32> {
         let index = self.single(heap_key, host)?;
-        if let Some(resource) = host.make_held(index, twin) {
-            self.held.push(HeldResource(resource, None));
+        let (resource, lease) = crate::directslab::capture_view_lease(|| host.make_held(index, twin));
+        if let Some(resource) = resource {
+            self.held.push(HeldResource(resource, lease));
         }
         readable(list, kind, view, None);
         crate::halves::add(crate::halves::N::Twins, 1);

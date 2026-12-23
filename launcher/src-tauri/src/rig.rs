@@ -471,6 +471,7 @@ pub const ROW_VARS: &[(&str, &str)] = &[
     ("mfg_unlocker", "LARP_MFG_UNLOCKER_SETTING"),
     ("keyboard_prompts", "LARP_KEY_PROMPTS"),
     ("ds_haptics", "LARP_DS_HAPTICS"),
+    ("ds_bt_buffer", "LARP_DS_BT_BUFFER_MS"),
     ("haptics_gain", "LARP_HAPTICS_GAIN_DB"),
     ("ds_trigger_rumble", "LARP_DS_TRIGGER_RUMBLE"),
     ("pad_rumble", "LARP_RUMBLE"),
@@ -525,7 +526,7 @@ pub struct IniShadows {
 pub const KNOWN_PICTURE: &[&str] = &[
     "resolution", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
     "frame_generator", "frame_warp", "fullscreen", "mfg_unlocker", "keyboard_prompts", "ds_lightbar",
-    "ds_haptics", "haptics_gain", "ds_trigger_rumble", "pad_rumble", "mouse_speed", "mouse_aim_speed",
+    "ds_haptics", "ds_bt_buffer", "haptics_gain", "ds_trigger_rumble", "pad_rumble", "mouse_speed", "mouse_aim_speed",
     "vehicle_camera", "ray_tracing",
     "graphics", "reflex", "texture_detail", "first_person", "first_person_fov", "exposure",
     "ultrawide_hud", "exit_game", "pad_hides_cursor", "scaling_mode", "taa", "motion_blur",
@@ -2891,7 +2892,7 @@ mod tests {
         let mut ours: Vec<(String, String)> = ROW_VARS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         from_script.sort();
         ours.sort();
-        assert_eq!(from_script.len(), 26);
+        assert_eq!(from_script.len(), 27);
         assert_eq!(from_script, ours, "ROW_VARS mirrors launch.ps1's $rowVars");
     }
 

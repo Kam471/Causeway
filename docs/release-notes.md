@@ -1,3 +1,31 @@
+## Causeway 2.18.0 - Layer v72
+
+**Causeway 2.18.0 / layer v72 introduces the Glass Coast launcher redesign, Pre-Launch Flight-Check Guard, live stacked VRAM Headroom Bar, Post-Session "Why Did It Hitch?" Coach, DualSense Live Deck, expanded overlay detection, and registers Layer v72 switches for Windows GPU VRAM counter polling and low-latency wireless DualSense controls.** Your play folder, profiles, settings and saves stay as they are.
+
+### Glass Coast Launcher & Diagnostics
+
+- **Glass Coast aesthetic.** Elevates the Vodka-derived UI with dark-glass surfaces (`backdrop-filter: blur(14px)`), crisp 1px hairline borders, tabular numerals on metrics, a pill rail active indicator, refined scrollbars, and a subtle GPU/driver badge in the rail footer.
+- **Pre-Launch Flight-Check & Switch Guard.** Live rule engine on Play catches silent conflicts (e.g., `LARP_RT_ULTRA` with DLSS-RR, `LARP_TWIN_SKIP` with RR, `LARP_ALIAS_SHARE=1` with Beer RR, `LARP_VODKA_AVX2_COPY=0` disabling `LARP_SAFECOPY_NT`, `LARP_DLSS_REACTIVE` with Transformer presets, `4×` FG on non-RTX-50 GPUs) with 1-click **Fix** actions, and highlights active positive synergies.
+- **Live Stacked VRAM Headroom Bar.** Estimates Base & Targets, RT & RR, Frame Gen, Kept Mips, and free headroom against your detected GPU budget, updating live as you adjust settings.
+- **Smart Post-Session "Why Did It Hitch?" Coach.** Ranks the top 1–2 likely culprits (`Confirmed` / `Likely` / `Watch`) from session logs, memory trails, frame health, and pad diagnostics with 1-click actions.
+- **DualSense Live Deck.** Displays live USB/Bluetooth status, battery percentage, and BT link Hz (via the read-only `pad_status` command), plus 1-click feel presets (`PS5 Native`, `Wireless Crisp`, `Punchy`, `Quiet`) and inline wireless controls.
+- **Expanded overlay detection.** PC Setup now also checks for Discord, Steam, OBS, and NVIDIA overlay processes alongside RivaTuner and MSI Afterburner.
+
+### Layer v72 Switches
+
+- **`LARP_GPU_COUNTERS` (opt-in).** Polls Windows GPU counters every 10 s and warns when other apps use >= 300 MiB VRAM.
+- **`LARP_DS_BT_BUFFER_MS` (default `64`).** Lower-latency wireless DualSense Bluetooth haptics buffer (`8..=255`, down from `255`).
+- **`LARP_DS_BT_MIN_RATE` (default `100`).** Minimum Bluetooth report rate in Hz before pausing BT haptics with 10 s recovery (`0` = off).
+- **`LARP_DS_RUMBLE_SYNTH` (opt-in).** Ducked USB/BT rumble synthesis so motor rumble does not mute game audio haptics.
+- **`LARP_DS_LOW_BATTERY_PULSE` (on by default).** Gentle low-battery lightbar pulse when wireless DualSense battery is `<= 15%`.
+- **`LARP_DS_IDLE_MINUTES` (opt-in).** Auto-power-off idle Bluetooth DualSense after N minutes, ignoring gyro drift (`0` = off).
+
+Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.18.0/docs/switches.md).
+
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.18.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.18.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.18.0/CREDITS.md)
+
+---
+
 ## Causeway 2.17.0 - Layer v71
 
 **Causeway 2.17.0 / layer v71 fixes the v70 `directslab` black-screen and constant-aliasing bugs, hardens RTX 50 Blackwell ray tracing, ports a 64-stripe `FirstBind` PSO lock and expanded dynamic descriptor slots from VIctory-MA, registers title thread priority capping, disables the legacy F10 overlay by default, and polishes Native Settings XML and Launcher UI toggles.** Your play folder, profiles, settings and saves stay as they are.

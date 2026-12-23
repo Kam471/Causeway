@@ -965,3 +965,16 @@ Layer v71 / launcher 2.17.0 fixes v70 `directslab` non-zero slab offset and slic
 |---|---|---|
 | `LARP_TITLE_PRIORITY_MAX` | `0` (<=12T) / unclamped (>12T) | Caps non-realtime title job thread priority requests so the layer's own threads keep CPU headroom on 6-core/12-thread and smaller pools. Real-time audio threads (`TIME_CRITICAL`) are always preserved. Set `0` for Normal, `1` for Above Normal, or `off`/`none` to disable the cap. Runtime-only. |
 | `LARP_PSO_FIRST_BIND_LOCK` | On | On by default. Serializes the first `SetPipelineState` of each host PSO across threads with a 64-stripe lock to prevent concurrent driver first-bind crashes under deferred command lists (ported from VIctory-MA `d6e5ab1f`). Set to `0`/`off`/`false`/`no` to disable. |
+
+## Layer v72
+
+Layer v72 / launcher 2.18.0 adds opt-in Windows GPU VRAM counter warnings, lower-latency wireless DualSense Bluetooth haptics defaults, a minimum Bluetooth report-rate guard, ducked rumble synthesis, low-battery lightbar pulsing, and idle Bluetooth controller auto-power-off.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_GPU_COUNTERS` | Off | Opt-in (`1`). Polls Windows GPU counters every 10 s and warns when other apps consume >= 300 MiB of VRAM. |
+| `LARP_DS_BT_BUFFER_MS` | `64` | Wireless DualSense Bluetooth haptics buffer size in milliseconds (`8..=255`; lowered from `255`). |
+| `LARP_DS_BT_MIN_RATE` | `100` | Minimum DualSense Bluetooth report rate in Hz before pausing BT haptics with a 10 s recovery window (`0` = off). |
+| `LARP_DS_RUMBLE_SYNTH` | Off | Opt-in (`1`). Ducked USB/Bluetooth rumble synthesis so standard motor rumble does not mute game audio haptics. |
+| `LARP_DS_LOW_BATTERY_PULSE` | On | On by default. Gentle low-battery lightbar pulse when an uncharged wireless DualSense drops to `<= 15%`. Set `0` to disable. |
+| `LARP_DS_IDLE_MINUTES` | Off (`0`) | Opt-in (`1..=240`). Auto-power-off an idle Bluetooth DualSense after N minutes, ignoring gyro drift (`0` = off). |

@@ -748,13 +748,19 @@ struct BeerPasses {
     siblings: u8,
     rays: bool,
     energy: u32,
+    /// `Energy` dispatches observed before their paired `Rays` arrived on a
+    /// sibling command list in the same frame. Promoted to `energy` once `Rays`
+    /// arrives so out-of-order sibling submissions never drop a frame.
+    energy_pending: u32,
     layers: u32,
     layer_attempts: u32,
 }
 
 impl BeerPasses {
     fn ready(self) -> bool {
-        self.energy == 1 && EVERY_FRAME.into_iter().all(|program| self.siblings & program_bit(program) != 0)
+        self.energy == 1
+            && self.energy_pending == 0
+            && EVERY_FRAME.into_iter().all(|program| self.siblings & program_bit(program) != 0)
     }
 
     fn note(&mut self, note: BootNote) -> Option<Taint> {
@@ -767,10 +773,19 @@ impl BeerPasses {
                 }
                 self.siblings |= bit;
             }
-            BootNote::Producer(Producer::Rays) => self.rays = true,
-            BootNote::Producer(Producer::Energy) if self.rays => self.energy += 1,
+            BootNote::Producer(Producer::Rays) => {
+                self.rays = true;
+                if self.energy_pending != 0 {
+                    self.energy += self.energy_pending;
+                    self.energy_pending = 0;
+                }
+            }
             BootNote::Producer(Producer::Energy) => {
-                return Some(Taint::Refused("opaque ray words did not submit before the energy resolve"));
+                if self.rays {
+                    self.energy += 1;
+                } else {
+                    self.energy_pending += 1;
+                }
             }
             BootNote::Producer(Producer::Layer { recorded }) => {
                 self.layer_attempts += 1;
@@ -905,6 +920,10 @@ struct Beer {
     reset_pending: bool,
     frames: std::collections::VecDeque<BeerWork>,
     reports: std::collections::VecDeque<BootReport>,
+    /// Anchors each recorded `BootFrame.id` to the single submitted `BootFrame`
+    /// it resolved to on its first submission, so a `Present` landing between
+    /// sibling command lists / evaluate / stamp never splits one frame in two.
+    anchors: std::collections::VecDeque<(u64, BootFrame)>,
 }
 
 struct BootReport {
@@ -921,7 +940,31 @@ pub(crate) enum BootNote {
 
 impl Beer {
     const fn new() -> Self {
-        Self { generation: 1, next_id: 0, reset_pending: true, frames: std::collections::VecDeque::new(), reports: std::collections::VecDeque::new() }
+        Self {
+            generation: 1,
+            next_id: 0,
+            reset_pending: true,
+            frames: std::collections::VecDeque::new(),
+            reports: std::collections::VecDeque::new(),
+            anchors: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn anchor_submitted(&mut self, frame: BootFrame, presented_plus_one: u64) -> BootFrame {
+        if let Some(&(_, anchored)) = self
+            .anchors
+            .iter()
+            .rev()
+            .find(|&&(id, target)| id == frame.id && target.generation == frame.generation)
+        {
+            return anchored;
+        }
+        let target = self.frame_in(frame.generation, presented_plus_one, frame.token.knobs);
+        self.anchors.push_back((frame.id, target));
+        while self.anchors.len() > 128 {
+            self.anchors.pop_front();
+        }
+        target
     }
 
     fn frame(&mut self, sequence: u64, knobs: Knobs) -> BootFrame {
@@ -1025,7 +1068,7 @@ pub(crate) fn boot_eval_reset() -> bool {
 }
 
 fn submitted_boot_frame(beer: &mut Beer, frame: BootFrame) -> BootFrame {
-    beer.frame_in(frame.generation, crate::queue::presented() + 1, frame.token.knobs)
+    beer.anchor_submitted(frame, crate::queue::presented() + 1)
 }
 
 #[derive(Clone, Copy)]
@@ -2960,6 +3003,60 @@ mod tests {
         work.completed.siblings = program_bit(OPAQUE) | program_bit(MATERIAL);
         assert!(!work.raw());
         assert!(beer.completed_stamp(frame.id, true).unwrap().raw());
+    }
+
+    #[test]
+    fn rr_raw_beer_energy_and_rays_are_order_independent_within_a_frame() {
+        let mut beer = Beer::new();
+        let frame = beer.frame(200, Knobs::BOOT);
+        let work = beer.work(frame).unwrap();
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Energy)), None);
+        // Energy alone without Rays must not report ready or raw.
+        assert_eq!(work.completed.energy, 0);
+        assert_eq!(work.completed.energy_pending, 1);
+        assert!(!work.completed.ready());
+        // Paired Rays arriving second on a sibling list promotes pending Energy cleanly.
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Rays)), None);
+        assert_eq!(work.completed.energy, 1);
+        assert_eq!(work.completed.energy_pending, 0);
+        assert_eq!(work.completed.note(BootNote::Dispatch { program: OPAQUE, sibling: true }), None);
+        assert_eq!(work.completed.note(BootNote::Dispatch { program: MATERIAL, sibling: true }), None);
+        work.hit = true;
+        work.reconstructed = true;
+        work.stamp = Some(true);
+        assert!(work.failure.is_none());
+        assert!(work.raw());
+        // A second Energy dispatch still fails ready() even when arriving out of order.
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Energy)), None);
+        assert_eq!(work.completed.energy, 2);
+        assert!(!work.completed.ready());
+        assert!(!work.raw());
+    }
+
+    #[test]
+    fn rr_raw_beer_present_boundary_keeps_siblings_evaluate_and_stamp_anchored() {
+        let mut beer = Beer::new();
+        let recorded = beer.frame(300, Knobs::BOOT);
+        // First sibling (Rays) submits after Present already moved to 301.
+        let anchored = beer.anchor_submitted(recorded, 301);
+        assert_eq!(anchored.sequence, 301);
+        // Another Present lands (302) before Energy, dispatches, evaluate, and stamp.
+        let after_present_energy = beer.anchor_submitted(recorded, 302);
+        let after_present_eval = beer.anchor_submitted(recorded, 303);
+        let after_present_stamp = beer.anchor_submitted(recorded, 304);
+        assert_eq!(after_present_energy, anchored);
+        assert_eq!(after_present_eval, anchored);
+        assert_eq!(after_present_stamp, anchored);
+
+        // Drive all notes against the anchored frame and confirm raw() == true.
+        let work = beer.work(anchored).unwrap();
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Energy)), None);
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Rays)), None);
+        assert_eq!(work.completed.note(BootNote::Dispatch { program: OPAQUE, sibling: true }), None);
+        assert_eq!(work.completed.note(BootNote::Dispatch { program: MATERIAL, sibling: true }), None);
+        work.hit = true;
+        work.reconstructed = true;
+        assert!(beer.completed_stamp(after_present_stamp.id, true).unwrap().raw());
     }
 
     #[test]

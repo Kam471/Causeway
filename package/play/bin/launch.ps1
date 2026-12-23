@@ -397,6 +397,13 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_HDR_AUTO = "0"  # on by default when LARP_HDR=1 (LMB v0.8.1): auto-toggle Windows HDR on for the game monitor and restore on exit; uncomment to disable
 # $env:LARP_DLSS_REACTIVE = "off"  # opt-in (LMB v0.8.1): bind title reactive/transparency masks on DLSS Super Resolution (off, 1 for Preset F, force for any preset)
 # $env:LARP_TITLE_PRIORITY_MAX = "0"  # v71: cap title job threads at normal priority on <=12-thread pools (audio stays time-critical)
+# --- Layer v72 ---
+# $env:LARP_GPU_COUNTERS = "1"  # opt-in (v72): poll Windows GPU counters every 10 s and warn if other apps use >=300 MiB VRAM
+# $env:LARP_DS_BT_BUFFER_MS = "64"  # default 64 ms (v72): wireless DualSense Bluetooth haptics buffer (8..=255; was 255)
+# $env:LARP_DS_BT_MIN_RATE = "100"  # default 100 Hz (v72): minimum DualSense BT report rate before pausing BT haptics with 10 s recovery (0 = off)
+# $env:LARP_DS_RUMBLE_SYNTH = "1"  # opt-in (v72): ducked USB/BT rumble synthesis so motor rumble does not mute game audio haptics
+# $env:LARP_DS_LOW_BATTERY_PULSE = "0"  # on by default (v72): gentle low-battery lightbar pulse when wireless DualSense <= 15%
+# $env:LARP_DS_IDLE_MINUTES = "15"  # opt-in (v72): auto-power-off idle Bluetooth DualSense after N minutes, ignoring gyro (0 = off)
 # $env:LARP_SAMPLER_UPSCALER_BIAS = "1"  # opt-in (VODKA texture sharpness): off by default; uncomment to keep the title upscaler LOD bias on material samplers
 # $env:LARP_FULL_REFLECTIONS = "1"  # opt-in graphics (vodka 951d0324): trace reflections on the full grid at every quality level, as Ultra does; costs GPU time
 # $env:LARP_RR_CAMERA_RH = "1"  # opt-in A/B (LMB v0.8.1): right-handed DLSS RR camera matrix splice; algebraically equivalent, off by default
@@ -560,7 +567,7 @@ $logs = Join-Path $here 'logs'
 if ($env:LARP_LAUNCHER_WINS -ne '1') {
   $rowVars = @{ resolution='LARP_RESOLUTION'; frame_rate='LARP_FRAME_RATE'; upscaler='LARP_UPSCALER'; upscaler_mode='LARP_UPSCALER_SCALE';
     upscaler_sharpening='LARP_SHARPENING'; frame_generation='LARP_FRAME_GENERATION'; frame_generator='LARP_FRAME_GENERATOR'; fullscreen='LARP_FULLSCREEN';
-    mfg_unlocker='LARP_MFG_UNLOCKER_SETTING'; keyboard_prompts='LARP_KEY_PROMPTS'; ds_haptics='LARP_DS_HAPTICS'; haptics_gain='LARP_HAPTICS_GAIN_DB';
+    mfg_unlocker='LARP_MFG_UNLOCKER_SETTING'; keyboard_prompts='LARP_KEY_PROMPTS'; ds_haptics='LARP_DS_HAPTICS'; ds_bt_buffer='LARP_DS_BT_BUFFER_MS'; haptics_gain='LARP_HAPTICS_GAIN_DB';
     ds_trigger_rumble='LARP_DS_TRIGGER_RUMBLE'; pad_rumble='LARP_RUMBLE'; vehicle_camera='LARP_VEHICLE_AUTO_CENTER'; ray_tracing='LARP_RAY_TRACING';
     graphics='LARP_GRAPHICS'; reflex='LARP_REFLEX'; texture_detail='LARP_TEXTURE_DETAIL'; first_person='LARP_FIRST_PERSON';
     first_person_fov='LARP_FIRST_PERSON_FOV'; ultrawide_hud='LARP_ULTRAWIDE_HUD'; exit_game='LARP_EXIT_GAME'; pad_hides_cursor='LARP_PAD_HIDES_CURSOR'; display_mode='LARP_WINDOW_MODE'; panel_key='LARP_PANEL_KEY' }
