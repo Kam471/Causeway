@@ -220,7 +220,7 @@ pub(crate) fn step(
         }
     }
     let escalated = tier > was && tier >= Tier::Critical;
-    let should_release = if freed_bytes > 0 || escalated {
+    let should_release = if freed_bytes > 0 || escalated || (at_once && tier >= Tier::Critical) {
         true
     } else if tier >= Tier::Critical {
         state.ticks >= state.empty_heap_next_tick
@@ -679,6 +679,9 @@ mod tests {
         // Immediate next tick is in cooldown after no-op release.
         step(&mut state, Some(load), &mut sources, false, 0);
         assert_eq!(sources.releases, 1);
+        // A budget drop / refusal burst (`at_once`) keeps maintenance running.
+        step(&mut state, Some(load), &mut sources, true, 0);
+        assert_eq!(sources.releases, 2);
     }
 
     #[test]

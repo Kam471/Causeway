@@ -83,6 +83,31 @@ test('does not warn on 4x FG on RTX 50 GPU and reports positive synergies', () =
   assert.equal(report.warnCount, 0)
   assert.deepEqual(
     report.synergies.map(s => s.id),
-    ['beer-rr-dlss-rr', 'hdr-auto', 'rebar-radix', 'ds-low-latency-bt'],
+    ['beer-rr-dlss-rr', 'hdr-auto', 'ds-low-latency-bt'],
   )
+
+  const report12g = evaluateSwitchGuard(switches, { gpuName: 'NVIDIA GeForce RTX 4070', vramMb: 12288 })
+  assert.ok(report12g.synergies.some(s => s.id === 'rebar-radix'))
+
+  const report24g = evaluateSwitchGuard(switches, { gpuName: 'NVIDIA GeForce RTX 4090', vramMb: 24576 })
+  assert.ok(!report24g.synergies.some(s => s.id === 'rebar-radix'))
+})
+
+test('warns on LARP_COPY_SLABS="verify" with 1-click fix to "1"', () => {
+  const report = evaluateSwitchGuard([sw('LARP_COPY_SLABS', true, '"verify"')])
+  const finding = report.findings.find(f => f.id === 'copy-slabs-verify')
+  assert.ok(finding)
+  assert.equal(finding.severity, 'warn')
+  assert.deepEqual(finding.fix?.ops, [{ name: 'LARP_COPY_SLABS', on: true, val: '"1"' }])
+
+  const clean = evaluateSwitchGuard([sw('LARP_COPY_SLABS', true, '"1"')])
+  assert.ok(!clean.findings.some(f => f.id === 'copy-slabs-verify'))
+})
+
+test('gates rebar-radix synergy on VRAM < 16 GiB when LARP_FED_DIRECT is auto/unset, and allows explicit all', () => {
+  const base = [sw('LARP_FED_DIRECT', false, '"auto"'), sw('LARP_BUFFER_RADIX', false, '"0"')]
+  assert.equal(evaluateSwitchGuard(base, { vramMb: 16384 }).synergies.some(s => s.id === 'rebar-radix'), false)
+  assert.equal(evaluateSwitchGuard(base, { vramMb: 15900 }).synergies.some(s => s.id === 'rebar-radix'), true)
+  const explicitAll = [sw('LARP_FED_DIRECT', true, '"all"'), sw('LARP_BUFFER_RADIX', false, '"0"')]
+  assert.equal(evaluateSwitchGuard(explicitAll, { vramMb: 24576 }).synergies.some(s => s.id === 'rebar-radix'), true)
 })

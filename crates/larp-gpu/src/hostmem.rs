@@ -742,7 +742,7 @@ fn card_report(groups: Option<[[u64; 4]; 2]>, passed: bool) {
     let ds_part = if ds.is_empty() { String::new() } else { format!("; {ds}") };
     tracing::info!(
         "card memory account{}: on the card {} MB (kept mip textures {} MB, free in the layer's heaps there {} MB), in the \
-         PC's memory {} MB (free in its heaps {} MB); {system}{ds_part};{}",
+         PC's memory {} MB (free in its heaps {} MB); {system}{ds_part}{}",
         if passed { " (the card's use passes its budget)" } else { "" },
         mb(card),
         mb(kept),

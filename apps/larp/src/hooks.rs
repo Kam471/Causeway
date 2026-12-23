@@ -1247,10 +1247,88 @@ static GLOBAL_TABLE_BINDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2]
 static GLOBAL_TABLE_WRITTEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static GLOBAL_TABLE_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+/// Opt-in 64-stripe `GlobalTableGate` (`LARP_GLOBAL_TABLE_STRIPES=1`, default
+/// off so the proven single-lock path stays unchanged until A/B verified).
+/// Ported from VIctory-MA `d6e5ab1f`.
+fn global_table_stripes_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_GLOBAL_TABLE_STRIPES").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        });
+        if on {
+            tracing::info!("global tables: 64-stripe GlobalTableGate enabled (LARP_GLOBAL_TABLE_STRIPES=1)");
+        }
+        on
+    })
+}
+
+#[repr(align(64))]
+struct BlockGate(std::sync::RwLock<()>);
+
+pub(crate) struct GlobalTableGate {
+    // A setter can bind other blocks in arbitrary order. Only one outer
+    // rewrite enters the writer lock at once to prevent lock-order inversion.
+    writer: std::sync::Mutex<()>,
+    blocks: [BlockGate; 64],
+}
+
+static GLOBAL_TABLE_GATE: GlobalTableGate = GlobalTableGate::new();
+
 thread_local! {
     /// This thread is inside a bind that holds the lock (a block's setter
     /// may bind another block).
     static GLOBAL_TABLE_INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Stripes this thread's setter already holds exclusively (64-stripe mode).
+    static GLOBAL_TABLE_INSIDE_MASK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl GlobalTableGate {
+    pub(crate) const fn new() -> Self {
+        Self {
+            writer: std::sync::Mutex::new(()),
+            blocks: [const { BlockGate(std::sync::RwLock::new(())) }; 64],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn bind<R>(
+        &self,
+        index: usize,
+        written: impl Fn() -> bool,
+        bind: impl FnOnce() -> R,
+    ) -> R {
+        let stripe = index % self.blocks.len();
+        let gate = &self.blocks[stripe].0;
+        let bit = 1u64 << stripe;
+        let inside = GLOBAL_TABLE_INSIDE_MASK.get();
+        if inside & bit != 0 {
+            return bind();
+        }
+        // Acquire-read orders any prior setter's writes before the caller reads
+        // the table; never cache `ready` because the byte is cleared per frame.
+        let probe = gate.read().unwrap_or_else(|e| e.into_inner());
+        let ready = written();
+        drop(probe);
+        if ready {
+            return bind();
+        }
+
+        // Never block on `writer` while already holding a stripe exclusively:
+        // the current outer setter already owns `writer`.
+        let writer = (inside == 0).then(|| self.writer.lock().unwrap_or_else(|e| e.into_inner()));
+        if written() {
+            drop(writer);
+            return bind();
+        }
+        let exclusive = gate.write().unwrap_or_else(|e| e.into_inner());
+        GLOBAL_TABLE_INSIDE_MASK.set(inside | bit);
+        let result = bind();
+        GLOBAL_TABLE_INSIDE_MASK.set(inside);
+        drop(exclusive);
+        drop(writer);
+        result
+    }
 }
 
 /// In place of `desc_global_table_bind_gfx_q(context, block)` and
@@ -1274,9 +1352,15 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     let original: extern "system" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(GLOBAL_TABLE_BINDS[N].load(Ordering::Acquire)) };
     let index = block as u32 as usize;
-    let written = index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
-        // SAFETY: the title's array of a byte per block, in its image.
-        && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
+    let is_written = || {
+        index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
+            // SAFETY: the title's array of a byte per block, in its image.
+            && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0
+    };
+    if global_table_stripes_on() {
+        return GLOBAL_TABLE_GATE.bind(index, is_written, || original(context, block));
+    }
+    let written = is_written();
     if written || GLOBAL_TABLE_INSIDE.get() {
         return original(context, block);
     }
@@ -3215,5 +3299,88 @@ mod drop_hold_tests {
         // A huge hold or timestamp saturates instead of wrapping into the past.
         assert!(drop_held(1, 2, u64::MAX, false));
         assert!(!drop_held(1, u64::MAX, u64::MAX, false)); // saturating endpoint
+    }
+}
+
+#[cfg(test)]
+mod global_table_gate_tests {
+    use super::GlobalTableGate;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    #[test]
+    fn written_fast_path_runs_without_mutating_inside_mask() {
+        let gate = GlobalTableGate::new();
+        let called = AtomicUsize::new(0);
+        let out = gate.bind(5, || true, || {
+            called.fetch_add(1, Ordering::Relaxed);
+            42
+        });
+        assert_eq!(out, 42);
+        assert_eq!(called.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn nested_same_and_different_stripes_do_not_deadlock() {
+        let gate = GlobalTableGate::new();
+        let written = AtomicBool::new(false);
+        let out = gate.bind(3, || written.load(Ordering::Acquire), || {
+            // Same stripe (3 % 64 == 67 % 64) re-enters directly.
+            let same = gate.bind(67, || written.load(Ordering::Acquire), || 10);
+            // Different stripe re-enters without blocking on writer.
+            let other = gate.bind(12, || written.load(Ordering::Acquire), || 20);
+            written.store(true, Ordering::Release);
+            same + other
+        });
+        assert_eq!(out, 30);
+    }
+
+    #[test]
+    fn losing_writer_rechecks_written_before_exclusive_lock() {
+        let gate = GlobalTableGate::new();
+        let written = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let first = gate.bind(7, || written.load(Ordering::Acquire), || {
+            written.store(true, Ordering::Release);
+            calls.fetch_add(1, Ordering::Relaxed)
+        });
+        assert_eq!(first, 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let second = gate.bind(7, || written.load(Ordering::Acquire), || {
+            calls.fetch_add(1, Ordering::Relaxed)
+        });
+        assert_eq!(second, 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn concurrent_disjoint_stripes_execute_safely() {
+        let gate = Arc::new(GlobalTableGate::new());
+        let start = Arc::new(Barrier::new(4));
+        let done = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..4usize)
+            .map(|id| {
+                let gate = Arc::clone(&gate);
+                let start = Arc::clone(&start);
+                let done = Arc::clone(&done);
+                thread::spawn(move || {
+                    let written = AtomicBool::new(false);
+                    start.wait();
+                    for round in 0..16 {
+                        written.store(false, Ordering::Release);
+                        let idx = id + round * 4;
+                        gate.bind(idx, || written.load(Ordering::Acquire), || {
+                            written.store(true, Ordering::Release);
+                            done.fetch_add(1, Ordering::Relaxed);
+                        });
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(done.load(Ordering::Relaxed), 64);
     }
 }

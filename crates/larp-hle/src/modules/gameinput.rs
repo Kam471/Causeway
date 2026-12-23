@@ -414,6 +414,11 @@ pub fn last_input() -> Option<LastInput> {
     LastInput::from_code(LAST_INPUT.load(Ordering::Relaxed))
 }
 
+/// Bound `(gas, brake)` virtual keys for keyboard driving trigger key-cap prompts.
+pub fn driving_key_caps() -> (Vec<u8>, Vec<u8>) {
+    mouse::driving_key_caps()
+}
+
 /// A pad of the host's (not the script, not the keyboard) has pressed
 /// something since the start.
 static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

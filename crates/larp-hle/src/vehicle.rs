@@ -137,19 +137,39 @@ pub fn auto_center_hook_active() -> bool {
     AC_HOOKED.load(Ordering::Relaxed)
 }
 
-fn should_bypass_auto_center_at(mode: AutoCenterMode, last_move_us: u64, now: u64) -> bool {
+fn should_bypass_auto_center_for(
+    mode: AutoCenterMode,
+    last_move_us: u64,
+    now: u64,
+    pad_controlling: bool,
+) -> bool {
     match mode {
         AutoCenterMode::Off => true,
         AutoCenterMode::On => false,
+        // Keep vehicle auto-center active while driving with a gamepad,
+        // independently of which prompt icon style is currently displayed.
+        AutoCenterMode::Auto if pad_controlling => false,
         AutoCenterMode::Auto => {
             last_move_us != 0 && now.saturating_sub(last_move_us) < AUTO_CENTER_IDLE_DELAY_US
         }
     }
 }
 
+#[cfg(test)]
+fn should_bypass_auto_center_at(mode: AutoCenterMode, last_move_us: u64, now: u64) -> bool {
+    should_bypass_auto_center_for(mode, last_move_us, now, false)
+}
+
 fn should_bypass_auto_center() -> bool {
+    use crate::modules::gameinput::{LastInput, last_input};
     let mode = AutoCenterMode::from_u8(AUTO_CENTER_MODE.load(Ordering::Relaxed));
-    should_bypass_auto_center_at(mode, LAST_MOUSE_MOVE_US.load(Ordering::Relaxed), now_us())
+    let pad_controlling = matches!(last_input(), Some(LastInput::Pad | LastInput::PlayStationPad));
+    should_bypass_auto_center_for(
+        mode,
+        LAST_MOUSE_MOVE_US.load(Ordering::Relaxed),
+        now_us(),
+        pad_controlling,
+    )
 }
 
 /// Updates the live vehicle camera auto-center mode (used by `F10 -> Controls`).
@@ -788,6 +808,26 @@ mod tests {
         assert_eq!(cycle_auto_center(), AutoCenterMode::Auto);
         assert_eq!(cycle_auto_center(), AutoCenterMode::Off);
         assert_eq!(cycle_auto_center(), AutoCenterMode::On);
+    }
+
+    #[test]
+    fn auto_center_stays_active_for_gamepad_control_after_mouse_motion() {
+        // Recent mouse motion holds auto-center free for KB+M...
+        assert!(should_bypass_auto_center_for(
+            AutoCenterMode::Auto,
+            1_000_000,
+            1_100_000,
+            false,
+        ));
+        // ...but keeps auto-center active for gamepad control independently of prompt style.
+        assert!(!should_bypass_auto_center_for(
+            AutoCenterMode::Auto,
+            1_000_000,
+            1_100_000,
+            true,
+        ));
+        assert!(!should_bypass_auto_center_for(AutoCenterMode::On, 1_000_000, 1_100_000, true));
+        assert!(should_bypass_auto_center_for(AutoCenterMode::Off, 1_000_000, 1_100_000, true));
     }
 
     // The director offsets are title data: the stubs give every one 0.

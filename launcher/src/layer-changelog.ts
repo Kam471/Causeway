@@ -25,6 +25,20 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 73,
+    addedSwitches: [
+      'LARP_PRELUDE_COPIES',
+      'LARP_GLOBAL_TABLE_STRIPES',
+    ],
+    name: 'v73 performance switches, copy-slabs default fix, zero warnings and launcher polish',
+    summary: 'Causeway 2.19.0 / layer v73 switches the default LARP_COPY_SLABS mode from "verify" to "1" to drop sampled zero-check and double-read CPU overhead, registers opt-in inline prelude buffer copies and 64-stripe global descriptor-table locking, flags broken Intel Arc A750/A770 driver 32.0.101.9261, polishes the Glass Coast launcher, and clears all launcher compiler warnings.',
+    groups: [
+      { title: 'Layer v73 performance switches', items: ['Switch default LARP_COPY_SLABS from "verify" to "1" to remove sampled zero-check and double-read CPU overhead.', 'Register opt-in LARP_PRELUDE_COPIES for inline plain buffer drains (<2 MiB; <32 MiB on NVIDIA) on the graphics submission.', 'Register opt-in LARP_GLOBAL_TABLE_STRIPES for a 64-stripe per-block global descriptor-table lock.'] },
+      { title: 'Glass Coast launcher polish', items: ['Gate the ReBAR + Buffer Radix synergy on VRAM under 16 GiB when LARP_FED_DIRECT is auto/unset, and warn with a 1-click fix when LARP_COPY_SLABS="verify".', 'Account for LARP_COPY_SLABS_CARD_MB (default 1024 MiB) and 64 MiB directslab slabs in VRAM headroom, using the detected primary screen resolution as fallback.', 'Keep PS5 Native highlighted when LARP_DS_BT_BUFFER_MS is unset (default 64 ms), eagerly populate the rail GPU/VRAM badge on boot, and add Hitch Coach tips for copy-slab verify mode and frequent FG continuity resets.'] },
+      { title: 'PC Setup and build health', items: ['Flag Intel Arc A750/A770 driver 32.0.101.9261 as a known broken driver warning in PC Setup.', 'Eliminate all 11 compiler warnings in launcher/src-tauri.'] },
+    ],
+  },
+  {
     version: 72,
     addedSwitches: [
       'LARP_GPU_COUNTERS',

@@ -1493,18 +1493,34 @@ pub(crate) fn submit_begin() {
     mark(api, frame, Kind::SubmitStart);
 }
 
-/// The title presents: the frame its submission ends and its present
-/// begins with, for [`present_end`]; 0 without the mode.
+/// Whether `PRESENTING`'s present has its start marked (legacy path).
+static STARTED: AtomicBool = AtomicBool::new(true);
+
+/// The title presents: the frame its submission ends with, for
+/// [`present_end`]; 0 without the mode. Its present's start is marked
+/// later, by [`present_start`] (or in [`present_end`] if never called).
 pub(crate) fn present_begin() -> u64 {
     let Some(api) = api() else { return 0 };
     let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
     mark(api, frame, Kind::SubmitEnd);
-    mark(api, frame, Kind::PresentStart);
     PRESENTING.store(frame, Relaxed);
     PRESENTED_FRAME.fetch_max(frame, Relaxed);
+    STARTED.store(false, Relaxed);
     *PRESENT_STARTED.lock().unwrap_or_else(PoisonError::into_inner) = Some((frame, Instant::now()));
     frame
+}
+
+/// Marks the legacy present's start once, right before the swap chain call.
+#[allow(dead_code)]
+pub(crate) fn present_start() {
+    let frame = PRESENTING.load(Relaxed);
+    if frame != 0
+        && !STARTED.swap(true, Relaxed)
+        && let Some(api) = api()
+    {
+        mark(api, frame, Kind::PresentStart);
+    }
 }
 
 /// The present [`present_begin`] opened has been made.
@@ -1523,6 +1539,9 @@ pub(crate) fn present_end(frame: u64) {
             }
         };
         if let Some(api) = api() {
+            if !STARTED.swap(true, Relaxed) {
+                mark(api, frame, Kind::PresentStart);
+            }
             mark(api, frame, Kind::PresentEnd);
             if matches!(api, Backend::Nvapi(_)) {
                 load_after_present(elapsed_us);
@@ -1953,21 +1972,62 @@ fn reports() -> Option<(bool, [Report; 64])> {
 /// follows with the per-stage averages and maxima of `stage_stats` over
 /// the same reports; the gate off leaves this line exactly as it was.
 /// The median above still feeds `LAST_PC_US` in both shapes.
+/// Tracks consecutive `reports()` misses so transient startup warmup gaps do
+/// not latch a spurious permanent `WARN Reflex latency: no report`.
+#[derive(Default)]
+struct LatencyMissState {
+    miss_streak: u32,
+    warned_none: bool,
+    warned_unavailable: bool,
+}
+
+const LATENCY_MISS_WARN_AFTER: u32 = 3;
+
+impl LatencyMissState {
+    fn on_none(&mut self) -> bool {
+        self.miss_streak = self.miss_streak.saturating_add(1);
+        if self.miss_streak >= LATENCY_MISS_WARN_AFTER && !self.warned_none {
+            self.warned_none = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn on_unavailable(&mut self) -> bool {
+        self.miss_streak = self.miss_streak.saturating_add(1);
+        if self.miss_streak >= LATENCY_MISS_WARN_AFTER && !self.warned_unavailable {
+            self.warned_unavailable = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn on_reports(&mut self) {
+        self.miss_streak = 0;
+        self.warned_none = false;
+        self.warned_unavailable = false;
+    }
+}
+
 pub(crate) fn latency_line() {
     if !report_enabled() {
         return;
     }
-    // At most one line saying why there is none, so the silent switch has
-    // its reason in the log.
-    static SAID: OnceLock<()> = OnceLock::new();
+    static MISS_STATE: Mutex<LatencyMissState> = Mutex::new(LatencyMissState {
+        miss_streak: 0,
+        warned_none: false,
+        warned_unavailable: false,
+    });
     let Some((available, reports)) = reports() else {
-        if SAID.set(()).is_ok() {
-            tracing::warn!("Reflex latency: no report: neither Streamline's Reflex nor the driver's is there");
+        if MISS_STATE.lock().unwrap_or_else(PoisonError::into_inner).on_none() {
+            tracing::warn!("Reflex latency: no report after sustained misses: neither Streamline's Reflex nor the driver's is there");
         }
         return;
     };
     if !available {
-        if SAID.set(()).is_ok() {
+        if MISS_STATE.lock().unwrap_or_else(PoisonError::into_inner).on_unavailable() {
             tracing::warn!(
                 "Reflex latency: Reflex keeps no report of its frames (its markers are not there: without Streamline \
                  the driver's mode has to be on)"
@@ -1975,6 +2035,7 @@ pub(crate) fn latency_line() {
         }
         return;
     }
+    MISS_STATE.lock().unwrap_or_else(PoisonError::into_inner).on_reports();
     let newest = reports.iter().map(|r| r.frame_id).max().unwrap_or(0);
     let last = REPORTED.load(Relaxed);
     // The report is a window of the last 64 frames: those from the window
@@ -2299,6 +2360,21 @@ mod tests {
         assert!(dlssfg.contains("p.show(host, shown, None)"), "paced pictures carry none");
         // Streamline tagging pins the same frame the markers carry.
         assert!(dlssfg.contains("reflex.pin()"), "Streamline tags pin the frame");
+    }
+
+    #[test]
+    fn latency_miss_state_ignores_warmup_and_resets_when_reports_flow() {
+        let mut state = super::LatencyMissState::default();
+        assert!(!state.on_none(), "first warmup miss must not warn");
+        assert!(!state.on_none(), "second warmup miss must not warn");
+        assert!(state.on_none(), "third consecutive miss warns once");
+        assert!(!state.on_none(), "repeat miss does not spam");
+        // Reports flowing resets both streak and latch.
+        state.on_reports();
+        assert!(!state.on_unavailable());
+        assert!(!state.on_unavailable());
+        assert!(state.on_unavailable());
+        assert!(!state.on_unavailable());
     }
 }
 

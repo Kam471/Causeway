@@ -28,10 +28,11 @@ export interface CoachInput {
   recap: SessionRecap
   pad?: PadReport
   otherVramApps?: number
+  copySlabsVerify?: boolean
 }
 
 export function diagnoseHitches(input: CoachInput): CoachCard[] {
-  const { recap, pad = 'none', otherVramApps = 0 } = input
+  const { recap, pad = 'none', otherVramApps = 0, copySlabsVerify = false } = input
   if (!recap.exists) return []
 
   const cards: CoachCard[] = []
@@ -134,7 +135,36 @@ export function diagnoseHitches(input: CoachInput): CoachCard[] {
     })
   }
 
-  // 7. Generic background GPU apps
+  // 7. Copy slabs verify overhead
+  if (copySlabsVerify) {
+    cards.push({
+      id: 'copy-slabs-verify',
+      confidence: 'Watch',
+      score: 58,
+      title: 'Copy slab verification overhead is on',
+      detail: 'LARP_COPY_SLABS="verify" runs sampled zero-check and double-read verification on the CPU. Switching to "1" removes that overhead.',
+      action: { label: 'Review copy slabs', kind: 'switch-search', target: 'LARP_COPY_SLABS' },
+    })
+  }
+
+  // 8. Frequent Streamline continuity / >100 ms gap resets
+  const resumeResets = recap.fgResumeResets ?? 0
+  const gapResets = recap.fgGapResets ?? 0
+  if (resumeResets >= 10 || gapResets >= 5) {
+    const counts: string[] = []
+    if (resumeResets > 0) counts.push(`${resumeResets} resume reset${resumeResets === 1 ? '' : 's'}`)
+    if (gapResets > 0) counts.push(`${gapResets} >100 ms gap reset${gapResets === 1 ? '' : 's'}`)
+    cards.push({
+      id: 'fg-continuity-resets',
+      confidence: 'Watch',
+      score: 62,
+      title: 'Frequent frame-gen continuity resets',
+      detail: `Streamline logged ${counts.join(' and ')} this session. Repeated pauses or frame gaps interrupt generated-frame pacing.`,
+      action: { label: 'Check FG switches', kind: 'switch-search', target: 'LARP_SL_RESUME_RESET' },
+    })
+  }
+
+  // 9. Generic background GPU apps
   if (otherVramApps > 0 && !cards.some(c => c.id === 'vram-pressure' || c.id === 'vram-tight')) {
     cards.push({
       id: 'gpu-apps-present',

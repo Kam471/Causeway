@@ -54,6 +54,7 @@ impl Host {
     /// command in a diagnostics build, the program in one without; or, in
     /// lists that never started, the pipelines they bind).
     pub(super) fn removal_data(&self, runs: &[&HostList]) -> String {
+        super::report_begins();
         if !dred_on() {
             return dred_next_start().to_owned();
         }

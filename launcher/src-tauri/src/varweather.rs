@@ -30,6 +30,7 @@ pub const FOLDER: &str = "mods-weather";
 pub const DLL: &str = "VarIableWeather.dll";
 pub const INI: &str = "VarIableWeather.ini";
 /// the add-on's id in deps.rs
+#[cfg(test)]
 pub const ADDON: &str = "variable-weather";
 /// the choice, a top-level key of launcher.json (kept by `State::extra`)
 const KEY: &str = "variableWeather";

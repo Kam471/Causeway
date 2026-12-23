@@ -2221,7 +2221,7 @@ fn table_constants(
                 .is_some_and(|at| at.is_multiple_of(256))
         {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
-            let offset = shadow.offset(address);
+            let offset = shadow.buffer_offset(address);
             return Some(Constants::At(shadow.buffer.clone(), offset));
         }
         #[cfg(feature = "diagnostics")]
@@ -2266,7 +2266,7 @@ fn table_constants(
             .is_some_and(|at| at.is_multiple_of(256))
         {
             count_card_constants(Some(which));
-            let offset = shadow.offset(address);
+            let offset = shadow.buffer_offset(address);
             return Some(Constants::At(shadow.buffer.clone(), offset));
         } else {
             "not on 256 bytes of the host buffer's own bytes"
@@ -3106,11 +3106,14 @@ fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Resul
         return Ok(None);
     };
     let len = shadow.left(address).min(1 << 16);
-    let gpu = shadow.gpu(address);
+    let gpu = shadow.gpu_untracked(address);
     // Who asks: with the engine's size, it is what the reader may read.
     let ask = if size != 0 { Ask::sized(Who::RootCbv, size) } else { Ask::sizeless(Who::RootCbv) };
     if gpu % 256 == 0 {
         shadow.refresh(list, address, len, ask);
+        if shadow.offset_in(address).is_none() {
+            list.hold(Box::new(shadow));
+        }
         return Ok(Some(gpu));
     }
     // Memory the GPU owns: from its host copy, on the card where the list
@@ -5023,7 +5026,7 @@ impl State {
                 }
                 shadow.refresh(list, v.address, u64::from(size), Ask::sized(Who::Vertex, u64::from(size)));
                 *view = D3D12_VERTEX_BUFFER_VIEW {
-                    BufferLocation: shadow.gpu(v.address),
+                    BufferLocation: shadow.gpu_untracked(v.address),
                     SizeInBytes: size,
                     StrideInBytes: v.stride,
                 };
@@ -5063,7 +5066,7 @@ impl State {
             }
             shadow.refresh(list, v.address, u64::from(size), Ask::sized(Who::Index, u64::from(size)));
             let view = D3D12_INDEX_BUFFER_VIEW {
-                BufferLocation: shadow.gpu(v.address),
+                BufferLocation: shadow.gpu_untracked(v.address),
                 SizeInBytes: size,
                 Format: DXGI_FORMAT(v.format as i32),
             };

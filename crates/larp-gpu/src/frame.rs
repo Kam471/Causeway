@@ -929,4 +929,18 @@ mod tests {
             Duration::from_millis(25)
         );
     }
+
+    #[test]
+    fn player_cap_above_30_holds_over_title_30hz_requests() {
+        let title_30hz = Duration::from_micros(33_333);
+        let title_60hz = Duration::from_micros(16_667);
+        for fps in [40u32, 60, 120, 240] {
+            let expected = Duration::from_nanos(1_000_000_000 / u64::from(fps));
+            assert_eq!(paced(title_30hz, fps), expected);
+            assert_eq!(paced(title_60hz, fps), expected);
+        }
+        // Without a cap, the title's requested interval stands.
+        assert_eq!(paced(title_30hz, 0), title_30hz);
+        assert_eq!(paced(title_60hz, 0), title_60hz);
+    }
 }

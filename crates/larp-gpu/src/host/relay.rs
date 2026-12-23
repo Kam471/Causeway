@@ -221,7 +221,7 @@ impl Host {
         });
         prelude.lists.clear();
         self.card_sent(crate::queues::GRAPHICS);
-        prelude.finish();
+        prelude.finish(self);
     }
 
     /// Before a submission's lists run, for copies in the card's memory

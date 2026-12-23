@@ -924,6 +924,12 @@ struct Beer {
     /// it resolved to on its first submission, so a `Present` landing between
     /// sibling command lists / evaluate / stamp never splits one frame in two.
     anchors: std::collections::VecDeque<(u64, BootFrame)>,
+    /// The active recording `BootFrame`, kept constant from Prepass through
+    /// Water / WaterResolve / AlphaResolve / DLSS evaluate even when
+    /// `queue::presented()` advances mid-frame at GPU queue depth > 1.
+    active_boot: Option<BootFrame>,
+    /// Last monotonic sequence assigned to `active_boot`.
+    last_boot_seq: u64,
 }
 
 struct BootReport {
@@ -947,6 +953,33 @@ impl Beer {
             frames: std::collections::VecDeque::new(),
             reports: std::collections::VecDeque::new(),
             anchors: std::collections::VecDeque::new(),
+            active_boot: None,
+            last_boot_seq: 0,
+        }
+    }
+
+    /// Returns the active recording `BootFrame`, creating one only when none is
+    /// open (or after a generation reset). Prevents a mid-frame `Present` tick
+    /// from splitting water / water_owners / glass / DLSS eval across keys.
+    fn active_frame(&mut self, presented_plus_one: u64, knobs: Knobs) -> BootFrame {
+        if let Some(frame) = self.active_boot
+            && frame.generation == self.generation
+        {
+            return frame;
+        }
+        let sequence = presented_plus_one.max(self.last_boot_seq.saturating_add(1));
+        self.last_boot_seq = sequence;
+        let frame = self.frame(sequence, knobs);
+        self.active_boot = Some(frame);
+        frame
+    }
+
+    fn finish_active(&mut self, frame: BootFrame) {
+        if self
+            .active_boot
+            .is_some_and(|active| active.id == frame.id && active.generation == frame.generation)
+        {
+            self.active_boot = None;
         }
     }
 
@@ -1047,7 +1080,7 @@ pub(crate) fn boot_surfaces() -> bool {
 }
 
 pub(crate) fn boot_frame() -> Option<BootFrame> {
-    boot_mode().then(|| beer().frame(crate::queue::presented() + 1, boot_knobs()))
+    boot_mode().then(|| beer().active_frame(crate::queue::presented() + 1, boot_knobs()))
 }
 
 pub(crate) fn boot_generation() -> u64 {
@@ -1058,6 +1091,7 @@ pub(crate) fn reset_boot_generation() {
     if boot_mode() {
         let mut beer = beer();
         beer.generation += 1;
+        beer.active_boot = None;
         beer.reset_pending = true;
         super::guides::surfaces::clear();
     }
@@ -1115,6 +1149,8 @@ pub(crate) fn boot_refused(frame: BootFrame, why: &'static str) {
 
 pub(crate) fn boot_evaluated(frame: BootFrame, hit: bool, reconstructed: bool, submitted: bool) {
     let mut beer = beer();
+    let original = frame;
+    beer.finish_active(original);
     let frame = if submitted { submitted_boot_frame(&mut beer, frame) } else { frame };
     if let Some(work) = beer.work(frame) {
         work.hit = hit;
@@ -3057,6 +3093,38 @@ mod tests {
         work.hit = true;
         work.reconstructed = true;
         assert!(beer.completed_stamp(after_present_stamp.id, true).unwrap().raw());
+    }
+
+    #[test]
+    fn rr_raw_beer_active_frame_survives_mid_frame_present_ticks() {
+        let mut beer = Beer::new();
+        let f_water = beer.active_frame(500, Knobs::BOOT);
+        // Simulate Present ticking twice while recording the same frame.
+        let f_owners = beer.active_frame(501, Knobs::BOOT);
+        let f_glass = beer.active_frame(502, Knobs::BOOT);
+        let f_eval = beer.active_frame(503, Knobs::BOOT);
+        assert_eq!(f_water, f_owners);
+        assert_eq!(f_water, f_glass);
+        assert_eq!(f_water, f_eval);
+        assert_eq!(f_water.sequence, 500);
+
+        // Finishing the wrong id does not drop the active frame.
+        let wrong = BootFrame { id: f_water.id + 99, ..f_water };
+        beer.finish_active(wrong);
+        assert_eq!(beer.active_frame(504, Knobs::BOOT), f_water);
+
+        // Finishing the matching frame advances monotonically on the next frame,
+        // even if `presented() + 1` has not moved yet.
+        beer.finish_active(f_eval);
+        let next = beer.active_frame(500, Knobs::BOOT);
+        assert_ne!(next.id, f_water.id);
+        assert_eq!(next.sequence, 501);
+
+        // Generation reset drops the active frame immediately.
+        beer.generation += 1;
+        let reset = beer.active_frame(510, Knobs::BOOT);
+        assert_eq!(reset.generation, beer.generation);
+        assert_eq!(reset.sequence, 510);
     }
 
     #[test]

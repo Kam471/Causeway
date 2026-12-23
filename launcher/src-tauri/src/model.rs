@@ -261,6 +261,7 @@ pub const FRAME_WARP_PITCH_SWITCH: &str = "LARP_FRAME_WARP_PITCH";
 pub const FRAME_WARP_EDGE_PAD_SWITCH: &str = "LARP_FRAME_WARP_EDGE_PAD";
 pub const FRAME_WARP_PREDICTOR_SWITCH: &str = "LARP_FRAME_WARP_PREDICTOR";
 /// the line the run copy gets when Frame Warp is enabled (inserted before the launch section)
+#[cfg(test)]
 pub const FRAME_WARP_RUN_LINE: &str = "$env:LARP_FRAME_WARP = \"on\"  # added by Causeway (Reflex 2 Frame Warp)";
 
 /// One optional layer switch: shown by the launcher even when the daily script
@@ -492,6 +493,7 @@ impl State {
     /// Reads launcher.json as the prototype writes it: {overrides:{NAME:{on,val}}, seriesS, intro},
     /// plus the optional {profiles:{NAME:{overrides,seriesS,intro}}}. A BOM (Windows PowerShell's
     /// Set-Content -Encoding utf8) is allowed.
+    #[cfg(test)]
     pub fn from_json(text: &str) -> State {
         State::parse_json(text).unwrap_or_default()
     }

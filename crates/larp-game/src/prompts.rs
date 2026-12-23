@@ -255,14 +255,46 @@ pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
     BOUND_KEYS.set(keys).is_ok()
 }
 
-fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
-    labels_for(BOUND_KEYS.get().map(Vec::as_slice), controls)
+/// Bound keyboard driving gas (`RightTrigger`) and brake (`LeftTrigger`)
+/// virtual-key lists shown on trigger key-cap prompts without replacing
+/// fallback labels for every other control (`Darner 03af1b4f`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrivingKeyCaps {
+    pub gas: Vec<u8>,
+    pub brake: Vec<u8>,
 }
 
-/// [`input_labels`] with the bound keys given: with them, a control shows
-/// the first of its keys that has a label; without, the stand-in pad's key.
+static DRIVING_KEY_CAPS: OnceLock<DrivingKeyCaps> = OnceLock::new();
+
+/// Installs the bound keyboard driving gas/brake keys for trigger prompts.
+/// Called before the hook is placed; `false` when already configured.
+pub fn use_driving_key_caps(caps: DrivingKeyCaps) -> bool {
+    DRIVING_KEY_CAPS.set(caps).is_ok()
+}
+
+fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
+    labels_for_with_driving(
+        BOUND_KEYS.get().map(Vec::as_slice),
+        DRIVING_KEY_CAPS.get(),
+        controls,
+    )
+}
+
+#[cfg(test)]
 fn labels_for(
     bound: Option<&[(PadControl, Vec<u8>)]>,
+    controls: &[PadControl],
+) -> Option<Vec<&'static str>> {
+    labels_for_with_driving(bound, None, controls)
+}
+
+/// [`input_labels`] with optional full key bindings and optional driving
+/// gas/brake trigger overrides: when `bound` is absent, controls keep their
+/// stand-in pad keys except `RightTrigger`/`LeftTrigger` prefer the bound
+/// driving gas/brake keys when those have labels.
+fn labels_for_with_driving(
+    bound: Option<&[(PadControl, Vec<u8>)]>,
+    driving: Option<&DrivingKeyCaps>,
     controls: &[PadControl],
 ) -> Option<Vec<&'static str>> {
     controls
@@ -273,7 +305,21 @@ fn labels_for(
                 .filter(|(bound_to, _)| *bound_to == control)
                 .flat_map(|(_, keys)| keys)
                 .find_map(|&key| key_label(key)),
-            None => key_label(fallback_key(control)),
+            None => {
+                if let Some(driving) = driving {
+                    let override_keys = match control {
+                        PadControl::RightTrigger => Some(driving.gas.as_slice()),
+                        PadControl::LeftTrigger => Some(driving.brake.as_slice()),
+                        _ => None,
+                    };
+                    if let Some(label) = override_keys
+                        .and_then(|keys| keys.iter().find_map(|&key| key_label(key)))
+                    {
+                        return Some(label);
+                    }
+                }
+                key_label(fallback_key(control))
+            }
         })
         .collect()
 }
@@ -1362,6 +1408,34 @@ mod tests {
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.
         assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
+    }
+
+    #[test]
+    fn driving_key_caps_override_trigger_prompts_without_hiding_other_controls() {
+        use super::{DrivingKeyCaps, labels_for_with_driving};
+        let driving = DrivingKeyCaps {
+            gas: vec![b'W', b'X'],
+            brake: vec![b'S', b'Z'],
+        };
+        assert_eq!(
+            labels_for_with_driving(None, Some(&driving), &[PadControl::RightTrigger]),
+            Some(vec!["W"])
+        );
+        assert_eq!(
+            labels_for_with_driving(None, Some(&driving), &[PadControl::LeftTrigger]),
+            Some(vec!["S"])
+        );
+        // Non-trigger controls keep their stand-in pad labels.
+        assert_eq!(
+            labels_for_with_driving(None, Some(&driving), &[PadControl::A]),
+            Some(vec!["\u{21B5}"])
+        );
+        // Unlabeled/empty driving caps fall back cleanly.
+        let empty = DrivingKeyCaps { gas: vec![0xFF], brake: vec![] };
+        assert_eq!(
+            labels_for_with_driving(None, Some(&empty), &[PadControl::RightTrigger]),
+            key_label(fallback_key(PadControl::RightTrigger)).map(|l| vec![l])
+        );
     }
 
     fn line(x: i32, y: i32) -> Edge {

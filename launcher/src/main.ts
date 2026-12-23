@@ -1373,6 +1373,24 @@ function pageMeta(): string {
   }
 }
 
+function refreshRailGpuBadge(): void {
+  const gpuBadge = el('rail-gpu-badge')
+  if (!gpuBadge) return
+  const gpu = detectedGpu() ?? iniAuditDetected?.gpu ?? null
+  if (gpu?.name) {
+    const vram = gpu.vramMb >= 1024 ? ` · ${Math.round(gpu.vramMb / 1024)} GB` : ''
+    const drvCheck = pcChecks?.find(c => c.id === 'driver')?.detail ?? ''
+    const drvMatch = /\b\d{3}\.\d{2}\b/.exec(drvCheck)
+    const driver = drvMatch ? ` · ${drvMatch[0]}` : ''
+    gpuBadge.hidden = false
+    const text = gpuBadge.querySelector<HTMLElement>('.gc-rail-gpu-text')
+    if (text) text.textContent = gpu.name.replace(/^NVIDIA GeForce\s+/i, '').replace(/^AMD Radeon\s+/i, '') + vram + driver
+    gpuBadge.title = `${gpu.name}${vram}${driver}`
+  } else {
+    gpuBadge.hidden = true
+  }
+}
+
 function updateChrome(): void {
   syncGameFocus()
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
@@ -1446,22 +1464,7 @@ function updateChrome(): void {
   const ver = el('rail-ver')
   if (ver && snap?.version) ver.textContent = `v${snap.version}`
 
-  const gpuBadge = el('rail-gpu-badge')
-  if (gpuBadge) {
-    const gpu = detectedGpu() ?? iniAuditDetected?.gpu ?? null
-    if (gpu?.name) {
-      const vram = gpu.vramMb >= 1024 ? ` · ${Math.round(gpu.vramMb / 1024)} GB` : ''
-      const drvCheck = pcChecks?.find(c => c.id === 'driver')?.detail ?? ''
-      const drvMatch = /\b\d{3}\.\d{2}\b/.exec(drvCheck)
-      const driver = drvMatch ? ` · ${drvMatch[0]}` : ''
-      gpuBadge.hidden = false
-      const text = gpuBadge.querySelector<HTMLElement>('.gc-rail-gpu-text')
-      if (text) text.textContent = gpu.name.replace(/^NVIDIA GeForce\s+/i, '').replace(/^AMD Radeon\s+/i, '') + vram + driver
-      gpuBadge.title = `${gpu.name}${vram}${driver}`
-    } else {
-      gpuBadge.hidden = true
-    }
-  }
+  refreshRailGpuBadge()
 
   const title = el('topbar-title')
   const meta = el('topbar-meta')
@@ -2323,6 +2326,7 @@ function kickIniAuditDetect(): void {
       } catch {
         iniAuditDetected = null
       }
+      refreshRailGpuBadge()
       redrawPreservingFocus()
     })()
   })
@@ -3241,7 +3245,7 @@ function gpuInfoNow(): { name?: string | null; vramMb?: number | null } | null {
 function vramBudgetHtml(): string {
   if (!snap) return ''
   const gpu = gpuInfoNow()
-  const b = estimateVramBudget(snap.switches, gpu?.vramMb ?? null)
+  const b = estimateVramBudget(snap.switches, gpu?.vramMb ?? null, primaryScreen)
   const label = b.status === 'over' ? 'Over budget' : b.status === 'tight' ? 'Tight' : 'Headroom OK'
   const capNote = b.detected ? `${b.budgetGb.toFixed(1)} GB usable` : `~${b.budgetGb.toFixed(0)} GB est.`
   const colors: Record<string, string> = {
@@ -3269,7 +3273,7 @@ function flightCheckHtml(): string {
   if (!snap) return ''
   const gpu = gpuInfoNow()
   const report = evaluateSwitchGuard(snap.switches, { gpuName: gpu?.name ?? null, vramMb: gpu?.vramMb ?? null })
-  const vram = estimateVramBudget(snap.switches, gpu?.vramMb ?? null)
+  const vram = estimateVramBudget(snap.switches, gpu?.vramMb ?? null, primaryScreen)
   const vramTone = vram.status === 'over' ? 'is-conflict' : vram.status === 'tight' ? 'is-warn' : 'is-ok'
   const vramPill = `<span class="gc-pill ${vramTone}" title="Estimated VRAM footprint (${vram.detected ? 'detected GPU' : '16 GB estimate'})"><span class="gc-pill-dot"></span><span class="gc-num">VRAM ${vram.usedGb.toFixed(1)}/${vram.budgetGb.toFixed(0)} GB</span></span>`
   const lock = running() || starting
@@ -3304,7 +3308,9 @@ function flightCheckHtml(): string {
 }
 
 function hitchCoachHtml(r: SessionRecap): string {
-  const cards = diagnoseHitches({ recap: r, pad: latestPad })
+  const copySlabs = sw('LARP_COPY_SLABS')
+  const copySlabsVerify = !!copySlabs?.eff.on && unq(copySlabs.eff.val).trim().toLowerCase() === 'verify'
+  const cards = diagnoseHitches({ recap: r, pad: latestPad, copySlabsVerify })
   if (!cards.length) return ''
   return `<div class="gc-coach" aria-label="Why did it hitch">
     <span class="gc-coach-head">Why did it hitch?</span>
@@ -5557,6 +5563,7 @@ async function loadPcChecks(force = false): Promise<void> {
     pcLoading = false
   }
   drawPcChecks()
+  refreshRailGpuBadge()
 }
 
 async function pcFix(id: string): Promise<void> {
@@ -6250,6 +6257,7 @@ async function gatherDetected(): Promise<Detected | null> {
     const d = await invoke<Detected>('autoset_detect')
     iniAuditDetected = d
     if (ramMb === null) ramMb = d.ramMb
+    refreshRailGpuBadge()
     return d
   } catch {
     return null
@@ -9602,6 +9610,11 @@ async function main(): Promise<void> {
   }
   renderPane()
   playEnter()
+  void gatherDetected().then(d => {
+    if (!d) return
+    refreshRailGpuBadge()
+    if (tab === 'play') redrawPreservingFocus()
+  })
   void pollLog()
   void loadRuns()
   // the pc checks feed the rail badge and the status line; they only read

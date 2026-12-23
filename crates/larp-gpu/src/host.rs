@@ -36,6 +36,8 @@ mod relay;
 mod small_fast;
 mod removal;
 mod removal_diag;
+pub(crate) mod overlay_probe;
+mod prelude_copies;
 mod retirement;
 mod title_window;
 mod vblanks;
@@ -269,7 +271,7 @@ const COPY_LIST_COUNT: usize = 2 * COPY_CLASSES;
 const COPY_SIGNAL_COUNT: usize = 2 * COPY_CLASSES + 1;
 
 /// What a copy on the copy queue carries (for the counts only).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum CopyClass {
     /// The fed graphics heap (`crate::heapfeed`).
@@ -301,6 +303,7 @@ pub(crate) struct CopyUp {
 /// touch joined.
 /// Borrowed equivalent of [`CopyUp`] so callers can submit without cloning
 /// `ID3D12Resource` COM pointers per copy.
+#[derive(Clone, Copy)]
 pub(crate) struct CopyRef<'a> {
     pub(crate) class: CopyClass,
     pub(crate) to: &'a ID3D12Resource,
@@ -569,6 +572,7 @@ mod copy_runs_tests;
 pub(crate) fn copy_line(frames: f64) {
     let c: [u64; 2 * COPY_CLASSES + 2] = std::array::from_fn(|i| COPY_COUNTS[i].swap(0, Ordering::Relaxed));
     let waits = COPY_WAITS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    prelude_copies::prelude_copy_line(frames, &c, waits);
     if c.iter().all(|&v| v == 0) && waits == [0, 0] {
         return;
     }
@@ -1806,15 +1810,88 @@ pub(crate) fn frame_thread() {
     }
 }
 
+/// When a thread began a report that ends the run ([`report_clock`]; 0: none).
+static REPORTING: AtomicU64 = AtomicU64::new(0);
+/// Threads currently inside [`removal_reason`], and when the first entered.
+static ASKING: AtomicU32 = AtomicU32::new(0);
+static ASKED_AT: AtomicU64 = AtomicU64::new(0);
+
+fn report_clock() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    1 + START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+fn report_begins() {
+    let _ = REPORTING.compare_exchange(0, report_clock(), Ordering::Relaxed, Ordering::Relaxed);
+}
+
+/// Whether a device-removal or fatal report is already under way.
+pub(crate) fn reporting() -> bool {
+    REPORTING.load(Ordering::Relaxed) != 0
+}
+
+/// Queries `device.GetDeviceRemovedReason()` while bracketing the call so the
+/// watchdog feeder knows if the driver stalls inside the query after removal.
+fn removal_reason(device: &ID3D12Device) -> windows::core::Result<()> {
+    struct Asking;
+    impl Drop for Asking {
+        fn drop(&mut self) {
+            ASKING.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    if ASKING.fetch_add(1, Ordering::Relaxed) == 0 {
+        ASKED_AT.store(report_clock(), Ordering::Relaxed);
+    }
+    let _asking = Asking;
+    // SAFETY: a plain query.
+    unsafe { device.GetDeviceRemovedReason() }
+}
+
+/// Whether the title's watchdog should be fed while a device removal is probed
+/// or reported (Mothercore `2ed3694e`).
+pub(crate) fn removal_feeds() -> bool {
+    let asked = (ASKING.load(Ordering::Relaxed) != 0).then(|| ASKED_AT.load(Ordering::Relaxed));
+    let began = Some(REPORTING.load(Ordering::Relaxed)).filter(|&at| at != 0);
+    feeds_at(report_clock(), asked, began)
+}
+
+fn feeds_at(now: u64, asked: Option<u64>, began: Option<u64>) -> bool {
+    const HELD: u64 = 1_000;
+    const MOST: u64 = 60_000;
+    asked.is_some_and(|at| (HELD..MOST).contains(&now.saturating_sub(at)))
+        || began.is_some_and(|at| now.saturating_sub(at) < MOST)
+}
+
+/// Whether the host device was removed; false when not initialized.
+pub(crate) fn device_removed() -> bool {
+    host_if_initialized().is_some_and(|h| removal_reason(&h.device).is_err())
+}
+
+#[cfg(test)]
+#[test]
+fn the_watchdog_is_fed_through_a_removal_and_not_for_ever() {
+    assert!(!feeds_at(500_000, None, None), "nothing asked, nothing reported");
+    assert!(!feeds_at(10_000, Some(10_000), None));
+    assert!(!feeds_at(10_999, Some(10_000), None));
+    assert!(feeds_at(11_000, Some(10_000), None));
+    assert!(feeds_at(37_000, Some(10_000), None));
+    assert!(!feeds_at(70_000, Some(10_000), None));
+    assert!(feeds_at(10_000, None, Some(10_000)));
+    assert!(feeds_at(69_999, None, Some(10_000)));
+    assert!(!feeds_at(70_000, None, Some(10_000)));
+    assert!(feeds_at(80_000, Some(10_000), Some(37_000)));
+    assert!(feeds_at(10_000, None, Some(10_001)));
+}
+
 /// Ends the run on a host GPU failure: what failed, the removal reason and
 /// the debug layer's first error, if any (`LARP_D3D12_DEBUG=1` names
 /// the command, on a D3D12 that has the layer).
 pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
+    report_begins();
     let mut text = what.to_string();
     let mut removed = false;
     if let Some(host) = host() {
-        // SAFETY: a plain query.
-        if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
+        if let Err(e) = removal_reason(&host.device) {
             removed = true;
             text.push_str(&format!("; device removed: {e}"));
             log_removal_context();
@@ -6746,6 +6823,8 @@ struct PreludeSends {
     /// the pool taken again before that would be reset under a list not yet
     /// sent.
     kept: Vec<(u64, Small, Vec<std::sync::Arc<crate::shadow::Shadow>>)>,
+    /// Fence marker signalled behind inline prelude copies (`LARP_PRELUDE_COPIES`).
+    copies: Option<&'static prelude_copies::PreludeMark>,
 }
 
 impl PreludeSends {
@@ -6765,8 +6844,11 @@ impl PreludeSends {
     }
 
     /// Once the lists are on the card's queue: the mip handles they upload,
-    /// and what they keep.
-    fn finish(&mut self) {
+    /// inline prelude-copy fence marker, and what they keep.
+    fn finish(&mut self, host: &Host) {
+        if let Some(mark) = self.copies.take() {
+            mark.signal(host);
+        }
         for handle in self.mips_sent.drain(..) {
             crate::mips::sent(handle);
         }
@@ -7290,7 +7372,12 @@ impl Host {
                     });
                 }
             }
-            self.copy_send_refs(number, &copies);
+            let rest = prelude_copies::split_and_send(self, number, &copies, coalesce.as_deref_mut());
+            if !rest.is_empty() {
+                prelude_copies::before_copy(self);
+                self.copy_send_refs(number, &rest);
+            }
+            drop(rest);
             drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
@@ -7447,7 +7534,11 @@ impl Host {
                     })
                     .collect();
                 if !refs.is_empty() {
-                    self.copy_send_refs(number, &refs);
+                    let rest = prelude_copies::split_and_send(self, number, &refs, coalesce.as_deref_mut());
+                    if !rest.is_empty() {
+                        prelude_copies::before_copy(self);
+                        self.copy_send_refs(number, &rest);
+                    }
                 }
             } else {
                 let refs: Vec<CopyRef<'_>> = up
@@ -7461,7 +7552,11 @@ impl Host {
                         len: s.len,
                     })
                     .collect();
-                self.copy_send_refs(number, &refs);
+                let rest = prelude_copies::split_and_send(self, number, &refs, coalesce.as_deref_mut());
+                if !rest.is_empty() {
+                    prelude_copies::before_copy(self);
+                    self.copy_send_refs(number, &rest);
+                }
             }
             // Until this submission has finished (it is counted started),
             // whose queue runs behind the copies: the copies they go into,
@@ -7573,7 +7668,22 @@ impl Host {
                     len: send.len,
                 })
                 .collect();
-            self.copy_send(number, &copies);
+            let refs: Vec<CopyRef<'_>> = copies
+                .iter()
+                .map(|c| CopyRef {
+                    class: c.class,
+                    to: &c.to,
+                    from: &c.from,
+                    offset: c.offset,
+                    at: c.at,
+                    len: c.len,
+                })
+                .collect();
+            let rest = prelude_copies::split_and_send(self, number, &refs, coalesce.as_deref_mut());
+            if !rest.is_empty() {
+                prelude_copies::before_copy(self);
+                self.copy_send_refs(number, &rest);
+            }
             // Until this submission has finished (it is counted started),
             // whose queue runs behind the copies: the copies they go into,
             // and the upload buffers of their own (an arena's piece is kept
@@ -7722,6 +7832,7 @@ impl Host {
         if copies.is_empty() {
             return;
         }
+        prelude_copies::before_copy(self);
         let opt = crate::perf_flags::opt_copy_batch();
         let mut runs = copy_runs(copies);
         if runs.is_empty() {
@@ -9762,7 +9873,7 @@ impl Host {
             // they upload are told so, and the sends' signal is the one
             // behind the first group (which holds them).
             if let Some(prelude) = &mut prelude_sends {
-                prelude.finish();
+                prelude.finish(self);
             }
             if defer_sends_signal {
                 let mark = marks.first().copied().unwrap_or(fence);
@@ -9965,8 +10076,7 @@ impl Host {
                 .collect();
             tracing::warn!(ms = gpu.as_millis(), lists = runs.len(), ?pipelines, "host submission: slow, over 250 ms");
         }
-        // SAFETY: a plain query.
-        if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+        if removal_reason(&self.device).is_err() {
             // Flights sent ahead were settled before this submission was
             // sent: the card stood in one of these lists.
             for (n, run) in runs.iter().enumerate() {
@@ -10307,6 +10417,12 @@ impl HostList {
     /// ([`HostList::released`]) until it is opened again.
     pub(crate) fn release(&self) {
         self.clear();
+        // Mothercore `9b385c7c`: idle lists wait in a stack and would otherwise
+        // retain old card-copy host buffers (and whole alias-pool heaps) across
+        // upscaler changes or quiet scenes.
+        self.card_fills.lock().unwrap_or_else(|e| e.into_inner()).reuse();
+        self.card_declared.lock().unwrap_or_else(|e| e.into_inner()).reuse();
+        self.card_closed.lock().unwrap_or_else(|e| e.into_inner()).reuse();
         self.prelude_snapshots.lock().unwrap_or_else(|e| e.into_inner()).release();
         *self.leases.lock().unwrap_or_else(|e| e.into_inner()) = [None, None, None];
     }
@@ -12791,8 +12907,7 @@ fn wait_card_bounded(
 }
 
 fn device_removed_now() -> bool {
-    // SAFETY: a plain query.
-    host().is_some_and(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err())
+    host().is_some_and(|h| removal_reason(&h.device).is_err())
 }
 
 /// The rest of a wait for the card that already took long, in 1 s slices;

@@ -2549,6 +2549,14 @@ pub(crate) fn sweep() {
     sweep_at(crate::frame::current());
 }
 
+fn idle_frames_for_pressure(tier: crate::cardmem::trim::Tier) -> u64 {
+    if tier >= crate::cardmem::trim::Tier::Critical {
+        IDLE_FRAMES * 2
+    } else {
+        IDLE_FRAMES
+    }
+}
+
 fn sweep_at(frame: u64) {
     static SWEPT: AtomicU64 = AtomicU64::new(0);
     let last = SWEPT.load(Relaxed);
@@ -2556,6 +2564,7 @@ fn sweep_at(frame: u64) {
         return;
     }
     let now = frame + 1;
+    let idle_frames = idle_frames_for_pressure(crate::cardmem::trim::tier());
     for (table, ranged, let_go) in [(&TABLE, &RANGED, N::LetGo), (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced)] {
         for (p, page) in table.0.iter().enumerate() {
             let Some(page) = page.get() else { continue };
@@ -2565,7 +2574,7 @@ fn sweep_at(frame: u64) {
                     continue;
                 }
                 let key = e.key.load(Acquire);
-                if key != 0 && (used + IDLE_FRAMES >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
+                if key != 0 && (used + idle_frames >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
                     continue;
                 }
                 if key != 0 {
@@ -2598,7 +2607,7 @@ fn sweep_at(frame: u64) {
         if let Some(shared) = shared.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let idle: Vec<u64> = shared
                 .iter()
-                .filter(|(_, view)| view.used.load(Relaxed) + IDLE_FRAMES < now)
+                .filter(|(_, view)| view.used.load(Relaxed) + idle_frames < now)
                 .map(|(key, _)| *key)
                 .collect();
             gone.extend(idle.iter().filter_map(|key| shared.remove(key)));
@@ -3231,5 +3240,15 @@ mod buffer_seq_tests {
                 "texture_trimmed must not record a global change entry"
             );
         }
+    }
+
+    #[test]
+    fn pressure_keeps_active_staged_views_longer() {
+        use crate::cardmem::trim::Tier;
+        assert_eq!(idle_frames_for_pressure(Tier::Calm), IDLE_FRAMES);
+        assert_eq!(idle_frames_for_pressure(Tier::Steady), IDLE_FRAMES);
+        assert_eq!(idle_frames_for_pressure(Tier::Warm), IDLE_FRAMES);
+        assert!(idle_frames_for_pressure(Tier::Critical) > IDLE_FRAMES);
+        assert!(idle_frames_for_pressure(Tier::Over) > IDLE_FRAMES);
     }
 }

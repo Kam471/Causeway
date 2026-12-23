@@ -188,15 +188,63 @@ impl Wide {
     }
 }
 
+/// Upper bound on guest path scans (Windows extended-length `\\?\` paths are
+/// at most 32,767 code units/bytes plus NUL). Prevents malformed unterminated
+/// guest strings from scanning past mapped memory.
+pub(super) const MAX_GUEST_PATH_UNITS: usize = 32_768;
+
+/// Length (excluding the terminating NUL) of a guest UTF-16 path if a NUL
+/// occurs within `limit` code units; `None` if unterminated within `limit`.
+///
+/// # Safety
+/// `path` must be readable up to the first NUL or `limit` code units.
+pub(super) unsafe fn bounded_wide_len(path: *const u16, limit: usize) -> Option<usize> {
+    if path.is_null() {
+        return None;
+    }
+    let mut i = 0;
+    while i < limit {
+        // SAFETY: caller guarantees readability up to NUL or `limit`.
+        if unsafe { *path.add(i) } == 0 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Slice (excluding the terminating NUL) of a guest byte string if a NUL
+/// occurs within `limit` bytes; `None` if unterminated within `limit`.
+///
+/// # Safety
+/// `path` must be readable up to the first NUL or `limit` bytes.
+pub(super) unsafe fn bounded_narrow_bytes<'a>(path: *const c_char, limit: usize) -> Option<&'a [u8]> {
+    if path.is_null() {
+        return None;
+    }
+    let mut i = 0;
+    while i < limit {
+        // SAFETY: caller guarantees readability up to NUL or `limit`.
+        if unsafe { *path.add(i) } == 0 {
+            return Some(unsafe { std::slice::from_raw_parts(path.cast::<u8>(), i) });
+        }
+        i += 1;
+    }
+    None
+}
+
 fn wide(path: *const u16) -> Wide {
     if path.is_null() {
         return Wide(path, None);
     }
-    // SAFETY: the title passes a NUL-terminated path.
-    let path_slice = unsafe {
-        let len = (0..).take_while(|&i| *path.add(i) != 0).count();
-        std::slice::from_raw_parts(path, len)
+    // SAFETY: the title passes a NUL-terminated path; bounded to avoid
+    // scanning past memory if a guest string is malformed.
+    let Some(len) = (unsafe { bounded_wide_len(path, MAX_GUEST_PATH_UNITS) }) else {
+        tracing::warn!("title path: wide string has no NUL within {MAX_GUEST_PATH_UNITS} code units; passing through");
+        return Wide(path, None);
     };
+    // SAFETY: `len` code units are valid and followed by NUL.
+    let path_slice = unsafe { std::slice::from_raw_parts(path, len) };
     let host = translate(path_slice);
     trace(path_slice, host.as_deref());
     Wide(path, host)
@@ -217,8 +265,12 @@ fn narrow(path: *const c_char) -> Option<Vec<u16>> {
     if path.is_null() {
         return None;
     }
-    // SAFETY: the title passes a NUL-terminated path.
-    let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
+    // SAFETY: the title passes a NUL-terminated path; bounded to avoid
+    // scanning past memory if a guest string is malformed.
+    let Some(bytes) = (unsafe { bounded_narrow_bytes(path, MAX_GUEST_PATH_UNITS) }) else {
+        tracing::warn!("title path: narrow string has no NUL within {MAX_GUEST_PATH_UNITS} bytes; skipping rewrite");
+        return None;
+    };
     // The drive part is ASCII in every code page; decode only candidates.
     match bytes.strip_prefix(br"\\?\").unwrap_or(bytes) {
         [letter, b':', ..] if letter.is_ascii_alphabetic() => {}
@@ -923,5 +975,24 @@ mod tests {
         assert_eq!(super::fread_total(0, usize::MAX), Some(0));
         assert_eq!(super::fread_total(usize::MAX, 2), None);
         assert_eq!(super::fread_total(usize::MAX / 2 + 1, 2), None);
+    }
+
+    #[test]
+    fn bounded_path_scans_accept_terminated_and_reject_unterminated() {
+        unsafe {
+            assert_eq!(super::bounded_wide_len(std::ptr::null(), 16), None);
+            assert_eq!(super::bounded_wide_len([0u16].as_ptr(), 16), Some(0));
+            let ok_w: Vec<u16> = "a:\\b".encode_utf16().chain([0]).collect();
+            assert_eq!(super::bounded_wide_len(ok_w.as_ptr(), 16), Some(4));
+            assert_eq!(super::bounded_wide_len(ok_w.as_ptr(), 5), Some(4));
+            assert_eq!(super::bounded_wide_len(ok_w.as_ptr(), 4), None);
+
+            assert_eq!(super::bounded_narrow_bytes(std::ptr::null(), 16), None);
+            assert_eq!(super::bounded_narrow_bytes(c"".as_ptr(), 16), Some(&[][..]));
+            let ok_n = b"a:\\b\0";
+            assert_eq!(super::bounded_narrow_bytes(ok_n.as_ptr().cast(), 16), Some(&b"a:\\b"[..]));
+            assert_eq!(super::bounded_narrow_bytes(ok_n.as_ptr().cast(), 5), Some(&b"a:\\b"[..]));
+            assert_eq!(super::bounded_narrow_bytes(ok_n.as_ptr().cast(), 4), None);
+        }
     }
 }

@@ -82,3 +82,13 @@ test('suggests preparing shaders on severe hitch burst with healthy VRAM', () =>
   assert.equal(cards[0].id, 'shader-compile-spike')
   assert.equal(cards[0].action?.kind, 'prepare-shaders')
 })
+
+test('adds diagnostic tips for copy-slabs verify mode and frequent FG continuity resets', () => {
+  const cards = diagnoseHitches({
+    recap: baseRecap({ fgResumeResets: 12, fgGapResets: 6 }),
+    copySlabsVerify: true,
+  })
+  assert.equal(cards.length, 2)
+  assert.equal(cards[0].id, 'fg-continuity-resets')
+  assert.equal(cards[1].id, 'copy-slabs-verify')
+})

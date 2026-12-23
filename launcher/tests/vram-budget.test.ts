@@ -52,4 +52,19 @@ test('falls back safely when VRAM is undetected', () => {
   assert.equal(b.detected, false)
   assert.ok(b.budgetGb > 14)
   assert.equal(b.fgGb, 0)
+  assert.equal(b.copySlabsMb, 1024)
+  assert.equal(b.directSlabMb, 0)
+})
+
+test('includes LARP_COPY_SLABS_CARD_MB, directslab under 16 GiB, and primary screen resolution fallback', () => {
+  const base1080 = estimateVramBudget([sw('LARP_COPY_SLABS_CARD_MB', true, '"512"')], 12288, { width: 1920, height: 1080 })
+  assert.equal(base1080.copySlabsMb, 512)
+  assert.equal(base1080.directSlabMb, 64)
+
+  const default24g = estimateVramBudget([], 24576, { width: 1920, height: 1080 })
+  assert.equal(default24g.copySlabsMb, 1024)
+  assert.equal(default24g.directSlabMb, 0)
+
+  const bigScreen = estimateVramBudget([], 24576, { width: 3840, height: 2160 })
+  assert.ok(bigScreen.baseGb > default24g.baseGb)
 })

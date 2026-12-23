@@ -802,6 +802,7 @@ fn keep_covers(kept: &Path, rel: &Path) -> bool {
 /// false (only file pins): a file without a pin that would be copied stops the install.
 /// Files already in the target that the zip does not carry are left alone unless `remove` or
 /// `empty` names them: unpacking never deletes extra files on its own.
+#[cfg(test)]
 pub fn unzip_into(
     paths: &Paths,
     zip_path: &Path,

@@ -1082,4 +1082,14 @@ export const layerNotes: Record<string, Impact> = {
     "Off by default (0). Powers off a Bluetooth DualSense after N idle minutes (up to 240), ignoring tiny gyro drift.",
     "Helps preserve battery between sessions.",
   ),
+  LARP_PRELUDE_COPIES: note(
+    "Record small plain buffer drains inline on the graphics submission.",
+    "Off by default. Opt-in (v73) path that records plain buffer drains under 2 MiB (32 MiB on NVIDIA) inline on the graphics submission instead of a prelude list.",
+    "Experimental CPU-overhead optimization; leave off unless testing.",
+  ),
+  LARP_GLOBAL_TABLE_STRIPES: note(
+    "Use a 64-stripe lock on the global descriptor table.",
+    "Off by default. Opt-in (v73) per-block 64-stripe lock for the global descriptor table to reduce contention across concurrent recording threads.",
+    "Experimental contention optimization; leave off unless testing.",
+  ),
 }
