@@ -83,6 +83,34 @@ pub fn mesh_exact() -> MeshExact {
     mesh_exact_setting().0
 }
 
+/// Opt-in `LARP_MESH_FOLD=1` (default OFF): folds wave-32 mesh shader output
+/// counts and broadcasts thread-0 counts via `waveReadLaneFirst` on NVIDIA
+/// when provably safe (single wave of `<= 32` threads).
+pub fn mesh_fold_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let value = std::env::var_os("LARP_MESH_FOLD")
+            .map(|v| v.to_string_lossy().trim().to_ascii_lowercase());
+        parse_mesh_fold(value.as_deref())
+    })
+}
+
+fn parse_mesh_fold(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "on" | "true" | "yes"))
+}
+
+#[cfg(test)]
+#[test]
+fn mesh_fold_is_off_unless_opted_in() {
+    assert!(!parse_mesh_fold(None));
+    for off in ["", "0", "off", "false", "no", "maybe"] {
+        assert!(!parse_mesh_fold(Some(off)), "{off}");
+    }
+    for on in ["1", "on", "true", "yes"] {
+        assert!(parse_mesh_fold(Some(on)), "{on}");
+    }
+}
+
 /// Where the counts are and where the call goes.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Plan {

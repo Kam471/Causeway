@@ -41,6 +41,9 @@ pub struct SessionRecap {
     /// "interrupted" (just stops), "unknown" (no readable lines)
     pub outcome: String,
     pub clean_end: bool,
+    /// Known crash/failure cause matched from the log; empty for normal Alt+F4 / killed runs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cause: String,
     pub errors: u32,
     pub warns: u32,
     pub first_error: String,
@@ -155,6 +158,15 @@ impl Acc {
         }
         let r = &mut self.r;
         r.lines += 1;
+        if matches!(r.cause.as_str(), "" | crate::model::MEMORY | crate::model::COMMIT | crate::model::VRAM) {
+            if let Some(what) = crate::model::cause_of(&line) {
+                if matches!(r.cause.as_str(), "" | crate::model::MEMORY)
+                    || !matches!(what, crate::model::MEMORY | crate::model::COMMIT | crate::model::VRAM)
+                {
+                    r.cause = what.to_owned();
+                }
+            }
+        }
 
         // the layer's start banner (no time stamp): the settings this run actually used
         if r.resolution.is_empty() || r.upscaler.is_empty() {

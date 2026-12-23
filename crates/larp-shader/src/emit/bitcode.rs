@@ -308,6 +308,18 @@ pub(crate) struct Module {
 }
 
 impl Module {
+    #[cfg(test)]
+    pub(crate) fn block_body_len(&self, block: usize) -> usize {
+        self.blocks[block].body.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn block_has_call(&self, block: usize, func_name: &str) -> bool {
+        self.blocks[block].body.iter().any(|&i| {
+            matches!(&self.insts[i as usize].op, Op::Call(f, _) if self.funcs[*f as usize].name == func_name)
+        })
+    }
+
     fn ty(&mut self, def: TypeDef) -> Ty {
         if let Some(&t) = self.type_ids.get(&def) {
             return Ty(t);

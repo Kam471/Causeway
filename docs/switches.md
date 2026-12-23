@@ -987,3 +987,15 @@ Layer v73 / launcher 2.19.0 switches default `LARP_COPY_SLABS` from `"verify"` t
 |---|---|---|
 | `LARP_PRELUDE_COPIES` | Off | Opt-in (`1`). Record plain buffer drains (`<2 MiB`, `<32 MiB` on NVIDIA) inline on the graphics submission. |
 | `LARP_GLOBAL_TABLE_STRIPES` | Off | Opt-in (`1`). Use a 64-stripe per-block lock on the global descriptor table. |
+
+## Layer v74
+
+Layer v74 / Causeway 3.0.0 adds four default-on DXIL shader optimizer passes (first launch rebuilds the shader cache once) and an opt-in NVIDIA wave-32 mesh count fold.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_OPT_CFG_CLEAN` | On | On by default. DXIL simple diamond and linear-block CFG cleanup. Set `0` to disable. Rebuilds shader cache. |
+| `LARP_OPT_SELECT_TREE` | On | On by default. DXIL redundant select-tree folding. Set `0` to disable. Rebuilds shader cache. |
+| `LARP_OPT_DEDUP_BARRIERS` | On | On by default. DXIL consecutive identical barrier deduplication. Set `0` to keep all barriers. Rebuilds shader cache. |
+| `LARP_OPT_HOIST_HANDLES` | On | On by default. DXIL loop-invariant heap handle hoisting. Set `0` to disable. Rebuilds shader cache. |
+| `LARP_MESH_FOLD` | Off | Opt-in (`1`). NVIDIA wave-32 mesh count fold (from larpcity `5c02896c`). |

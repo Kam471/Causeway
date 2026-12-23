@@ -48,13 +48,16 @@ test('the chip folds checks, game files and the update', () => {
   assert.match(red.detail, /Game files: 3 files differ/)
 })
 
-const run = (cleanEnd: boolean, lines = 10) => ({ summary: { started: '2026-12-13T10:00:00', cleanEnd, cause: '', lines } })
+const run = (cleanEnd: boolean, cause = '', lines = 10) => ({ summary: { started: '2026-12-13T10:00:00', cleanEnd, cause, lines } })
 
-test('two crashes in a row offer safe start', () => {
-  assert.equal(twoCrashes([run(false), run(false)]), true)
-  assert.equal(twoCrashes([run(false), run(true)]), false)
-  assert.equal(twoCrashes([run(false)]), false)
-  assert.equal(twoCrashes([run(false, 0), run(false)]), false)
+test('two real crashes in a row offer safe start (killed runs do not)', () => {
+  const crash = 'the graphics driver reset (a gpu crash)'
+  assert.equal(twoCrashes([run(false, crash), run(false, crash)]), true)
+  assert.equal(twoCrashes([run(false, ''), run(false, '')]), false)
+  assert.equal(twoCrashes([run(false, crash), run(false, '')]), false)
+  assert.equal(twoCrashes([run(false, crash), run(true)]), false)
+  assert.equal(twoCrashes([run(false, crash)]), false)
+  assert.equal(twoCrashes([run(false, crash, 0), run(false, crash)]), false)
 })
 
 test('the user name leaves every path', () => {

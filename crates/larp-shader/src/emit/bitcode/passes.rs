@@ -30,7 +30,7 @@ fn parse_switch_default_on(value: Option<&str>) -> bool {
     )
 }
 
-fn switch_default_on(name: &str) -> bool {
+pub(super) fn switch_default_on(name: &str) -> bool {
     parse_switch_default_on(std::env::var(name).ok().as_deref())
 }
 
@@ -213,7 +213,7 @@ fn is_lds_ptr(m: &Module, mut v: V) -> bool {
 }
 
 /// Applies replacements everywhere across reached blocks.
-fn apply_replacements(m: &mut Module, repl: &[Option<V>]) {
+pub(super) fn apply_replacements(m: &mut Module, repl: &[Option<V>]) {
     for blk in &mut m.blocks {
         blk.phis.retain(|&p| repl[p as usize].is_none());
         blk.body.retain(|&i| repl[i as usize].is_none());

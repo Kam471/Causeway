@@ -1,3 +1,25 @@
+## Causeway 3.0.0 - Layer v74 ("Clean Slate")
+
+**Causeway 3.0.0 / layer v74 replaces the legacy 6-layer launcher skin stack and monolithic frontend with a clean-slate V3 desktop launcher, fixes false crash-streak detection, eliminates the white startup flash, and registers the Layer v74 DXIL shader optimizer pack.** Your play folder, profiles, settings and saves stay as they are. First launch with Layer v74 rebuilds translated shaders once.
+
+### Clean-Slate Launcher V3
+
+- **One modern design system (`v3.css`).** Replaces the 21 legacy CSS files (284 KB) with a single tonal dark canvas (`#0c1220` -> `#11192a` -> `#172238`), sunset coral accent (`#ff8e72`), bundled `Archivo` variable font with `tabular-nums`, and zero boxed card clutter.
+- **5 clean destinations + Settings.** Streamlined collapsible 196px left rail (`Play`, `Graphics`, `Controller`, `Mods & Saves`, `Diagnostics`) plus compact footer with GPU/VRAM status, `Settings`, version, and collapse toggle. Full `Ctrl+K` command palette works globally.
+- **Zero startup flash & seamless dark frame.** Starts hidden (`visible: false`) and reveals right after the first rendered frame while keeping the Windows 11 dark non-client frame fix (`WM_NCPAINT`/`WM_NCACTIVATE`/`WM_ERASEBKGND`).
+- **Accurate crash-streak detection.** Only treats runs with a recorded crash/failure cause (GPU device removed, panic, access violation, OOM, commit limit, unhandled exception) as crashes — normal Alt+F4 or killed processes never trigger the Safe start banner.
+- **Modular TypeScript architecture (`launcher/src/v3/`).** Splits the 9,229-line `main.ts` monolith into focused modules (`state`, `ipc`, `shell`, `play`, `graphics`, `controller`, `mods`, `diagnostics`, `settings`, `palette`) while preserving every Rust IPC command and reusing all battle-tested domain modules.
+
+### Layer v74 DXIL Shader Optimizer Pack
+
+- **`LARP_OPT_CFG_CLEAN` (on by default).** DXIL simple diamond and linear-block CFG cleanup.
+- **`LARP_OPT_SELECT_TREE` (on by default).** DXIL redundant select-tree folding.
+- **`LARP_OPT_DEDUP_BARRIERS` (on by default).** DXIL consecutive identical barrier deduplication.
+- **`LARP_OPT_HOIST_HANDLES` (on by default).** DXIL loop-invariant heap handle hoisting.
+- **`LARP_MESH_FOLD` (opt-in).** NVIDIA wave-32 mesh count fold (from larpcity `5c02896c`).
+
+---
+
 ## Causeway 2.19.1 - Layer v73
 
 **Causeway 2.19.1 is a launcher-only visual polish release that eliminates the 1px white outer window border on Windows 11, fixes the crushed rail footer, and declutters the Play page.** Layer stays at v73. Your play folder, profiles, settings and saves stay as they are.
