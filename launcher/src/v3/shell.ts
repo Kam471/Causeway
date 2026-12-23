@@ -38,30 +38,63 @@ function gpuFooterLine(): string {
   return 'Hardware pending'
 }
 
-export function renderShell(root: HTMLElement): void {
-  const ver = state.snap?.version || '3.0.0'
-  const diagBadge = todoBadgeCount()
-  const gpuLine = gpuFooterLine()
-  const gpuTone = state.hw?.gpu?.name || state.runs.some(r => r.summary.gpu) ? 'ok' : ''
+interface FocusSnapshot {
+  selector: string
+  selStart: number | null
+  selEnd: number | null
+  selDir: 'forward' | 'backward' | 'none' | null
+}
 
-  let bodyHtml = ''
-  switch (state.nav) {
-    case 'play': bodyHtml = renderPlay(); break
-    case 'graphics': bodyHtml = renderGraphics(); break
-    case 'controller': bodyHtml = renderController(); break
-    case 'mods': bodyHtml = renderMods(); break
-    case 'diagnostics': bodyHtml = renderDiagnostics(); break
-    case 'settings': bodyHtml = renderSettings(); break
+function captureFocus(container: HTMLElement): FocusSnapshot | null {
+  const el = document.activeElement
+  if (!(el instanceof HTMLElement) || !container.contains(el)) return null
+
+  let selector = ''
+  if (el.hasAttribute('data-sw-search')) selector = '[data-sw-search]'
+  else if (el.hasAttribute('data-f10-search')) selector = '[data-f10-search]'
+  else if (el.hasAttribute('data-log-search')) selector = '[data-log-search]'
+  else if (el.hasAttribute('data-profile-input')) selector = '[data-profile-input]'
+  else if (el.hasAttribute('data-install-input')) selector = '[data-install-input]'
+  else if (el.dataset.featNum) selector = `[data-feat-num="${CSS.escape(el.dataset.featNum)}"]`
+  else if (el.dataset.dsRange) selector = `[data-ds-range="${CSS.escape(el.dataset.dsRange)}"]`
+  else if (el.dataset.testid) selector = `[data-testid="${CSS.escape(el.dataset.testid)}"]`
+  else return null
+
+  const isText = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+  let selStart: number | null = null
+  let selEnd: number | null = null
+  let selDir: 'forward' | 'backward' | 'none' | null = null
+  if (isText) {
+    try {
+      selStart = el.selectionStart
+      selEnd = el.selectionEnd
+      selDir = el.selectionDirection
+    } catch {}
   }
+  return { selector, selStart, selEnd, selDir }
+}
 
-  // Preserve scroll position on main content container across re-renders of the same nav
-  const prevMain = root.querySelector<HTMLElement>('.v3-main')
-  const prevNav = root.dataset.activeNav
-  const prevScroll = prevMain && prevNav === state.nav ? prevMain.scrollTop : 0
-  root.dataset.activeNav = state.nav
+function restoreFocus(container: HTMLElement, snap: FocusSnapshot | null): void {
+  if (!snap) return
+  const next = container.querySelector<HTMLElement>(snap.selector)
+  if (!next) return
+  next.focus({ preventScroll: true })
+  if (
+    (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement) &&
+    snap.selStart !== null &&
+    snap.selEnd !== null
+  ) {
+    try {
+      next.setSelectionRange(snap.selStart, snap.selEnd, snap.selDir ?? undefined)
+    } catch {}
+  }
+}
 
+let lastBodyHtml = ''
+
+function mountChrome(root: HTMLElement, ver: string): void {
   root.innerHTML = `
-    <div class="v3-app${state.railCollapsed ? ' rail-collapsed' : ''}" data-testid="v3-app">
+    <div class="v3-app" data-testid="v3-app">
       <header class="v3-titlebar" data-tauri-drag-region>
         <div class="v3-tb-brand" data-tauri-drag-region>
           ${icons.causeway}
@@ -86,53 +119,47 @@ export function renderShell(root: HTMLElement): void {
             ${NAV_ITEMS.map(item => `
               <button
                 type="button"
-                class="v3-nav-item${state.nav === item.id ? ' active' : ''}"
+                class="v3-nav-item"
                 data-nav="${item.id}"
                 data-testid="nav-${item.id}"
-                aria-current="${state.nav === item.id ? 'page' : 'false'}"
+                aria-current="false"
                 title="${esc(item.label)}"
               >
                 ${item.icon}
                 <span class="v3-nav-label">${esc(item.label)}</span>
-                ${item.id === 'diagnostics' && diagBadge > 0 ? `<span class="v3-nav-badge">${diagBadge}</span>` : ''}
+                ${item.id === 'diagnostics' ? `<span class="v3-nav-badge" data-diag-badge style="display:none">0</span>` : ''}
               </button>
             `).join('')}
           </nav>
           <div class="v3-rail-footer">
-            <div class="v3-rail-gpu" title="${esc(gpuLine)}">
-              <span class="v3-dot ${gpuTone}"></span>
-              <span>${esc(gpuLine)}</span>
+            <div class="v3-rail-gpu" data-rail-gpu title="">
+              <span class="v3-dot" data-rail-gpu-dot></span>
+              <span data-rail-gpu-text></span>
             </div>
             <button
               type="button"
-              class="v3-nav-item${state.nav === 'settings' ? ' active' : ''}"
+              class="v3-nav-item"
               data-nav="settings"
               data-testid="nav-settings"
-              aria-current="${state.nav === 'settings' ? 'page' : 'false'}"
+              aria-current="false"
               title="Settings"
             >
               ${icons.settings}
               <span class="v3-nav-label">Settings</span>
             </button>
             <div class="v3-rail-meta-row">
-              <span class="v3-rail-ver">v${esc(ver)}</span>
-              <button type="button" class="v3-icon-btn" data-action="toggle-rail" data-testid="rail-collapse" aria-label="${state.railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" title="${state.railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}">
+              <span class="v3-rail-ver" data-rail-ver>v${esc(ver)}</span>
+              <button type="button" class="v3-icon-btn" data-action="toggle-rail" data-testid="rail-collapse" aria-label="Collapse sidebar" title="Collapse sidebar">
                 ${icons.collapse}
               </button>
             </div>
           </div>
         </aside>
-        <main class="v3-main" id="v3-main">
-          ${bodyHtml}
-        </main>
+        <main class="v3-main" id="v3-main"></main>
       </div>
     </div>
   `
 
-  const newMain = root.querySelector<HTMLElement>('.v3-main')
-  if (newMain && prevScroll > 0) newMain.scrollTop = prevScroll
-
-  // Shell bindings
   root.querySelectorAll<HTMLButtonElement>('[data-nav]').forEach(btn => {
     btn.addEventListener('click', () => navigate(btn.dataset.nav as NavId))
   })
@@ -150,14 +177,88 @@ export function renderShell(root: HTMLElement): void {
       } catch {}
     })
   })
+  lastBodyHtml = ''
+}
+
+export function renderShell(root: HTMLElement): void {
+  const ver = state.snap?.version || '3.0.0'
+  const diagBadge = todoBadgeCount()
+  const gpuLine = gpuFooterLine()
+  const gpuTone = state.hw?.gpu?.name || state.runs.some(r => r.summary.gpu) ? 'ok' : ''
+
+  if (!root.querySelector('#v3-main')) {
+    mountChrome(root, ver)
+  }
+
+  // Update persistent shell chrome in-place (zero titlebar/sidebar blink)
+  const appEl = root.querySelector<HTMLElement>('.v3-app')
+  appEl?.classList.toggle('rail-collapsed', state.railCollapsed)
+
+  root.querySelectorAll<HTMLButtonElement>('[data-nav]').forEach(btn => {
+    const active = btn.dataset.nav === state.nav
+    btn.classList.toggle('active', active)
+    btn.setAttribute('aria-current', active ? 'page' : 'false')
+  })
+
+  const badgeEl = root.querySelector<HTMLElement>('[data-diag-badge]')
+  if (badgeEl) {
+    badgeEl.style.display = diagBadge > 0 ? '' : 'none'
+    badgeEl.textContent = String(diagBadge)
+  }
+
+  const gpuWrap = root.querySelector<HTMLElement>('[data-rail-gpu]')
+  const gpuDot = root.querySelector<HTMLElement>('[data-rail-gpu-dot]')
+  const gpuText = root.querySelector<HTMLElement>('[data-rail-gpu-text]')
+  if (gpuWrap) gpuWrap.title = gpuLine
+  if (gpuDot) gpuDot.className = `v3-dot${gpuTone ? ` ${gpuTone}` : ''}`
+  if (gpuText) gpuText.textContent = gpuLine
+
+  const verEl = root.querySelector<HTMLElement>('[data-rail-ver]')
+  if (verEl) verEl.textContent = `v${ver}`
+
+  const collapseBtn = root.querySelector<HTMLButtonElement>('[data-action="toggle-rail"]')
+  if (collapseBtn) {
+    const label = state.railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'
+    collapseBtn.setAttribute('aria-label', label)
+    collapseBtn.title = label
+  }
+
+  let bodyHtml = ''
+  switch (state.nav) {
+    case 'play': bodyHtml = renderPlay(); break
+    case 'graphics': bodyHtml = renderGraphics(); break
+    case 'controller': bodyHtml = renderController(); break
+    case 'mods': bodyHtml = renderMods(); break
+    case 'diagnostics': bodyHtml = renderDiagnostics(); break
+    case 'settings': bodyHtml = renderSettings(); break
+  }
+
+  const main = root.querySelector<HTMLElement>('#v3-main')!
+  const prevNav = root.dataset.activeNav
+  const sameNav = prevNav === state.nav
+  root.dataset.activeNav = state.nav
+
+  if (sameNav && bodyHtml === lastBodyHtml) {
+    return
+  }
+
+  const prevScroll = sameNav ? main.scrollTop : 0
+  const focusSnap = sameNav ? captureFocus(main) : null
+
+  main.classList.toggle('v3-enter', !sameNav)
+  main.innerHTML = bodyHtml
+  lastBodyHtml = bodyHtml
 
   // Page bindings
   switch (state.nav) {
-    case 'play': bindPlay(root); break
-    case 'graphics': bindGraphics(root); break
-    case 'controller': bindController(root); break
-    case 'mods': bindMods(root); break
-    case 'diagnostics': bindDiagnostics(root); break
-    case 'settings': bindSettings(root); break
+    case 'play': bindPlay(main); break
+    case 'graphics': bindGraphics(main); break
+    case 'controller': bindController(main); break
+    case 'mods': bindMods(main); break
+    case 'diagnostics': bindDiagnostics(main); break
+    case 'settings': bindSettings(main); break
   }
+
+  if (prevScroll > 0) main.scrollTop = prevScroll
+  restoreFocus(main, focusSnap)
 }

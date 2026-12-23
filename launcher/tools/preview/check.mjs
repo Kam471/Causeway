@@ -138,7 +138,23 @@ try {
   await page.waitForTimeout(60)
   assert.equal(await page.locator('[data-testid="command-palette"]').count(), 0, 'Palette closed on Escape')
 
-  // 8. Compact 820x560 layout + collapsed rail check
+  // 8. Typing + idle poll stability check (no 2.5s DOM blink or focus drop)
+  await page.click('[data-testid="nav-graphics"]')
+  await page.click('[data-sub="switches"]')
+  const swInput = page.locator('[data-testid="switch-search"]')
+  await swInput.fill('')
+  await swInput.click()
+  await swInput.evaluate(el => { window.__origSwInput = el })
+  await page.keyboard.type('dlss', { delay: 30 })
+  assert.equal(await swInput.inputValue(), 'dlss', 'Continuous typing must not drop characters')
+  assert.ok(await swInput.evaluate(el => el === window.__origSwInput && document.activeElement === el), 'Search input must keep exact DOM node & focus while typing')
+  await page.waitForTimeout(2800)
+  assert.ok(await swInput.evaluate(el => el === window.__origSwInput && document.activeElement === el), '2.5s status poll must not re-render or drop focus when unchanged')
+  await page.keyboard.type('_rr')
+  assert.equal(await swInput.inputValue(), 'dlss_rr', 'Typing after 2.5s poll tick must keep working seamlessly')
+  await swInput.fill('')
+
+  // 9. Compact 820x560 layout + collapsed rail check
   await page.click('[data-testid="nav-play"]')
   await page.waitForSelector('[data-testid="page-play"]')
   await page.setViewportSize({ width: 820, height: 560 })

@@ -418,6 +418,130 @@ export function renderGraphics(): string {
   `
 }
 
+function renderF10ListHtml(): string {
+  const rows = state.f10Rows ?? []
+  const q = f10Query.trim().toLowerCase()
+  const filtered = rows.filter(r => {
+    const cat = category(r.key)
+    if (f10Filter !== 'All' && cat !== f10Filter) return false
+    if (q && !`${r.label} ${r.key} ${r.variable ?? ''}`.toLowerCase().includes(q)) return false
+    return true
+  })
+  return filtered.length ? filtered.map(r => renderF10Row(r)).join('') : `<div class="v3-empty">No matching in-game settings.</div>`
+}
+
+function renderSwitchesListHtml(): string {
+  const switches = state.snap?.switches ?? []
+  const res = switchMatches(
+    switches,
+    state.switchQuery,
+    state.switchChangedOnly,
+    false,
+    undefined,
+    state.switchShowDev,
+  )
+  const filteredRows = state.switchGroup === 'all'
+    ? res.rows
+    : res.rows.filter(r => r.f.group === state.switchGroup)
+  return filteredRows.length
+    ? filteredRows.map(r => renderSwitchRow(r.s, r.f)).join('')
+    : `<div class="v3-empty">No switches match your filters.</div>`
+}
+
+function bindF10List(container: HTMLElement): void {
+  container.querySelectorAll<HTMLButtonElement>('[data-f10-bool]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const s = state.snap
+      if (!s || !state.f10Output) return
+      const key = btn.dataset.f10Bool!
+      const next = btn.getAttribute('aria-checked') !== 'true'
+      try {
+        state.snap = await ipc.resetIniRows(state.f10Output.stamp, s.reviewKey, s.frameRate, {
+          edits: [{ key, value: next ? 'on' : 'off' }],
+        })
+        await loadF10Rows()
+        toast('Saved in-game setting', 'ok')
+      } catch (e) { toast(String(e), 'bad') }
+    })
+  })
+  container.querySelectorAll<HTMLSelectElement>('[data-f10-select]').forEach(sel => {
+    sel.addEventListener('change', async () => {
+      const s = state.snap
+      if (!s || !state.f10Output) return
+      try {
+        state.snap = await ipc.resetIniRows(state.f10Output.stamp, s.reviewKey, s.frameRate, {
+          edits: [{ key: sel.dataset.f10Select!, value: sel.value }],
+        })
+        await loadF10Rows()
+        toast('Saved in-game setting', 'ok')
+      } catch (e) { toast(String(e), 'bad') }
+    })
+  })
+}
+
+function bindSwitchList(container: HTMLElement): void {
+  container.querySelectorAll<HTMLButtonElement>('[data-feat-bool]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const name = btn.dataset.featBool!
+      const sw = swOf(name)
+      if (!sw) return
+      const f = featureOf(sw)
+      if (f.control.kind !== 'bool') return
+      const nextOn = !boolOn(f.control, sw.eff)
+      void applyOps([boolOp(name, f.control, nextOn)])
+    })
+  })
+
+  container.querySelectorAll<HTMLInputElement>('[data-feat-num]').forEach(inp => {
+    inp.addEventListener('change', () => {
+      const name = inp.dataset.featNum!
+      const sw = swOf(name)
+      if (!sw) return
+      const f = featureOf(sw)
+      if (f.control.kind !== 'number') return
+      const op = numberOp(name, f.control, inp.value)
+      if (op) void applyOps([op])
+    })
+  })
+
+  container.querySelectorAll<HTMLSelectElement>('[data-feat-enum]').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const name = sel.dataset.featEnum!
+      const sw = swOf(name)
+      if (!sw) return
+      const f = featureOf(sw)
+      if (f.control.kind !== 'enum') return
+      const ch = f.control.choices[Number(sel.value)]
+      if (!ch) return
+      void applyOps([ch.on ? { name, on: true, val: ch.raw ?? `"${ch.val ?? ''}"` } : { name, on: false }])
+    })
+  })
+
+  container.querySelectorAll<HTMLButtonElement>('[data-sw-reset]').forEach(btn => {
+    btn.addEventListener('click', () => void resetSwitch(btn.dataset.swReset!))
+  })
+
+  container.querySelectorAll<HTMLButtonElement>('[data-sw-info]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const name = btn.dataset.swInfo!
+      const sw = swOf(name)
+      if (!sw) return
+      const f = featureOf(sw)
+      const note = layerNotes[name]
+      const text = [
+        `${f.label} (${name})`,
+        `Current: ${stateText(sw, f, sw.eff)}${sw.overridden ? ' (changed)' : ' (default)'}`,
+        '',
+        note ? note.simple : f.hint,
+        note?.detail ? `\n${note.detail}` : '',
+        note?.why ? `\n${note.why}` : '',
+        sw.note ? `\nScript note: ${sw.note}` : '',
+      ].filter(Boolean).join('\n')
+      openTextModal(f.label, text, 'Copy name')
+    })
+  })
+}
+
 export function bindGraphics(root: HTMLElement): void {
   root.querySelectorAll<HTMLButtonElement>('[data-sub]').forEach(btn => {
     btn.addEventListener('click', () => navigate('graphics', btn.dataset.sub))
@@ -469,49 +593,26 @@ export function bindGraphics(root: HTMLElement): void {
   const f10Input = root.querySelector<HTMLInputElement>('[data-f10-search]')
   f10Input?.addEventListener('input', () => {
     f10Query = f10Input.value
-    notify()
-    const next = root.querySelector<HTMLInputElement>('[data-f10-search]')
-    if (next) { next.focus(); next.setSelectionRange(f10Query.length, f10Query.length) }
+    const list = root.querySelector<HTMLElement>('[data-testid="ingame-settings-list"]')
+    if (list) {
+      list.innerHTML = renderF10ListHtml()
+      bindF10List(list)
+    }
   })
   root.querySelectorAll<HTMLButtonElement>('[data-f10-filter]').forEach(btn => {
     btn.addEventListener('click', () => { f10Filter = btn.dataset.f10Filter!; notify() })
   })
-  root.querySelectorAll<HTMLButtonElement>('[data-f10-bool]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const s = state.snap
-      if (!s || !state.f10Output) return
-      const key = btn.dataset.f10Bool!
-      const next = btn.getAttribute('aria-checked') !== 'true'
-      try {
-        state.snap = await ipc.resetIniRows(state.f10Output.stamp, s.reviewKey, s.frameRate, {
-          edits: [{ key, value: next ? 'on' : 'off' }],
-        })
-        await loadF10Rows()
-        toast('Saved in-game setting', 'ok')
-      } catch (e) { toast(String(e), 'bad') }
-    })
-  })
-  root.querySelectorAll<HTMLSelectElement>('[data-f10-select]').forEach(sel => {
-    sel.addEventListener('change', async () => {
-      const s = state.snap
-      if (!s || !state.f10Output) return
-      try {
-        state.snap = await ipc.resetIniRows(state.f10Output.stamp, s.reviewKey, s.frameRate, {
-          edits: [{ key: sel.dataset.f10Select!, value: sel.value }],
-        })
-        await loadF10Rows()
-        toast('Saved in-game setting', 'ok')
-      } catch (e) { toast(String(e), 'bad') }
-    })
-  })
+  bindF10List(root)
 
   // Pro Switches bindings
   const swSearch = root.querySelector<HTMLInputElement>('[data-sw-search]')
   swSearch?.addEventListener('input', () => {
     state.switchQuery = swSearch.value
-    notify()
-    const next = root.querySelector<HTMLInputElement>('[data-sw-search]')
-    if (next) { next.focus(); next.setSelectionRange(state.switchQuery.length, state.switchQuery.length) }
+    const list = root.querySelector<HTMLElement>('[data-testid="switches-list"]')
+    if (list) {
+      list.innerHTML = renderSwitchesListHtml()
+      bindSwitchList(list)
+    }
   })
   root.querySelector('[data-sw-changed]')?.addEventListener('click', () => {
     state.switchChangedOnly = !state.switchChangedOnly
@@ -528,64 +629,5 @@ export function bindGraphics(root: HTMLElement): void {
     })
   })
 
-  root.querySelectorAll<HTMLButtonElement>('[data-feat-bool]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const name = btn.dataset.featBool!
-      const sw = swOf(name)
-      if (!sw) return
-      const f = featureOf(sw)
-      if (f.control.kind !== 'bool') return
-      const nextOn = !boolOn(f.control, sw.eff)
-      void applyOps([boolOp(name, f.control, nextOn)])
-    })
-  })
-
-  root.querySelectorAll<HTMLInputElement>('[data-feat-num]').forEach(inp => {
-    inp.addEventListener('change', () => {
-      const name = inp.dataset.featNum!
-      const sw = swOf(name)
-      if (!sw) return
-      const f = featureOf(sw)
-      if (f.control.kind !== 'number') return
-      const op = numberOp(name, f.control, inp.value)
-      if (op) void applyOps([op])
-    })
-  })
-
-  root.querySelectorAll<HTMLSelectElement>('[data-feat-enum]').forEach(sel => {
-    sel.addEventListener('change', () => {
-      const name = sel.dataset.featEnum!
-      const sw = swOf(name)
-      if (!sw) return
-      const f = featureOf(sw)
-      if (f.control.kind !== 'enum') return
-      const ch = f.control.choices[Number(sel.value)]
-      if (!ch) return
-      void applyOps([ch.on ? { name, on: true, val: ch.raw ?? `"${ch.val ?? ''}"` } : { name, on: false }])
-    })
-  })
-
-  root.querySelectorAll<HTMLButtonElement>('[data-sw-reset]').forEach(btn => {
-    btn.addEventListener('click', () => void resetSwitch(btn.dataset.swReset!))
-  })
-
-  root.querySelectorAll<HTMLButtonElement>('[data-sw-info]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const name = btn.dataset.swInfo!
-      const sw = swOf(name)
-      if (!sw) return
-      const f = featureOf(sw)
-      const note = layerNotes[name]
-      const text = [
-        `${f.label} (${name})`,
-        `Current: ${stateText(sw, f, sw.eff)}${sw.overridden ? ' (changed)' : ' (default)'}`,
-        '',
-        note ? note.simple : f.hint,
-        note?.detail ? `\n${note.detail}` : '',
-        note?.why ? `\n${note.why}` : '',
-        sw.note ? `\nScript note: ${sw.note}` : '',
-      ].filter(Boolean).join('\n')
-      openTextModal(f.label, text, 'Copy name')
-    })
-  })
+  bindSwitchList(root)
 }
