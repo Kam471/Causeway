@@ -2306,6 +2306,7 @@ const COOP_RECAP_COLLAPSED_KEY = 'causeway.coopRecapCollapsed'
 const COOP_WARN_DISMISS_KEY = 'causeway.coopWarnDismissed'
 const INI_WARN_DISMISS_KEY = 'causeway.iniWarnDismissed'
 const INI_AUDIT_DISMISS_KEY = 'causeway.iniAuditDismissed'
+const SAFE_DISMISS_KEY = 'causeway.safeDismissed'
 
 /** cached autoset_detect for the ini audit's VRAM gate: one lazy read, only when the snapshot
  * has risky overrides; unknown/failed reads fail open (no risky line) */
@@ -2950,12 +2951,17 @@ function safeOfferHtml(): string {
     </section>`
   }
   if (!runsLoaded || running() || starting || !twoCrashes(runs)) return ''
+  const crashKey = `${runs[0].summary.started}|${runs[1].summary.started}`
+  if (store(SAFE_DISMISS_KEY) === crashKey) return ''
   return `
     <section class="cw-safe-offer" aria-label="Safe start">
       <span class="dot warn" aria-hidden="true"></span>
       <span class="cw-safe-text">Two crashes in a row. Try safer settings for one session. Your profile stays unchanged.</span>
-      <button type="button" class="btn sm primary" data-action="safe-start">${icons.play}<span>Safe start</span></button>
-      <button type="button" class="btn sm" data-action="report">${icons.copy}<span>Support report</span></button>
+      <div class="cw-safe-actions">
+        <button type="button" class="btn sm primary" data-action="safe-start">${icons.play}<span>Safe start</span></button>
+        <button type="button" class="btn sm ghost" data-action="report">${icons.copy}<span>Support report</span></button>
+        <button type="button" class="btn sm ghost" data-action="safe-dismiss">Dismiss</button>
+      </div>
     </section>`
 }
 
@@ -3275,20 +3281,22 @@ function flightCheckHtml(): string {
   const report = evaluateSwitchGuard(snap.switches, { gpuName: gpu?.name ?? null, vramMb: gpu?.vramMb ?? null })
   const vram = estimateVramBudget(snap.switches, gpu?.vramMb ?? null, primaryScreen)
   const vramTone = vram.status === 'over' ? 'is-conflict' : vram.status === 'tight' ? 'is-warn' : 'is-ok'
-  const vramPill = `<span class="gc-pill ${vramTone}" title="Estimated VRAM footprint (${vram.detected ? 'detected GPU' : '16 GB estimate'})"><span class="gc-pill-dot"></span><span class="gc-num">VRAM ${vram.usedGb.toFixed(1)}/${vram.budgetGb.toFixed(0)} GB</span></span>`
+  const vramLabel = `VRAM ${vram.usedGb.toFixed(1)}/${vram.budgetGb.toFixed(0)} GB`
+  const vramTitle = `Estimated VRAM footprint (${vram.detected ? 'detected GPU' : '16 GB estimate'})`
   const lock = running() || starting
   const actionable = report.findings.filter(f => f.severity === 'conflict' || f.severity === 'warn')
-  const infoNotes = report.findings.filter(f => f.severity === 'info')
-  const synergyPills = report.synergies.map(s =>
-    `<span class="gc-pill is-synergy" title="${esc(s.detail)}"><span class="gc-pill-dot"></span>${esc(s.label)}</span>`).join('')
+  const synergyTip = report.synergies.length
+    ? `\nActive: ${report.synergies.map(s => s.label).join(' · ')}`
+    : ''
+  const infoTip = report.findings.filter(f => f.severity === 'info').length
+    ? `\nNotes: ${report.findings.filter(f => f.severity === 'info').map(n => n.title).join(' · ')}`
+    : ''
   if (!actionable.length) {
-    const infoPills = infoNotes.map(n =>
-      `<span class="gc-pill is-info" title="${esc(n.detail)}"><span class="gc-pill-dot"></span>${esc(n.title)}</span>`).join('')
-    return `<div class="gc-flight is-clear" id="gc-flight" aria-label="Pre-launch check">
-      <span class="gc-pill is-ok"><span class="gc-pill-dot"></span>Flight check clear</span>
-      ${vramPill}
-      ${synergyPills}
-      ${infoPills}
+    return `<div class="gc-flight is-clear" id="gc-flight" aria-label="Pre-launch check" title="${esc(vramTitle + synergyTip + infoTip)}">
+      <span class="gc-flight-dot is-ok" aria-hidden="true"></span>
+      <span>Flight check clear</span>
+      <span class="gc-flight-sep" aria-hidden="true">·</span>
+      <span class="gc-num ${vramTone}">${vramLabel}</span>
     </div>`
   }
   const cls = report.conflictCount > 0 ? 'has-conflict' : 'has-warn'
@@ -3299,10 +3307,13 @@ function flightCheckHtml(): string {
     </div>
     ${f.fix ? `<button type="button" class="btn sm gc-flight-fix" data-action="guard-fix" data-guard-id="${esc(f.id)}"${lock ? ' disabled' : ''}>${esc(f.fix.label)}</button>` : ''}
   </div>`).join('')
-  return `<div class="gc-flight ${cls}" id="gc-flight" aria-label="Pre-launch check">
-    <span class="gc-pill ${report.conflictCount > 0 ? 'is-conflict' : 'is-warn'}"><span class="gc-pill-dot"></span>${report.conflictCount ? `${report.conflictCount} conflict${report.conflictCount === 1 ? '' : 's'}` : `${report.warnCount} warning${report.warnCount === 1 ? '' : 's'}`}</span>
-    ${vramPill}
-    ${synergyPills}
+  return `<div class="gc-flight ${cls}" id="gc-flight" aria-label="Pre-launch check" title="${esc(vramTitle + synergyTip)}">
+    <div class="gc-flight-head">
+      <span class="gc-flight-dot ${report.conflictCount > 0 ? 'is-conflict' : 'is-warn'}" aria-hidden="true"></span>
+      <span>${report.conflictCount ? `${report.conflictCount} conflict${report.conflictCount === 1 ? '' : 's'}` : `${report.warnCount} warning${report.warnCount === 1 ? '' : 's'}`}</span>
+      <span class="gc-flight-sep" aria-hidden="true">·</span>
+      <span class="gc-num ${vramTone}">${vramLabel}</span>
+    </div>
     <div class="gc-flight-rows">${rows}</div>
   </div>`
 }
@@ -8533,6 +8544,10 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'safe-start':
       if (!running()) await launch('safe')
       break
+    case 'safe-dismiss':
+      if (runs.length >= 2) storeSet(SAFE_DISMISS_KEY, `${runs[0].summary.started}|${runs[1].summary.started}`)
+      drawFacts()
+      break
     case 'report':
       await openReport()
       break
@@ -9475,8 +9490,8 @@ function mountShell(): void {
               ).join('')}
             </div>
           </div>
+          <div class="gc-rail-gpu" id="rail-gpu-badge" hidden><span class="gc-rail-gpu-dot" aria-hidden="true"></span><span class="gc-rail-gpu-text"></span></div>
           <div class="rail-footer cw-rail-foot">
-            <div class="gc-rail-gpu" id="rail-gpu-badge" hidden><span class="gc-rail-gpu-dot" aria-hidden="true"></span><span class="gc-rail-gpu-text"></span></div>
             <button type="button" class="cw-foot-link" data-action="older-builds" title="About Causeway, in settings"><span id="rail-ver">Causeway</span> · About</button>
             <button type="button" class="cw-foot-link cw-collapse" id="rail-collapse" data-action="rail-collapse" aria-pressed="${railCollapsed}">${icons.collapse}<span>Collapse</span></button>
           </div>

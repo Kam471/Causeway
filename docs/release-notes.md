@@ -1,3 +1,16 @@
+## Causeway 2.19.1 - Layer v73
+
+**Causeway 2.19.1 is a launcher-only visual polish release that eliminates the 1px white outer window border on Windows 11, fixes the crushed rail footer, and declutters the Play page.** Layer stays at v73. Your play folder, profiles, settings and saves stay as they are.
+
+### Launcher Frame & Play Polish
+
+- **Seamless dark window frame on Windows 11.** Intercepts `WM_NCPAINT` and `WM_NCACTIVATE` in `window_state.rs` to paint the 1px non-client ring with the dark frame color instead of `DefWindowProcW`'s bright white/gray 3D `WS_EX_WINDOWEDGE` edge, sets the WebView2 background color to `#0c1220`, and removes `.app-frame`'s inner inset hairline.
+- **Clean rail footer.** Moves the GPU/driver line above the footer row so `v2.19.1 · About` stays on one uncrushed line and hides the GPU line when collapsed or narrow.
+- **Decluttered Play page.** Replaces the multi-row box of bright synergy pills with a borderless single-line status readout (`Flight check clear · VRAM X/Y GB`) when no conflicts are active (synergies remain in the hover tooltip). Actionable conflicts and warnings still expand cleanly with 1-click **Fix** buttons.
+- **Sleeker banners & softer hairlines.** Softens border contrast across Glass Coast, de-boxes Play status chips and quick controls, tightens vertical rhythm so Profile, Graphics preset, and Frame cap fit comfortably above the fold, and adds a **Dismiss** button to the Safe start crash banner.
+
+---
+
 ## Causeway 2.19.0 - Layer v73
 
 **Causeway 2.19.0 / layer v73 switches the default `LARP_COPY_SLABS` mode from `"verify"` to `"1"`, registers opt-in Layer v73 performance switches, eliminates all 11 launcher compiler warnings, adds the Intel Arc A750/A770 driver `32.0.101.9261` PC Setup warning, and delivers Glass Coast launcher polish.** Your play folder, profiles, settings and saves stay as they are.
