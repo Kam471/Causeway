@@ -44,6 +44,8 @@ export interface SessionRecap {
   fgResult39Episodes: number
   fgResult39Pending?: boolean
   fgPausedLines: number
+  fgResumeResets?: number
+  fgGapResets?: number
   frameWarpEnabled?: boolean
   frameWarpWarped: number
   warpOrbit: number | null

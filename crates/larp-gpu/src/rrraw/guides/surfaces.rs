@@ -1308,6 +1308,72 @@ mod tests {
     }
 
     #[test]
+    fn rrraw_surfaces_pair_water_owners_and_glass_when_present_advances_mid_frame() {
+        let generation = state::boot_generation();
+        let make_frame = |sequence: u64, id: u64| state::BootFrame {
+            generation,
+            sequence,
+            id,
+            token: state::Token {
+                title_frame: sequence as u32,
+                serial: id as u16,
+                raw: true,
+                issued: true,
+                knobs: state::Knobs::BOOT,
+            },
+        };
+        // Anchor a single stable frame key spanning water -> water_owners -> glass -> eval
+        // while `queue::presented()` advances mid-frame.
+        let base_seq = 0x7000_0000_0001u64;
+        let frame = make_frame(base_seq, 42);
+        let key_water = capture_key_for(frame).unwrap();
+        let surface_view = || TitleView::of_copy(test_owners_copy(), Kind::Shader);
+        let hit_view = || TitleView::of_copy(test_owners_copy(), Kind::Unordered);
+        let noted_water = note_views(
+            key_water,
+            state::WATER,
+            |slot, kind| {
+                if slot == WATER_HIT && kind == Kind::Unordered {
+                    Some(hit_view())
+                } else {
+                    Some(surface_view())
+                }
+            },
+            || Some(Bias::Cpu(0.25)),
+        );
+        assert!(noted_water);
+
+        crate::queue::record_present_for_test();
+        let key_owners = capture_key_for(frame).unwrap();
+        assert_eq!(key_owners, key_water);
+        let noted_owners = note_views(
+            key_owners,
+            state::WATER_RESOLVE,
+            |_, _| Some(surface_view()),
+            || None,
+        );
+        assert!(noted_owners);
+
+        crate::queue::record_present_for_test();
+        let key_glass = capture_key_for(frame).unwrap();
+        assert_eq!(key_glass, key_water);
+        let noted_glass = note_views(
+            key_glass,
+            state::ALPHA_RESOLVE,
+            |_, _| Some(surface_view()),
+            || None,
+        );
+        assert!(noted_glass);
+
+        let before_miss = RING_MISS.load(Relaxed);
+        let held = take_for_eval(key_water);
+        assert_eq!(RING_MISS.load(Relaxed), before_miss);
+        assert!(held.water.is_some());
+        assert!(held.water_owners.is_some());
+        assert!(held.glass.is_some());
+    }
+
+    #[test]
     fn rrraw_pooled_surface_refuses_even_with_local_use() {
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();

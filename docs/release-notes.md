@@ -1,3 +1,29 @@
+## Causeway 2.19.0 - Layer v73
+
+**Causeway 2.19.0 / layer v73 switches the default `LARP_COPY_SLABS` mode from `"verify"` to `"1"`, registers opt-in Layer v73 performance switches, eliminates all 11 launcher compiler warnings, adds the Intel Arc A750/A770 driver `32.0.101.9261` PC Setup warning, and delivers Glass Coast launcher polish.** Your play folder, profiles, settings and saves stay as they are.
+
+### Performance & Layer v73 Switches
+
+- **Default `LARP_COPY_SLABS` switched from `"verify"` to `"1"`.** Removes sampled zero-check and double-read CPU verification overhead from normal launches.
+- **`LARP_PRELUDE_COPIES` (opt-in).** Record plain buffer drains (`<2 MiB`, `<32 MiB` on NVIDIA) inline on the graphics submission.
+- **`LARP_GLOBAL_TABLE_STRIPES` (opt-in).** 64-stripe per-block global descriptor-table lock to reduce contention across concurrent recording threads.
+
+### Glass Coast Launcher Polish & Diagnostics
+
+- **Switch Guard.** Gates the `ReBAR + Buffer Radix` synergy on VRAM `< 16 GiB` when `LARP_FED_DIRECT` is unset/auto (matching `Under16Gib` policy), and warns with a 1-click **Fix** when `LARP_COPY_SLABS="verify"`.
+- **VRAM Headroom Bar.** Includes `LARP_COPY_SLABS_CARD_MB` (default `1024` MiB) and estimated `directslab` slabs (`64` MiB when active under 16 GiB), and uses the detected primary screen resolution instead of a hardcoded `2560x1440` fallback.
+- **DualSense Live Deck.** Keeps `PS5 Native` highlighted when `LARP_DS_BT_BUFFER_MS` is unset (matching the `64` ms layer default).
+- **Rail GPU badge.** Eagerly populates `#rail-gpu-badge` on boot when hardware detection resolves without waiting for a tab switch.
+- **Hitch Coach.** Adds tips for `LARP_COPY_SLABS="verify"` overhead and frequent Streamline `resume_resets`/`gap_resets`.
+- **PC Setup.** Warns on Intel Arc A750/A770 GPUs running the broken `32.0.101.9261` driver.
+- **Zero launcher warnings.** Cleared all 11 compiler warnings in `launcher/src-tauri` without changing behavior or breaking tests.
+
+Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.19.0/docs/switches.md).
+
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.19.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.19.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.19.0/CREDITS.md)
+
+---
+
 ## Causeway 2.18.0 - Layer v72
 
 **Causeway 2.18.0 / layer v72 introduces the Glass Coast launcher redesign, Pre-Launch Flight-Check Guard, live stacked VRAM Headroom Bar, Post-Session "Why Did It Hitch?" Coach, DualSense Live Deck, expanded overlay detection, and registers Layer v72 switches for Windows GPU VRAM counter polling and low-latency wireless DualSense controls.** Your play folder, profiles, settings and saves stay as they are.

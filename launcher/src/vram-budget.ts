@@ -14,6 +14,11 @@ export interface VramSegment {
   pct: number
 }
 
+export interface VramBudgetHw {
+  width?: number | null
+  height?: number | null
+}
+
 export interface VramBudget {
   budgetGb: number
   detected: boolean
@@ -21,6 +26,8 @@ export interface VramBudget {
   rtRrGb: number
   fgGb: number
   keptMipsGb: number
+  copySlabsMb: number
+  directSlabMb: number
   usedGb: number
   freeGb: number
   status: VramStatus
@@ -43,14 +50,18 @@ function effVal(m: Map<string, SwitchView>, name: string): string | null {
   return unquote(s.eff.val)
 }
 
-function parseResolution(raw: string | null): { w: number; h: number } {
-  if (!raw) return { w: 2560, h: 1440 }
-  const match = /^(\d{3,5})\s*[x×]\s*(\d{3,5})$/.exec(raw)
-  if (!match) return { w: 2560, h: 1440 }
-  const w = Number(match[1])
-  const h = Number(match[2])
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 640 || h < 360) return { w: 2560, h: 1440 }
+function validRes(w: number | null | undefined, h: number | null | undefined): { w: number; h: number } | null {
+  if (typeof w !== 'number' || typeof h !== 'number') return null
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 640 || h < 360) return null
   return { w, h }
+}
+
+function parseResolution(raw: string | null, fallback?: VramBudgetHw | null): { w: number; h: number } {
+  const fb = validRes(fallback?.width, fallback?.height) ?? { w: 2560, h: 1440 }
+  if (!raw) return fb
+  const match = /^(\d{3,5})\s*[x×]\s*(\d{3,5})$/.exec(raw)
+  if (!match) return fb
+  return validRes(Number(match[1]), Number(match[2])) ?? fb
 }
 
 function round2(n: number): number {
@@ -60,6 +71,7 @@ function round2(n: number): number {
 export function estimateVramBudget(
   switches: readonly SwitchView[],
   vramMb?: number | null,
+  hw?: VramBudgetHw | null,
 ): VramBudget {
   const detected = typeof vramMb === 'number' && Number.isFinite(vramMb) && vramMb >= 1024
   // Conservative usable Windows DXGI local budget (~92% of physical VRAM)
@@ -67,16 +79,35 @@ export function estimateVramBudget(
   const budgetGb = round2(Math.max(4, rawGb * 0.92))
 
   const m = switchMap(switches)
-  const { w, h } = parseResolution(effVal(m, 'LARP_RESOLUTION'))
+  const { w, h } = parseResolution(effVal(m, 'LARP_RESOLUTION'), hw)
   const outputMp = (w * h) / (1920 * 1080) // relative to 1080p
 
   const scaleRaw = Number(effVal(m, 'LARP_UPSCALER_SCALE') ?? '0.67')
   const scale = Number.isFinite(scaleRaw) ? Math.min(1.5, Math.max(0.33, scaleRaw)) : 0.67
   const internalMp = outputMp * scale * scale
 
+  // Card copy-slab pool (default 1024 MiB) + directslab uploads (64 MiB when active under 16 GiB)
+  const copySlabsMode = effVal(m, 'LARP_COPY_SLABS')
+  const copySlabsOff = copySlabsMode === '0' || copySlabsMode === 'off'
+  const copySlabsCardRaw = effVal(m, 'LARP_COPY_SLABS_CARD_MB')
+  const copySlabsCardParsed = copySlabsCardRaw !== null ? Number(copySlabsCardRaw) : NaN
+  const copySlabsMb = copySlabsOff
+    ? 0
+    : Number.isFinite(copySlabsCardParsed) && copySlabsCardParsed >= 0
+      ? Math.min(8192, copySlabsCardParsed)
+      : 1024
+  const fedDirectSwitch = m.get('LARP_FED_DIRECT')
+  const fedDirectVal = effVal(m, 'LARP_FED_DIRECT')
+  const under16Gib = detected ? vramMb! < 16384 : false
+  const directSlabActive = !fedDirectSwitch?.eff.on || fedDirectVal === 'auto' || fedDirectVal === 'under16g'
+    ? under16Gib
+    : fedDirectVal === 'all' || fedDirectVal === '1'
+  const directSlabMb = directSlabActive ? 64 : 0
+  const slabsGb = (copySlabsMb + directSlabMb) / 1024
+
   const aliasShareOff = effVal(m, 'LARP_ALIAS_SHARE') === '0'
-  // Base game + textures + render targets
-  const baseGb = round2(4.4 + outputMp * 0.75 + internalMp * 1.15 + (aliasShareOff ? 0.55 : 0))
+  // Base game + textures + render targets + copy/direct slabs
+  const baseGb = round2(4.4 + outputMp * 0.75 + internalMp * 1.15 + (aliasShareOff ? 0.55 : 0) + slabsGb)
 
   // Ray tracing + Beer RR / DLSS-RR buffers
   const rtMode = effVal(m, 'LARP_RAY_TRACING')
@@ -134,6 +165,8 @@ export function estimateVramBudget(
     rtRrGb,
     fgGb,
     keptMipsGb,
+    copySlabsMb,
+    directSlabMb,
     usedGb,
     freeGb,
     status,

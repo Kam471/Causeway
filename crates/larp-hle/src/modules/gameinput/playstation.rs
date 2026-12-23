@@ -2103,6 +2103,11 @@ mod host {
                 }
                 *SINKS.lock().unwrap_or_else(PoisonError::into_inner) = sinks;
                 SINK_READY.store(true, Ordering::Relaxed);
+                // Clear any stale rumble left over from SDL or a prior owner
+                // when taking over the DualSense HID link with motors idle.
+                if *SINK_WANTED.lock().unwrap_or_else(PoisonError::into_inner) == (0, 0) {
+                    let _ = write_sinks(0, 0, true);
+                }
                 link_check.reset(now);
                 link_watch.reset();
                 link_parked_logged = false;
@@ -2331,7 +2336,9 @@ mod host {
         sent
     }
 
-    /// Every controller HID device present, opened for output only.
+    /// Every controller HID device present, opened for output only, ordered
+    /// USB-first so wired DualSense links always take priority over Bluetooth
+    /// when both transports are present.
     fn open_sinks() -> Vec<Sink> {
         let mut sinks = Vec::new();
         for path in hid_paths() {
@@ -2343,6 +2350,7 @@ mod host {
                 sinks.push(sink);
             }
         }
+        sinks.sort_by_key(|sink| sink.bluetooth);
         sinks
     }
 

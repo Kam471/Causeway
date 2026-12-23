@@ -36,6 +36,24 @@ test('exposes all 4 DualSense feel presets and matches active state', () => {
   ]
   assert.equal(activePresetId(nativeSwitches), 'ps5_native')
   assert.equal(filterPresetOps(DUALSENSE_PRESETS[0], nativeSwitches).length, 4)
+
+  const nativeUnsetBuf = [
+    sw('LARP_DS_HAPTICS', true, '"1"'),
+    sw('LARP_DS_TRIGGERS', true, '"1"'),
+    sw('LARP_DS_BT_BUFFER_MS', false, '"64"'),
+    sw('LARP_DS_RUMBLE_SYNTH', false, '"1"'),
+  ]
+  assert.equal(activePresetId(nativeUnsetBuf), 'ps5_native')
+
+  const customBuf = [
+    sw('LARP_DS_HAPTICS', true, '"1"'),
+    sw('LARP_DS_TRIGGERS', true, '"1"'),
+    sw('LARP_DS_TRIGGER_STRENGTH', false, '"100"'),
+    sw('LARP_DS_BT_BUFFER_MS', true, '"128"'),
+    sw('LARP_DS_RUMBLE_SYNTH', false, '"1"'),
+    sw('LARP_DS_LOW_BATTERY_PULSE', false, '"0"'),
+  ]
+  assert.equal(activePresetId(customBuf), null)
 })
 
 test('formats USB, Bluetooth, low-battery and standby badges cleanly', () => {

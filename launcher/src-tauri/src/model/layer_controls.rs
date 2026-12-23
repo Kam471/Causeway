@@ -24,6 +24,8 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(73, "LARP_PRELUDE_COPIES", r#""1""#),
+    row(73, "LARP_GLOBAL_TABLE_STRIPES", r#""1""#),
     row(72, "LARP_GPU_COUNTERS", r#""1""#),
     row(72, "LARP_DS_BT_BUFFER_MS", r#""64""#),
     row(72, "LARP_DS_BT_MIN_RATE", r#""100""#),
@@ -489,7 +491,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 223);
+        assert_eq!(names.len(), 225);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

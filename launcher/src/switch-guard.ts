@@ -185,6 +185,19 @@ export function evaluateSwitchGuard(
     })
   }
 
+  if (activeVal(m, 'LARP_COPY_SLABS') === 'verify') {
+    findings.push({
+      id: 'copy-slabs-verify',
+      severity: 'warn',
+      title: 'Copy slabs set to verify mode',
+      detail: 'LARP_COPY_SLABS="verify" adds sampled zero-check and double-read CPU overhead. Switch to "1" for normal play.',
+      fix: {
+        label: 'Switch to "1"',
+        ops: [{ name: 'LARP_COPY_SLABS', on: true, val: '"1"' }],
+      },
+    })
+  }
+
   // --- Positive Synergies ---
 
   if (rrRawOn && isDlssRr && !aliasShareOn) {
@@ -203,8 +216,12 @@ export function evaluateSwitchGuard(
     })
   }
 
+  const fedDirectSwitch = m.get('LARP_FED_DIRECT')
   const fedDirect = activeVal(m, 'LARP_FED_DIRECT')
-  const fedDirectOn = !m.get('LARP_FED_DIRECT')?.eff.on || (fedDirect !== '0' && fedDirect !== 'off')
+  const under16Gib = typeof hw?.vramMb === 'number' && hw.vramMb > 0 && hw.vramMb < 16384
+  const fedDirectOn = !fedDirectSwitch?.eff.on || fedDirect === 'auto' || fedDirect === 'under16g'
+    ? under16Gib
+    : fedDirect === 'all' || fedDirect === '1'
   if (m.has('LARP_FED_DIRECT') && m.has('LARP_BUFFER_RADIX') && fedDirectOn && isEnabled(m, 'LARP_BUFFER_RADIX', true)) {
     synergies.push({
       id: 'rebar-radix',

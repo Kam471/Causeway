@@ -978,3 +978,12 @@ Layer v72 / launcher 2.18.0 adds opt-in Windows GPU VRAM counter warnings, lower
 | `LARP_DS_RUMBLE_SYNTH` | Off | Opt-in (`1`). Ducked USB/Bluetooth rumble synthesis so standard motor rumble does not mute game audio haptics. |
 | `LARP_DS_LOW_BATTERY_PULSE` | On | On by default. Gentle low-battery lightbar pulse when an uncharged wireless DualSense drops to `<= 15%`. Set `0` to disable. |
 | `LARP_DS_IDLE_MINUTES` | Off (`0`) | Opt-in (`1..=240`). Auto-power-off an idle Bluetooth DualSense after N minutes, ignoring gyro drift (`0` = off). |
+
+## Layer v73
+
+Layer v73 / launcher 2.19.0 switches default `LARP_COPY_SLABS` from `"verify"` to `"1"` to remove sampled zero-check and double-read CPU overhead, and registers opt-in inline prelude buffer copies and 64-stripe global descriptor-table locking.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_PRELUDE_COPIES` | Off | Opt-in (`1`). Record plain buffer drains (`<2 MiB`, `<32 MiB` on NVIDIA) inline on the graphics submission. |
+| `LARP_GLOBAL_TABLE_STRIPES` | Off | Opt-in (`1`). Use a 64-stripe per-block lock on the global descriptor table. |

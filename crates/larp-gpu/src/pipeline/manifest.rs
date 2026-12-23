@@ -88,6 +88,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // bookkeeping only, no pipeline or shader description follows.
     "LARP_HEAP_PASS_PARALLEL",
     "LARP_HEAP_PASS_TRACE_MS",
+    // Inline prelude copy routing (Shiraz c46f6082 + a4654b77): runtime only.
+    "LARP_PRELUDE_COPIES",
+    "LARP_PRELUDE_BULK",
     "LARP_COPY_MEMO",
     // MiniXS 2b6a2ae: runtime only.
     "LARP_RT_DEFER_UNMAP",

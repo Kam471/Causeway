@@ -1099,14 +1099,19 @@ pub(crate) fn tag(
     // The whole of the back buffer, said every frame: without this tag
     // Streamline resets a back-buffer extent it was never given on each
     // present ("sanitizeResourceExtent", dlfgPresent.cpp), which is the one
-    // input the guide requires and this layer never sent.
-    tags.push(ResourceTag {
-        base: Base::new(Guid(0x4c6a5aad, 0xb445, 0x496c, [0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53]), 1),
-        resource: std::ptr::null_mut(),
-        kind: BUFFER_BACKBUFFER,
-        lifecycle: ONLY_VALID_NOW,
-        extent: backbuffer,
-    });
+    // input the guide requires and this layer never sent. Fall back to the
+    // remembered swap-chain extent so a transient 0x0 extent never triggers a
+    // sanitizeResourceExtent warning.
+    let resolved_backbuffer = resolve_backbuffer_extent(backbuffer, *frame_held());
+    if resolved_backbuffer.width > 0 && resolved_backbuffer.height > 0 {
+        tags.push(ResourceTag {
+            base: Base::new(Guid(0x4c6a5aad, 0xb445, 0x496c, [0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53]), 1),
+            resource: std::ptr::null_mut(),
+            kind: BUFFER_BACKBUFFER,
+            lifecycle: ONLY_VALID_NOW,
+            extent: resolved_backbuffer,
+        });
+    }
     let viewport = viewport();
     // SAFETY: tags of the SDK's layout over resources alive for the call;
     // an open list of ours.
@@ -1135,6 +1140,23 @@ static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
 
 fn frame_held() -> std::sync::MutexGuard<'static, Option<Frame>> {
     FRAME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Resolves the back-buffer extent sent to `slSetTagForFrame`, falling back
+/// to the remembered swap-chain dimensions when the caller passes `0 x 0`.
+fn resolve_backbuffer_extent(given: Extent, frame: Option<Frame>) -> Extent {
+    if given.width > 0 && given.height > 0 {
+        return given;
+    }
+    match frame {
+        Some(f) if f.window[0] > 0 && f.window[1] > 0 => Extent {
+            top: 0,
+            left: 0,
+            width: f.window[0],
+            height: f.window[1],
+        },
+        _ => given,
+    }
 }
 
 /// The frame stored after a `set_frame` call: refreshed when the resize
@@ -2330,6 +2352,17 @@ mod port_tests {
         assert!(!should_clear_stepped_down_for_vram(2, old, now, true, comfortably_under, target));
         assert!(!should_clear_stepped_down_for_vram(2, old, now, false, tight, target));
         assert!(!should_clear_stepped_down_for_vram(2, old, now, false, comfortably_under, 0));
+    }
+
+    #[test]
+    fn backbuffer_extent_falls_back_from_zero_to_remembered_window() {
+        let zero = Extent { top: 0, left: 0, width: 0, height: 0 };
+        let frame = Some(Frame { window: [2560, 1440], format: 28, back_buffers: 3, render: [1280, 720] });
+        let resolved = resolve_backbuffer_extent(zero, frame);
+        assert_eq!((resolved.width, resolved.height), (2560, 1440));
+        let explicit = Extent { top: 0, left: 0, width: 1920, height: 1080 };
+        assert_eq!(resolve_backbuffer_extent(explicit, frame).width, 1920);
+        assert_eq!(resolve_backbuffer_extent(zero, None).width, 0);
     }
 
     #[test]

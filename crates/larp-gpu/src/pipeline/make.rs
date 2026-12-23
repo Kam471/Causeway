@@ -1701,6 +1701,7 @@ fn feeder() {
     STARTED.call_once(|| {
         let spawned = std::thread::Builder::new().name("larp-watchdog-feed".into()).spawn(|| {
             let mut fed = false;
+            let mut fed_removal = false;
             let feed_idle = watchdog_feed_idle();
             let mut last_frame = u64::MAX;
             let mut same_frames = 0u32;
@@ -1715,11 +1716,13 @@ fn feeder() {
                     false
                 };
                 let at = HEARTBEAT.load(Ordering::Relaxed);
+                let removal = crate::host::removal_feeds();
                 if at != 0
                     && (WAITING.load(Ordering::Relaxed) != 0
                         || IN_WAIT.load(Ordering::Relaxed) != 0
                         || AT_PHASES.load(Ordering::Relaxed)
                         || cache_needs_watchdog(WARMING_CACHE.load(Ordering::Relaxed), crate::drivercache::is_probing())
+                        || removal
                         || stalled
                         || feeds_always())
                 {
@@ -1729,7 +1732,12 @@ fn feeder() {
                     // stores times there and compares them.
                     unsafe { (*(at as *const AtomicU64)).fetch_add(1, Ordering::Relaxed) };
                     FEEDS.fetch_add(1, Ordering::Relaxed);
-                    if !fed {
+                    if removal {
+                        if !fed_removal {
+                            fed_removal = true;
+                            tracing::info!("title's watchdog: fed while a failure of the host device is looked into");
+                        }
+                    } else if !fed {
                         fed = true;
                         if feeds_always() {
                             tracing::info!("title's watchdog: fed for the whole run (GPU-based validation is on)");

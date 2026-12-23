@@ -761,6 +761,7 @@ pub(crate) fn unquote_trim(raw: &str) -> String {
 /// The settings.ini rows that differ from "default", in file order, duplicates last-wins:
 /// (row name as ROW_VARS has it, value without quotes or trailing comment). Rows that are not
 /// in ROW_VARS, and "default" (any case, quoted or not), are left out.
+#[cfg(test)]
 pub fn ini_shadows_in(text: &str) -> Vec<(String, String)> {
     ini_shadows_with(text, true)
 }
@@ -1397,6 +1398,7 @@ fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
 }
 
 /// Err unless `copy` holds exactly the bytes of `original` (the message names the original only).
+#[cfg(test)]
 fn verify_copy(original: &Path, copy: &Path) -> Result<()> {
     if !same_bytes(original, copy)? {
         bail!("{} does not match its copy", original.display());
@@ -1407,6 +1409,7 @@ fn verify_copy(original: &Path, copy: &Path) -> Result<()> {
 /// Copy one file, sync it, then byte-verify the copy before it is relied on. On a verify
 /// failure the unverified copy is deleted (best-effort) and an error returned. A copy that
 /// cannot be made at all (for example the destination is a folder) leaves the destination alone.
+#[cfg(test)]
 fn copy_verified(src: &Path, dst: &Path) -> Result<()> {
     fs::copy(src, dst).with_context(|| format!("Saving a copy of {}", src.display()))?;
     fs::OpenOptions::new()

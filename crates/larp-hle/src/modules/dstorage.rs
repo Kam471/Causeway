@@ -35,6 +35,7 @@ use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
 mod destinations;
+mod inflate_retry;
 mod lowram;
 mod prefetch;
 mod same; // LARP_DSTORAGE_SAME: a repeat into a destination that holds it completes at once
@@ -156,10 +157,14 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         0,
         std::ptr::null_mut(),
     );
-    // SAFETY: the title passes a NUL-terminated path.
-    let name = unsafe {
-        let len = (0..).take_while(|&i| *path.add(i) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
+    // SAFETY: the title passes a NUL-terminated path; bounded to avoid
+    // scanning past memory if a guest string is malformed.
+    let name = match unsafe { super::files::bounded_wide_len(path, super::files::MAX_GUEST_PATH_UNITS) } {
+        Some(len) => {
+            // SAFETY: `len` code units are valid and followed by NUL.
+            unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(path, len)) }
+        }
+        None => "<unterminated>".to_string(),
     };
     if handle as isize == -1 {
         let error = std::io::Error::last_os_error();
@@ -1807,7 +1812,9 @@ fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRES
         let Some(mut packed) = decode_buffer(request.intermediate_size as usize, inflate_reclaim()) else {
             return Err(fail(request, E_OUTOFMEMORY, "allocating the BCPack intermediate"));
         };
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
+        let n = inflate(&source, &mut packed)
+            .or_else(|hr| inflate_retry::recover(request, &source, &mut packed).map_err(|_| hr))
+            .map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
         return Ok(Cow::Owned(packed));
     }
@@ -1831,7 +1838,9 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
         None => {
-            let n = inflate(source, out).map_err(|hr| fail(request, hr, "zlib"))?;
+            let n = inflate(source, out)
+                .or_else(|hr| inflate_retry::recover(request, source, out).map_err(|_| hr))
+                .map_err(|hr| fail(request, hr, "zlib"))?;
             crate::exitgame::patch_inflated(&mut out[..n]);
             Ok(n)
         }

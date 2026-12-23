@@ -24,6 +24,7 @@ pub struct CatalogSetting {
     pub label: &'static str,
     pub page: &'static str,
     pub at_launch: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub works: bool,
     pub default_val: Option<&'static str>,
     pub choices: &'static [&'static str],
@@ -335,6 +336,7 @@ fn target_rows(preset: &Preset) -> Vec<(&'static str, &'static str)> {
     out
 }
 
+#[cfg(test)]
 fn target_switch<'a>(preset: &'a Preset, name: &str) -> Option<&'a SwitchTarget> {
     preset.switches.iter().find(|s| s.name == name)
 }

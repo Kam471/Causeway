@@ -700,6 +700,8 @@ export const META: Record<string, Meta> = {
   LARP_DS_RUMBLE_SYNTH: ['DualSense ducked rumble synth', 'input', 'Ducked USB/BT rumble synthesis so motors do not mute audio haptics.', B, 'dev'],
   LARP_DS_LOW_BATTERY_PULSE: ['DualSense low-battery pulse', 'input', 'Gentle low-battery lightbar pulse when wireless DualSense <= 15%.', INV, 'dev'],
   LARP_DS_IDLE_MINUTES: ['DualSense BT idle power-off', 'input', 'Auto-power-off idle BT DualSense after N min, ignoring gyro (0 = off).', num('min', { min: 0, max: 240, step: 5, unset: '0' }), 'dev'],
+  LARP_PRELUDE_COPIES: ['Inline prelude buffer copies', 'performance', 'Record small plain buffer drains inline on the graphics submission.', B, 'dev'],
+  LARP_GLOBAL_TABLE_STRIPES: ['Striped global table lock', 'performance', 'Use 64-stripe per-block lock on the global descriptor table.', B, 'dev'],
   LARP_LIVE_MOUSE: ['Live mouse speed', 'input', 'Adjust look and aim in F10 or the pause menu. 100% keeps your profile.', INV],
   LARP_GYRO_AIM: ['Gyro aim', 'input', 'Hold L2 or LT on foot to fine-tune aim with a motion pad. Requires SDL3.', pick(unset('Off'), is('Gentle', 'gentle'), is('Normal', 'normal'), is('Quick', 'quick'))],
   LARP_BUILTIN_BINDINGS: ['Built-in PC bindings', 'input', 'Use direct look with Mouse + keys. Turn off for standard controls.ini.', INV],

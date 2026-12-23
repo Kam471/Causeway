@@ -79,6 +79,14 @@ export function filterPresetOps(preset: DualSensePreset, switches: readonly Swit
   return preset.ops.filter(op => known.has(op.name))
 }
 
+// Layer defaults when numeric/boolean switches are unset, so presets stay highlighted
+const UNSET_DEFAULTS: Readonly<Record<string, string>> = {
+  LARP_DS_BT_BUFFER_MS: '64',
+  LARP_DS_BT_MIN_RATE: '100',
+  LARP_DS_TRIGGER_STRENGTH: '100',
+  LARP_DS_LOW_BATTERY_PULSE: '1',
+}
+
 export function activePresetId(switches: readonly SwitchView[]): DualSensePreset['id'] | null {
   const byName = new Map(switches.map(s => [s.name, s]))
   for (const preset of DUALSENSE_PRESETS) {
@@ -87,7 +95,10 @@ export function activePresetId(switches: readonly SwitchView[]): DualSensePreset
     const matches = ops.every(op => {
       const s = byName.get(op.name)!
       if (!op.on) return !s.eff.on
-      return s.eff.on && unq(s.eff.val) === unq(op.val ?? '')
+      const target = unq(op.val ?? '')
+      if (s.eff.on) return unq(s.eff.val) === target
+      const def = UNSET_DEFAULTS[op.name]
+      return def !== undefined && unq(def) === target
     })
     if (matches) return preset.id
   }

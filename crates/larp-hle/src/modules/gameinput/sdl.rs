@@ -150,6 +150,10 @@ api! {
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
 }
 
+/// `SDL_HINT_OVERRIDE`: ensures our process-safety hints win over environment
+/// overrides when `SDL_SetHintWithPriority` is exported by `SDL3.dll`.
+const SDL_HINT_OVERRIDE: c_int = 2;
+
 /// SDL functions for the playstation extras (`super::playstation`). Looked up
 /// apart from [`Api`]: an `SDL3.dll` without them still gives the pads,
 /// only without the extras.
@@ -163,6 +167,8 @@ struct Extras {
     set_gamepad_player_index: Option<unsafe extern "C" fn(Gamepad, c_int) -> bool>,
     get_gamepad_power_info: Option<unsafe extern "C" fn(Gamepad, *mut c_int) -> c_int>,
     get_hint: Option<unsafe extern "C" fn(*const c_char) -> *const c_char>,
+    set_hint_with_priority:
+        Option<unsafe extern "C" fn(*const c_char, *const c_char, c_int) -> bool>,
     /// A PlayStation touchpad's fingers (`LARP_DS_TOUCHPAD`): how many the
     /// pad has, and where one is (down, x and y in 0..1, pressure).
     get_num_touchpads: Option<unsafe extern "C" fn(Gamepad) -> c_int>,
@@ -186,6 +192,8 @@ impl Extras {
                 get_gamepad_power_info: find(c"SDL_GetGamepadPowerInfo")
                     .map(|f| std::mem::transmute(f)),
                 get_hint: find(c"SDL_GetHint").map(|f| std::mem::transmute(f)),
+                set_hint_with_priority: find(c"SDL_SetHintWithPriority")
+                    .map(|f| std::mem::transmute(f)),
                 get_num_touchpads: find(c"SDL_GetNumGamepadTouchpads").map(|f| std::mem::transmute(f)),
                 get_touchpad_finger: find(c"SDL_GetGamepadTouchpadFinger")
                     .map(|f| std::mem::transmute(f)),
@@ -470,7 +478,14 @@ fn sdl() -> Result<(Api, Extras, String), String> {
         // SDL_Init refuses a process whose entry point is not SDL's without it.
         (api.set_main_ready)();
         for (name, value) in HINTS {
-            (api.set_hint)(name.as_ptr(), value.as_ptr());
+            match extras.set_hint_with_priority {
+                Some(set_with_priority) => {
+                    set_with_priority(name.as_ptr(), value.as_ptr(), SDL_HINT_OVERRIDE);
+                }
+                None => {
+                    (api.set_hint)(name.as_ptr(), value.as_ptr());
+                }
+            }
         }
         if !(api.init)(SDL_INIT_GAMEPAD) {
             let why = api.error();

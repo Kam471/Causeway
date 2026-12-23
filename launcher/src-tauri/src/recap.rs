@@ -75,6 +75,10 @@ pub struct SessionRecap {
     /// No later report of two or more pictures since a refused switch-on.
     pub fg_result39_pending: bool,
     pub fg_paused_lines: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg_resume_resets: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg_gap_resets: Option<u32>,
     /// The provider confirmed activation during this session.
     pub frame_warp_enabled: bool,
     /// largest cumulative warped count from the frame warp telemetry lines
@@ -118,6 +122,12 @@ static EACH_RX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bpresented_each\s*=\s*(\d+)").unwrap());
 static FG_WINDOW_RX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\brecent_samples\s*=\s*(\d+)\s+recent_1x\s*=\s*(\d+)\b(?:\s+foreground_now\s*=\s*(true|false)\b)?").unwrap()
+});
+static FG_RESUME_RESETS_RX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bresume_resets\s*=\s*(\d+)\b").unwrap()
+});
+static FG_GAP_RESETS_RX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bgap_resets\s*=\s*(\d+)\b").unwrap()
 });
 static WARPED_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwarped\s*=\s*(\d+)").unwrap());
 static ORBIT_RX: LazyLock<Regex> =
@@ -266,6 +276,14 @@ impl Acc {
                     r.fg_background_reports += u32::from(focus.as_str() == "false");
                 }
             }
+            if msg.contains("DLSS frame generation: running") {
+                if let Some(n) = FG_RESUME_RESETS_RX.captures(msg).and_then(|c| c[1].parse::<u32>().ok()) {
+                    r.fg_resume_resets = Some(r.fg_resume_resets.map_or(n, |old| old.max(n)));
+                }
+                if let Some(n) = FG_GAP_RESETS_RX.captures(msg).and_then(|c| c[1].parse::<u32>().ok()) {
+                    r.fg_gap_resets = Some(r.fg_gap_resets.map_or(n, |old| old.max(n)));
+                }
+            }
             if n >= 2 {
                 // generating again: an earlier result-39 episode is over
                 r.fg_result39_pending = false;
@@ -370,6 +388,7 @@ impl Acc {
 }
 
 /// Parse one session log's text (what the file pass below feeds line by line).
+#[cfg(test)]
 pub fn parse_recap(text: &str, source_name: &str) -> SessionRecap {
     let mut acc = Acc::default();
     for line in text.lines() {

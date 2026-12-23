@@ -177,7 +177,7 @@ $env:LARP_RAIN_FIX = "1"  # 12-09 (ab-1212: no more 2 s hitch): rainy weather ty
 # --- Extras (12-09): performance items from the Extras package and the Delusion view-finish guard; folded into the daily launcher 12-09 17:25 ---
 $env:LARP_BUFFER_AHEAD = "1"
 $env:LARP_HEAP_AHEAD = "1"
-$env:LARP_COPY_SLABS = "verify"        # author's proven value, with ONE_MAKER
+$env:LARP_COPY_SLABS = "1"             # v73 default (was "verify"): removes sampled zero-check & double-read overhead
 $env:LARP_ONE_MAKER = "1"
 $env:LARP_VIEW_SHAPES = "1"
 $env:LARP_RECORD_SIDE = "1"
@@ -404,6 +404,9 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_DS_RUMBLE_SYNTH = "1"  # opt-in (v72): ducked USB/BT rumble synthesis so motor rumble does not mute game audio haptics
 # $env:LARP_DS_LOW_BATTERY_PULSE = "0"  # on by default (v72): gentle low-battery lightbar pulse when wireless DualSense <= 15%
 # $env:LARP_DS_IDLE_MINUTES = "15"  # opt-in (v72): auto-power-off idle Bluetooth DualSense after N minutes, ignoring gyro (0 = off)
+# --- Layer v73 ---
+# $env:LARP_PRELUDE_COPIES = "1"  # opt-in (v73): record plain buffer drains (<2 MiB, <32 MiB on NVIDIA) inline on the graphics submission
+# $env:LARP_GLOBAL_TABLE_STRIPES = "1"  # opt-in (v73): 64-stripe per-block global descriptor-table lock
 # $env:LARP_SAMPLER_UPSCALER_BIAS = "1"  # opt-in (VODKA texture sharpness): off by default; uncomment to keep the title upscaler LOD bias on material samplers
 # $env:LARP_FULL_REFLECTIONS = "1"  # opt-in graphics (vodka 951d0324): trace reflections on the full grid at every quality level, as Ultra does; costs GPU time
 # $env:LARP_RR_CAMERA_RH = "1"  # opt-in A/B (LMB v0.8.1): right-handed DLSS RR camera matrix splice; algebraically equivalent, off by default
