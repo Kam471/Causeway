@@ -737,7 +737,15 @@ const REMAPPERS: &[(&str, &str)] = &[
     ("joytokey.exe", "JoyToKey"),
     ("antimicrox.exe", "AntiMicroX"),
 ];
-const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner"), ("msiafterburner.exe", "MSI Afterburner")];
+const OVERLAYS: &[(&str, &str)] = &[
+    ("rtss.exe", "RivaTuner"),
+    ("msiafterburner.exe", "MSI Afterburner"),
+    ("discord.exe", "Discord"),
+    ("gameoverlayui.exe", "Steam"),
+    ("obs64.exe", "OBS"),
+    ("nvidia overlay.exe", "NVIDIA"),
+    ("nvcontainer.exe", "NVIDIA"),
+];
 
 fn processes() -> Vec<String> {
     run("tasklist.exe", &["/FO", "CSV", "/NH"])

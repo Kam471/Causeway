@@ -25,6 +25,24 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 72,
+    addedSwitches: [
+      'LARP_GPU_COUNTERS',
+      'LARP_DS_BT_BUFFER_MS',
+      'LARP_DS_BT_MIN_RATE',
+      'LARP_DS_RUMBLE_SYNTH',
+      'LARP_DS_LOW_BATTERY_PULSE',
+      'LARP_DS_IDLE_MINUTES',
+    ],
+    name: 'Glass Coast launcher, DualSense Live Deck, GPU counter guard and BT haptics polish',
+    summary: 'Causeway 2.18.0 redesigns the launcher with the translucent Glass Coast aesthetic, adds a live Pre-Launch Flight-Check Guard, stacked VRAM Headroom Bar, Post-Session Hitch Coach, DualSense Live Deck with live USB/BT/battery telemetry, and registers Layer v72 switches for Windows GPU VRAM counter polling and low-latency wireless DualSense controls.',
+    groups: [
+      { title: 'DualSense wireless and haptics', items: ['Lower default Bluetooth haptics buffer from 255 ms to 64 ms (LARP_DS_BT_BUFFER_MS) with a minimum report-rate guard and 10 s recovery (LARP_DS_BT_MIN_RATE).', 'Add opt-in ducked USB/BT rumble synthesis (LARP_DS_RUMBLE_SYNTH), default-on low-battery lightbar pulse at <= 15% (LARP_DS_LOW_BATTERY_PULSE), and opt-in wireless idle auto-power-off ignoring gyro noise (LARP_DS_IDLE_MINUTES).'] },
+      { title: 'Performance diagnostics and overlay detection', items: ['Add opt-in 10 s Windows GPU counter polling that warns when other apps consume >=300 MiB VRAM (LARP_GPU_COUNTERS).', 'Expand PC Setup overlay detection to flag Discord, Steam, OBS and NVIDIA overlays alongside RTSS and MSI Afterburner.'] },
+      { title: 'Glass Coast launcher innovations', items: ['Refresh the Vodka-derived UI with dark-glass elevated surfaces, tabular numerals, pill rail active indicator and GPU/driver footer badge.', 'Add Pre-Launch Flight-Check Guard with 1-click conflict fixes, live stacked VRAM Headroom Bar, Post-Session Hitch Coach and DualSense Live Deck with 1-click feel presets.'] },
+    ],
+  },
+  {
     version: 71,
     addedSwitches: ['LARP_TITLE_PRIORITY_MAX'],
     name: 'Directslab black-screen fix, Blackwell RT guard, PSO first-bind lock and UI polish',

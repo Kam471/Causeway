@@ -48,6 +48,7 @@ pub(crate) fn f10_open() -> bool {
     mnk::MENU_OPEN.load(Ordering::Relaxed)
 }
 mod gyro;
+mod idle;
 mod pad_tune;
 mod pad_poll;
 mod feel;
@@ -123,6 +124,11 @@ pub fn dualsense_haptics_wireless() -> bool {
 
 pub fn dualsense_bluetooth_enabled() -> bool {
     haptics::bluetooth_enabled()
+}
+
+/// Measured Bluetooth DualSense input-report rate in Hz, if available.
+pub fn dualsense_bt_link_hz() -> Option<u32> {
+    playstation::bt_link_hz()
 }
 
 /// The F10 "Haptics gain" row: the actuator gain in dB, at once.

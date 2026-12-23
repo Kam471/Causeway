@@ -120,7 +120,12 @@ fn resolve_default(s: &Setting, env_override: Option<&str>) -> (String, String) 
         let choice = format!("{short} (launcher)");
         return (short, choice);
     }
-    match s.target.layer_default() {
+    let layer_default = if s.key == "ds_bt_buffer" {
+        Some("64")
+    } else {
+        s.target.layer_default()
+    };
+    match layer_default {
         Some(raw) if !raw.eq_ignore_ascii_case("default") => {
             let short = display_choice(raw);
             let choice = format!("{short} (default)");

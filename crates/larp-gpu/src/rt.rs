@@ -3997,8 +3997,11 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             C[C_COMPACTED_FROM].fetch_add(from.size, Ordering::Relaxed);
             C[C_COMPACTED_TO].fetch_add(n, Ordering::Relaxed);
         }
-        let (from_resource, from_span, from_lease) =
-            (from.resource.clone(), from.span.clone(), from.lease.clone());
+        // Pin the source lease before reading `from.resource`/GPU address or
+        // recording the copy so `compacting` cannot race against an unpinned reader.
+        let from_pin = from.lease.clone().map(ReaderPin::new);
+        let from_resource = from.resource.clone();
+        let from_span = from.span.clone();
         let (from_range, ranges) = (from.range.clone(), from.ranges.clone());
         let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
             gone(m, dest);
@@ -4057,8 +4060,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 l4.ResourceBarrier(&[uav_barrier_for(&resource)]);
             }
         }
-        if let Some(lease) = from_lease {
-            l.hold(Box::new(ReaderPin::new(lease)));
+        if let Some(pin) = from_pin {
+            l.hold(Box::new(pin));
         }
         l.keep(&from_resource);
         l.keep(&resource);

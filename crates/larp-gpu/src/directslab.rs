@@ -95,11 +95,32 @@ pub(crate) enum PoolKind {
 
 /// Statistics for diagnostics / logging: `[live_slabs, slab_bytes, live_slices, slice_bytes]`.
 static STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static REUSED_SLICES: AtomicU64 = AtomicU64::new(0);
+static EXPORTED_LIVE: AtomicU64 = AtomicU64::new(0);
+static EXPORTED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 /// Returns `[live_slabs, slab_bytes, live_slices, slice_bytes]`.
 #[allow(dead_code)]
 pub(crate) fn stats() -> [u64; 4] {
     std::array::from_fn(|i| STATS[i].load(Ordering::Relaxed))
+}
+
+/// Returns a concise summary of `directslab` live, reused, and exported slices.
+pub(crate) fn summary_line() -> String {
+    let s = stats();
+    let reused = REUSED_SLICES.load(Ordering::Relaxed);
+    let exp_live = EXPORTED_LIVE.load(Ordering::Relaxed);
+    let exp_total = EXPORTED_TOTAL.load(Ordering::Relaxed);
+    if s[0] == 0 && s[2] == 0 && exp_total == 0 && !first_fill_on() {
+        return String::new();
+    }
+    format!(
+        "directslab: slabs={} ({:.1} MiB) live_slices={} ({:.1} MiB) reused={reused} exported_live={exp_live} exported_total={exp_total}",
+        s[0],
+        mib(s[1]),
+        s[2],
+        mib(s[3]),
+    )
 }
 
 struct FirstFillCounters {
@@ -155,12 +176,16 @@ pub(crate) fn first_fill_line(phase: &str) {
     let ff = first_fill_stats();
     tracing::info!(
         "rebar_uploaded phase={phase} slabs={} slab_mib={:.3} live_slices={} slice_mib={:.3} \
+         reused={} exported_live={} exported_total={} \
          rebar_uploaded_live={} rebar_uploaded_mib={:.6} rebar_uploaded_direct_fills={} \
          rebar_uploaded_direct_bytes={} rebar_uploaded_placement_fallbacks={} failed_reads={}",
         s[0],
         mib(s[1]),
         s[2],
         mib(s[3]),
+        REUSED_SLICES.load(Ordering::Relaxed),
+        EXPORTED_LIVE.load(Ordering::Relaxed),
+        EXPORTED_TOTAL.load(Ordering::Relaxed),
         ff.live_slices,
         mib(ff.live_slice_bytes),
         ff.fills,
@@ -386,6 +411,10 @@ impl DirectLease {
     fn retire(&self, retired_at: u64) {
         STATS[2].fetch_sub(1, Ordering::Relaxed);
         STATS[3].fetch_sub(self.alloc_len, Ordering::Relaxed);
+        let exported = self.exported.load(Ordering::Relaxed);
+        if exported {
+            EXPORTED_LIVE.fetch_sub(1, Ordering::Relaxed);
+        }
         if self.rebar {
             FIRST_FILLS.live_slices.fetch_sub(1, Ordering::Relaxed);
             FIRST_FILLS.live_slice_bytes.fetch_sub(self.alloc_len, Ordering::Relaxed);
@@ -396,7 +425,7 @@ impl DirectLease {
             offset: self.offset,
             len: self.alloc_len,
             retired_at,
-            reusable: !self.exported.load(Ordering::Relaxed),
+            reusable: !exported,
         });
     }
 }
@@ -487,11 +516,22 @@ fn capture_view_lease_unconditional<R>(make: impl FnOnce() -> R) -> (R, Option<A
     (result, VIEW_LEASE.take().flatten())
 }
 
+fn mark_exported(lease: &Arc<DirectLease>) {
+    if !lease.exported.swap(true, Ordering::Relaxed) {
+        EXPORTED_LIVE.fetch_add(1, Ordering::Relaxed);
+        EXPORTED_TOTAL.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 pub(crate) fn note_view_lease(lease: &Arc<DirectLease>) {
     VIEW_LEASE.with_borrow_mut(|capture| {
         if let Some(held) = capture {
             if let Some(held) = held {
-                assert!(Arc::ptr_eq(held, lease), "a buffer descriptor refers to one direct slab slice");
+                if !Arc::ptr_eq(held, lease) {
+                    // A multi-slice scope cannot hold both leases in a single slot;
+                    // mark the extra slice exported instead of panicking.
+                    mark_exported(lease);
+                }
             } else {
                 *held = Some(lease.clone());
             }
@@ -500,7 +540,7 @@ pub(crate) fn note_view_lease(lease: &Arc<DirectLease>) {
             // address after the Shadow goes away. Reserve the range for
             // the life of that resource. The caller's Arc ensures this store
             // is visible when the final release drops the lease.
-            lease.exported.store(true, Ordering::Relaxed);
+            mark_exported(lease);
         }
     });
 }
@@ -688,6 +728,7 @@ fn alloc_slice(host: &crate::host::Host, kind: PoolKind, alloc_len: u64, first_l
     // exclusively owned by this `DirectAlloc` (either fresh from bump or
     // reclaimed only after `finished >= retired_at`).
     if needs_zero {
+        REUSED_SLICES.fetch_add(1, Ordering::Relaxed);
         let slice_ptr = unsafe { slab_data.add(offset as usize) };
         // SAFETY: exclusively owned write-combined slice; flush WC buffers so
         // the GPU observes zeroes before any shader reads tail padding or
@@ -1044,5 +1085,21 @@ mod tests {
         // Uncaptured descriptor use marks exported so the slice cannot be reused prematurely.
         note_view_lease(&lease);
         assert!(lease.exported.load(Ordering::Relaxed));
+        // A second distinct lease in a single capture scope marks the extra slice exported without panicking.
+        let second = std::mem::ManuallyDrop::new(Arc::new(DirectLease {
+            kind: PoolKind::Uploaded,
+            slab_id: 999_999,
+            offset: ALIGN,
+            alloc_len: ALIGN,
+            rebar: false,
+            exported: AtomicBool::new(false),
+        }));
+        let ((), first_cap) = capture_view_lease_unconditional(|| {
+            note_view_lease(&lease);
+            note_view_lease(&second);
+        });
+        let first_cap = std::mem::ManuallyDrop::new(first_cap.unwrap());
+        assert!(Arc::ptr_eq(&first_cap, &lease));
+        assert!(second.exported.load(Ordering::Relaxed));
     }
 }

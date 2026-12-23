@@ -436,6 +436,10 @@ const INVERTED = [
   'LARP_IDLE_KEY_POLL',
   // VODKA PR #2867 pickup: on in the build, a commented "0" line restores the locked spans path
   'LARP_WATCH_LOCKFREE',
+  // layer v72: on by default, a "0" line turns it off
+  'LARP_DS_LOW_BATTERY_PULSE',
+  // layer v71: on by default, a "0" line turns it off
+  'LARP_PSO_FIRST_BIND_LOCK',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

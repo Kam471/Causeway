@@ -116,14 +116,12 @@ impl Staging {
         let piece = len.max(1).next_multiple_of(16);
         if !self.has_room(piece) {
             let finished = crate::host::finished();
-            let free = self
-                .arenas
-                .iter()
-                .position(|a| a.as_ref().is_some_and(|a| a.usage.reusable(finished)));
-            let Some(i) = free else {
+            let Some((i, reset)) = pick_arena_for_piece(&self.arenas, finished, piece) else {
                 return Err(want(false));
             };
-            self.arenas[i].as_mut().unwrap().used = 0;
+            if reset {
+                self.arenas[i].as_mut().unwrap().used = 0;
+            }
             self.current = Some(i);
         }
         Ok(self.cut_current(piece))
@@ -226,6 +224,27 @@ impl Staging {
     pub(crate) fn trim(&mut self, finished: u64, now: u64) -> Vec<ID3D12Resource> {
         trim_idle_arenas(&mut self.arenas, self.current, finished, now)
     }
+}
+
+fn pick_arena_for_piece<B>(arenas: &[Option<Arena<B>>], finished: u64, piece: u64) -> Option<(usize, bool)> {
+    if let Some(i) = arenas
+        .iter()
+        .position(|a| a.as_ref().is_some_and(|a| a.usage.reusable(finished)))
+    {
+        return Some((i, true));
+    }
+    // No arena is reusable yet: append into the tightest-fit arena that still
+    // has never-issued tail bytes without rewinding any issued bytes.
+    arenas
+        .iter()
+        .enumerate()
+        .filter_map(|(i, slot)| {
+            let arena = slot.as_ref()?;
+            let end = arena.used.checked_add(piece)?;
+            (end <= ARENA).then(|| (ARENA - end, i))
+        })
+        .min()
+        .map(|(_, i)| (i, false))
 }
 
 fn trim_idle_arenas<B>(
@@ -336,6 +355,33 @@ mod tests {
         let _ = staging.cut_with(ARENA_PIECE_MOST, make()).ok().unwrap();
         assert_eq!(staging.arenas.len(), 2);
         assert_eq!(staging.arenas[1].as_ref().unwrap().usage.sent_in, 9);
+    }
+
+    #[test]
+    fn a_busy_tail_can_be_appended_but_never_rewound() {
+        let make = |used: u64, waiting: u32, sent_in: u64| {
+            Some(Arena {
+                buffer: (),
+                data: std::ptr::null_mut(),
+                used,
+                usage: Usage { waiting, sent_in, idle_since: None },
+            })
+        };
+        let mut arenas = vec![
+            make(ARENA - 1024, 1, 10),         // too small for 4096
+            make(ARENA - 16384, 1, 10),        // fits 4096, 12288 left
+            make(ARENA - 8192, 0, 12),         // fits 4096, 4096 left (tightest)
+        ];
+        // None reusable at finished=9: picks the tightest busy tail without resetting.
+        assert_eq!(pick_arena_for_piece(&arenas, 9, 4096), Some((2, false)));
+        // Appending advances used and never rewinds issued bytes.
+        arenas[2].as_mut().unwrap().used += 4096;
+        assert_eq!(arenas[2].as_ref().unwrap().used, ARENA - 4096);
+        // Too large for remaining busy tails: none picked.
+        assert_eq!(pick_arena_for_piece(&arenas, 9, 32768), None);
+        // Once arena 0 is reusable at finished=10, it wins and resets used to 0.
+        arenas[0].as_mut().unwrap().usage.waiting = 0;
+        assert_eq!(pick_arena_for_piece(&arenas, 10, 4096), Some((0, true)));
     }
 
     #[test]

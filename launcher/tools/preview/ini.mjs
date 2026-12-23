@@ -61,6 +61,7 @@ function setup() {
         { key: 'resolution', label: 'Resolution', variable: 'LARP_RESOLUTION', choices: ['3840x1080', '5120x1440'], selected: null },
         { key: 'mouse_speed', label: 'Mouse speed', variable: null, choices: ['50%', '100%', '125%'], selected: 'default' },
         { key: 'ds_lightbar', label: 'Light bar', variable: null, choices: ['off', 'dynamic', 'blue', 'red', 'magenta'], selected: 'default' },
+        { key: 'ds_haptics', label: 'DualSense haptics', variable: 'LARP_DS_HAPTICS', defaultVal: 'on', choices: ['off', 'on'], selected: 'default' },
         { key: 'graphics', label: 'Graphics', variable: 'LARP_GRAPHICS', choices: ['ultra'], selected: 'default' },
       ]
       return menu.map(m => ({ repeated: false, ...m }))
@@ -199,6 +200,19 @@ export async function verifyIniReview(browser, url, mock) {
   assert.deepEqual(await page.evaluate(() => window.requestedRows),
     { stamp: 'first', expected: 'test-revision', expectedFrameRate: '30' })
   assert.equal(await editor.locator('select').count(), 6)
+  // Boolean On/Off segmented toggle row coverage (no extra <select>)
+  const hapticsRow = editor.locator('.f10-item', { hasText: 'DualSense haptics' })
+  assert.equal(await hapticsRow.locator('.f10-bool button').count(), 2)
+  assert.equal(await hapticsRow.locator('[data-f10-val="on"]').getAttribute('aria-pressed'), 'true')
+  assert.equal(await hapticsRow.locator('.f10-reset').count(), 0)
+  await hapticsRow.locator('[data-f10-val="off"]').click()
+  assert.equal(await hapticsRow.locator('[data-f10-val="off"]').getAttribute('aria-pressed'), 'true')
+  assert.equal(await hapticsRow.locator('.f10-reset').count(), 1)
+  assert.ok(!await editor.locator('[data-f10=next]').isDisabled())
+  await hapticsRow.locator('.f10-reset').click()
+  assert.equal(await hapticsRow.locator('[data-f10-val="on"]').getAttribute('aria-pressed'), 'true')
+  assert.equal(await hapticsRow.locator('.f10-reset').count(), 0)
+  assert.ok(await editor.locator('[data-f10=next]').isDisabled())
   const bar = editor.getByLabel('Light bar')
   await bar.selectOption('magenta')
   assert.ok(await editor.locator('.f10-light-magenta').isVisible())

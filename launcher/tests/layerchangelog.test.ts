@@ -82,7 +82,16 @@ test('selects the installed release and the requested number of older ones', () 
   assert.deepEqual(older.previous.map(r => r.version), [28, 27])
   assert.deepEqual(layerNewsFor('v1', 2), { current: null, previous: [] })
   assert.deepEqual(layerNewsFor(null), { current: null, previous: [] })
-  assert.equal(layerRelease(72), undefined)
+  assert.equal(layerRelease(73), undefined)
+  assert.deepEqual(layerRelease(72)?.addedSwitches, [
+    'LARP_GPU_COUNTERS',
+    'LARP_DS_BT_BUFFER_MS',
+    'LARP_DS_BT_MIN_RATE',
+    'LARP_DS_RUMBLE_SYNTH',
+    'LARP_DS_LOW_BATTERY_PULSE',
+    'LARP_DS_IDLE_MINUTES',
+  ])
+  assert.deepEqual(layerNewsFor('v72', 2).previous.map(r => r.version), [71, 70])
   assert.deepEqual(layerRelease(71)?.addedSwitches, ['LARP_TITLE_PRIORITY_MAX'])
   assert.deepEqual(layerNewsFor('v71', 2).previous.map(r => r.version), [70, 69])
   assert.equal(layerRelease(70)?.addedSwitches?.length, 12)
@@ -130,14 +139,14 @@ test('selects the installed release and the requested number of older ones', () 
   assert.deepEqual(layerNewsFor('v53', 2).previous.map(r => r.version), [52, 51])
   assert.deepEqual(layerRelease(53)?.addedSwitches, ['LARP_PAGING_SHED', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS'])
   assert.deepEqual(layerNewsFor('v52', 2).previous.map(r => r.version), [51, 50])
-  for (let n = 47; n <= 71; n++) assert.equal(layerRelease(n)?.version, n)
+  for (let n = 47; n <= 72; n++) assert.equal(layerRelease(n)?.version, n)
   assert.equal(layerRelease(46)?.version, 46)
   assert.equal(layerRelease(45)?.version, 45)
   assert.equal(layerRelease(44)?.version, 44)
 })
 
 test('card label is short and names the build', () => {
-  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v71: /)
+  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v72: /)
 })
 
 test('summary lines lead with the summary, stay capped, and tolerate no release', () => {

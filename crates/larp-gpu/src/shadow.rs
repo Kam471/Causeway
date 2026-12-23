@@ -2147,6 +2147,13 @@ impl Shadow {
         self.gpu + (address - self.start)
     }
 
+    /// The host GPU address of a title address without marking a `directslab`
+    /// slice exported (for alignment checks before deciding whether to bind).
+    #[inline]
+    pub(crate) fn gpu_untracked(&self, address: u64) -> u64 {
+        self.gpu + (address - self.start)
+    }
+
     /// Byte offset of a title address from the start of `self.buffer`
     /// without marking a `directslab` slice exported (for internal uploads
     /// and shape calculations).

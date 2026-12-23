@@ -33,6 +33,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 pub(super) mod bluetooth;
+pub(super) mod link;
+pub(super) mod synth;
 
 // The mixer's output step and its first 17 bytes, the mix group manager and the `PadHaptics` group's index: title data (`larp_title`).
 larp_title::items!("crates-larp-hle-src-modules-gameinput-haptics");
@@ -102,9 +104,23 @@ static PLAYER_RUNNING: AtomicBool = AtomicBool::new(false);
 static NO_ENDPOINT: AtomicBool = AtomicBool::new(false);
 static USB_PLAYING: AtomicBool = AtomicBool::new(false);
 static BT_OUTPUT: AtomicBool = AtomicBool::new(false);
+/// Latest rumble speeds packed as `(high << 16) | low` for `LARP_DS_RUMBLE_SYNTH`.
+static RUMBLE_FOR_SYNTH: AtomicU32 = AtomicU32::new(0);
 // Resolve the switch before installing the mixer callback. That thread must
 // not initialize an environment lookup or wait for a player draining audio.
 static MIXER_GUARD: AtomicBool = AtomicBool::new(true);
+
+pub(super) fn set_rumble_for_synth(low: u16, high: u16) {
+    let packed = u32::from(low) | (u32::from(high) << 16);
+    RUMBLE_FOR_SYNTH.store(packed, Ordering::Relaxed);
+}
+
+pub(super) fn rumble_levels_for_synth() -> (f32, f32) {
+    let packed = RUMBLE_FOR_SYNTH.load(Ordering::Relaxed);
+    let low = (packed & 0xFFFF) as f32 / 65535.0;
+    let high = (packed >> 16) as f32 / 65535.0;
+    (low, high)
+}
 
 fn capture_needed(guard: bool, usb: bool, bluetooth: bool) -> bool {
     !guard || usb || bluetooth
@@ -207,6 +223,7 @@ pub(super) fn take_for_bluetooth(out: &mut [[f32; 2]]) -> Option<(usize, f32)> {
     let mut guard = lock();
     if !bluetooth_output() || !ACTIVE.load(Ordering::Acquire)
         || LIVE_DISABLED.load(Ordering::Acquire) || STOP.load(Ordering::Acquire)
+        || super::playstation::external_mod().streaming
     {
         return None;
     }
@@ -974,6 +991,7 @@ mod player {
             let target = TARGET_FRAMES.min(size);
             let mut frames = vec![[0f32; 2]; size as usize];
             let mut mixed = vec![0f32; size as usize * channels];
+            let mut fused = super::synth::Fused::new();
             let mut logged = Instant::now();
             let (mut played, mut starved) = (0u64, 0u64);
             loop {
@@ -981,6 +999,9 @@ mod player {
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(3));
+                if super::super::playstation::external_mod().streaming {
+                    continue;
+                }
                 let padding = client.GetCurrentPadding()?;
                 if padding >= target {
                     continue;
@@ -1001,13 +1022,35 @@ mod player {
                     }
                     (got, stats)
                 };
+                let (synth_low, synth_high) = if super::synth::enabled() && super::super::rumble_enabled() {
+                    super::rumble_levels_for_synth()
+                } else {
+                    (0.0, 0.0)
+                };
+                let play_count = if got > 0 {
+                    got
+                } else if super::synth::enabled() && fused.is_active(synth_low, synth_high) {
+                    let n = want.min(RATE as usize / 100);
+                    frames[..n].fill([0.0, 0.0]);
+                    n
+                } else {
+                    0
+                };
                 // Nothing to play: let the endpoint run dry (it plays silence)
                 // rather than add latency ahead of the next haptic sound.
-                if got > 0 {
-                    let data = render.GetBuffer(got as u32)?;
+                if play_count > 0 {
                     let gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
-                    let out = &mut mixed[..got * channels];
-                    interleave(&frames[..got], gain, super::super::pad_tune::vibration(), channels, out);
+                    if super::synth::enabled() {
+                        for frame in &mut frames[..play_count] {
+                            frame[0] = (frame[0] * gain).clamp(-1.0, 1.0);
+                            frame[1] = (frame[1] * gain).clamp(-1.0, 1.0);
+                        }
+                        fused.mix(&mut frames[..play_count], synth_low, synth_high);
+                    }
+                    let effective_gain = if super::synth::enabled() { 1.0 } else { gain };
+                    let data = render.GetBuffer(play_count as u32)?;
+                    let out = &mut mixed[..play_count * channels];
+                    interleave(&frames[..play_count], effective_gain, super::super::pad_tune::vibration(), channels, out);
                     if float {
                         std::ptr::copy_nonoverlapping(out.as_ptr(), data.cast::<f32>(), out.len());
                     } else {
@@ -1016,8 +1059,8 @@ mod player {
                             *d = (s * 32767.0) as i16;
                         }
                     }
-                    render.ReleaseBuffer(got as u32, 0)?;
-                    played += got as u64;
+                    render.ReleaseBuffer(play_count as u32, 0)?;
+                    played += play_count as u64;
                 } else if padding == 0 {
                     starved += 1;
                 }

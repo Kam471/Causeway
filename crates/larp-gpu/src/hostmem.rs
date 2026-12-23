@@ -738,9 +738,11 @@ fn card_report(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             )
         },
     );
+    let ds = crate::directslab::summary_line();
+    let ds_part = if ds.is_empty() { String::new() } else { format!("; {ds}") };
     tracing::info!(
         "card memory account{}: on the card {} MB (kept mip textures {} MB, free in the layer's heaps there {} MB), in the \
-         PC's memory {} MB (free in its heaps {} MB); {system};{}",
+         PC's memory {} MB (free in its heaps {} MB); {system}{ds_part};{}",
         if passed { " (the card's use passes its budget)" } else { "" },
         mb(card),
         mb(kept),
@@ -789,9 +791,12 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             )
         },
     );
+    let ds = crate::directslab::summary_line();
+    let ds_part = if ds.is_empty() { String::new() } else { format!("; {ds}") };
+    let ap_part = format!("; {}", crate::poolheap::held_line());
     tracing::debug!(
         "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
-         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}",
+         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}{}{}",
         if passed { ", as the card's use passes its budget" } else { "" },
         mb(card),
         list(Place::Card),
@@ -824,6 +829,8 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             0 => String::new(),
             n => format!("; {n} objects not counted (they took no private data)"),
         },
+        ds_part,
+        ap_part,
         crate::cardmem::line(&a, kept)
     );
 }

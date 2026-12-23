@@ -23,8 +23,31 @@ const DECIMATION: usize = 16;
 const BLOCK: usize = FRAMES * DECIMATION;
 /// 32 frames at 3 kHz.
 const PERIOD: Duration = Duration::from_nanos(1_000_000_000 * FRAMES as u64 / 3000);
-/// Packet 0x11 byte 5: the pad's buffer target (SAxense's value).
-const BUFFER_LENGTH: u8 = 0xFF;
+/// Default packet 0x11 byte 9: the pad's buffer target (`LARP_DS_BT_BUFFER_MS`,
+/// lowered from SAxense's 0xFF ~200 ms target to 64 to cut wireless haptic lag).
+const DEFAULT_BUFFER_LENGTH: u8 = 64;
+const MIN_BUFFER_LENGTH: u8 = 8;
+const MAX_BUFFER_LENGTH: u8 = 255;
+
+/// Parses `LARP_DS_BT_BUFFER_MS` (default `64`, clamped `8..=255`).
+fn parse_buffer_length(raw: Option<&str>) -> u8 {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => DEFAULT_BUFFER_LENGTH,
+        Some(s) => match s.parse::<u32>() {
+            Ok(v) => v.clamp(u32::from(MIN_BUFFER_LENGTH), u32::from(MAX_BUFFER_LENGTH)) as u8,
+            Err(_) => DEFAULT_BUFFER_LENGTH,
+        },
+    }
+}
+
+/// Cached Bluetooth haptics buffer target (`LARP_DS_BT_BUFFER_MS`, default `64`,
+/// clamped `8..=255`).
+pub(in super::super) fn buffer_length() -> u8 {
+    static LEN: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *LEN.get_or_init(|| {
+        parse_buffer_length(std::env::var("LARP_DS_BT_BUFFER_MS").ok().as_deref())
+    })
+}
 /// Consecutive silent reports sent after the last signal (about 2 s), so the
 /// actuators come to rest, before the reader stops writing them.
 const IDLE_REPORTS: u32 = 188;
@@ -52,9 +75,8 @@ fn sample(block: &[[f32; 2]], side: usize, gain: f32, level: f32) -> i8 {
     (mean * level * 127.0).round().clamp(-128.0, 127.0) as i8
 }
 
-/// Builds report `0x32` from 48 kHz frames. `frames` holds at most
-/// [`BLOCK`] frames; missing ones are silence. Returns whether any sample is
-/// nonzero.
+/// Builds report `0x32` from 48 kHz frames using [`buffer_length`].
+#[cfg_attr(not(test), allow(dead_code))]
 fn build(
     seq: u8,
     counter: u8,
@@ -63,22 +85,58 @@ fn build(
     level: f32,
     out: &mut [u8; REPORT_SIZE],
 ) -> bool {
+    build_with_buffer(seq, counter, frames, gain, level, buffer_length(), None, out)
+}
+
+/// Builds report `0x32` from 48 kHz frames with an explicit buffer target and
+/// optional 3 kHz synthesized rumble tones (`LARP_DS_RUMBLE_SYNTH=1`). `frames`
+/// holds at most [`BLOCK`] frames; missing ones are silence. Returns whether
+/// any sample is nonzero.
+#[allow(clippy::too_many_arguments)]
+fn build_with_buffer(
+    seq: u8,
+    counter: u8,
+    frames: &[[f32; 2]],
+    gain: f32,
+    level: f32,
+    buf_len: u8,
+    synth_tones: Option<(&mut super::synth::Tones, f32, f32)>,
+    out: &mut [u8; REPORT_SIZE],
+) -> bool {
     out.fill(0);
     out[0] = REPORT_ID;
     out[1] = (seq & 0x0F) << 4;
     out[2] = 0x11 | 0x80; // packet 0x11, sized
     out[3] = 7;
     out[4] = 0xFE; // microphone session closed
-    out[9] = BUFFER_LENGTH;
+    out[9] = buf_len;
     out[10] = counter;
     out[11] = 0x12 | 0x80; // packet 0x12, sized
     out[12] = (FRAMES * 2) as u8;
     let mut signal = false;
-    for (i, block) in frames.chunks(DECIMATION).take(FRAMES).enumerate() {
-        for side in 0..2 {
-            let s = sample(block, side, gain, level);
-            out[PCM_OFFSET + i * 2 + side] = s as u8;
-            signal |= s != 0;
+    let mut synth = synth_tones;
+    let mut chunks = frames.chunks(DECIMATION);
+    for i in 0..FRAMES {
+        let block = chunks.next().unwrap_or(&[]);
+        if let Some((tones, low, high)) = synth.as_mut() {
+            let game = [
+                block.iter().map(|f| (f[0] * gain).clamp(-1.0, 1.0)).sum::<f32>()
+                    / DECIMATION as f32,
+                block.iter().map(|f| (f[1] * gain).clamp(-1.0, 1.0)).sum::<f32>()
+                    / DECIMATION as f32,
+            ];
+            let mixed = tones.mix_sample(game, *low, *high);
+            for (side, val) in mixed.into_iter().enumerate() {
+                let s = (val * level * 127.0).round().clamp(-128.0, 127.0) as i8;
+                out[PCM_OFFSET + i * 2 + side] = s as u8;
+                signal |= s != 0;
+            }
+        } else {
+            for side in 0..2 {
+                let s = sample(block, side, gain, level);
+                out[PCM_OFFSET + i * 2 + side] = s as u8;
+                signal |= s != 0;
+            }
         }
     }
     let crc = crc32(&out[..CRC_OFFSET]);
@@ -93,6 +151,7 @@ pub(in super::super) struct BtHaptics {
     next: Option<Instant>,
     idle: u32,
     frames: Box<[[f32; 2]; BLOCK]>,
+    tones: super::synth::Tones,
 }
 
 impl Default for BtHaptics {
@@ -103,6 +162,7 @@ impl Default for BtHaptics {
             next: None,
             idle: IDLE_REPORTS,
             frames: Box::new([[0.0; 2]; BLOCK]),
+            tones: super::synth::Tones::new(),
         }
     }
 }
@@ -149,13 +209,37 @@ impl BtHaptics {
         } else {
             due + PERIOD
         });
-        let (got, gain) = take(&mut self.frames[..]).unwrap_or((0, 0.0));
+        let taken = take(&mut self.frames[..]);
+        let (got, gain) = taken.unwrap_or((0, 0.0));
         let got = got.min(BLOCK);
-        if got == 0 && self.idle >= IDLE_REPORTS {
+        let synth_on = taken.is_some()
+            && super::synth::enabled()
+            && super::super::rumble_enabled();
+        let (synth_low, synth_high) = if synth_on {
+            super::rumble_levels_for_synth()
+        } else {
+            (0.0, 0.0)
+        };
+        let synth_active = synth_low > 0.0 || synth_high > 0.0;
+        if got == 0 && !synth_active && self.idle >= IDLE_REPORTS {
             return false;
         }
         let level = super::super::pad_tune::vibration();
-        let signal = build(self.seq, self.counter, &self.frames[..got], gain, level, out);
+        let synth_arg = if synth_on {
+            Some((&mut self.tones, synth_low, synth_high))
+        } else {
+            None
+        };
+        let signal = build_with_buffer(
+            self.seq,
+            self.counter,
+            &self.frames[..got],
+            gain,
+            level,
+            buffer_length(),
+            synth_arg,
+            out,
+        );
         if signal {
             self.idle = 0;
         } else if self.idle >= IDLE_REPORTS {
@@ -176,7 +260,7 @@ mod tests {
     #[test]
     fn a_silent_report_has_the_known_layout_and_crc() {
         let mut out = [0u8; REPORT_SIZE];
-        assert!(!build(0, 0, &[], 1.0, 1.0, &mut out));
+        assert!(!build_with_buffer(0, 0, &[], 1.0, 1.0, 0xFF, None, &mut out));
         assert_eq!(
             &out[..13],
             &[0x32, 0, 0x91, 7, 0xFE, 0, 0, 0, 0, 0xFF, 0, 0x92, 64]
@@ -187,6 +271,25 @@ mod tests {
             u32::from_le_bytes(out[CRC_OFFSET..].try_into().unwrap()),
             0x26E2_0C96
         );
+    }
+
+    #[test]
+    fn buffer_length_defaults_to_64_and_clamps_to_8_through_255() {
+        assert_eq!(parse_buffer_length(None), 64);
+        assert_eq!(parse_buffer_length(Some("")), 64);
+        assert_eq!(parse_buffer_length(Some("invalid")), 64);
+        assert_eq!(parse_buffer_length(Some("-5")), 64);
+        assert_eq!(parse_buffer_length(Some("0")), 8);
+        assert_eq!(parse_buffer_length(Some("7")), 8);
+        assert_eq!(parse_buffer_length(Some("8")), 8);
+        assert_eq!(parse_buffer_length(Some(" 32 ")), 32);
+        assert_eq!(parse_buffer_length(Some("64")), 64);
+        assert_eq!(parse_buffer_length(Some("255")), 255);
+        assert_eq!(parse_buffer_length(Some("999")), 255);
+
+        let mut out = [0u8; REPORT_SIZE];
+        build(0, 0, &[], 1.0, 1.0, &mut out);
+        assert_eq!(out[9], buffer_length());
     }
 
     #[test]

@@ -1327,10 +1327,200 @@ fn motors_stopping(sent: (u16, u16), wanted: (u16, u16)) -> bool {
     wanted == (0, 0) && sent != (0, 0)
 }
 
+/// Whether `dualsense-ps5.dll` is already loaded in the process and exports
+/// lightbar or streaming control hooks. Checked once without loading anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ExternalMod {
+    pub lights: bool,
+    pub streaming: bool,
+}
+
+#[cfg(windows)]
+pub(super) fn external_mod() -> ExternalMod {
+    static FOUND: std::sync::OnceLock<ExternalMod> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let name: Vec<u16> = "dualsense-ps5.dll\0".encode_utf16().collect();
+        // SAFETY: queries an already-loaded module only; never loads or frees it.
+        let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+        if module.is_null() {
+            return ExternalMod::default();
+        }
+        // SAFETY: `module` is a live loaded module in this process.
+        let lights = unsafe { GetProcAddress(module, c"dualsense_ps5_lights".as_ptr().cast()) }.is_some();
+        let streaming = unsafe { GetProcAddress(module, c"dualsense_ps5_streaming".as_ptr().cast()) }.is_some();
+        if lights || streaming {
+            tracing::info!(
+                lights,
+                streaming,
+                "DualSense: detected dualsense-ps5.dll; yielding owned lights/haptics to avoid double-driving the pad"
+            );
+        }
+        ExternalMod { lights, streaming }
+    })
+}
+
+#[cfg(not(windows))]
+pub(super) fn external_mod() -> ExternalMod {
+    ExternalMod::default()
+}
+
+/// Latest measured Bluetooth DualSense input-report rate in Hz (`0` = unknown / USB).
+static BT_LINK_HZ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(super) fn bt_link_hz() -> Option<u32> {
+    match BT_LINK_HZ.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        hz => Some(hz),
+    }
+}
+
+/// Parsed DualSense battery telemetry from a full `0x01` (USB) or `0x31` (BT) report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Battery {
+    pub pct: u8,
+    pub charging: bool,
+    pub discharging: bool,
+}
+
+/// Extracts battery percentage (`0..=100`, clamped from Sony's `0..=10` nibble)
+/// and charge status from a full DualSense input report.
+pub(super) fn parse_dualsense_battery(report: &[u8], bluetooth: bool) -> Option<Battery> {
+    let offset = match (*report.first()?, bluetooth) {
+        (0x01, false) => 53,
+        (0x31, true) => 54,
+        _ => return None,
+    };
+    let status = *report.get(offset)?;
+    let raw_level = status & 0x0F;
+    let pct = raw_level.min(10) * 10;
+    let power = (status >> 4) & 0x0F;
+    Some(Battery {
+        pct,
+        charging: power == 0x01,
+        discharging: power == 0x00,
+    })
+}
+
+/// Extracts the DualSense mic-mute button state (pressed = `true`) from an input report.
+pub(super) fn parse_dualsense_mute(report: &[u8], bluetooth: bool) -> Option<bool> {
+    let (_, _, buttons) = report_offsets(Sony::DualSense, *report.first()?, bluetooth)?;
+    let b2 = *report.get(buttons + 2)?;
+    Some(b2 & 0x04 != 0)
+}
+
+/// `LARP_DS_LOW_BATTERY_PULSE` (default on; `0`/`off` disables).
+pub(super) fn low_battery_pulse_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DS_LOW_BATTERY_PULSE"))
+}
+
+/// Gentle amber/red slow pulse colour when discharging at <= 15% battery.
+pub(super) fn low_battery_color(elapsed_ms: u64) -> [u8; 3] {
+    // 2.4 s smooth sine pulse between deep red and warm amber.
+    let phase = (elapsed_ms % 2400) as f32 / 2400.0 * std::f32::consts::TAU;
+    let t = (phase.sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+    let lerp = |a: u8, b: u8| -> u8 { (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8 };
+    [lerp(0x50, 0xB8), lerp(0x06, 0x44), 0x00]
+}
+
+/// Snapshot written atomically to `<LARP_DATA_DIR>/pad-status.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StatusSnapshot {
+    pub name: &'static str,
+    pub bluetooth: bool,
+    pub battery_pct: Option<u8>,
+    pub charging: bool,
+    pub bt_link_hz: Option<u32>,
+    pub haptics_active: bool,
+}
+
+impl StatusSnapshot {
+    fn to_json(self, updated_unix_ms: u64) -> String {
+        let transport = if self.bluetooth { "bt" } else { "usb" };
+        let battery = match self.battery_pct {
+            Some(p) => p.to_string(),
+            None => "null".to_owned(),
+        };
+        let hz = match self.bt_link_hz {
+            Some(h) => h.to_string(),
+            None => "null".to_owned(),
+        };
+        format!(
+            "{{\"name\":\"{}\",\"transport\":\"{}\",\"batteryPct\":{},\"charging\":{},\"btLinkHz\":{},\"hapticsActive\":{},\"updatedUnixMs\":{}}}",
+            self.name, transport, battery, self.charging, hz, self.haptics_active, updated_unix_ms
+        )
+    }
+}
+
+/// Writes `pad-status.json` atomically on state change or at most every 5 s.
+pub(super) struct StatusWriter {
+    path: Option<std::path::PathBuf>,
+    last: Option<StatusSnapshot>,
+    last_written: Option<std::time::Instant>,
+}
+
+impl StatusWriter {
+    const MIN_REFRESH: std::time::Duration = std::time::Duration::from_secs(5);
+
+    pub(super) fn from_env() -> Self {
+        let path = std::env::var_os("LARP_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(|dir| std::path::PathBuf::from(dir).join("pad-status.json"));
+        Self::new(path)
+    }
+
+    pub(super) fn new(path: Option<std::path::PathBuf>) -> Self {
+        Self {
+            path,
+            last: None,
+            last_written: None,
+        }
+    }
+
+    pub(super) fn update(&mut self, snap: StatusSnapshot, now: std::time::Instant) {
+        let changed = self.last != Some(snap);
+        let due = self.last_written.is_none_or(|t| now.saturating_duration_since(t) >= Self::MIN_REFRESH);
+        if !changed && !due {
+            return;
+        }
+        self.last = Some(snap);
+        self.last_written = Some(now);
+        let Some(path) = self.path.as_ref() else {
+            return;
+        };
+        let updated_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let json = snap.to_json(updated_ms);
+        let tmp = path.with_extension("json.tmp");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::write(&tmp, json.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.last = None;
+        self.last_written = None;
+        if let Some(path) = self.path.as_ref() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// The centre player LED: the control flag and the pattern (Player 1).
 pub(super) fn set_player_indicator(common: &mut [u8], active: bool) {
     common[1] |= 0x10;
     common[43] = if active { 0x04 } else { 0 };
+}
+
+/// Sets the DualSense mic-mute LED control bit (`valid_flag1 |= 0x01`) and state.
+pub(super) fn set_mute_led(common: &mut [u8], muted: bool) {
+    common[1] |= 0x01;
+    common[8] = u8::from(muted);
 }
 
 /// `rumble_report_with_lightbar` plus the DualSense player LED: `None` leaves
@@ -1346,6 +1536,34 @@ pub(super) fn rumble_report_player(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
     player: Option<bool>,
+    stop_motors: bool,
+) -> Vec<u8> {
+    rumble_report_full(
+        pad,
+        bluetooth,
+        length,
+        low,
+        high,
+        triggers,
+        lightbar,
+        player,
+        None,
+        stop_motors,
+    )
+}
+
+/// Full DualSense/DualShock 4 output report builder including optional mic-mute LED.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rumble_report_full(
+    pad: Sony,
+    bluetooth: bool,
+    length: usize,
+    low: u16,
+    high: u16,
+    triggers: Triggers,
+    lightbar: Option<[u8; 3]>,
+    player: Option<bool>,
+    mute_led: Option<bool>,
     stop_motors: bool,
 ) -> Vec<u8> {
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
@@ -1390,6 +1608,11 @@ pub(super) fn rumble_report_player(
     r[motors] = high;
     r[motors + 1] = low;
     if pad == Sony::DualSense {
+        if let Some(muted) = mute_led
+            && r.len() > common + 8
+        {
+            set_mute_led(&mut r[common..], muted);
+        }
         if let Some(active) = player
             && r.len() > common + 43
         {
@@ -1541,8 +1764,9 @@ pub(super) fn in_path(path: &str) -> Option<Sony> {
 
 #[cfg(windows)]
 mod host {
-    use super::super::haptics;
+    use super::super::{haptics, idle};
     use haptics::bluetooth::{BtHaptics, REPORT_SIZE};
+    use haptics::link::{Check as LinkCheck, Verdict as LinkVerdict, Watch as LinkWatch};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex, Once, PoisonError};
     use std::time::{Duration, Instant};
@@ -1571,9 +1795,11 @@ mod host {
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use super::{
-        DONGLE, PadState, SONY, Sony, Triggers, apply_split_click, dongle_empty, effect_off, lightbar,
-        mac, motors_stopping, parse, raw_clicks, resolve_trigger_transition, rumble_report_player,
-        serial_mac, triggers,
+        Battery, DONGLE, PadState, SONY, Sony, StatusSnapshot, StatusWriter, Triggers,
+        apply_split_click, dongle_empty, effect_off, external_mod, lightbar, low_battery_color,
+        low_battery_pulse_on, mac, motors_stopping, parse, parse_dualsense_battery,
+        parse_dualsense_mute, raw_clicks, resolve_trigger_transition, rumble_report_full,
+        rumble_report_player, serial_mac, triggers,
     };
 
     /// How often to look for newly connected pads.
@@ -1618,19 +1844,124 @@ mod host {
     /// and a log line each time) while that pad stays open.
     static TWINS: Mutex<Vec<(Vec<u16>, [u8; 6])>> = Mutex::new(Vec::new());
 
+    /// Non-blocking overlapped input reader attached to a [`Sink`] handle so
+    /// `sink_loop` can probe Bluetooth link rate, battery, mute button, and
+    /// idle activity without ever blocking output writes.
+    struct SinkInput {
+        handle: usize,
+        event: usize,
+        buf: Box<[u8]>,
+        overlapped: Box<OVERLAPPED>,
+        pending: bool,
+    }
+
+    // SAFETY: `SinkInput` uniquely owns its event handle, heap `OVERLAPPED`,
+    // and input buffer; access is serialized by `SINKS` mutex and any pending
+    // overlapped read is cancelled and completed before drop.
+    unsafe impl Send for SinkInput {}
+
+    impl SinkInput {
+        fn new(handle: HANDLE, input_len: usize) -> Option<Self> {
+            if input_len == 0 {
+                return None;
+            }
+            // SAFETY: unnamed manual-reset event; no security attributes.
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if event.is_null() {
+                return None;
+            }
+            // SAFETY: zero-initialized overlapped structure owned on the heap.
+            let overlapped = Box::new(unsafe { std::mem::zeroed::<OVERLAPPED>() });
+            let mut reader = Self {
+                handle: handle as usize,
+                event: event as usize,
+                buf: vec![0u8; input_len].into_boxed_slice(),
+                overlapped,
+                pending: false,
+            };
+            reader.start();
+            Some(reader)
+        }
+
+        fn start(&mut self) {
+            if self.pending {
+                return;
+            }
+            // SAFETY: reset overlapped before starting a new ReadFile.
+            unsafe {
+                *self.overlapped = std::mem::zeroed();
+                self.overlapped.hEvent = self.event as HANDLE;
+                let started = ReadFile(
+                    self.handle as HANDLE,
+                    self.buf.as_mut_ptr(),
+                    self.buf.len() as u32,
+                    std::ptr::null_mut(),
+                    &mut *self.overlapped,
+                );
+                if started != 0 || GetLastError() == ERROR_IO_PENDING {
+                    self.pending = true;
+                }
+            }
+        }
+
+        /// Drains up to `max_reports` immediately available input reports.
+        fn drain(&mut self, max_reports: usize, mut on_report: impl FnMut(&[u8])) {
+            for _ in 0..max_reports {
+                if !self.pending {
+                    self.start();
+                    if !self.pending {
+                        break;
+                    }
+                }
+                let mut got = 0;
+                // SAFETY: zero-ms poll of the pending overlapped ReadFile.
+                let done = unsafe {
+                    GetOverlappedResultEx(self.handle as HANDLE, &*self.overlapped, &mut got, 0, 0)
+                };
+                if done == 0 {
+                    break;
+                }
+                self.pending = false;
+                if got > 0 {
+                    on_report(&self.buf[..got as usize]);
+                }
+                self.start();
+            }
+        }
+    }
+
+    impl Drop for SinkInput {
+        fn drop(&mut self) {
+            // SAFETY: cancel and wait before freeing `buf` / `overlapped` / `event`.
+            unsafe {
+                if self.pending {
+                    let mut got = 0;
+                    CancelIoEx(self.handle as HANDLE, &*self.overlapped);
+                    GetOverlappedResult(self.handle as HANDLE, &*self.overlapped, &mut got, 1);
+                    self.pending = false;
+                }
+                let _ = CloseHandle(self.event as HANDLE);
+            }
+        }
+    }
+
     /// The output-only link to a DualSense used while audio haptics
     /// (`LARP_DS_HAPTICS=1`) owns the pad's channels 3/4. SDL keeps its own
     /// read/write handle; Windows allows another one because both are opened
     /// with FILE_SHARE_READ|FILE_SHARE_WRITE (SDL's hidapi uses the same).
     struct Sink {
+        input: Option<SinkInput>,
         handle: usize,
         event: usize,
         bluetooth: bool,
         output: usize,
+        mac: Option<[u8; 6]>,
     }
 
     impl Drop for Sink {
         fn drop(&mut self) {
+            // Cancel and finish the input read before closing `handle`.
+            self.input = None;
             // SAFETY: ours, opened here; each closed once.
             unsafe {
                 let _ = CloseHandle(self.event as HANDLE);
@@ -1697,6 +2028,7 @@ mod host {
 
     fn sink_loop() {
         let mut sent = (0u16, 0u16);
+        let mut sent_synth_mode = false;
         // Causeway uses SDL for input and an existing native output link
         // for motors. Use this thread for the actuator samples too. A
         // second HID writer in the input reader would miss SDL-only pads.
@@ -1705,7 +2037,21 @@ mod host {
         let mut retry: Option<Instant> = None;
         let mut announced = false;
         let mut warned = false;
+        let start = Instant::now();
+        let min_rate = haptics::link::min_rate();
+        let mut link_check = LinkCheck::new(min_rate, start);
+        let mut link_watch = LinkWatch::new();
+        let mut link_parked_logged = false;
+        let mut idle_timer = idle::IdleTimer::new(idle::configured_minutes(), start);
+        let mut battery: Option<Battery> = None;
+        let mut mute_down = false;
+        let mut muted = false;
+        let mut mute_dirty = false;
+        let mut last_pulse = start;
+        let mut status_writer = StatusWriter::from_env();
+        let ext = external_mod();
         loop {
+            let now = Instant::now();
             if SINK_STOP.load(Ordering::Relaxed) {
                 if let Some(stream) = wireless.as_mut()
                     && stream.silence(&mut report)
@@ -1713,13 +2059,16 @@ mod host {
                     let _ = write_wireless(&report);
                 }
                 haptics::set_bluetooth_output(false);
+                haptics::set_rumble_for_synth(0, 0);
+                super::BT_LINK_HZ.store(0, Ordering::Relaxed);
+                status_writer.clear();
                 let _ = write_sinks(0, 0, true);
                 SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 SINK_READY.store(false, Ordering::Relaxed);
                 return;
             }
             if REFRESH_OUTPUT.swap(false, Ordering::AcqRel)
-                || retry.is_some_and(|at| Instant::now() >= at)
+                || retry.is_some_and(|at| now >= at)
             {
                 // New connection, or a report failed and its retry delay
                 // elapsed. A reconnected pad always gets a fresh sequence.
@@ -1727,14 +2076,23 @@ mod host {
                 wireless = None;
                 SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 SINK_READY.store(false, Ordering::Relaxed);
+                super::BT_LINK_HZ.store(0, Ordering::Relaxed);
+                status_writer.clear();
                 sent = (0, 0);
                 retry = None;
+                link_check.reset(now);
+                link_watch.reset();
+                link_parked_logged = false;
+                idle_timer.reset(now);
+                battery = None;
             }
             if SINKS.lock().unwrap_or_else(PoisonError::into_inner).is_empty() {
                 let sinks = open_sinks();
                 if sinks.is_empty() {
                     haptics::note_usb_link(false);
                     SINK_READY.store(false, Ordering::Relaxed);
+                    super::BT_LINK_HZ.store(0, Ordering::Relaxed);
+                    status_writer.clear();
                     if !SINK_SAID.swap(true, Ordering::Relaxed) {
                         tracing::warn!(
                             "audio haptics: no DualSense HID device opened for output beside SDL; rumble keeps using SDL, whose packets disable audio haptics while they play"
@@ -1745,27 +2103,179 @@ mod host {
                 }
                 *SINKS.lock().unwrap_or_else(PoisonError::into_inner) = sinks;
                 SINK_READY.store(true, Ordering::Relaxed);
+                link_check.reset(now);
+                link_watch.reset();
+                link_parked_logged = false;
+                idle_timer.reset(now);
                 if retry.is_none() {
                     wireless = wireless_link();
                     announced = false;
                 }
             }
-            let wanted = *SINK_WANTED.lock().unwrap_or_else(PoisonError::into_inner);
-            if wanted != sent {
-                let stop = motors_stopping(sent, wanted);
-                if !write_sinks(wanted.0, wanted.1, stop) {
-                    // The pad went away: close what is left and look again.
-                    SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
-                    SINK_READY.store(false, Ordering::Relaxed);
-                    haptics::set_bluetooth_output(false);
-                    wireless = None;
-                    sent = (0, 0);
-                    continue;
+            // Non-blocking input poll for BT link rate, battery, mute LED, and idle off.
+            let (has_bt, has_usb, bt_mac) = {
+                let mut sinks = SINKS.lock().unwrap_or_else(PoisonError::into_inner);
+                let has_bt = sinks.iter().any(|s| s.bluetooth);
+                let has_usb = sinks.iter().any(|s| !s.bluetooth);
+                let bt_mac = sinks.iter().find(|s| s.bluetooth).and_then(|s| s.mac);
+                for sink in sinks.iter_mut() {
+                    let is_bt = sink.bluetooth;
+                    if let Some(reader) = sink.input.as_mut() {
+                        reader.drain(64, |buf| {
+                            if is_bt {
+                                let _ = link_check.note_report(now);
+                                if matches!(link_check.verdict(), LinkVerdict::Fast(_))
+                                    && link_watch.note_report(now)
+                                {
+                                    if !link_parked_logged {
+                                        tracing::warn!(
+                                            "DualSense Bluetooth haptics: link stalled; parking for 10 s before re-probe"
+                                        );
+                                        link_parked_logged = true;
+                                    }
+                                    haptics::set_bluetooth_output(false);
+                                    wireless = None;
+                                }
+                                if let Some(snap) = idle::snapshot_from_dualsense_report(buf, true) {
+                                    idle_timer.note_report(snap, now);
+                                }
+                            }
+                            if let Some(b) = parse_dualsense_battery(buf, is_bt) {
+                                battery = Some(b);
+                            }
+                            if let Some(pressed) = parse_dualsense_mute(buf, is_bt) {
+                                if pressed && !mute_down {
+                                    muted = !muted;
+                                    mute_dirty = true;
+                                }
+                                mute_down = pressed;
+                            }
+                        });
+                    }
                 }
-                sent = wanted;
+                (has_bt, has_usb, bt_mac)
+            };
+            // Advance BT link-rate probe & stall watch / auto-recovery.
+            if has_bt {
+                let verdict = link_check.poll(now);
+                super::BT_LINK_HZ.store(link_check.measured_hz().unwrap_or(0), Ordering::Relaxed);
+                match verdict {
+                    LinkVerdict::Slow(hz) => {
+                        if wireless.is_some() {
+                            if !link_parked_logged {
+                                tracing::warn!(
+                                    hz,
+                                    min_hz = min_rate,
+                                    "DualSense Bluetooth haptics: slow link; parking for 10 s before re-probe"
+                                );
+                                link_parked_logged = true;
+                            }
+                            link_watch.park(now);
+                            haptics::set_bluetooth_output(false);
+                            wireless = None;
+                        }
+                    }
+                    LinkVerdict::Fast(_) => {
+                        if link_watch.poll(now) {
+                            if !link_parked_logged {
+                                tracing::warn!(
+                                    "DualSense Bluetooth haptics: link stalled; parking for 10 s before re-probe"
+                                );
+                                link_parked_logged = true;
+                            }
+                            haptics::set_bluetooth_output(false);
+                            wireless = None;
+                        }
+                    }
+                    LinkVerdict::Pending | LinkVerdict::Unseen => {}
+                }
+                if link_watch.take_recheck_ready(now) {
+                    link_check.reset(now);
+                    link_parked_logged = false;
+                    if wireless.is_none() && haptics::bluetooth_enabled() && !ext.streaming {
+                        tracing::info!("DualSense Bluetooth haptics: re-probing link rate");
+                        wireless = wireless_link();
+                    }
+                }
+                // Idle auto-power-off (Bluetooth DualSense with known MAC only).
+                if let Some(mac) = bt_mac
+                    && idle_timer.expired(now)
+                {
+                    tracing::info!(
+                        minutes = idle::configured_minutes(),
+                        "DualSense idle timeout expired; disconnecting Bluetooth pad"
+                    );
+                    let _ = idle::disconnect_bluetooth_device(mac);
+                    idle_timer.reset(now);
+                }
+            } else {
+                super::BT_LINK_HZ.store(0, Ordering::Relaxed);
+            }
+            // Publish live pad-status.json snapshot (throttled inside StatusWriter).
+            status_writer.update(
+                StatusSnapshot {
+                    name: "DualSense",
+                    bluetooth: has_bt && !has_usb,
+                    battery_pct: battery.map(|b| b.pct),
+                    charging: battery.is_some_and(|b| b.charging),
+                    bt_link_hz: if has_bt { link_check.measured_hz() } else { None },
+                    haptics_active: haptics::active() && !ext.streaming,
+                },
+                now,
+            );
+            // Rumble handling (opt-in synthesized rumble keeps audio haptics active).
+            let wanted = *SINK_WANTED.lock().unwrap_or_else(PoisonError::into_inner);
+            haptics::set_rumble_for_synth(wanted.0, wanted.1);
+            let use_synth = haptics::synth::enabled() && haptics::active() && !ext.streaming;
+            if use_synth {
+                if !sent_synth_mode && sent != (0, 0) {
+                    let _ = write_sinks(0, 0, true);
+                    sent = (0, 0);
+                }
+                sent_synth_mode = true;
+            } else {
+                sent_synth_mode = false;
+                if wanted != sent {
+                    let stop = motors_stopping(sent, wanted);
+                    if !write_sinks(wanted.0, wanted.1, stop) {
+                        // The pad went away: close what is left and look again.
+                        SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                        SINK_READY.store(false, Ordering::Relaxed);
+                        haptics::set_bluetooth_output(false);
+                        super::BT_LINK_HZ.store(0, Ordering::Relaxed);
+                        status_writer.clear();
+                        wireless = None;
+                        sent = (0, 0);
+                        continue;
+                    }
+                    sent = wanted;
+                }
+            }
+            // Mute LED sync & low-battery pulse (yields to explicit lightbar / external mod).
+            let pulse_active = low_battery_pulse_on()
+                && !ext.lights
+                && lightbar().is_none()
+                && battery.is_some_and(|b| b.discharging && b.pct <= 15);
+            let pulse_due = pulse_active && now.saturating_duration_since(last_pulse) >= Duration::from_millis(100);
+            if mute_dirty || pulse_due {
+                let (low_out, high_out) = if use_synth { (0, 0) } else { sent };
+                let color = if pulse_due {
+                    last_pulse = now;
+                    Some(low_battery_color(now.saturating_duration_since(start).as_millis() as u64))
+                } else {
+                    None
+                };
+                let mute_opt = if mute_dirty {
+                    mute_dirty = false;
+                    Some(muted)
+                } else {
+                    None
+                };
+                let _ = write_sinks_extra(low_out, high_out, false, color, mute_opt);
             }
             let mut wait = Duration::from_millis(5);
-            if let Some(stream) = wireless.as_mut()
+            if !ext.streaming
+                && let Some(stream) = wireless.as_mut()
                 && haptics::bluetooth_output()
             {
                 if stream.poll(Instant::now(), &mut report, haptics::take_for_bluetooth) {
@@ -1797,7 +2307,7 @@ mod host {
             (sinks.iter().any(|s| !s.bluetooth), sinks.iter().any(|s| s.bluetooth))
         };
         haptics::note_usb_link(usb);
-        let open = haptics::bluetooth_enabled() && bluetooth;
+        let open = haptics::bluetooth_enabled() && bluetooth && !external_mod().streaming;
         haptics::set_bluetooth_output(open);
         if open {
             haptics::on_playstation_connected();
@@ -1874,27 +2384,47 @@ mod host {
         // The Bluetooth HID service in the path; reports longer than USB's
         // 64 bytes are Bluetooth's too.
         let bluetooth = text.contains("{00001124-") || reports.output > 64;
+        let mut feature_buf = reports.feature;
+        let bt_mac = if bluetooth {
+            address(handle, Sony::DualSense, true, &mut feature_buf)
+        } else {
+            None
+        };
+        let input = SinkInput::new(handle, reports.input.len());
         Some(Sink {
+            input,
             handle: handle as usize,
             event: event as usize,
             bluetooth,
             output: reports.output,
+            mac: bt_mac,
         })
     }
 
     /// Writes the motors to every open link; `false` when one did not take it.
     fn write_sinks(low: u16, high: u16, stop_motors: bool) -> bool {
+        write_sinks_extra(low, high, stop_motors, None, None)
+    }
+
+    fn write_sinks_extra(
+        low: u16,
+        high: u16,
+        stop_motors: bool,
+        lightbar_override: Option<[u8; 3]>,
+        mute_led: Option<bool>,
+    ) -> bool {
         let mut sinks = SINKS.lock().unwrap_or_else(PoisonError::into_inner);
         for sink in sinks.iter_mut() {
-            let report = rumble_report_player(
+            let report = rumble_report_full(
                 Sony::DualSense,
                 sink.bluetooth,
                 sink.output,
                 low,
                 high,
                 Triggers::default(),
+                lightbar_override,
                 None,
-                None,
+                mute_led,
                 stop_motors,
             );
             if !write(sink.handle as HANDLE, sink.event as HANDLE, &report) {
@@ -2151,7 +2681,7 @@ mod host {
             let raw = handle as usize;
             if let Err(error) = std::thread::Builder::new()
                 .name("PlayStation pad reader".into())
-                .spawn(move || read(raw as HANDLE, id, link, reports))
+                .spawn(move || read(raw as HANDLE, id, link, mac, reports))
             {
                 {
                     let mut pads = lock();
@@ -2178,7 +2708,7 @@ mod host {
     /// reports it sends the pad the motor speeds the title asked for, when
     /// they changed: here rather than on the title's thread, which a write
     /// to a pad that went quiet would hold up.
-    fn read(handle: HANDLE, id: u64, link: Link, mut reports: Reports) {
+    fn read(handle: HANDLE, id: u64, link: Link, bt_mac: Option<[u8; 6]>, mut reports: Reports) {
         let Link {
             pad: kind,
             dongle,
@@ -2199,6 +2729,16 @@ mod host {
         let touchpad_mode = super::super::touchpad::mode();
         let mut touchpad = super::super::touchpad::TouchpadTracker::new();
         let mut full_hold = super::FullHold::default();
+        let start = Instant::now();
+        let mut link_check = LinkCheck::new(haptics::link::min_rate(), start);
+        let mut idle_timer = idle::IdleTimer::new(idle::configured_minutes(), start);
+        let mut battery: Option<Battery> = None;
+        let mut mute_down = false;
+        let mut muted = false;
+        let mut mute_dirty = false;
+        let mut last_pulse = start;
+        let mut status_writer = StatusWriter::from_env();
+        let ext = external_mod();
         // SAFETY: unnamed manual-reset events; no security attributes.
         let (event, wrote) = unsafe {
             (
@@ -2219,37 +2759,64 @@ mod host {
             if event.is_null() {
                 break 'pad "no event";
             }
+            let now = Instant::now();
             let wanted_triggers = triggers();
-            let lightbar = lightbar();
-            let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
-            if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
+            let explicit_lightbar = if ext.lights { None } else { lightbar() };
+            let pulse_active = kind == Sony::DualSense
+                && low_battery_pulse_on()
+                && !ext.lights
+                && explicit_lightbar.is_none()
+                && battery.is_some_and(|b| b.discharging && b.pct <= 15);
+            let pulse_lightbar = if pulse_active
+                && now.saturating_duration_since(last_pulse) >= Duration::from_millis(100)
+            {
+                last_pulse = now;
+                Some(low_battery_color(now.saturating_duration_since(start).as_millis() as u64))
+            } else {
+                None
+            };
+            let outgoing_lightbar = explicit_lightbar.or(pulse_lightbar);
+            let need_lightbar = outgoing_lightbar.is_some() && outgoing_lightbar != sent_lightbar;
+            if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar || mute_dirty)
                 && reports.output > 0
                 && !wrote.is_null()
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
                 let stop = motors_stopping(sent, wanted);
                 let retry = super::hid_retry();
+                let mute_opt = if kind == Sony::DualSense && mute_dirty {
+                    Some(muted)
+                } else {
+                    None
+                };
                 if !retry {
                     sent = wanted;
                     sent_triggers = wanted_triggers;
-                    sent_lightbar = lightbar;
+                    if outgoing_lightbar.is_some() {
+                        sent_lightbar = outgoing_lightbar;
+                    }
+                    mute_dirty = false;
                 }
-                let report = rumble_report_player(
+                let report = rumble_report_full(
                     kind,
                     bluetooth,
                     reports.output,
                     wanted.0,
                     wanted.1,
                     outgoing_triggers,
-                    lightbar,
+                    outgoing_lightbar,
                     super::player_led().then_some(true),
+                    mute_opt,
                     stop,
                 );
                 let written = write(handle, wrote, &report);
                 if retry && written {
                     sent = wanted;
                     sent_triggers = wanted_triggers;
-                    sent_lightbar = lightbar;
+                    if outgoing_lightbar.is_some() {
+                        sent_lightbar = outgoing_lightbar;
+                    }
+                    mute_dirty = false;
                 }
                 if !written && !write_failed {
                     write_failed = true;
@@ -2308,6 +2875,49 @@ mod host {
                 }
             }
             let report = &reports.input[..got as usize];
+            if kind == Sony::DualSense {
+                let now = Instant::now();
+                if bluetooth {
+                    let _ = link_check.note_report(now);
+                    if let Some(hz) = link_check.measured_hz() {
+                        super::BT_LINK_HZ.store(hz, Ordering::Relaxed);
+                    }
+                    if let Some(snap) = idle::snapshot_from_dualsense_report(report, true) {
+                        idle_timer.note_report(snap, now);
+                    }
+                    if let Some(mac) = bt_mac
+                        && idle_timer.expired(now)
+                    {
+                        tracing::info!(
+                            minutes = idle::configured_minutes(),
+                            "DualSense idle timeout expired; disconnecting Bluetooth pad"
+                        );
+                        let _ = idle::disconnect_bluetooth_device(mac);
+                        break 'pad "idle off";
+                    }
+                }
+                if let Some(b) = parse_dualsense_battery(report, bluetooth) {
+                    battery = Some(b);
+                }
+                if let Some(pressed) = parse_dualsense_mute(report, bluetooth) {
+                    if pressed && !mute_down {
+                        muted = !muted;
+                        mute_dirty = true;
+                    }
+                    mute_down = pressed;
+                }
+                status_writer.update(
+                    StatusSnapshot {
+                        name: kind.name(),
+                        bluetooth,
+                        battery_pct: battery.map(|b| b.pct),
+                        charging: battery.is_some_and(|b| b.charging),
+                        bt_link_hz: if bluetooth { link_check.measured_hz() } else { None },
+                        haptics_active: haptics::active() && !ext.streaming,
+                    },
+                    now,
+                );
+            }
             // The adapter without a pad: nothing held, and no pad listed.
             let mut pulse_update: Option<Option<(u32, Instant)>> = None;
             let state = if dongle && dongle_empty(report) {
@@ -2365,6 +2975,12 @@ mod host {
             bluetooth,
             "PlayStation pad disconnected"
         );
+        if kind == Sony::DualSense {
+            if bluetooth {
+                super::BT_LINK_HZ.store(0, Ordering::Relaxed);
+            }
+            status_writer.clear();
+        }
         // Release adaptive triggers before closing the HID handle so resistance
         // does not stick until the pad is power-cycled (#1285).
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output, false);
@@ -3207,6 +3823,90 @@ mod tests {
         assert_eq!(Sony::of(0x054C, 0x0BA0), Some(Sony::DualShock4));
         assert_eq!(Sony::of(0x054C, 0x0268), None); // DualShock 3
         assert_eq!(Sony::of(0x045E, 0x0B12), None);
+    }
+
+    #[test]
+    fn battery_and_mute_parse_usb_and_bluetooth_reports() {
+        let mut usb = [0u8; 64];
+        usb[0] = 0x01;
+        usb[10] = 0x04; // mute pressed
+        usb[53] = 0x08; // discharging, level 8 -> 80%
+        assert_eq!(
+            parse_dualsense_battery(&usb, false),
+            Some(Battery { pct: 80, charging: false, discharging: true })
+        );
+        assert_eq!(parse_dualsense_mute(&usb, false), Some(true));
+
+        usb[53] = 0x1F; // charging, raw level 15 clamped to 10 -> 100%
+        usb[10] = 0x00;
+        assert_eq!(
+            parse_dualsense_battery(&usb, false),
+            Some(Battery { pct: 100, charging: true, discharging: false })
+        );
+        assert_eq!(parse_dualsense_mute(&usb, false), Some(false));
+
+        let mut bt = [0u8; 78];
+        bt[0] = 0x31;
+        bt[11] = 0x04;
+        bt[54] = 0x01; // discharging, level 1 -> 10%
+        assert_eq!(
+            parse_dualsense_battery(&bt, true),
+            Some(Battery { pct: 10, charging: false, discharging: true })
+        );
+        assert_eq!(parse_dualsense_mute(&bt, true), Some(true));
+        assert_eq!(parse_dualsense_battery(&[0x01; 10], false), None);
+    }
+
+    #[test]
+    fn mute_led_and_low_battery_pulse_encode_cleanly() {
+        let r = rumble_report_full(
+            Sony::DualSense,
+            false,
+            48,
+            0,
+            0,
+            Triggers::default(),
+            None,
+            None,
+            Some(true),
+            false,
+        );
+        assert_eq!(r[2] & 0x01, 0x01);
+        assert_eq!(r[9], 1);
+
+        let a = low_battery_color(0);
+        let b = low_battery_color(600);
+        assert_ne!(a, b);
+        assert!(a[0] > 0 && b[0] > a[0] && b[2] == 0);
+    }
+
+    #[test]
+    fn status_writer_writes_atomically_throttles_and_removes_on_clear() {
+        let dir = std::env::temp_dir().join(format!("larp-pad-status-test-{}", std::process::id()));
+        let path = dir.join("pad-status.json");
+        let mut writer = StatusWriter::new(Some(path.clone()));
+        let t0 = std::time::Instant::now();
+        let snap = StatusSnapshot {
+            name: "DualSense",
+            bluetooth: true,
+            battery_pct: Some(85),
+            charging: false,
+            bt_link_hz: Some(250),
+            haptics_active: true,
+        };
+        writer.update(snap, t0);
+        let text = std::fs::read_to_string(&path).expect("pad-status.json written");
+        assert!(text.contains("\"name\":\"DualSense\""), "{text}");
+        assert!(text.contains("\"transport\":\"bt\""), "{text}");
+        assert!(text.contains("\"batteryPct\":85"), "{text}");
+        assert!(text.contains("\"charging\":false"), "{text}");
+        assert!(text.contains("\"btLinkHz\":250"), "{text}");
+        assert!(text.contains("\"hapticsActive\":true"), "{text}");
+        assert!(text.contains("\"updatedUnixMs\":"), "{text}");
+
+        writer.clear();
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// With a pad connected: sends the fixed test effect (feedback on the

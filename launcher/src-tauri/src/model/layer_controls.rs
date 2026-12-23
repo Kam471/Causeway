@@ -24,6 +24,12 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(72, "LARP_GPU_COUNTERS", r#""1""#),
+    row(72, "LARP_DS_BT_BUFFER_MS", r#""64""#),
+    row(72, "LARP_DS_BT_MIN_RATE", r#""100""#),
+    row(72, "LARP_DS_RUMBLE_SYNTH", r#""1""#),
+    row(72, "LARP_DS_LOW_BATTERY_PULSE", r#""0""#),
+    row(72, "LARP_DS_IDLE_MINUTES", r#""15""#),
     row(71, "LARP_TITLE_PRIORITY_MAX", r#""0""#),
     row(70, "LARP_LOAD_VEC", r#""0""#),
     row(70, "LARP_PHI_FORWARDERS", r#""0""#),
@@ -366,6 +372,9 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_FED_DIRECT" => matches!(value, "auto" | "under16g" | "all" | "1" | "0" | "off"),
         "LARP_DLSS_REACTIVE" => matches!(value, "off" | "0" | "1" | "on" | "force" | "all"),
         "LARP_TITLE_PRIORITY_MAX" => matches!(value, "0" | "1" | "off" | "none"),
+        "LARP_DS_BT_BUFFER_MS" => number(8, 255),
+        "LARP_DS_BT_MIN_RATE" => number(0, 1000),
+        "LARP_DS_IDLE_MINUTES" => number(0, 240),
         _ => matches!(value, "0" | "1") && get(name).is_some(),
     }
 }
@@ -480,7 +489,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 217);
+        assert_eq!(names.len(), 223);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

@@ -899,6 +899,30 @@ fn refusals_since(seen: &mut u64, total: u64) -> u64 {
     refused
 }
 
+/// Free bytes inside the streamed textures' retained heaps (`texheap::bytes`).
+pub(crate) fn pool_free_bytes() -> u64 {
+    crate::texheap::bytes().map_or(0, |[heaps, taken]| heaps.saturating_sub(taken))
+}
+
+/// Room available to streaming without deadlocking at `0 MB` when the budget
+/// headroom is exhausted while retained texture heaps still hold free space
+/// (`pool_free`). Ported from larpcity/larp e7b350ea.
+pub(crate) fn stream_room(figures: Option<Figures>, pool_free: u64) -> Option<u64> {
+    let f = usable_figures(figures)?;
+    Some(f.target().saturating_sub(f.used).saturating_add(pool_free))
+}
+
+#[cfg(test)]
+fn stream_room_with(figures: Option<Figures>, pool_free: u64, guard: bool) -> Option<u64> {
+    let f = usable_figures_when(figures, guard)?;
+    Some(f.target().saturating_sub(f.used).saturating_add(pool_free))
+}
+
+#[allow(dead_code)]
+pub(crate) fn stream_room_now() -> Option<u64> {
+    stream_room(figures(), pool_free_bytes())
+}
+
 /// Whether the streamed textures' heaps may grow by `bytes`: the use, with
 /// what those heaps grew by since the frame's look, stays at or under the
 /// target. With no figures, they may.
@@ -1655,6 +1679,26 @@ mod zero_budget_tests {
     /// A zero budget used to refuse every heap growth (target 0). With the
     /// guard on growth is allowed; real budgets still bound it; the sum is
     /// wide enough not to wrap.
+    #[test]
+    fn stream_room_counts_retained_texture_heap_free_space() {
+        const MB: u64 = 1 << 20;
+        let full = Figures { budget: 8192 * MB, system: 8192 * MB, used: 8192 * MB };
+        assert_eq!(full.target().saturating_sub(full.used), 0);
+        // Without pool_free it reads as 0 MB; with retained free space it never deadlocks.
+        assert_eq!(stream_room_with(Some(full), 0, true), Some(0));
+        assert_eq!(stream_room_with(Some(full), 256 * MB, true), Some(256 * MB));
+        // Below target adds both budget headroom and retained heap free space.
+        let roomy = Figures { budget: 8192 * MB, system: 8192 * MB, used: 7000 * MB };
+        assert_eq!(
+            stream_room_with(Some(roomy), 128 * MB, true),
+            Some(roomy.target() - roomy.used + 128 * MB)
+        );
+        // Zero-budget guard reports None rather than deadlocking at 0.
+        let zero = Figures { budget: 0, system: 0, used: 6000 * MB };
+        assert_eq!(stream_room_with(Some(zero), 128 * MB, true), None);
+        assert_eq!(stream_room_with(None, 128 * MB, true), None);
+    }
+
     #[test]
     fn zero_budget_allows_heap_growth_and_never_wraps() {
         let at_look = GB;

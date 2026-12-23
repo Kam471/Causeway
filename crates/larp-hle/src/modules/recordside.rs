@@ -232,7 +232,7 @@ pub(super) fn frame_thread_class() -> Class {
     match current.name() {
         Some("larp-relay") => Class::Relay,
         Some("larp-land") => Class::Lander,
-        Some("larp-late-wait" | "larp-value-wait" | "larp-textures" | "larp-frame-pacer") => Class::Helper,
+        Some("larp-late-wait" | "larp-value-wait" | "larp-textures" | "larp-frame-pacer" | "larp-mips-ahead" | "larp-upload-arenas") => Class::Helper,
         Some(name) if name.starts_with("larp-wide-") => Class::Helper,
         Some(name) if name.starts_with("larp-pipelines-urgent-") => Class::Helper,
         _ => Class::LayerUnknown,
