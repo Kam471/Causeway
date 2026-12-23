@@ -95,6 +95,19 @@ export function evaluateSwitchGuard(
 
   // --- Conflicts & Footguns ---
 
+  if (rrRawOn && !isDlssRr) {
+    findings.push({
+      id: 'beer-rr-needs-dlss-rr',
+      severity: 'conflict',
+      title: 'Beer RR requires DLSS Ray Reconstruction',
+      detail: 'LARP_RR_RAW=1 strips the stock reflection denoiser and needs LARP_UPSCALER=dlss-rr, otherwise reflections smear and lag during camera turns.',
+      fix: {
+        label: 'Enable DLSS-RR',
+        ops: [{ name: 'LARP_UPSCALER', on: true, val: '"dlss-rr"' }],
+      },
+    })
+  }
+
   if (rtUltraOn && (isDlssRr || rrRawOn)) {
     findings.push({
       id: 'rt-ultra-rr',

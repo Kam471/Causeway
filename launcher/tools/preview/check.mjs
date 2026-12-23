@@ -83,6 +83,26 @@ try {
   await assertNoOverflow(page, 'play@1040')
   await shot(page, 'v3_play_1040')
 
+  // 1b. Hero three-dots menu must float unclipped outside hero card
+  await page.click('[data-testid="play-more"]')
+  await page.waitForSelector('.v3-menu')
+  const menuClip = await page.evaluate(() => {
+    const hero = document.querySelector('[data-testid="play-hero"]')
+    const menu = document.querySelector('.v3-menu')
+    const items = menu ? [...menu.querySelectorAll('.v3-menu-item')] : []
+    const last = items[items.length - 1]
+    return {
+      heroOverflow: hero ? getComputedStyle(hero).overflow : '',
+      itemCount: items.length,
+      lastVisible: last ? last.getBoundingClientRect().height >= 28 : false,
+      menuHeight: menu ? menu.getBoundingClientRect().height : 0,
+    }
+  })
+  assert.notEqual(menuClip.heroOverflow, 'hidden', 'Hero must not clip dropdown menu')
+  assert.ok(menuClip.itemCount >= 4 && menuClip.lastVisible && menuClip.menuHeight >= 120, `Hero menu clipped: ${JSON.stringify(menuClip)}`)
+  await shot(page, 'v3_play_menu_open')
+  await page.click('[data-testid="play-more"]')
+
   // Frame cap toggle works
   await page.click('[data-testid="fps-40"]')
   await page.waitForTimeout(80)
