@@ -50,6 +50,9 @@ dialog.f10-editor {
 #f10-find {width:175px; flex:1 1 154px}
 .f10-editor select {width:100%; max-width:100%; appearance:auto; cursor:pointer; background-image:none}
 .f10-editor select:hover {border-color:var(--border-strong)}
+.f10-bool-wrap {display:flex; align-items:center; justify-content:flex-end; gap:8px}
+.f10-bool .seg-btn {min-width:52px; padding:5px 10px}
+.f10-reset {font-size:12px; padding:4px 8px; min-height:28px}
 .f10-editor :focus-visible {outline:2px solid var(--accent); outline-offset:1px}
 #f10-list {overflow:auto; overscroll-behavior:contain; flex:1 1 180px; min-height:0; padding:0 21px 10px; scrollbar-gutter:stable}
 #f10-list:focus-visible {outline-offset:-3px}

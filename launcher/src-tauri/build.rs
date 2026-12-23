@@ -15,10 +15,15 @@ fn menu_choices() {
         s.page == Page::Picture && s.works() && !s.at_launch() && s.target != Target::FrameWarp
     }) {
         // Frame Warp has a dedicated runtime check and a different parser.
+        let default_val = if s.target == Target::Sharpening {
+            Some("0.2")
+        } else {
+            s.target.layer_default()
+        };
         write!(
             &mut out,
-            "OptionSet {{ key: {:?}, label: {:?}, variable: {:?}, values: &[",
-            s.key, s.label, s.env
+            "OptionSet {{ key: {:?}, label: {:?}, variable: {:?}, default_val: {:?}, values: &[",
+            s.key, s.label, s.env, default_val
         )
         .unwrap();
         for choice in s.choices {
@@ -32,20 +37,26 @@ fn menu_choices() {
 }
 
 fn settings_catalog() {
-    use catalog::{Page, SETTINGS};
+    use catalog::{Page, SETTINGS, Target};
     use std::fmt::Write;
     println!("cargo:rerun-if-changed=../../crates/larp-game/src/settings.rs");
     let mut out = String::from("const SETTINGS_CATALOG: &[CatalogSetting] = &[\n");
     for s in SETTINGS {
         let page = if s.page == Page::Picture { "picture" } else { "untested" };
+        let default_val = if s.target == Target::Sharpening {
+            Some("0.2")
+        } else {
+            s.target.layer_default()
+        };
         write!(
             &mut out,
-            "CatalogSetting {{ key: {:?}, label: {:?}, page: {:?}, at_launch: {}, works: {}, choices: &[",
+            "CatalogSetting {{ key: {:?}, label: {:?}, page: {:?}, at_launch: {}, works: {}, default_val: {:?}, choices: &[",
             s.key,
             s.label,
             page,
             s.at_launch(),
-            s.works()
+            s.works(),
+            default_val
         )
         .unwrap();
         for choice in s.choices {

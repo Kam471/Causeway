@@ -823,6 +823,7 @@ impl<T> TlsCache<T> {
         Some(entry.granule.as_ref()?.find_holder(address, end))
     }
 
+    #[allow(dead_code)]
     #[inline]
     fn probe_split_ref(&self, split_id: u32, word: u64) -> Option<&SplitGranule> {
         let splits = self.splits.as_ref()?;
@@ -848,7 +849,10 @@ pub(super) enum FastLookup<T> {
     /// Materialized, non-`fed_kept` holder found lock-free.
     Hit { copy: Arc<T>, has_object: bool },
     /// Guaranteed miss: no registered entry holds `[address, end)`.
-    Miss { empty_granule: bool },
+    Miss {
+        #[allow(dead_code)]
+        empty_granule: bool,
+    },
     /// Fall back to the authoritative `BUFFERS` read/write lock path
     /// (unmaterialized entry, `fed_kept` TLS-span install, `>= 1 TiB`, overflow,
     /// or concurrent mutation).
@@ -1207,6 +1211,7 @@ impl<T> BufferRadix<T> {
     /// Lock-free check for [`super::copies`]: whether any registered entry
     /// containing `address` has a materialized copy satisfying `matches`.
     /// Returns `None` if the caller should fall back to `BUFFERS.read()`.
+    #[allow(dead_code)]
     pub(super) fn any_copy_at_with_tls(
         &self,
         tls: &mut TlsCache<T>,
@@ -1317,6 +1322,7 @@ impl<T> BufferRadix<T> {
     }
 
     #[inline]
+    #[allow(dead_code)]
     fn match_slot_at(
         &self,
         tls: &mut TlsCache<T>,

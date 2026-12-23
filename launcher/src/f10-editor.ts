@@ -1,6 +1,6 @@
 import {
-  category, caution, changed, edits, menuLabel, pick, ratePreview, visible, type Output,
-  type MenuChoice, type MenuFilter, type MenuPick,
+  category, caution, changed, edits, isBoolChoice, menuLabel, pick, ratePreview, resolveDefault,
+  visible, type Output, type MenuChoice, type MenuFilter, type MenuPick,
 } from './f10-choices.ts'
 import './f10-editor.css'
 
@@ -27,7 +27,7 @@ export function openF10(opts: Editor): void {
   dialog.innerHTML = `
     <header>
       <div><h2 id="f10-title">In-game settings</h2>
-      <p id="f10-about">F10 choices apply at your next start. Your profile stays unchanged.</p></div>
+      <p id="f10-about">Choices apply at your next start. Your profile stays unchanged.</p></div>
       <button type="button" class="btn ghost" aria-label="Close in-game settings" data-f10="close">×</button>
     </header>
     <div class="f10-tools">
@@ -36,7 +36,7 @@ export function openF10(opts: Editor): void {
         ${filters.map(f => `<button type="button" class="btn sm ghost" data-filter="${f}">${f}</button>`).join('')}
       </div>
     </div>
-    <div id="f10-list" role="region" aria-label="F10 choices" tabindex="0"></div>
+    <div id="f10-list" role="region" aria-label="In-game settings choices" tabindex="0"></div>
     <footer>
       <div><strong id="f10-count" role="status"></strong><p id="f10-info"></p></div>
       <button type="button" class="btn sm ghost" data-f10="back">Cancel</button>
@@ -58,34 +58,54 @@ export function openF10(opts: Editor): void {
   let failed = false
   let position = 0
 
+  function resolvedFor(row: MenuChoice) {
+    return resolveDefault(row, row.variable ? opts.fallback(row.variable) : '')
+  }
+
   function label(row: MenuChoice, value: string | null): string {
     if (value !== 'default') return menuLabel(row.key, value)
-    const fallback = row.variable && opts.fallback(row.variable)
-    return fallback ? 'Launcher · ' + fallback : 'Game default'
+    return resolvedFor(row).label
   }
 
   function card(row: MenuChoice, advice: string): string {
     const value = draft.get(row.key) ?? row.selected
+    const resolved = resolvedFor(row)
     const previous = label(row, row.selected)
     const duplicate = row.repeated ? ' · Last of multiple entries' : ''
     const note = advice || caution(row.key, value)
-    const summary = row.selected === 'default' ? previous : 'F10 · ' + previous
+    const summary = row.selected === 'default' ? previous : 'Saved · ' + previous
     const diff = changed(row, draft)
     const light = row.key === 'ds_lightbar' && value && ['blue', 'red', 'amber', 'magenta', 'white', 'dynamic', 'off'].includes(value)
       ? `<span class="f10-light f10-light-${value}" aria-hidden="true"></span>` : ''
     const choices = ['default', ...row.choices]
     const index = opts.rows.indexOf(row)
+    const boolKnown = isBoolChoice(row) && (resolved.token === 'on' || resolved.token === 'off') && row.selected !== null
+    let control = ''
+    if (step !== 'browse') {
+      control = `<div class="f10-new"><strong>→ ${escape(label(row, value))}</strong>
+        ${step === 'review' && !failed ? `<button type="button" class="btn sm ghost" data-f10-remove="${index}" aria-label="Remove change to ${escape(row.label)}"${busy ? ' disabled' : ''}>Remove</button>` : ''}
+      </div>`
+    } else if (boolKnown) {
+      const effective = value === 'default' ? resolved.token! : value
+      const overridden = value !== 'default'
+      control = `<div class="f10-bool-wrap">
+        <div class="segmented f10-bool" role="group" aria-labelledby="f10-label-${index}" aria-describedby="f10-saved-${index}${note ? ` f10-note-${index}` : ''}">
+          <button type="button" class="seg-btn" data-f10-bool="${index}" data-f10-val="off" aria-pressed="${effective === 'off'}">Off</button>
+          <button type="button" class="seg-btn" data-f10-bool="${index}" data-f10-val="on" aria-pressed="${effective === 'on'}">On</button>
+        </div>
+        ${overridden ? `<button type="button" class="btn sm ghost f10-reset" data-f10-bool="${index}" data-f10-val="default" title="Reset to ${escape(resolved.label)}">Reset</button>` : ''}
+      </div>`
+    } else {
+      control = `<select aria-labelledby="f10-label-${index}" aria-describedby="f10-saved-${index}${note ? ` f10-note-${index}` : ''}" data-f10-row="${index}">
+        ${row.selected === null ? `<option value=""${value === null ? ' selected' : ''}>Keep unrecognized value</option>` : ''}
+        ${choices.map(v => `<option value="${escape(v)}"${v === value ? ' selected' : ''}>${escape(label(row, v))}</option>`).join('')}
+      </select>`
+    }
     return `<div class="f10-item${diff ? ' edited' : ''}">
       <div class="f10-label"><strong id="f10-label-${index}">${escape(row.label)}${light}</strong>
       <small id="f10-saved-${index}">${escape(summary + duplicate)}</small>
       ${note ? `<small id="f10-note-${index}" class="f10-tip">${escape(note)}</small>` : ''}</div>
-      ${step !== 'browse' ? `<div class="f10-new"><strong>→ ${escape(label(row, value))}</strong>
-        ${step === 'review' && !failed ? `<button type="button" class="btn sm ghost" data-f10-remove="${index}" aria-label="Remove change to ${escape(row.label)}"${busy ? ' disabled' : ''}>Remove</button>` : ''}
-      </div>` :
-      `<select aria-labelledby="f10-label-${index}" aria-describedby="f10-saved-${index}${note ? ` f10-note-${index}` : ''}" data-f10-row="${index}">
-        ${row.selected === null ? `<option value=""${value === null ? ' selected' : ''}>Keep unrecognized value</option>` : ''}
-        ${choices.map(v => `<option value="${escape(v)}"${v === value ? ' selected' : ''}>${escape(label(row, v))}</option>`).join('')}
-      </select>`}
+      ${control}
     </div>`
   }
 
@@ -116,12 +136,12 @@ export function openF10(opts: Editor): void {
     }
     list.innerHTML = contents.join('') || '<p class="f10-empty">No matching choices. <button class="btn sm" type="button" data-f10="clear">Show all</button></p>'
     for (const b of tools.querySelectorAll<HTMLElement>('[data-filter]')) b.setAttribute('aria-pressed', String(b.dataset.filter === filter))
-    get('#f10-title').textContent = browse ? 'In-game settings' : discard ? 'Discard these edits?' : 'Review F10 changes'
-    get('#f10-about').textContent = browse ? 'F10 choices apply at your next start. Your profile stays unchanged.'
+    get('#f10-title').textContent = browse ? 'In-game settings' : discard ? 'Discard these edits?' : 'Review in-game changes'
+    get('#f10-about').textContent = browse ? 'Choices apply at your next start. Your profile stays unchanged.'
       : discard ? 'No file has changed. You can still go back.' : 'Check the new values. Remove a change to keep your saved choice.'
     get('#f10-count').textContent = draft.size ? draft.size + (draft.size === 1 ? ' change' : ' changes') : rows.length + ' of ' + opts.rows.length + ' settings'
     get('#f10-info').textContent = failed ? 'Could not save. Close this window and review the latest settings.'
-      : discard ? 'Discarding leaves settings.ini untouched.' : browse ? 'Choose the launcher or game default to clear an override.'
+      : discard ? 'Discarding leaves settings.ini untouched.' : browse ? 'Use Reset on overrides to follow the launcher or default again.'
       : 'A backup stays beside settings.ini. Undo is available after saving.'
     next.disabled = !draft.size || busy || (failed && !discard)
     next.textContent = busy ? 'Saving…' : browse ? 'Review' : discard ? 'Discard' : 'Save changes'
@@ -187,7 +207,20 @@ export function openF10(opts: Editor): void {
     if (busy || !(target instanceof Element)) return
     const b = target.closest('button')
     if (!b) return
-    if (b.dataset.f10Remove != null && step === 'review' && !failed) {
+    if (b.dataset.f10Bool != null && step === 'browse') {
+      const index = Number(b.dataset.f10Bool)
+      const row = opts.rows[index]
+      const val = b.dataset.f10Val
+      if (!row || !val) return
+      const resolved = resolvedFor(row)
+      const token = val === 'default' || (resolved.token && val === resolved.token) ? 'default' : val
+      pick(row, draft, token)
+      const top = list.scrollTop
+      draw()
+      list.scrollTop = top
+      const focusTarget = list.querySelector<HTMLButtonElement>(`[data-f10-bool="${index}"][data-f10-val="${val === 'default' ? resolved.token : val}"]`)
+      focusTarget?.focus({ preventScroll: true })
+    } else if (b.dataset.f10Remove != null && step === 'review' && !failed) {
       const row = opts.rows[Number(b.dataset.f10Remove)]
       const index = Array.from(list.querySelectorAll('[data-f10-remove]')).indexOf(b)
       if (!row || index < 0 || !draft.delete(row.key)) return

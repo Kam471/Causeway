@@ -845,15 +845,58 @@ impl BeerWork {
             if self.stamp_logged.replace(verdict) == Some(verdict) {
                 return;
             }
-            tracing::info!(
-                frame = self.frame.sequence, generation = self.frame.generation,
-                serial = self.frame.id, matched, raw, energy = self.completed.energy,
-                layers_ok, layers_attempted,
-                hit = self.hit, reconstructed = self.reconstructed, siblings = self.completed.siblings,
-                "LARP_RR_RAW_STAMP_VERDICT"
-            );
+            static LAST_VERDICT: std::sync::Mutex<Option<StampVerdictKey>> = std::sync::Mutex::new(None);
+            let key = StampVerdictKey {
+                matched,
+                raw,
+                hit: self.hit,
+                reconstructed: self.reconstructed,
+                layers_ok,
+                generation: self.frame.generation,
+            };
+            let failure_or_mismatch = !matched || self.failure.is_some();
+            let emit_info = {
+                let mut last = LAST_VERDICT.lock().unwrap_or_else(|e| e.into_inner());
+                stamp_verdict_needs_info(&mut last, key, failure_or_mismatch)
+            };
+            if emit_info {
+                tracing::info!(
+                    frame = self.frame.sequence, generation = self.frame.generation,
+                    serial = self.frame.id, matched, raw, energy = self.completed.energy,
+                    layers_ok, layers_attempted,
+                    hit = self.hit, reconstructed = self.reconstructed, siblings = self.completed.siblings,
+                    "LARP_RR_RAW_STAMP_VERDICT"
+                );
+            } else {
+                tracing::debug!(
+                    frame = self.frame.sequence, generation = self.frame.generation,
+                    serial = self.frame.id, matched, raw, energy = self.completed.energy,
+                    layers_ok, layers_attempted,
+                    hit = self.hit, reconstructed = self.reconstructed, siblings = self.completed.siblings,
+                    "LARP_RR_RAW_STAMP_VERDICT"
+                );
+            }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StampVerdictKey {
+    matched: bool,
+    raw: bool,
+    hit: bool,
+    reconstructed: bool,
+    layers_ok: u32,
+    generation: u64,
+}
+
+fn stamp_verdict_needs_info(
+    last: &mut Option<StampVerdictKey>,
+    now: StampVerdictKey,
+    failure_or_mismatch: bool,
+) -> bool {
+    let changed = last.replace(now) != Some(now);
+    changed || failure_or_mismatch
 }
 
 struct Beer {
@@ -2876,6 +2919,33 @@ mod tests {
         }
         work.log_stamp_verdict();
         assert_eq!(work.stamp_logged, Some((true, true, 1, 2)));
+    }
+
+    #[test]
+    fn stamp_verdict_info_emits_on_first_change_or_failure_only() {
+        let mut last = None;
+        let ok = StampVerdictKey {
+            matched: true,
+            raw: true,
+            hit: true,
+            reconstructed: true,
+            layers_ok: 2,
+            generation: 1,
+        };
+        assert!(stamp_verdict_needs_info(&mut last, ok, false), "first verdict logs info");
+        assert!(!stamp_verdict_needs_info(&mut last, ok, false), "steady repeat logs debug");
+        assert!(stamp_verdict_needs_info(&mut last, ok, true), "failure/mismatch always logs info");
+        for changed in [
+            StampVerdictKey { matched: false, ..ok },
+            StampVerdictKey { raw: false, ..ok },
+            StampVerdictKey { hit: false, ..ok },
+            StampVerdictKey { reconstructed: false, ..ok },
+            StampVerdictKey { layers_ok: 1, ..ok },
+            StampVerdictKey { generation: 2, ..ok },
+        ] {
+            let mut state = Some(ok);
+            assert!(stamp_verdict_needs_info(&mut state, changed, false), "change logs info: {changed:?}");
+        }
     }
 
     #[test]

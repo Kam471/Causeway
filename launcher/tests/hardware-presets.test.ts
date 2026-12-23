@@ -66,7 +66,11 @@ test('preset rows explain switch, game setting, console and cap changes with rea
   assert.equal(scale.before, '0.5 x')
   assert.equal(scale.after, '0.66666667 x')
   const reflex = rows.find(r => r.name === 'reflex')!
-  assert.deepEqual([reflex.label, reflex.before, reflex.after, reflex.note], ['NVIDIA Reflex', 'Default', 'boost', 'In-game setting'])
+  assert.deepEqual([reflex.label, reflex.before, reflex.after, reflex.note], ['NVIDIA Reflex', 'Game default', 'boost', 'In-game setting'])
+  const withDefault = presetRows(snapshot, preview({
+    settings: [{ key: 'first_person', label: 'First person', before: null, after: 'on', defaultVal: 'off' }],
+  })).find(r => r.name === 'first_person')!
+  assert.deepEqual([withDefault.before, withDefault.after], ['Off (default)', 'On'])
 })
 
 test('preset buttons are one-click controls for Low, Balanced, and Ultra', () => {

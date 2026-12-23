@@ -2119,6 +2119,25 @@ pub(crate) fn refresh_clamp((start, len): (u64, u64), address: u64, asked: u64) 
     logical_offset((start, len), address).map(|at| asked.min(len - at))
 }
 
+/// Backing width used by [`Shadow::room`]: `direct_slab_len` when backed by
+/// a `directslab` slice, else 64 KiB-rounded `len` for owned copies, else `len`.
+#[inline]
+pub(crate) fn copy_room(owned: bool, len: u64, direct_slab_len: Option<u64>, start: u64, address: u64) -> u64 {
+    let width = if owned {
+        direct_slab_len.unwrap_or_else(|| len.next_multiple_of(1 << 16))
+    } else {
+        len
+    };
+    (start + width).saturating_sub(address)
+}
+
+/// Byte offset of a title address from the start of the backing
+/// `ID3D12Resource`: `slice_gpu - buffer_gpu + (address - start)`.
+#[inline]
+pub(crate) fn backing_offset(slice_gpu: u64, buffer_gpu: u64, start: u64, address: u64) -> u64 {
+    (slice_gpu + (address - start)) - buffer_gpu
+}
+
 impl Shadow {
     /// The host GPU address of a title address inside the buffer.
     pub(crate) fn gpu(&self, address: u64) -> u64 {
@@ -2133,7 +2152,7 @@ impl Shadow {
     /// and shape calculations).
     #[inline]
     pub(crate) fn buffer_offset(&self, address: u64) -> u64 {
-        (self.gpu + (address - self.start)) - self.buffer_gpu
+        backing_offset(self.gpu, self.buffer_gpu, self.start, address)
     }
 
     /// Address for a descriptor, with the exact lease captured when staging.
@@ -2173,13 +2192,18 @@ impl Shadow {
         (self.start + self.len).saturating_sub(address)
     }
 
-    /// Bytes from a title address to the end of the host buffer: a copy in
-    /// the card's memory is made on 64 KiB ([`Shadow::owned_copy`],
-    /// [`Shadow::uploaded_copy`]), so a view the host wants on 256 bytes
-    /// has room past the title's last byte.
+    /// Bytes from a title address to the end of the host buffer: an owned
+    /// copy uses its real backing capacity (`alloc_len` for `directslab`
+    /// slices, 64 KiB-rounded otherwise) so a view never overflows into an
+    /// adjacent slab slice.
     pub(crate) fn room(&self, address: u64) -> u64 {
-        let width = if self.owned { self.len.next_multiple_of(1 << 16) } else { self.len };
-        (self.start + width).saturating_sub(address)
+        copy_room(
+            self.owned,
+            self.len,
+            self.direct_slab.as_ref().map(|s| s.0),
+            self.start,
+            address,
+        )
     }
 
     /// Whether the memory behind the copy turned out not to be write-watched:
@@ -7228,5 +7252,32 @@ mod watch_scratch_tests {
         assert!(!made_again_whole_parts(true, false, false, true, false, true));
         assert!(!made_again_whole_parts(true, false, false, false, true, true));
         assert!(!made_again_whole_parts(true, false, false, false, false, false));
+    }
+
+    #[test]
+    fn direct_slab_room_and_backing_offset_respect_slice_bounds() {
+        use super::{backing_offset, copy_room, logical_offset};
+
+        let start = 0x1000_0000u64;
+        let len = 1024u64;
+        let slab_len = crate::directslab::ALIGN; // 1536 bytes, far smaller than 64 KiB
+        let buffer_gpu = 0x2000_0000u64;
+        let base_offset = 3 * crate::directslab::ALIGN; // non-zero slab slice offset (4608)
+        let slice_gpu = buffer_gpu + base_offset;
+
+        // Owned directslab slice must stop at slab_len, not 64 KiB.
+        assert_eq!(copy_room(true, len, Some(slab_len), start, start), slab_len);
+        assert_eq!(copy_room(true, len, Some(slab_len), start, start + 256), slab_len - 256);
+        assert_eq!(copy_room(true, len, Some(slab_len), start, start + slab_len + 16), 0);
+        // Owned committed buffer without directslab still rounds to 64 KiB.
+        assert_eq!(copy_room(true, len, None, start, start), 1 << 16);
+        // Unowned copy stops at logical len.
+        assert_eq!(copy_room(false, len, Some(slab_len), start, start), len);
+
+        // Logical offset is 0 at start, whereas backing offset includes base_offset.
+        assert_eq!(logical_offset((start, len), start), Some(0));
+        assert_eq!(backing_offset(slice_gpu, buffer_gpu, start, start), base_offset);
+        assert_eq!(backing_offset(slice_gpu, buffer_gpu, start, start + 256), base_offset + 256);
+        assert_eq!(logical_offset((start, len), start + len), None);
     }
 }

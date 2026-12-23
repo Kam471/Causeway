@@ -257,7 +257,6 @@ const QUICK: Record<string, QuickToggle[]> = {
     { name: 'LARP_KEEP_AWAKE', label: 'Keep PC awake', hint: 'The PC and screen never sleep while the game runs' },
     { name: 'LARP_KEYBOARD_DRIVING', label: 'Keyboard driving', hint: 'WASD drives, space handbrake' },
     { name: 'LARP_FLIGHT_KEYS', label: 'Keyboard flying', hint: 'Keyboard controls in the pilot seat' },
-    { name: 'LARP_MENU', label: 'Quick settings', hint: 'Open the in-game settings menu, including live mouse speed' },
     { name: 'LARP_FLIGHT_MOUSE', label: 'Mouse flying', hint: 'The mouse pitches and rolls planes and helis' },
     { name: 'LARP_LMB_MELEE', label: 'Click to punch', hint: 'Left click melees when unarmed' },
     { name: 'LARP_MOUSE_SWIPE', label: 'Fast swipes', hint: 'Quick mouse flicks are no longer dropped' },
@@ -268,7 +267,6 @@ const QUICK: Record<string, QuickToggle[]> = {
     { name: 'LARP_DS_BT_HAPTICS', label: 'Bluetooth', hint: 'Play DualSense haptics over Bluetooth when Haptics and rumble are on. USB takes priority.' },
     { name: 'LARP_DS_TRIGGERS', label: 'Triggers', hint: "The game's DualSense trigger effects" },
     { name: 'LARP_PAD_HIDES_CURSOR', label: 'Hide pointer', hint: 'The mouse pointer hides while a pad is used' },
-    { name: 'LARP_MENU_PAD', label: 'View + Menu', hint: 'Open quick settings with both buttons on one pad. The first press can reach the game.' },
     { name: 'LARP_PERF_PAD', label: 'L3 + R3', hint: 'Hold both stick buttons for one second to cycle F9. The game also sees these presses.' },
   ],
 }
@@ -1518,6 +1516,7 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
   return `<label class="switch">
       <input type="checkbox"${id ? ` id="${esc(id)}"` : ''} ${attr}${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}>
       <span class="switch-track"></span>
+      <span class="switch-state" aria-hidden="true"></span>
     </label>`
 }
 
@@ -1525,13 +1524,13 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
 function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string; review?: string; savedHint?: string } = {}): string {
   const key = opts.review ?? opts.info
   const priority = key && gameChoice(key)
-  const link = priority ? `<button type="button" class="cw-ini-link" data-action="ini-focus" data-ini-focus="${esc(priority.row)}" aria-label="Review ${esc(label)} in F10 settings">Review</button>` : ''
+  const link = priority ? `<button type="button" class="cw-ini-link" data-action="ini-focus" data-ini-focus="${esc(priority.row)}" aria-label="Review ${esc(label)} in in-game settings">Review</button>` : ''
   const message = priority
     ? opts.savedHint ?? (priority.var === 'LARP_FRAME_GENERATOR'
       ? generatorNotice(frameSetup().current, priority.iniValue)
-      : `F10 uses ${priority.iniValue}.`)
+      : `In-game uses ${priority.iniValue}.`)
     : hint
-  const mod = `<span class="cw-mod" title="Changed from usual"></span>`
+  const mod = `<span class="cw-mod" title="Changed from launch script default"></span>`
   const head = opts.info && sw(opts.info)
     ? `<button type="button" class="quick-label cw-label-btn" data-info="${esc(opts.info)}" title="What this does">${esc(label)}${mod}</button>`
     : `<span class="quick-label">${esc(label)}${mod}</span>`
@@ -1682,12 +1681,12 @@ function valueRow(name: string, label: string, hint: string, pills: [string, str
 
 /** Common graphics options. Results depend on GPU, resolution and scene. */
 const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, string][]; unset: [string, string] }[] = [
-  { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Off forces base frames only. In game leaves control to F10.', pills: [['0', 'Off'], ['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
+  { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Off forces base frames only. In game leaves control to native settings.', pills: [['0', 'Off'], ['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['in-game', 'In game'] },
   { name: 'LARP_ANISOTROPY', label: 'Texture filtering', hint: 'Minimum anisotropy for surfaces viewed at an angle', pills: [['2', '2x'], ['4', '4x'], ['8', '8x'], ['16', '16x']], unset: ['original', 'Original'] },
   { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast trades some ray tracing detail for speed', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
   { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Adaptive waits with a frame queued. Skip can add input lag.', pills: [['depth', 'Adaptive'], ['0', 'Skip']], unset: ['on', 'On'] },
   { name: 'LARP_DLSS_PRESET', label: 'DLSS model', hint: 'Compare detail and frame rate on your GPU', pills: [['K', 'Model K']], unset: ['m', 'Model M'] },
-  { name: 'LARP_DLSS_RR_PRESET', label: 'Ray Reconstruction model', hint: 'Used only with Ray Reconstruction. Keeps your regular DLSS model.', pills: [['D', 'D'], ['E', 'E'], ['F', 'F']], unset: ['default', 'Default'] },
+  { name: 'LARP_DLSS_RR_PRESET', label: 'Ray Reconstruction model', hint: 'Used only with Ray Reconstruction. Keeps your regular DLSS model.', pills: [['D', 'D'], ['E', 'E'], ['F', 'F']], unset: ['auto', 'Auto'] },
 ]
 
 /** Show the frame multiplier before the other graphics controls */
@@ -1795,14 +1794,14 @@ function displayRow() {
   const desktop = primaryScreen && primaryScreen.width + 'x' + primaryScreen.height
   const option = (v: string, label: string, readOnly = false) =>
     `<option value="${esc(v)}"${v === chosen ? ' selected' : ''}${readOnly ? ' disabled' : ''}>${esc(label)}</option>`
-  const options = option('', 'Game / F10') +
+  const options = option('', 'In-game choice') +
     (chosen && !list.includes(chosen) ? option(chosen, 'Custom · ' + chosen, true) : '') +
     list.map(v => option(v, v.replace('x', ' × ') + (v === desktop ? ' · Desktop' : ''))).join('')
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Output size" data-display-mode${running() || starting ? ' disabled' : ''}>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
   const saved = selectedValue(name)
   return quickRow('Output size', screenInfo(primaryScreen, chosen), control, {
     info: name, mod: !!s.overridden,
-    savedHint: list.includes(saved) ? `F10 · ${saved.replace('x', ' × ')} · ${screenInfo(primaryScreen, saved)}` : undefined,
+    savedHint: list.includes(saved) ? `In-game · ${saved.replace('x', ' × ')} · ${screenInfo(primaryScreen, saved)}` : undefined,
   })
 }
 
@@ -1830,10 +1829,10 @@ function scaleRow() {
   }).join('')
   const custom = value && !current ? `<option selected disabled>Custom · ${esc(value)}</option>` : ''
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Render scale" data-render-scale${running() || starting ? ' disabled' : ''}>
-    <option value=""${value ? '' : ' selected'}>Game / F10</option>${custom}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
+    <option value=""${value ? '' : ' selected'}>In-game choice</option>${custom}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
   return quickRow('Render scale', hint, control, {
     info: name, mod: !!s.overridden,
-    savedHint: saved && asked != null ? `F10 · ${saved.iniValue} · ${hint}` : undefined,
+    savedHint: saved && asked != null ? `In-game · ${saved.iniValue} · ${hint}` : undefined,
   })
 }
 
@@ -1862,7 +1861,7 @@ function capRow(): string {
     'Frame cap',
     budget,
     segmented('fps', fps, [['30', '30'], ['40', '40'], ['60', '60']], running()),
-    { review: 'LARP_FRAME_RATE', savedHint: saved && validProfileCap(saved) ? `F10 · ${saved} FPS · ${budget}` : undefined },
+    { review: 'LARP_FRAME_RATE', savedHint: saved && validProfileCap(saved) ? `In-game · ${saved} FPS · ${budget}` : undefined },
   )
 }
 
@@ -2056,7 +2055,7 @@ function promptsRow(): string {
 
 function profileRow(_plain: boolean): string {
   const list = snap?.profiles ?? []
-  if (!list.length) return ''
+  if (list.length < 2 && !trialProfile) return ''
   const active = list.find(p => p.active)
   const lock = running() || starting
   const label = trialProfile ? 'Next start' : 'Profile'
@@ -2326,9 +2325,9 @@ function f10EditorEnabled(): boolean {
 function f10Row(): string {
   if (!f10EditorEnabled()) return ''
   const off = running() || starting || busy || !!prep || preparing || layerBusyNow()
-  const label = off ? 'Close the game or wait for preparation to finish.' : 'Adjust the same choices you see in the game. Review changes before saving.'
-  const undo = snap?.iniShadows.canUndo ? `<button type="button" class="btn sm ghost" data-action="f10-revert"${off ? ' disabled' : ''}>Undo last F10 edit</button>` : ''
-  return quickRow('In-game settings', label, `${undo}<button type="button" class="btn sm" data-action="open-f10"${off ? ' disabled' : ''}>Edit F10 settings</button>`)
+  const label = off ? 'Close the game or wait for preparation to finish.' : 'Adjust the same choices shown in native in-game Settings. Review changes before saving.'
+  const undo = snap?.iniShadows.canUndo ? `<button type="button" class="btn sm ghost" data-action="f10-revert"${off ? ' disabled' : ''}>Undo last edit</button>` : ''
+  return quickRow('In-game settings', label, `${undo}<button type="button" class="btn sm" data-action="open-f10"${off ? ' disabled' : ''}>Edit in-game settings</button>`)
 }
 
 async function editF10(button: HTMLElement): Promise<void> {
@@ -2346,7 +2345,7 @@ async function editF10(button: HTMLElement): Promise<void> {
     const fallback = document.querySelector<HTMLButtonElement>('[data-action="open-f10"]') ?? el('play-btn')
     const target = button.isConnected && button.offsetParent ? button : fallback
     target?.focus({ preventScroll: true })
-    if (saved) setNotice('F10 settings saved. A backup is beside settings.ini.')
+    if (saved) setNotice('In-game settings saved. A backup is beside settings.ini.')
   }
   try {
     const rows = await invoke<MenuChoice[]>('f10_rows', args)
@@ -2425,12 +2424,12 @@ function iniShadowHtml(): string {
     const path = r.var === 'LARP_FRAME_GENERATOR' ? frameSetup().current : null
     const active = r.var === 'LARP_FRAME_GENERATOR' ? savedGenerator(r.iniValue) ?? r.iniValue : r.iniValue
     const value = path ? frameLabels[path] : r.var === 'LARP_FRAME_RATE' && r.launcherVal?.includes('$opt') && snap?.frameRate
-      ? snap.frameRate : r.launcherVal ? showVal(r.launcherVal) : 'Default'
+      ? snap.frameRate : r.launcherVal ? showVal(r.launcherVal) : 'Game default'
     return `<label class="ini-row"><input type="checkbox" data-ini-row="${esc(r.row)}"${picked.has(r.row) ? ' checked' : ''}${disable}>
       <span class="ini-key" title="${esc(r.var)}">${esc(title)}</span><span>${esc(active)}</span><span>${esc(value)}</span></label>`
   }).join('') : ''
   const options = show ? `<div id="ini-options"${open ? '' : ' hidden'}>
-    <p>Choose which settings the launcher should control. Unchecked rows stay with F10.</p>
+    <p>Choose which settings the launcher should control. Unchecked rows stay with in-game settings.</p>
     <div class="ini-row ini-header"><input type="checkbox" aria-label="Select all in-game overrides" data-ini-all${picked.size === count ? ' checked' : ''}${disable}>
       <span>Setting</span><span>In game</span><span>Launcher</span></div>
     ${rows}
@@ -3429,9 +3428,9 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       showGameSection(item.tag as GameSection)
     } else if (item.action === 'f10-edit') {
       if (!f10EditorEnabled()) {
-        setNotice('F10 editing needs a settings file, layer v56 or later, and a supported launch script with in-game choices enabled.')
+        setNotice('In-game settings editing needs a settings file, layer v56 or later, and a supported launch script with in-game choices enabled.')
       } else if (running() || starting || prep || busy || layerBusyNow()) {
-        setNotice('Close the game and wait for preparation or updates to finish before editing F10 settings.')
+        setNotice('Close the game and wait for preparation or updates to finish before editing in-game settings.')
       } else {
         await editF10(ret ?? dummy)
       }
@@ -3602,7 +3601,6 @@ function renderPlay(): string {
     <div class="play-stack cw-home">
       <div class="coast-status">
         <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
-        <button type="button" class="btn sm ghost" data-action="open-addons">${icons.down}<span>Optional runtimes</span></button>
       </div>
       ${snap.payloadNote ? `<div class="cw-last cw-home-last"><span class="cw-ro">${esc(snap.payloadNote)}</span></div>` : ''}
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
@@ -3774,10 +3772,9 @@ function switchRowHtml(s: SwitchView, f = featureOf(s)): string {
         <div class="setting-label-row">
           <label class="setting-label" for="${esc(id)}">${esc(f.label)}</label>
           ${chips}
-          <span class="mod-dot" title="Changed from usual"></span>
-          ${s.overridden ? `<span class="cw-was">Usual: ${esc(dailyText(s, f))}</span>` : ''}
+          <span class="mod-dot" title="Changed from launch script default"></span>
+          ${s.overridden ? `<span class="cw-was">Script default: ${esc(dailyText(s, f))}</span>` : ''}
           <button type="button" class="cw-info-link" data-info="${esc(s.name)}">Details</button>
-          <button type="button" class="cw-info-link" data-action="sw-open" data-name="${esc(s.name)}" aria-expanded="${openRows.has(s.name)}">${openRows.has(s.name) ? 'Less' : 'More'}</button>
         </div>
         <p class="setting-desc">${overridden ? 'Controller dead zones take priority. Choose Use Pad dead zone there to use this value.' : esc(f.hint)}${tuneLink ? ' <button type="button" class="cw-info-link" data-action="pad-test">Test and tune</button>' : ''}</p>
         <div class="cw-sw-more">
@@ -6262,7 +6259,7 @@ function playMenuHtml(): string {
     item('menu-safe', icons.shield, 'Safe start (this time only)', lock || !!prep),
     item('menu-solo', icons.play, 'Play once without VISE or native mods', lock || !!prep),
     '<div class="cw-menu-sep" role="separator"></div>',
-    f10EditorEnabled() ? item('open-f10', icons.settings, 'Edit F10 settings', lock || !!prep) : '',
+    f10EditorEnabled() ? item('open-f10', icons.settings, 'Edit in-game settings', lock || !!prep) : '',
     item('menu-backup', icons.copy, 'Back up saves now', lock),
     item('menu-log', icons.console, 'Open the log', false),
     // only while the game runs, apart and in red; the first click arms, the second closes

@@ -1,3 +1,30 @@
+## Causeway 2.17.0 - Layer v71
+
+**Causeway 2.17.0 / layer v71 fixes the v70 `directslab` black-screen and constant-aliasing bugs, hardens RTX 50 Blackwell ray tracing, ports a 64-stripe `FirstBind` PSO lock and expanded dynamic descriptor slots from VIctory-MA, registers title thread priority capping, disables the legacy F10 overlay by default, and polishes Native Settings XML and Launcher UI toggles.** Your play folder, profiles, settings and saves stay as they are.
+
+### Correctness, Ray Tracing & Stability
+
+- **Fixed v70 `directslab` slab offsets and slice room.** Ensures every `CopyBufferRegion` and buffer view path uses `buffer_offset` (including pass-recording constant captures in `passrec.rs`) and proper slice bounds, fixing black screens and constant aliasing.
+- **Silenced per-frame `LARP_RR_RAW_STAMP_VERDICT` log spam.** Drops noisy repeated per-frame verdict messages during normal gameplay.
+- **RTX 50 Blackwell RT BLAS compaction safety.** Defaults static RT BLAS compaction off on Blackwell GPUs and adds a pinned-reader safety guard around compacted BLAS handles.
+- **64-stripe `FirstBind` PSO lock & expanded dynamic descriptors (from VIctory-MA `d6e5ab1f`).** Serializes each host PSO's first `SetPipelineState` across deferred command-list threads to avoid concurrent NVIDIA driver first-bind crashes (cold-path only, `LARP_PSO_FIRST_BIND_LOCK=0` disables), and expands dynamic descriptor `SINGLES` from `131,072` to `196,608` (with `STAGED` adjusted from `262,144` to `196,608` to keep total heap size unchanged).
+
+### CPU Scheduling, Upscaling & Mods
+
+- **Title job thread priority cap (`LARP_TITLE_PRIORITY_MAX`).** Caps non-realtime title job threads at Normal (`0`) on 6-core/12-thread and smaller pools while always preserving time-critical audio threads.
+- **Exact integer DLSS jitter phase count & wired `mods.rs` library loader.** Avoids rounding drift in DLSS jitter phase counts and hooks up the `mods.rs` library loader.
+
+### Overlays, Native Settings & Launcher UI
+
+- **Legacy F10 overlay off by default (`LARP_MENU`).** Leaves F10 free while VISE and Native Settings remain active; set `LARP_MENU=1` to re-enable the legacy overlay.
+- **Clearer toggles & Play-page layout.** Displays true On/Off toggles and resolved default labels in both Native Settings XML and the Launcher UI, with Play-page grid and declutter fixes.
+
+Keep your current play folder. The update preserves your profiles, settings and saves. See [all switches](https://github.com/Kam471/Causeway/blob/v2.17.0/docs/switches.md).
+
+[Port notes](https://github.com/Kam471/Causeway/blob/v2.17.0/docs/port-notes.md) - [Switches](https://github.com/Kam471/Causeway/blob/v2.17.0/docs/switches.md) - [Credits](https://github.com/Kam471/Causeway/blob/v2.17.0/CREDITS.md)
+
+---
+
 ## Causeway 2.16.0 - Layer v70
 
 **Causeway 2.16.0 / layer v70 ports five generic DXIL shader optimizer passes for higher GPU throughput, lock-free 64 KiB buffer radix lookup, ReBAR 4 MiB direct-slab uploads, opt-in cold shader-cache RAM trimming, AMD FidelityFX CAS default sharpening, Windows HDR auto-toggle, and decoupled DLSS Super Resolution reactive mask support from larp-more-better v0.8.1.** Your play folder, profiles, settings and saves stay as they are. **Note:** Because five new DXIL shader optimizer passes are active by default, the first launch after upgrading from v69 will rebuild translated shaders once.

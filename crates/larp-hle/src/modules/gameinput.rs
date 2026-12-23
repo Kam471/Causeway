@@ -997,13 +997,13 @@ fn menu_shortcut_for(
     first: Option<u8>,
     photo: Option<u8>,
 ) -> Option<u8> {
-    let choice = choice.trim();
-    if choice.eq_ignore_ascii_case("legacy") {
-        // v55 gave up the cursor even with its own menu turned off.
-        return Some(0x79);
-    }
     if !enabled {
         return None;
+    }
+    let choice = choice.trim();
+    if choice.eq_ignore_ascii_case("legacy") {
+        // Explicit opt-in legacy F10 binding when the menu is enabled.
+        return Some(0x79);
     }
     let free = |vk| first != Some(vk) && photo != Some(vk);
     if choice.eq_ignore_ascii_case("f6") && free(0x75) {
@@ -1023,10 +1023,10 @@ fn the_quick_menu_respects_reserved_bindings_and_releases_unused_keys() {
     assert_eq!(key("f6", true, Some(0x79), Some(0x75)), None);
     assert_eq!(key("f6", true, None, Some(0x79)), Some(0x75));
     assert_eq!(key("", true, Some(0x79), None), None);
-    for option in ["f6", "", "f10"] {
+    assert_eq!(key("legacy", true, None, None), Some(0x79));
+    for option in ["f6", "", "f10", "legacy"] {
         assert_eq!(key(option, false, None, None), None);
     }
-    assert_eq!(key("legacy", false, None, None), Some(0x79));
 }
 
 /// The settings menu's share of a poll (`crate::settings`): the actions

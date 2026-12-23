@@ -669,7 +669,7 @@ These switches are read at launch. They do not change the shader cache key. If y
 | `LARP_PANEL_SMALL_DETAIL` | On | Set to 0 for a compact strip without frame time and the 1% low. |
 | `LARP_PANEL_ROWS` | Full | The monitor shows all rows by default. Choose `graph` to hide the hardware gauges or `rates` for just the rates and optional timing footer. Both skip CPU and GPU gauge polling for the panel. Changing the layout leaves the starting view and recorded log data alone. |
 | `LARP_F9_GUIDE` | On | F9 shows p95 frame time, remaining Windows video memory budget and reasons for a 1× fallback where known. Shift+F9 hides or restores the last panel. Ctrl+F9 restarts the graph and lows in the current view and leaves recorded session data intact. Set to 0 for the earlier view and keys. |
-| `LARP_MENU` | On | Open settings with F10 even without VISE. Set to 0 to leave the key to another overlay. The optional Causeway tab still works. |
+| `LARP_MENU` | Off (opt-in) | Legacy F10 settings overlay, off by default so VISE and the Native Settings tab own settings without taking F10. Set to `1` to enable the legacy F10 overlay. |
 | `LARP_MENU_KEYS` | On | Show pad prompts after pad input. Backspace, X or Square resets the selected override. Press the same button again on that row to undo the last reset before editing another setting or closing F10. Launcher-controlled values stay locked. Set to 0 to disable. |
 | `LARP_MENU_PAD` | Off | Set to 1 to toggle F10 with View + Menu on one pad. Optional because the first button can reach the game. With this off, F10 on the keyboard still works. |
 | `LARP_MENU_COAST` | On | Higher contrast, larger labels and a marker for the active F10 choice. Set to 0 for the plum panel with row counts. The classic text menu and transparency setting are unchanged. |
@@ -956,3 +956,12 @@ Layer v70 / launcher 2.16.0 ports five generic DXIL bitcode optimizer passes, lo
 | `LARP_CAS_SHARPEN` | On | On by default. Defaults upscaler sharpening to AMD FidelityFX CAS when `LARP_SHARPEN_MODE` is unset (`0`/`off` defaults back to NIS; explicit `LARP_SHARPEN_MODE` always takes precedence). Runtime-only in the warm manifest. From LMB v0.8.1. |
 | `LARP_HDR_AUTO` | On (with `LARP_HDR=1`) | On by default when `LARP_HDR=1`. Uses Windows DisplayConfig to turn HDR on for the game monitor (`LARP_MONITOR`, else primary) if supported and currently off, and restores SDR on exit only if this run enabled it. Set to `0` or `off` to leave Windows HDR untouched. Runtime-only in the warm manifest. From LMB v0.8.1. |
 | `LARP_DLSS_REACTIVE` | `off` | Off by default. Opt-in DLSS Super Resolution reactive/transparency mask binding (`1`/`on` for Preset F per DLSS §3.15; `force`/`all` for any SR preset), decoupled from Ray Reconstruction's `LARP_DLSS_RR_MASK`. Note: `LARP_RR_PRESET` is also accepted as a compatibility alias when `LARP_DLSS_RR_PRESET` is unset. Runtime-only in the warm manifest. From LMB v0.8.1. |
+
+## Layer v71
+
+Layer v71 / launcher 2.17.0 fixes v70 `directslab` non-zero slab offset and slice room bugs, silences per-frame `LARP_RR_RAW_STAMP_VERDICT` log spam, defaults RT BLAS compaction off on RTX 50 Blackwell GPUs with a pinned-reader guard, ports the 64-stripe `FirstBind` PSO lock and expanded dynamic descriptor `SINGLES` (196,608) from VIctory-MA `d6e5ab1f`, registers `LARP_TITLE_PRIORITY_MAX`, disables the legacy F10 overlay by default, and polishes Native Settings XML and Launcher UI toggles.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_TITLE_PRIORITY_MAX` | `0` (<=12T) / unclamped (>12T) | Caps non-realtime title job thread priority requests so the layer's own threads keep CPU headroom on 6-core/12-thread and smaller pools. Real-time audio threads (`TIME_CRITICAL`) are always preserved. Set `0` for Normal, `1` for Above Normal, or `off`/`none` to disable the cap. Runtime-only. |
+| `LARP_PSO_FIRST_BIND_LOCK` | On | On by default. Serializes the first `SetPipelineState` of each host PSO across threads with a 64-stripe lock to prevent concurrent driver first-bind crashes under deferred command lists (ported from VIctory-MA `d6e5ab1f`). Set to `0`/`off`/`false`/`no` to disable. |

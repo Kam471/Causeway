@@ -194,6 +194,7 @@ enum State {
     Making,
     /// Made by the worker (the copy's address), or found made.
     Made(usize),
+    #[allow(dead_code)]
     Found(usize),
     NoCopy,
     Skipped,

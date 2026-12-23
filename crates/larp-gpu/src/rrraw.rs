@@ -391,7 +391,8 @@ pub(crate) fn resolve_gpu_constant_slice<const N: usize>(
         && (taken || shadow.only_held() || card_written || !matches!(view, View::Constant(..)))
     {
         use crate::askwhy::{Ask, Who};
-        let offset = shadow.offset_in(address)?;
+        shadow.offset_in(address)?;
+        let offset = shadow.buffer_offset(address);
         if !offset.is_multiple_of(4) || shadow.left(address) < len {
             return None;
         }
@@ -1905,7 +1906,7 @@ mod tests {
         let slice = frame.gpu().unwrap();
         let backing = crate::shadow::find_ahead(address as u64 + 12, FRAME_BYTES as u64).unwrap();
         assert_eq!(slice.resource, &backing.buffer);
-        assert_eq!(slice.offset, backing.offset_in(address as u64 + 12).unwrap());
+        assert_eq!(slice.offset, backing.buffer_offset(address as u64 + 12));
         assert_eq!(slice.size, FRAME_BYTES as u32);
         assert!(resolve_gpu_constant_slice::<FRAME_BYTES>(&list, Some(View::Constant(address as u64 + 1, 0x340))).is_none());
         assert!(resolve_gpu_constant_slice::<FRAME_BYTES>(&list, Some(View::Constant(address as u64, 8))).is_none());

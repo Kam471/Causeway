@@ -427,6 +427,7 @@ fn edge_pad() -> u32 {
 }
 
 /// Snapshot of live Reflex 2 Frame Warp metrics for the expanded F9 overlay.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OverlayStats {
     /// `0` = armed/idle, `1` = NVIDIA Reflex 2 (NGX).
@@ -441,6 +442,7 @@ pub(crate) struct OverlayStats {
 }
 
 /// Lock-free live snapshot for the expanded overlay (`None` when Frame Warp is Off).
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn overlay_stats() -> Option<OverlayStats> {
     if MODE.load(Ordering::Relaxed) == Mode::Off as u8 {
@@ -899,6 +901,7 @@ struct PoseTracker {
 }
 
 impl PoseTracker {
+    #[cfg(test)]
     fn new(tuning: CameraTuning) -> Self {
         Self::with_predictor(tuning, Predictor::V2)
     }

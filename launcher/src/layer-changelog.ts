@@ -25,6 +25,17 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 71,
+    addedSwitches: ['LARP_TITLE_PRIORITY_MAX'],
+    name: 'Directslab black-screen fix, Blackwell RT guard, PSO first-bind lock and UI polish',
+    summary: 'Fix v70 directslab non-zero slab offset and slice room bugs causing black screens and constant aliasing, silence per-frame raw-stamp log spam, disable RT BLAS compaction by default on RTX 50 Blackwell GPUs with a pinned-reader guard, port a 64-stripe FirstBind PSO lock and expanded 196,608 dynamic descriptor SINGLES, cap title job thread priority on <=12-thread pools, disable the legacy F10 overlay by default, and polish Native Settings XML and Launcher UI toggles.',
+    groups: [
+      { title: 'Rendering, ray tracing and stability', items: ['Fix v70 directslab non-zero slab offset and slice room bugs across copy and capture paths (eliminating black screen and constant aliasing).', 'Silence per-frame LARP_RR_RAW_STAMP_VERDICT log spam during steady play.', 'Default RT BLAS compaction off on RTX 50 Blackwell GPUs and add a pinned-reader safety guard for compacted BLAS handles.', 'Port 64-stripe FirstBind PSO lock (prevents NVIDIA concurrent first-bind crashes under deferred command lists) and expand dynamic descriptor SINGLES from 131,072 to 196,608 while keeping total heap size unchanged.'] },
+      { title: 'CPU scheduling, upscaling and mods', items: ['Cap title job thread priority at Normal on <=12-thread pools while keeping audio threads time-critical (LARP_TITLE_PRIORITY_MAX).', 'Use exact integer DLSS jitter phase counts and wire the mods.rs library loader.'] },
+      { title: 'Overlays, Native Settings and Launcher UI', items: ['Disable the legacy F10 overlay by default (VISE and Native Settings stay active; opt back in with LARP_MENU=1).', 'Show true On/Off toggles and resolved default labels in both Native Settings XML and the Launcher UI, with Play-page grid and declutter fixes.'] },
+    ],
+  },
+  {
     version: 70,
     addedSwitches: ['LARP_LOAD_VEC', 'LARP_PHI_FORWARDERS', 'LARP_CBV_REMAT', 'LARP_LOCAL_SCHED', 'LARP_FUSE_CBV_ROWS', 'LARP_BUFFER_RADIX', 'LARP_FED_DIRECT', 'LARP_REBAR_UPLOADED', 'LARP_RAM_TRIM', 'LARP_CAS_SHARPEN', 'LARP_HDR_AUTO', 'LARP_DLSS_REACTIVE'],
     name: 'DXIL shader optimizer, lock-free buffer radix, ReBAR directslab, CAS and auto-HDR',

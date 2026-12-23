@@ -48,13 +48,16 @@ pub(crate) use rrraw::{QueueFence, capture_completed};
 use fed::PreludeSnapshots;
 use present_policy::{oldest_excess_flight, present_max_inflight};
 pub(crate) use bgmode::apply_background_mode;
+#[cfg(test)]
 pub(crate) use fed::fill_at_recording;
-pub(crate) use present_policy::{buffers, no_tearing, present_flags, present_params, present_vblanks};
+pub(crate) use present_policy::{buffers, no_tearing, present_params, present_vblanks};
 use present_policy::{OVERSIZED_SWAPCHAIN, TEARING, oversized_composed, swap_chain_flags};
 
 pub(crate) use present::{last_present_accepted, presented};
 
-pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
+pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, submissions, submitting_now};
+#[cfg(test)]
+pub(crate) use removal::{removal_context, retirement_stamp_from, safe_stamp};
 pub(crate) use removal_diag::dred_name;
 
 /// Resource states without the console's own bits (compression hints from
@@ -4270,6 +4273,7 @@ impl Deferred {
 struct ListSteps {
     empty: bool,
     at_close: bool,
+    #[allow(dead_code)]
     ends_at_write: bool,
 }
 
@@ -5797,7 +5801,7 @@ fn plan_card_order(runs: &[&HostList]) {
                     && let Some(shadow) = crate::shadow::find(src as u64, len as u64)
                     && key(&shadow) == owner
                     && usable(&shadow, src, len)
-                    && let Some(from) = shadow.offset_in(src as u64)
+                    && let Some(from) = shadow.offset_in(src as u64).map(|_| shadow.buffer_offset(src as u64))
                     && let Some((chunk, at)) = runs[t.list].fill_chunk(dst, len)
                     // The prelude runs after the submission's lists before
                     // this one: none of them may write the bytes (the fill
@@ -6932,6 +6936,7 @@ impl Host {
 
     /// A new list, closed and on no allocator, as one given back is
     /// ([`HostList::release`]): [`HostList::reset`] opens it.
+    #[allow(dead_code)]
     #[track_caller]
     pub(crate) fn new_closed_list(&self) -> windows::core::Result<HostList> {
         self.counted_list(false, false)
@@ -12467,7 +12472,8 @@ impl HostList {
     ) -> Option<(ID3D12Resource, u64)> {
         const SIZE: u64 = 1 << 20;
         let host = host()?;
-        let offset = shadow.offset_in(address)?;
+        shadow.offset_in(address)?;
+        let offset = shadow.buffer_offset(address);
         if len == 0 || shadow.left(address) < len {
             return None;
         }
@@ -12565,9 +12571,10 @@ impl HostList {
         len: usize,
         batch: &mut Batch,
     ) {
-        let (Some(from), Some(to)) = (source.offset_in(src as u64), dest.offset_in(dst as u64)) else {
+        let (Some(_), Some(_)) = (source.offset_in(src as u64), dest.offset_in(dst as u64)) else {
             return;
         };
+        let (from, to) = (source.buffer_offset(src as u64), dest.buffer_offset(dst as u64));
         // The source's title bytes around what the flights' shaders write.
         batch.add(source, src, len, Ask::sized(Who::Fill, len as u64));
         // The destination as title memory has it, then declared written:
@@ -13492,7 +13499,8 @@ impl HostList {
                     PLANNED.with(|p| {
                         if let Some(Planned::Refresh(pieces)) = p.borrow().get(&(step as *const Step as usize)) {
                             for (source, a, b) in pieces {
-                                if let (Some(from), Some(to)) = (source.offset_in(*a as u64), shadow.offset_in(*a as u64)) {
+                                if source.offset_in(*a as u64).is_some() && shadow.offset_in(*a as u64).is_some() {
+                                    let (from, to) = (source.buffer_offset(*a as u64), shadow.buffer_offset(*a as u64));
                                     {
                                         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Declare);
                                         shadow.closing(*a, b - a);
@@ -16960,12 +16968,6 @@ fn dedup_buffers_by_key<T>(
     (unique, total_bytes)
 }
 
-/// Deduplicates upload `ID3D12Resource` handles by raw COM pointer and retires
-/// them in one `retire_release` batch weighted by unique buffer bytes. (Ours
-/// buries `retire_release` entries by the same stamp walk as `retire`'s, and
-/// hands them to the bounded reaper only under `LARP_OPT_RELEASE_HELD` within
-/// `REAPER_BYTE_BUDGET`, dropping inline there otherwise: the delay until the
-/// submission finished is the same either way.)
 /// Detiles one mip on the GPU into its footprint, copies it into the
 /// texture's `subresource` and puts the scratch output back (`LARP_GPU_DETILE`).
 ///
@@ -16999,6 +17001,7 @@ unsafe fn record_gpu_upload(
     }
 }
 
+/// Deduplicates upload buffers by COM pointer and retires them in one batch.
 fn retire_unique_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource>) {
     let (unique, bytes) = dedup_buffers_by_key(
         buffers,

@@ -1290,6 +1290,7 @@ pub(super) fn rumble_report(
     rumble_report_with_lightbar(pad, bluetooth, length, low, high, triggers, None)
 }
 
+#[cfg(test)]
 pub(super) fn rumble_report_with_lightbar(
     pad: Sony,
     bluetooth: bool,
@@ -1572,7 +1573,7 @@ mod host {
     use super::{
         DONGLE, PadState, SONY, Sony, Triggers, apply_split_click, dongle_empty, effect_off, lightbar,
         mac, motors_stopping, parse, raw_clicks, resolve_trigger_transition, rumble_report_player,
-        rumble_report_with_lightbar, serial_mac, triggers,
+        serial_mac, triggers,
     };
 
     /// How often to look for newly connected pads.

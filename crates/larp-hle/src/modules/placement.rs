@@ -849,13 +849,76 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
 }
 
-/// A title image's priority for a thread: the host's call as it is, unless
-/// `LARP_RECORD_SIDE` is set, which counts it by the thread's class and,
-/// under `1`'s `priority`, holds the render and recording threads at their
-/// mapped level ([`recordside`]).
+/// `THREAD_PRIORITY_TIME_CRITICAL`: preserved unconditionally so the title's
+/// real-time audio mixer never drops below audio priority.
+const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+
+/// Parses `LARP_TITLE_PRIORITY_MAX` and falls back to `NORMAL` (`0`) on
+/// 6-core/12-thread and smaller pools (unclamped on larger CPUs).
+fn parse_title_priority_max(raw: Option<&str>, logical: usize) -> Option<i32> {
+    if let Some(raw) = raw {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        if let Ok(v) = s.parse::<i32>() {
+            return Some(v.clamp(-2, THREAD_PRIORITY_TIME_CRITICAL));
+        }
+    }
+    (logical <= 12).then_some(0)
+}
+
+/// Caps title thread priority requests on 6-core/12-thread and smaller CPUs
+/// (`LARP_TITLE_PRIORITY_MAX`, unclamped on larger CPUs; MiniXS #501).
+/// Ported from Shiraz `2c3c4197` (after Darner `0feb1b3e5`, davetheshrew, PR #1177,
+/// GPL-3.0-or-later): the title's job threads ask for highest priority and spin
+/// while waiting; holding them at `THREAD_PRIORITY_NORMAL` (`0`) leaves the
+/// layer's own threads more room. `THREAD_PRIORITY_TIME_CRITICAL` (`>= 15`, the
+/// title's audio thread) is always kept. `LARP_TITLE_PRIORITY_MAX=1` restores
+/// `ABOVE_NORMAL`; `off`/`none` disables the cap.
+fn title_priority_max() -> Option<i32> {
+    static MAX: OnceLock<Option<i32>> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        let raw = std::env::var("LARP_TITLE_PRIORITY_MAX").ok();
+        let logical = effective_title_threads();
+        let cap = parse_title_priority_max(raw.as_deref(), logical);
+        if let Some(raw) = raw.as_deref().map(str::trim)
+            && let Some(max_priority) = cap
+            && !raw.is_empty()
+        {
+            tracing::info!(max_priority, "title thread priority cap set via LARP_TITLE_PRIORITY_MAX");
+        } else if let Some(max_priority) = cap {
+            tracing::info!(
+                max_priority,
+                logical,
+                "title thread priority capped at NORMAL (0) on <=12T bound/logical pool (Shiraz 2c3c4197 after Darner; \
+                 LARP_TITLE_PRIORITY_MAX=1 is ABOVE_NORMAL, =off disables)"
+            );
+        }
+        cap
+    })
+}
+
+/// Clamps non-realtime title priority requests to `cap` while always preserving
+/// `THREAD_PRIORITY_TIME_CRITICAL` (`>= 15`).
+fn clamp_priority(asked: i32, cap: Option<i32>) -> i32 {
+    if asked >= THREAD_PRIORITY_TIME_CRITICAL {
+        return asked;
+    }
+    match cap {
+        Some(max_p) if asked > max_p => max_p,
+        _ => asked,
+    }
+}
+
+/// A title image's priority for a thread: when `LARP_RECORD_SIDE` is off,
+/// non-realtime requests are capped via [`title_priority_max`] (preserving
+/// `THREAD_PRIORITY_TIME_CRITICAL`); when `LARP_RECORD_SIDE` is set, it counts
+/// calls by thread class and applies its mapped levels ([`recordside`]).
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
     if !recordside::on() {
-        return host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, priority);
+        let clamped = clamp_priority(priority, title_priority_max());
+        return host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, clamped);
     }
     recordside::title_priority(thread, priority)
 }
@@ -1145,5 +1208,26 @@ mod tests {
         for off in ["0", "off", "OFF", " allow ", "Allow"] {
             assert!(!keep_wake_boost(Some(off)), "{off:?}");
         }
+    }
+
+    #[test]
+    fn title_priority_cap_defaults_normal_on_small_pools_and_keeps_time_critical() {
+        assert_eq!(parse_title_priority_max(None, 12), Some(0));
+        assert_eq!(parse_title_priority_max(None, 8), Some(0));
+        assert_eq!(parse_title_priority_max(None, 16), None);
+        assert_eq!(parse_title_priority_max(Some("off"), 8), None);
+        assert_eq!(parse_title_priority_max(Some(" NONE "), 12), None);
+        assert_eq!(parse_title_priority_max(Some("1"), 16), Some(1));
+        assert_eq!(parse_title_priority_max(Some("99"), 12), Some(THREAD_PRIORITY_TIME_CRITICAL));
+        assert_eq!(parse_title_priority_max(Some("-99"), 12), Some(-2));
+
+        assert_eq!(clamp_priority(2, Some(0)), 0);
+        assert_eq!(clamp_priority(1, Some(0)), 0);
+        assert_eq!(clamp_priority(0, Some(0)), 0);
+        assert_eq!(clamp_priority(-1, Some(0)), -1);
+        assert_eq!(clamp_priority(-2, Some(0)), -2);
+        assert_eq!(clamp_priority(THREAD_PRIORITY_TIME_CRITICAL, Some(0)), THREAD_PRIORITY_TIME_CRITICAL);
+        assert_eq!(clamp_priority(THREAD_PRIORITY_TIME_CRITICAL + 1, Some(0)), THREAD_PRIORITY_TIME_CRITICAL + 1);
+        assert_eq!(clamp_priority(2, None), 2);
     }
 }

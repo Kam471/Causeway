@@ -666,6 +666,7 @@ impl Module {
     /// a `String` or parameter `Vec<Ty>` on hit, verifying its stored signature
     /// matches `(ret, [opcode_ty, args...])` so no type-table side effect is
     /// ever bypassed on a mismatch.
+    #[allow(dead_code)]
     pub(crate) fn existing_dx_op(
         &self,
         name: &str,
