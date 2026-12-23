@@ -190,6 +190,7 @@ export function renderPlay(): string {
               </div>
               <div class="v3-row-ctrl">
                 <select class="v3-select" data-action="pick-profile" aria-label="Profile">
+                  ${!profiles.some(p => p.active) ? `<option value="" disabled selected>Custom</option>` : ''}
                   ${profiles.map(p => `<option value="${esc(p.name)}" ${p.active ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
                 </select>
               </div>
