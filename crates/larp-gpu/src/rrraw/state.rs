@@ -930,6 +930,10 @@ struct Beer {
     active_boot: Option<BootFrame>,
     /// Last monotonic sequence assigned to `active_boot`.
     last_boot_seq: u64,
+    /// Last monotonic sequence assigned by `anchor_submitted`, so two distinct
+    /// recorded frames submitted before `queue::presented()` advances never
+    /// collide onto the same `BeerWork` (`energy=2`, `raw=false`).
+    last_anchored_seq: u64,
 }
 
 struct BootReport {
@@ -955,6 +959,7 @@ impl Beer {
             anchors: std::collections::VecDeque::new(),
             active_boot: None,
             last_boot_seq: 0,
+            last_anchored_seq: 0,
         }
     }
 
@@ -992,7 +997,9 @@ impl Beer {
         {
             return anchored;
         }
-        let target = self.frame_in(frame.generation, presented_plus_one, frame.token.knobs);
+        let sequence = presented_plus_one.max(self.last_anchored_seq.saturating_add(1));
+        self.last_anchored_seq = sequence;
+        let target = self.frame_in(frame.generation, sequence, frame.token.knobs);
         self.anchors.push_back((frame.id, target));
         while self.anchors.len() > 128 {
             self.anchors.pop_front();
@@ -3093,6 +3100,15 @@ mod tests {
         work.hit = true;
         work.reconstructed = true;
         assert!(beer.completed_stamp(after_present_stamp.id, true).unwrap().raw());
+
+        // A second distinct recorded frame submitted while `presented() + 1`
+        // has not moved yet must advance to its own sequence rather than
+        // merging into the previous frame (`energy=2`, `raw=false`).
+        let recorded_next = beer.frame(305, Knobs::BOOT);
+        assert_ne!(recorded_next.id, recorded.id);
+        let anchored_next = beer.anchor_submitted(recorded_next, 301);
+        assert_ne!(anchored_next.id, anchored.id);
+        assert_eq!(anchored_next.sequence, 302);
     }
 
     #[test]

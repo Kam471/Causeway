@@ -1288,7 +1288,7 @@ fn tint(fault: Option<Fault>) -> f32 {
     if fault == Some(Fault::Tint) { 1.3 } else { 1.0 }
 }
 
-const STAMP_POLLS: usize = 16;
+const STAMP_POLLS: usize = 32;
 
 fn drain_stamps(
     mut poll: impl FnMut() -> Result<Option<(u64, hit::Stamp)>, (u64, &'static str)>,
