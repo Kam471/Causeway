@@ -23,15 +23,14 @@ const switches: SwitchView[] = [
 ]
 
 const presets: HardwarePresetView[] = [
-  { id: 'ps5_pro', label: 'PS5 Pro', tag: '12-16 GB', summary: 'Ray Reconstruction', active: false },
-  { id: 'high_end', label: 'High End PC', tag: 'RTX 4080', summary: 'Ultra', active: false },
-  { id: 'low_end', label: 'Low End', tag: '6 GB', summary: 'Series S', active: true },
-  { id: 'beer-rr', label: 'Beer RR', tag: 'RTX · Raw reflections', summary: 'Beer RR raw reflections with DLSS Ray Reconstruction', active: false },
+  { id: 'low_end', label: 'Low', tag: '6–8 GB GPUs', summary: 'Series S', active: true },
+  { id: 'ps5_pro', label: 'Balanced', tag: '12–16 GB GPUs · Beer RR', summary: 'High RT & Beer RR', active: false },
+  { id: 'high_end', label: 'Ultra', tag: '16 GB+ GPUs · Beer RR', summary: 'Ultra & Beer RR', active: false },
 ]
 
 const snapshot = {
   reviewKey: 'rev', frameRate: '30', seriesS: false, intro: false, profiles: [], switches,
-  hardwarePresets: presets, presetRestore: 'Low End',
+  hardwarePresets: presets, presetRestore: 'Low',
   iniShadows: { path: 'settings.ini', stamp: 'ini-1', rows: [] },
 } as unknown as Snapshot
 
@@ -67,22 +66,26 @@ test('preset rows explain switch, game setting, console and cap changes with rea
   assert.equal(scale.before, '0.5 x')
   assert.equal(scale.after, '0.66666667 x')
   const reflex = rows.find(r => r.name === 'reflex')!
-  assert.deepEqual([reflex.label, reflex.before, reflex.after, reflex.note], ['NVIDIA Reflex', 'Default', 'boost', 'In-game setting'])
+  assert.deepEqual([reflex.label, reflex.before, reflex.after, reflex.note], ['NVIDIA Reflex', 'Game default', 'boost', 'In-game setting'])
+  const withDefault = presetRows(snapshot, preview({
+    settings: [{ key: 'first_person', label: 'First person', before: null, after: 'on', defaultVal: 'off' }],
+  })).find(r => r.name === 'first_person')!
+  assert.deepEqual([withDefault.before, withDefault.after], ['Off (default)', 'On'])
 })
 
-test('preset buttons are one-click controls that mark the active preset and skip unavailable data', () => {
+test('preset buttons are one-click controls for Low, Balanced, and Ultra', () => {
   const html = presetButtonsHtml(presets, String, false)
   assert.match(html, /data-hw-preset="ps5_pro" aria-pressed="false"/)
   assert.match(html, /data-hw-preset="low_end" aria-pressed="true" disabled/)
-  assert.match(html, /data-hw-preset="beer-rr" aria-pressed="false"/)
-  assert.match(html, /title="Beer RR raw reflections with DLSS Ray Reconstruction\nRTX · Raw reflections"/)
-  assert.match(html, /title="Ray Reconstruction\n12-16 GB"/)
-  assert.match(presetButtonsHtml(presets, String, false, 'ps5_pro'), /data-hw-preset="ps5_pro"[^>]*disabled[^>]*>PS5 Pro\.\.\./)
+  assert.match(html, /data-hw-preset="high_end" aria-pressed="false"/)
+  assert.doesNotMatch(html, /data-hw-preset="beer-rr"/)
+  assert.match(html, /title="High RT & Beer RR\n12–16 GB GPUs · Beer RR"/)
+  assert.match(presetButtonsHtml(presets, String, false, 'ps5_pro'), /data-hw-preset="ps5_pro"[^>]*disabled[^>]*>Balanced\.\.\./)
   assert.match(presetButtonsHtml(presets, String, true), /data-hw-preset="ps5_pro"[^>]*disabled/)
   assert.equal(presetButtonsHtml([], String, false), '')
-  assert.equal(presetHint(snapshot), 'Low End active · 6 GB')
-  assert.match(presetRestoreButtonHtml('Low End', String, false), /data-action="hw-restore"/)
-  assert.match(presetRestoreButtonHtml('Low End', String, true), /data-action="hw-restore"[^>]*disabled/)
+  assert.equal(presetHint(snapshot), 'Low active · 6–8 GB GPUs')
+  assert.match(presetRestoreButtonHtml('Low', String, false), /data-action="hw-restore"/)
+  assert.match(presetRestoreButtonHtml('Low', String, true), /data-action="hw-restore"[^>]*disabled/)
 })
 
 test('preset preview shows current and target values, warnings and a disabled apply when blocked', () => {
@@ -99,14 +102,8 @@ test('preset preview shows current and target values, warnings and a disabled ap
   assert.match(active, /already active/)
   assert.match(active, /data-hw-apply="ps5_pro" disabled>Already applied/)
   const picker = previewPickerHtml(presets, 'ps5_pro', String, false)
-  assert.equal(picker.match(/data-hw-pick=/g)?.length, 4)
-  assert.match(picker, /data-hw-pick="beer-rr"[^>]*>Beer RR/)
-  const beer = presetPreviewHtml(snapshot, preview({
-    id: 'beer-rr',
-    label: 'Beer RR',
-    tag: 'RTX · Raw reflections',
-    summary: 'Beer RR raw reflections with DLSS Ray Reconstruction',
-  }), String, false)
-  assert.match(beer, /Beer RR raw reflections with DLSS Ray Reconstruction/)
-  assert.match(beer, /data-hw-apply="beer-rr">Apply Beer RR/)
+  assert.equal(picker.match(/data-hw-pick=/g)?.length, 3)
+  assert.match(picker, /data-hw-pick="low_end"[^>]*>Low/)
+  assert.match(picker, /data-hw-pick="ps5_pro"[^>]*>Balanced/)
+  assert.match(picker, /data-hw-pick="high_end"[^>]*>Ultra/)
 })

@@ -19,6 +19,20 @@ function valueText(s: Snapshot, name: string, v: SwitchValue | null): string {
   return sw && f ? stateText(sw, f, v) : v.on ? showVal(v.val) : 'Off'
 }
 
+function settingLabel(val: string | null, defaultVal?: string | null): string {
+  const format = (v: string) => {
+    const t = v.trim()
+    const lower = t.toLowerCase()
+    if (lower === 'on') return 'On'
+    if (lower === 'off') return 'Off'
+    if (lower === 'default') return 'Game default'
+    return t
+  }
+  if (val != null) return format(val)
+  if (defaultVal && defaultVal.trim().toLowerCase() !== 'default') return format(defaultVal) + ' (default)'
+  return 'Game default'
+}
+
 /** Rows for the review table, matching the profile review's wording. */
 export function presetRows(s: Snapshot, p: HardwarePresetPreview): PresetRow[] {
   const rows: PresetRow[] = []
@@ -44,8 +58,8 @@ export function presetRows(s: Snapshot, p: HardwarePresetPreview): PresetRow[] {
   for (const c of p.settings) {
     rows.push({
       label: c.label,
-      before: c.before ?? 'Default',
-      after: c.after ?? 'Default',
+      before: settingLabel(c.before, c.defaultVal),
+      after: settingLabel(c.after, c.defaultVal),
       note: 'In-game setting',
       name: c.key,
     })
@@ -57,7 +71,7 @@ export function presetHint(s: Snapshot): string {
   const active = (s.hardwarePresets ?? []).find(p => p.active)
   return active
     ? `${active.label} active · ${active.tag}`
-    : 'One-click graphics presets for your hardware. Resolution, HDR and ultrawide layout stay as you set them.'
+    : 'Balanced and Ultra include Beer RR crisp reflections. Resolution, HDR, ultrawide and frame generator stay as set.'
 }
 
 export function presetButtonsHtml(

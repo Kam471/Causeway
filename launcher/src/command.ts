@@ -104,7 +104,7 @@ export const QUICK_ACTIONS: Omit<CommandItem, 'kind'>[] = [
   { id: 'action:switches-frames', title: 'Open switches: Frame generation and shaders', subtitle: 'Streamline, DLSS, shader sets', keywords: 'switches frames tag filter frame generation shaders streamline dlss', action: 'switches-tag', tag: 'Frame generation and shaders' },
   { id: 'action:switches-performance', title: 'Open switches: Performance', subtitle: 'Speed, memory and stutter', keywords: 'switches performance tag filter speed memory stutter', action: 'switches-tag', tag: 'Performance' },
   { id: 'action:switches-diagnostics', title: 'Open switches: Diagnostics and folders', subtitle: 'Logging, reports, where files go', keywords: 'switches diagnostics tag filter logging reports folders', action: 'switches-tag', tag: 'Diagnostics and folders' },
-  { id: 'action:f10', title: 'F10 settings', subtitle: 'Review in-game settings before launch', keywords: 'edit in game override settings.ini picture display menu', action: 'f10-edit' },
+  { id: 'action:f10', title: 'In-game settings', subtitle: 'Review native in-game settings before launch', keywords: 'f10 edit in game native override settings.ini picture display menu', action: 'f10-edit' },
   { id: 'action:pad-test', title: 'Test and tune controller', subtitle: 'Preview sticks, drift and triggers', keywords: 'controller calibration pad gamepad test dead zone deadzone drift', action: 'pad-test' },
   { id: 'action:compare', title: 'Compare sessions', subtitle: 'Check FPS, frame hitches and graphics settings', keywords: 'session history comparison compare performance runs benchmark low fps', action: 'compare-runs' },
   ...Object.entries(settingsSections).map(([tag, label]) => ({

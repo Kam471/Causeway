@@ -297,7 +297,7 @@ struct DescriptorRing {
 
 impl DescriptorRing {
     fn new(device: &ID3D12Device) -> windows::core::Result<Arc<Self>> {
-        let heap = unsafe {
+        let heap: ID3D12DescriptorHeap = unsafe {
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                 NumDescriptors: (SLOTS * STRIDE) as u32,
@@ -305,6 +305,7 @@ impl DescriptorRing {
                 NodeMask: 0,
             })?
         };
+        crate::hostmem::descriptor_heap(device, &heap);
         Ok(Arc::new(Self {
             heap,
             free: Mutex::new((0, [true; SLOTS])),
@@ -948,7 +949,14 @@ impl WordBuffers {
                 )
             }
             .map_err(|_| "raw reflection word-count buffer creation failed")?;
-            resource.ok_or("raw reflection word-count buffer creation returned no resource")
+            let resource = resource.ok_or("raw reflection word-count buffer creation returned no resource")?;
+            let pool = if heap.Type == D3D12_HEAP_TYPE_READBACK {
+                crate::hostmem::Pool::ReadBack
+            } else {
+                crate::hostmem::Pool::Sharpen
+            };
+            crate::hostmem::committed(pool, &heap, &resource);
+            Ok(resource)
         };
         let output = make(
             D3D12_HEAP_TYPE_DEFAULT,

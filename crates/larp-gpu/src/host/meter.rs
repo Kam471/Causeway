@@ -303,6 +303,7 @@ impl Meter {
         crate::placedrt::second();
         crate::drivercache::second();
         crate::d3dmetal::atomics::report();
+        crate::gpucounters::second();
         super::objects_line();
         crate::heapfeed::line(frames);
         crate::heapahead::report(frames);

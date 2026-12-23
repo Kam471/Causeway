@@ -13,22 +13,46 @@ function indexSwitch(s: SwitchView, added: boolean | undefined) {
 type Row = ReturnType<typeof indexSwitch>
 const entries = new WeakMap<SwitchView, Row>()
 
-export function switchMatches(source: SwitchView[], query: string, changedOnly: boolean, newOnly: boolean, additions?: ReadonlySet<string>) {
+export function switchMatches(
+  source: SwitchView[],
+  query: string,
+  changedOnly: boolean,
+  newOnly: boolean,
+  additions?: ReadonlySet<string>,
+  showDev = false,
+) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
   const rows: Row[] = []
+  let devHidden = 0
+  let playerTotal = 0
+  let devTotal = 0
   for (const s of source) {
-    if (changedOnly && !s.overridden) continue
     let entry = entries.get(s)
     const added = additions?.has(s.name)
     if (!entry || entry.added !== added) {
       entry = indexSwitch(s, added)
       entries.set(s, entry)
     }
+    if (entry.f.tier === 'dev') devTotal++
+    else playerTotal++
+    if (changedOnly && !s.overridden) continue
     if (newOnly && !entry.f.isNew) continue
+    const forceShowDev = showDev || changedOnly || newOnly || words.length > 0 || s.overridden
+    if (entry.f.tier === 'dev' && !forceShowDev) {
+      devHidden++
+      continue
+    }
     const { text } = entry
     if (words.every(w => text.includes(w))) rows.push(entry)
   }
-  return { rows, words, filtering: !!words.length || changedOnly || newOnly }
+  return {
+    rows,
+    words,
+    filtering: !!words.length || changedOnly || newOnly,
+    devHidden,
+    playerTotal,
+    devTotal,
+  }
 }
 
 export type Matches = ReturnType<typeof switchMatches>

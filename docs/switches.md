@@ -138,7 +138,6 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_WARM_PROFILES` | Keep recent pipeline indexes | Keeps up to four warm indexes per cache folder. Switching back to a previous build or settings can reuse its matching index. Each entry still needs its own pipeline blob on disk. Set to `0` to read and write only the original file. | on |
 | `LARP_RETIRE_GROUPS` | Group GPU releases | Check adjacent GPU objects together if they are waiting for the same submission. Keeps the original release order, completion checks and background memory limit. Set to `0` for the previous per-object scan. | on |
 | `LARP_PIPELINE_WORKERS` | Shader compile threads | Set 1 to 24 workers for building pipelines in the game. A lower limit can leave CPU time for other programs. Leave the line commented for automatic sizing. `LARP_PRELOAD_THREADS` or `LARP_PRELOAD_CPU` takes priority. | Auto |
-| `LARP_CARD_RESERVE_MB` | video memory reserve | old setting: the current build does not read it | on: 0 |
 | `LARP_ALIAS_SHARE` | pack alias copies | opt-in: off by default (an 8 GB card's waterfall pond corrupted when shared); 1 packs the title's alias-pool copies | off |
 | `LARP_KEPT_MIPS_MB` | kept texture cache | cap on kept texture detail levels. 0 = keep nothing, empty = auto (sized from the card budget) | on: 2048 |
 | `LARP_RT_FAST_TRACE` | ray tracing structures | how they are built. same picture either way | on: 1 |
@@ -724,7 +723,7 @@ These switches are read at launch. They do not change the shader cache key. If y
 | `LARP_PANEL_SMALL_DETAIL` | On | Set to 0 for a compact strip without frame time and the 1% low. |
 | `LARP_PANEL_ROWS` | Full | The monitor shows all rows by default. Choose `graph` to hide the hardware gauges or `rates` for just the rates and optional timing footer. Both skip CPU and GPU gauge polling for the panel. Changing the layout leaves the starting view and recorded log data alone. |
 | `LARP_F9_GUIDE` | On | F9 shows p95 frame time, remaining Windows video memory budget and reasons for a 1× fallback where known. Shift+F9 hides or restores the last panel. Ctrl+F9 restarts the graph and lows in the current view and leaves recorded session data intact. Set to 0 for the earlier view and keys. |
-| `LARP_MENU` | On | Open settings with F10 even without VISE. Set to 0 to leave the key to another overlay. The optional Causeway tab still works. |
+| `LARP_MENU` | Off (opt-in) | Legacy F10 settings overlay, off by default so VISE and the Native Settings tab own settings without taking F10. Set to `1` to enable the legacy F10 overlay. |
 | `LARP_MENU_KEYS` | On | Show pad prompts after pad input. Backspace, X or Square resets the selected override. Press the same button again on that row to undo the last reset before editing another setting or closing F10. Launcher-controlled values stay locked. Set to 0 to disable. |
 | `LARP_MENU_PAD` | Off | Set to 1 to toggle F10 with View + Menu on one pad. Optional because the first button can reach the game. With this off, F10 on the keyboard still works. |
 | `LARP_MENU_COAST` | On | Higher contrast, larger labels and a marker for the active F10 choice. Set to 0 for the plum panel with row counts. The classic text menu and transparency setting are unchanged. |
@@ -964,12 +963,86 @@ Non-switch fixes in layer v65: DLSS Ray Reconstruction sustained-fallback denois
 |---|---|---|
 | `LARP_FULL_REFLECTIONS` | Off | Off by default. Traces ray-traced reflections on the full grid at every quality level, as the title Ultra preset does, by rewriting the title quality table at start; costs GPU time. From VODKA `951d0324` (`full_reflections`). Set to `1` to enable; unset or `0` leaves the table as shipped. Cannot be combined with Beer RR raw (`LARP_RR_RAW=1` with `LARP_RR_RAW_TITLE=beer`): the table rewrite runs first and raw RR refuses its grid byte check (`grid_low_bytes_differ`), so enable one or the other. Runtime-only in the warm manifest. |
 | `LARP_MNK_TOLERANT` | On | On by default. At startup one unreadable `bindings.ini` line no longer turns the direct keyboard and mouse layout off: readable keys of an action list are kept and bad settings are left at their defaults; a file that says `Enabled = 0` or an unreadable `Enabled` still keeps direct input off. Set to `0` or `off` for the old strict parser. From VODKA `e9debac0`. Runtime-only in the warm manifest. |
-| `LARP_SAMPLER_UPSCALER_BIAS` | On | On by default. Adds the title's second LOD bias word to material samplers so fine detail stays when upscaling. Set to `0` or `off` to ignore it and restore the softer old sampling. From VIvidia `f96e81f` via VODKA texture sharpness (`951d0324`). Runtime-only in the warm manifest. |
+| `LARP_SAMPLER_UPSCALER_BIAS` | Off | Off by default (opt-in `1`). Adds the title's second LOD bias word to material samplers so fine detail stays when upscaling. From VIvidia `f96e81f` via VODKA texture sharpness (`951d0324`). Runtime-only in the warm manifest. |
 | `LARP_RR_CAMERA_RH` | Off | Off by default. Opt-in right-handed (`-Z` forward) WorldToView/ViewToClip matrix splice for DLSS Ray Reconstruction A/B testing; algebraically equivalent to the left-handed pair. Set to `1`/`on`/`rh` to enable. From LMB v0.8.1. Runtime-only in the warm manifest. |
 | `LARP_RR_DECODE_RING` | On | On by default. VRAM and render-size gated output ring for RR guide decode (one set on <=12 GiB or 4K on <=16 GiB, two on <=16 GiB below 4K, three on larger cards below 4K), with lazy growth and transient allocation fallback without latching RR broken. Set to `0` or `off` for the old single output set. From LMB v0.8.1. Runtime-only in the warm manifest. |
 | `LARP_VRAM_PRESSURE` | On | On by default. Streaming card-memory pressure state machine: lowers streamed texture detail under sustained allocation refusals, over-target or over-budget card use, with 150/300-frame hysteresis and 12 GiB+ in-reserve recovery. Set to `0` or `off` to keep every band at the title's texture detail. From LMB v0.8.1. Runtime-only in the warm manifest. |
+| `LARP_RR_SPEC_ALBEDO` | `envbrdf` | Environment BRDF specular guide on by default for Ray Reconstruction (from LMB v0.8.1). Set to `f0` to restore bare F0. |
+| `LARP_RR_SANITIZE_COLOR` | On | On by default. Sanitizes non-finite color and guide inputs before DLSS Ray Reconstruction. Set to `0` to turn off. |
+| `LARP_DLSS_RR_MASK` | `bias` | Bias mask on by default for DLSS Ray Reconstruction. Set to `off` to disable. |
+| `LARP_DLSS_JITTER_32` | On | On by default. Uses the 32-phase jitter sequence for DLSS. Set to `0` to restore the old phase count. |
 
-## Draft PR #19 macOS switches (no layer version bump)
+## Layer v69
+
+Layer v69 / launcher 2.15.1 fixes Beer RR stale surface-guide correlation during camera motion, ports larp-more-better v0.8.1 VRAM trimming, compaction and pooling optimizations to prevent 16 GB VRAM exhaustion, stops Streamline result-39 frame-generation refusal storms, and cleans up preset conflicts.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_VRAM_TRIM` | On | On by default. Age-tiered background VRAM trimmer (`larp-vram-trim`) that proactively evicts cold kept mips, cold title textures and cold card-backed shadow buffers, and drains empty texture/card heaps, card slabs, small buffer pool heaps and RT spare slabs before VRAM hits hard budget limits. Zero work below 70% VRAM. Set to `0` or `off` to disable. From LMB v0.8.1. |
+| `LARP_MID_TIER_COMPACT` | On | On by default. Uses 32 MiB texture heaps and live texture-heap compaction on cards under 16 GiB (relocating textures out of sparse heaps into fuller ones so emptied heaps return to the driver). Set to `0` or `off` to disable mid-tier compaction. From LMB v0.8.1. |
+| `LARP_COMMIT_GIVE_BACK` | On | On by default. Catches GPU allocation out-of-memory / commitment refusals, runs one re-entrancy-safe emergency cache reclaim pass, and retries the allocation once before failing. Set to `0` or `off` to disable. From LMB v0.8.1. |
+| `LARP_CARD_POOL` | On | On by default. Packs small overwrite-before-read device-local UAV buffers (up to 256 KiB) into shared 4 MiB heaps (64 KiB slots) with refcount-gated reclamation and empty-heap trimming. Set to `0` or `off` for individual committed buffers. From LMB v0.8.1. |
+| `LARP_UPSCALER_ROOM_MB` | Auto (`512` under 16 GiB) | Megabytes of VRAM headroom reserved below the card placement cap when frame generation is active. Auto reserves 512 MiB on budgets under 16 GiB; set an explicit whole number of MB to override on any card. From LMB v0.8.1. |
+| `LARP_DLSS_SR_IDLE_RELEASE` | On (tight cards) | Releases the idle DLSS Super Resolution feature when Ray Reconstruction runs on tight or memory-pressed cards so both denoisers do not sit in VRAM together. Set to `0` or `off` to keep SR resident. From LMB v0.8.1. |
+| `LARP_LOW_MEMORY` | Off | Off by default. Treats the session as memory-constrained so optional upscaler and cache retention guards act conservatively. Set to `1` to enable. From LMB v0.8.1. |
+| `LARP_KEPT_FLOOR_MB` | `0` | Minimum megabytes of kept texture mips preserved during over-budget eviction (`0` allows full eviction under VRAM pressure). From LMB v0.8.1. |
+| `LARP_KEPT_RAM_GATE` | On | On by default. Scales down or skips large kept texture mip caches when free physical RAM or commit headroom is tight. Set to `0` or `off` to ignore host RAM headroom. From LMB v0.8.1. |
+| `LARP_RT_OWN_COMPACTION` | On (non-AMD) | On by default on non-AMD GPUs. Compacts static ray-tracing BLAS structures after build to reduce static BLAS VRAM substantially. Set to `0` or `off` to keep uncompacted static BLAS allocations. From LMB v0.8.1. |
+| `LARP_RT_SPARE_SLABS` | `4` | Maximum number of spare ray-tracing slabs kept pooled (`0` to `32`, default `4`); idle slabs are also released under VRAM pressure by `LARP_VRAM_TRIM` and `LARP_COMMIT_GIVE_BACK`. From LMB v0.8.1. |
+| `LARP_RT_TRANSIENT_POOL` | On | On by default. Reuses temporary ray-tracing UAV scratch buffers across recording passes instead of creating and dropping them each frame. Set to `0` or `off` for per-call allocation. From LMB v0.8.1. |
+| `LARP_GATHER_BARRIERS` | `auto` | BVH gather barrier grouping (`auto`, `on`, `off`). Auto enables extra gather barriers on non-NVIDIA GPUs for safe synchronization. From LMB v0.8.1. |
+
+## Layer v70
+
+Layer v70 / launcher 2.16.0 ports five generic DXIL bitcode optimizer passes, lock-free 64 KiB buffer radix lookup, ReBAR 4 MiB direct-slab sub-allocation, opt-in cold shader-cache working-set trimming, AMD FidelityFX CAS default sharpening, Windows HDR auto-toggle, and decoupled DLSS-SR reactive mask binding from larp-more-better v0.8.1. Because five new `larp-shader` passes are active by default, the first launch after upgrading from v69 rebuilds translated shaders once.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_LOAD_VEC` | On | On by default. Propagates proven 8/16-byte alignment on `rawBufferLoad`/`rawBufferStore` and coalesces contiguous `+4` scalar `rawBufferLoad.f32` instructions into `v2`/`v3`/`v4` vector loads during DXIL translation. Set to `0` or `off` to disable (changes shader cache key). From LMB v0.8.1. |
+| `LARP_PHI_FORWARDERS` | On | On by default. Folds empty 0-ULP pass-through PHI blocks during DXIL optimization to simplify control flow and shrink translated shaders. Set to `0` or `off` to disable (changes shader cache key). From LMB v0.8.1. |
+| `LARP_CBV_REMAT` | On | On by default. Rematerializes host-CBV (`space 0`/`space 3`) and constant-offset integer instructions near uses in high-register-pressure shaders (`>= 120` live registers), guarded against natural loops and irreducible cycles. Set to `0` or `off` to disable (changes shader cache key). From LMB v0.8.1. |
+| `LARP_LOCAL_SCHED` | On | On by default. Intra-block latency-aware load/ALU scheduling (`>= 64` instructions) with narrowing sinks during DXIL optimization. Set to `0` or `off` to disable (changes shader cache key). From LMB v0.8.1. |
+| `LARP_FUSE_CBV_ROWS` | On | On by default. Generic scalar constant-buffer row fusion during DXIL optimization across all shaders. Set to `0` or `off` to disable (changes shader cache key). From LMB v0.8.1. |
+| `LARP_BUFFER_RADIX` | On | On by default. Lock-free 2-level 64 KiB direct radix page table (`256 × 65,536` atomic leaves) with monotonic epoch validation and thread-local `Weak` cache for fast GPU buffer address lookup on the draw/compute hot path. Set to `0` or `off` for the legacy locked map. Runtime-only in the warm manifest. From LMB v0.8.1. |
+| `LARP_FED_DIRECT` | `auto` (`under16g`) | ReBAR `GPU_UPLOAD` 4 MiB slab sub-allocator (`ALIGN = 1536`, `MAX_SLICE = 48 KiB`, clean fallback to copy slabs/committed buffers) for small fed buffers. `auto`/`under16g` enables on adapters reporting under 16 GiB VRAM (including 16 GB cards); `1`/`all` enables everywhere; `0`/`off` disables. Runtime-only in the warm manifest. From LMB v0.8.1. |
+| `LARP_REBAR_UPLOADED` | Off | Off by default. Opt-in (`1`) direct `GPU_UPLOAD` heap backing for uploaded buffers on ReBAR-capable GPUs. Runtime-only in the warm manifest. From LMB v0.8.1. |
+| `LARP_RAM_TRIM` | Off | Off by default. Opt-in (`1`/`on`) incremental `VirtualUnlock` trimmer for cold mapped NVIDIA shader-cache working-set pages (`4 MiB` slices, `<= 2 ms` budget per sweep once pipelines are compiled). Runtime-only in the warm manifest. From LMB v0.8.1. |
+| `LARP_CAS_SHARPEN` | On | On by default. Defaults upscaler sharpening to AMD FidelityFX CAS when `LARP_SHARPEN_MODE` is unset (`0`/`off` defaults back to NIS; explicit `LARP_SHARPEN_MODE` always takes precedence). Runtime-only in the warm manifest. From LMB v0.8.1. |
+| `LARP_HDR_AUTO` | On (with `LARP_HDR=1`) | On by default when `LARP_HDR=1`. Uses Windows DisplayConfig to turn HDR on for the game monitor (`LARP_MONITOR`, else primary) if supported and currently off, and restores SDR on exit only if this run enabled it. Set to `0` or `off` to leave Windows HDR untouched. Runtime-only in the warm manifest. From LMB v0.8.1. |
+| `LARP_DLSS_REACTIVE` | `off` | Off by default. Opt-in DLSS Super Resolution reactive/transparency mask binding (`1`/`on` for Preset F per DLSS §3.15; `force`/`all` for any SR preset), decoupled from Ray Reconstruction's `LARP_DLSS_RR_MASK`. Note: `LARP_RR_PRESET` is also accepted as a compatibility alias when `LARP_DLSS_RR_PRESET` is unset. Runtime-only in the warm manifest. From LMB v0.8.1. |
+
+## Layer v71
+
+Layer v71 / launcher 2.17.0 fixes v70 `directslab` non-zero slab offset and slice room bugs, silences per-frame `LARP_RR_RAW_STAMP_VERDICT` log spam, defaults RT BLAS compaction off on RTX 50 Blackwell GPUs with a pinned-reader guard, ports the 64-stripe `FirstBind` PSO lock and expanded dynamic descriptor `SINGLES` (196,608) from VIctory-MA `d6e5ab1f`, registers `LARP_TITLE_PRIORITY_MAX`, disables the legacy F10 overlay by default, and polishes Native Settings XML and Launcher UI toggles.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_TITLE_PRIORITY_MAX` | `0` (<=12T) / unclamped (>12T) | Caps non-realtime title job thread priority requests so the layer's own threads keep CPU headroom on 6-core/12-thread and smaller pools. Real-time audio threads (`TIME_CRITICAL`) are always preserved. Set `0` for Normal, `1` for Above Normal, or `off`/`none` to disable the cap. Runtime-only. |
+| `LARP_PSO_FIRST_BIND_LOCK` | On | On by default. Serializes the first `SetPipelineState` of each host PSO across threads with a 64-stripe lock to prevent concurrent driver first-bind crashes under deferred command lists (ported from VIctory-MA `d6e5ab1f`). Set to `0`/`off`/`false`/`no` to disable. |
+
+## Layer v72
+
+Layer v72 / launcher 2.18.0 adds opt-in Windows GPU VRAM counter warnings, lower-latency wireless DualSense Bluetooth haptics defaults, a minimum Bluetooth report-rate guard, ducked rumble synthesis, low-battery lightbar pulsing, and idle Bluetooth controller auto-power-off.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_GPU_COUNTERS` | Off | Opt-in (`1`). Polls Windows GPU counters every 10 s and warns when other apps consume >= 300 MiB of VRAM. |
+| `LARP_DS_BT_BUFFER_MS` | `64` | Wireless DualSense Bluetooth haptics buffer size in milliseconds (`8..=255`; lowered from `255`). |
+| `LARP_DS_BT_MIN_RATE` | `100` | Minimum DualSense Bluetooth report rate in Hz before pausing BT haptics with a 10 s recovery window (`0` = off). |
+| `LARP_DS_RUMBLE_SYNTH` | Off | Opt-in (`1`). Ducked USB/Bluetooth rumble synthesis so standard motor rumble does not mute game audio haptics. |
+| `LARP_DS_LOW_BATTERY_PULSE` | On | On by default. Gentle low-battery lightbar pulse when an uncharged wireless DualSense drops to `<= 15%`. Set `0` to disable. |
+| `LARP_DS_IDLE_MINUTES` | Off (`0`) | Opt-in (`1..=240`). Auto-power-off an idle Bluetooth DualSense after N minutes, ignoring gyro drift (`0` = off). |
+
+## Layer v73
+
+Layer v73 / launcher 2.19.0 switches default `LARP_COPY_SLABS` from `"verify"` to `"1"` to remove sampled zero-check and double-read CPU overhead, and registers opt-in inline prelude buffer copies and 64-stripe global descriptor-table locking.
+
+| Switch | Default | Notes |
+|---|---|---|
+| `LARP_PRELUDE_COPIES` | Off | Opt-in (`1`). Record plain buffer drains (`<2 MiB`, `<32 MiB` on NVIDIA) inline on the graphics submission. |
+| `LARP_GLOBAL_TABLE_STRIPES` | Off | Opt-in (`1`). Use a 64-stripe per-block lock on the global descriptor table. |
+
+## macOS switches (layer v73 cross-arch preview)
 
 | Switch | Default | What it changes |
 |---|---|---|

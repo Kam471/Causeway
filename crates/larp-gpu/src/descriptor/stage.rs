@@ -757,25 +757,17 @@ pub(crate) fn placed_texture_changed(address: u64) {
     record_change(address, address.saturating_add(1), false, false);
 }
 
-fn record_change(start: u64, end: u64, taken: bool, buffer: bool) {
-    if end <= start {
-        return;
-    }
-    {
-        let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
-        // Publish the buffer change first: a bind that reads the new SEQ
-        // must never keep a buffer answer from before this change.
-        if buffer {
-            BUFFER_SEQ.fetch_add(1, SeqCst);
-        }
-        // Under the lock: the log's counts are in order. (After the change
-        // itself: a making that began after this count saw the change.)
-        let seq = SEQ.fetch_add(1, SeqCst) + 1;
-        if log.len() == LOG {
-            log.pop_front();
-        }
-        log.push_back(Change { seq, range: (start, end), taken });
-    }
+/// Targeted range invalidation when a cold title texture's host copy is
+/// proactively trimmed (`crate::resource::trim_let_go`). Clears only
+/// overlapping entries in the ranged indexes and named placed table — never
+/// bumping global `SEQ` or `BUFFER_SEQ`.
+pub(crate) fn texture_trimmed(start: u64, end: u64) {
+    let end = end.max(start.saturating_add(1));
+    meet_ranged(start, end);
+    left(start, end);
+}
+
+fn meet_ranged(start: u64, end: u64) {
     // The kept views whose range it meets: their entries answer no more.
     // (After the count: a making that does not find this here sees it in
     // the log, [`take_kept`].)
@@ -823,6 +815,28 @@ fn record_change(start: u64, end: u64, taken: bool, buffer: bool) {
         count_n(N::LookedPlaced, looked);
         count_n(N::Searched, searched);
     }
+}
+
+fn record_change(start: u64, end: u64, taken: bool, buffer: bool) {
+    if end <= start {
+        return;
+    }
+    {
+        let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        // Publish the buffer change first: a bind that reads the new SEQ
+        // must never keep a buffer answer from before this change.
+        if buffer {
+            BUFFER_SEQ.fetch_add(1, SeqCst);
+        }
+        // Under the lock: the log's counts are in order. (After the change
+        // itself: a making that began after this count saw the change.)
+        let seq = SEQ.fetch_add(1, SeqCst) + 1;
+        if log.len() == LOG {
+            log.pop_front();
+        }
+        log.push_back(Change { seq, range: (start, end), taken });
+    }
+    meet_ranged(start, end);
     // The views of per-frame memory it meets: their slots are their sets'
     // no more. None lies outside the memory the sets' views have lain in.
     // (Read after the count: a view made there meanwhile sees the change
@@ -2535,6 +2549,14 @@ pub(crate) fn sweep() {
     sweep_at(crate::frame::current());
 }
 
+fn idle_frames_for_pressure(tier: crate::cardmem::trim::Tier) -> u64 {
+    if tier >= crate::cardmem::trim::Tier::Critical {
+        IDLE_FRAMES * 2
+    } else {
+        IDLE_FRAMES
+    }
+}
+
 fn sweep_at(frame: u64) {
     static SWEPT: AtomicU64 = AtomicU64::new(0);
     let last = SWEPT.load(Relaxed);
@@ -2542,6 +2564,7 @@ fn sweep_at(frame: u64) {
         return;
     }
     let now = frame + 1;
+    let idle_frames = idle_frames_for_pressure(crate::cardmem::trim::tier());
     for (table, ranged, let_go) in [(&TABLE, &RANGED, N::LetGo), (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced)] {
         for (p, page) in table.0.iter().enumerate() {
             let Some(page) = page.get() else { continue };
@@ -2551,7 +2574,7 @@ fn sweep_at(frame: u64) {
                     continue;
                 }
                 let key = e.key.load(Acquire);
-                if key != 0 && (used + IDLE_FRAMES >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
+                if key != 0 && (used + idle_frames >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
                     continue;
                 }
                 if key != 0 {
@@ -2584,7 +2607,7 @@ fn sweep_at(frame: u64) {
         if let Some(shared) = shared.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let idle: Vec<u64> = shared
                 .iter()
-                .filter(|(_, view)| view.used.load(Relaxed) + IDLE_FRAMES < now)
+                .filter(|(_, view)| view.used.load(Relaxed) + idle_frames < now)
                 .map(|(key, _)| *key)
                 .collect();
             gone.extend(idle.iter().filter_map(|key| shared.remove(key)));
@@ -3200,5 +3223,32 @@ mod buffer_seq_tests {
         // Isolated or not, the buffer count never runs ahead of the shared one.
         let _log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
         assert!(buffer_seq() <= seq());
+    }
+
+    #[test]
+    fn texture_trimmed_does_not_bump_seq_or_buffer_seq() {
+        let addr = 0x1234_5000_u64;
+        let seq_before = seq();
+        texture_trimmed(addr, addr + 1);
+        assert!(
+            !met_since(seq_before, (addr, addr + 1)),
+            "texture_trimmed must not append to the global CHANGES log"
+        );
+        if let Some(all) = changes_in(seq_before, seq()) {
+            assert!(
+                !all.ranges.contains(&(addr, addr + 1)),
+                "texture_trimmed must not record a global change entry"
+            );
+        }
+    }
+
+    #[test]
+    fn pressure_keeps_active_staged_views_longer() {
+        use crate::cardmem::trim::Tier;
+        assert_eq!(idle_frames_for_pressure(Tier::Calm), IDLE_FRAMES);
+        assert_eq!(idle_frames_for_pressure(Tier::Steady), IDLE_FRAMES);
+        assert_eq!(idle_frames_for_pressure(Tier::Warm), IDLE_FRAMES);
+        assert!(idle_frames_for_pressure(Tier::Critical) > IDLE_FRAMES);
+        assert!(idle_frames_for_pressure(Tier::Over) > IDLE_FRAMES);
     }
 }

@@ -69,6 +69,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FG_REPORT",
     "LARP_FPS_MONITOR",
     "LARP_F9_GUIDE",
+    // Background VRAM counter polling logs only; no pipeline description follows.
+    "LARP_GPU_COUNTERS",
     // Which entries to queue. Pipeline descriptions are unchanged.
     "LARP_WARM",
     "LARP_XMA_BLOCK_COPY",
@@ -88,6 +90,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // bookkeeping only, no pipeline or shader description follows.
     "LARP_HEAP_PASS_PARALLEL",
     "LARP_HEAP_PASS_TRACE_MS",
+    // Inline prelude copy routing (Shiraz c46f6082 + a4654b77): runtime only.
+    "LARP_PRELUDE_COPIES",
+    "LARP_PRELUDE_BULK",
     "LARP_COPY_MEMO",
     // MiniXS 2b6a2ae: runtime only.
     "LARP_RT_DEFER_UNMAP",
@@ -271,9 +276,18 @@ const RUNTIME_ONLY: &[&str] = &[
     // the title's quality table in memory at start; no pipeline description follows.
     "LARP_FULL_REFLECTIONS",
     // The title's second LOD bias (LARP_SAMPLER_UPSCALER_BIAS, VIvidia /
-    // VODKA texture sharpness): dynamic sampler descriptor bookkeeping only;
-    // no pipeline description follows from it.
+    // VODKA texture sharpness; opt-in off by default): dynamic sampler
+    // descriptor bookkeeping only; no pipeline description follows from it.
     "LARP_SAMPLER_UPSCALER_BIAS",
+    // RR InColor NaN/Inf/65000 sanitization (LARP_RR_SANITIZE_COLOR, LMB v0.8.1):
+    // pre-NGX compute clamp only; no pipeline description follows from it.
+    "LARP_RR_SANITIZE_COLOR",
+    // RR reactive/transparency/firefly mask combine (LARP_DLSS_RR_MASK, LMB v0.8.1):
+    // pre-NGX mask binding only; no pipeline description follows from it.
+    "LARP_DLSS_RR_MASK",
+    // RR 32-phase jitter floor (LARP_DLSS_JITTER_32, LMB v0.8.1):
+    // upscaler jitter phase count only; no pipeline description follows from it.
+    "LARP_DLSS_JITTER_32",
     // RR camera handedness A/B (LARP_RR_CAMERA_RH, LMB v0.8.1): NGX parameter
     // math only; no pipeline description follows from it.
     "LARP_RR_CAMERA_RH",
@@ -345,11 +359,6 @@ const RUNTIME_ONLY: &[&str] = &[
     // process (LARP_TITLE_WINDOW, VODKA #3996 via J-BOX v1.6.0): window choice
     // only; no pipeline description follows.
     "LARP_TITLE_WINDOW",
-    // Linear HDR DLSS output gets the highlight-preserving RCAS pass instead
-    // of no sharpening while LARP_SHARPEN_HDR_SAFE is on
-    // (LARP_SHARPEN_HDR_HIGHLIGHTS, VODKA v0.8.0): a present-time pass only;
-    // no pipeline description follows.
-    "LARP_SHARPEN_HDR_HIGHLIGHTS",
     // Released shared pager slots with a pending storage write stay out of
     // reuse until it settles (LARP_PAGER_SLOT_REST, VODKA PR #4232 via J-BOX
     // v1.6.0): allocator bookkeeping only; no pipeline description follows.
@@ -609,6 +618,17 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_CREATED_HINTS_SPLIT",
     "LARP_PIPELINE_LOOKUP_FAST",
     "LARP_RESIDENCY_FAST_SETTLE",
+    // Layer v70 runtime-only switches (LMB v0.8.1 ports): buffer lookup, ReBAR slab
+    // placement, cold shader-cache working-set trim, CAS sharpener default, Windows HDR
+    // auto-toggle, and DLSS SR reactive mask / RR preset alias; none alters shader blobs.
+    "LARP_BUFFER_RADIX",
+    "LARP_FED_DIRECT",
+    "LARP_REBAR_UPLOADED",
+    "LARP_RAM_TRIM",
+    "LARP_CAS_SHARPEN",
+    "LARP_HDR_AUTO",
+    "LARP_DLSS_REACTIVE",
+    "LARP_RR_PRESET",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

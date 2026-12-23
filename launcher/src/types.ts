@@ -189,6 +189,7 @@ export interface HardwarePresetSettingChange {
   label: string
   before: string | null
   after: string | null
+  defaultVal?: string | null
 }
 
 export interface HardwarePresetPreview {

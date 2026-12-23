@@ -402,8 +402,9 @@ pub fn switches_on(daily: Option<&Daily>, state: &State) -> (bool, bool) {
     let Some(daily) = daily else { return (false, true) };
     let set = |name: &str| state.effective(daily, name).filter(|v| v.on).map(|v| v.val.trim_matches('"').to_owned());
     let multiplayer = crate::varweather::multiplayer_on(daily, state);
-    // the menu and vise are on unless a line turns them off
-    let menu = set("LARP_MENU").as_deref() != Some("0") && set("LARP_VISE").as_deref() != Some("0");
+    // VISE and NativeSettings remain required unless LARP_VISE is turned off,
+    // independent of the legacy F10 overlay switch (LARP_MENU).
+    let menu = set("LARP_VISE").as_deref() != Some("0");
     (multiplayer, menu)
 }
 
@@ -801,6 +802,7 @@ fn keep_covers(kept: &Path, rel: &Path) -> bool {
 /// false (only file pins): a file without a pin that would be copied stops the install.
 /// Files already in the target that the zip does not carry are left alone unless `remove` or
 /// `empty` names them: unpacking never deletes extra files on its own.
+#[cfg(test)]
 pub fn unzip_into(
     paths: &Paths,
     zip_path: &Path,
@@ -1634,5 +1636,17 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("keys.txt")).unwrap(), "mine");
         assert!(set_sixm_option_at(&dir, "other", true).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vise_and_native_settings_stay_required_when_f10_menu_is_off() {
+        let script = "# $env:LARP_MENU = \"1\"\n# $env:LARP_VISE = \"0\"\n";
+        let daily = Daily::parse(script);
+        let mut state = State::default();
+        assert_eq!(switches_on(Some(&daily), &state).1, true);
+        assert!(state.set(&daily, "LARP_MENU", true, Some("\"0\"".into())));
+        assert_eq!(switches_on(Some(&daily), &state).1, true);
+        assert!(state.set(&daily, "LARP_VISE", true, Some("\"0\"".into())));
+        assert_eq!(switches_on(Some(&daily), &state).1, false);
     }
 }

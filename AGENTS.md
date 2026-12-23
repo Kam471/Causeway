@@ -51,7 +51,8 @@ Every change that alters behaviour, ported or new:
    worse, breaks something, or is a matter of taste; say which.
 2. **Has a unit test where the logic is pure.**
 3. **Has a row in `launcher/src/features.ts` and a line in `package/play/bin/launch.ps1`**, so
-   the launcher shows it, and an entry in [docs/switches.md](docs/switches.md).
+   the launcher shows it, and an entry in [docs/switches.md](docs/switches.md). Mark internal
+   rollback/engineering switches `tier: 'dev'` so they stay hidden by default in the launcher UI.
 4. Credits the source in the commit and, for a new project, in [CREDITS.md](CREDITS.md).
 5. If it changes the shader cache key, every player rebuilds every shader: say so in the commit.
 

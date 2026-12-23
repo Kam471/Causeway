@@ -342,29 +342,6 @@ fn env_switch_value(value: Option<&str>) -> bool {
     }
 }
 
-/// `LARP_FINITE_BLOOM` (opt-in, default off; `1`, `on`, `true` or `yes` enables):
-/// wraps every float image read of [`FINITE_BLOOM`] (`7c649c422f6208e4`, `6318f669e4f17d65`)
-/// in [`finite_texel`]. Kept off by default because clamping every texture sample in the
-/// native translation of `7c649c422f6208e4` (used when screen effects such as heat haze are
-/// stripped) produces visible translucent dark rectangles across bright horizon and door-frame
-/// boundaries; `DECAL_FINITE_MATH` and targeted guards in replacement shaders handle NaN/Inf
-/// safely without clamping non-bloom reads.
-fn finite_bloom_enabled() -> bool {
-    #[cfg(test)]
-    if let Some(on) = TEST_FINITE_BLOOM.with(|v| v.get()) {
-        return on;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| finite_bloom_switch(std::env::var("LARP_FINITE_BLOOM").ok().as_deref()))
-}
-
-fn finite_bloom_switch(raw: Option<&str>) -> bool {
-    matches!(
-        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-        Some("1" | "on" | "true" | "yes")
-    )
-}
-
 /// `LARP_DECAL_FINITE_MATH` (on unless `0`, `off` or `false`): the programs of
 /// [`DECAL_FINITE_MATH`] guard their roots and reciprocals against non-finite results
 /// (larp-more-better v0.6.3 `by_hash::DECAL_FINITE_MATH`, GPL-3.0-or-later).
@@ -377,12 +354,6 @@ fn decal_finite_math_enabled() -> bool {
     *ON.get_or_init(|| env_switch_on("LARP_DECAL_FINITE_MATH"))
 }
 
-/// Bloom passes whose image reads are made finite ([`finite_texel`]): a `NaN` read becomes 0
-/// and `±Inf` the largest half (±65504), before the blur and the legacy multiplies spread
-/// one bad texel over the screen (the blue-night and golden-interior blowouts of Tequila
-/// 0.3.0). Their targets are half-float or R11G11B10, so a finite texel is never clamped.
-pub(crate) const FINITE_BLOOM: &[u64] = &[0x7c64_9c42_2f62_08e4, 0x6318_f669_e4f1_7d65];
-
 /// Decal passes that guard transcendental reciprocals and square roots against non-finite
 /// results (larp-more-better v0.6.1 `by_hash::DECAL_FINITE_MATH`): `1` guards
 /// `v_rsq_f32`/`v_sqrt_f32`, `2` also `v_rcp_f32`.
@@ -390,12 +361,6 @@ pub(crate) const DECAL_FINITE_MATH: &[(u64, u8)] = &[
     (0xb968_8048_2a17_f632, 1),
     (0xc418_3d3c_bee2_8e8e, 2),
 ];
-
-/// Whether program `hash` reads its images finite ([`FINITE_BLOOM`]), with
-/// `LARP_FINITE_BLOOM` `on`.
-pub(crate) fn finite_bloom_of(hash: u64, on: bool) -> bool {
-    on && hash != 0 && FINITE_BLOOM.contains(&hash)
-}
 
 /// The decal guard level of program `hash` ([`DECAL_FINITE_MATH`]), with
 /// `LARP_DECAL_FINITE_MATH` `on`: 0 none.
@@ -406,48 +371,23 @@ pub(crate) fn decal_finite_math_of(hash: u64, on: bool) -> u8 {
     DECAL_FINITE_MATH.iter().find(|e| e.0 == hash).map_or(0, |e| e.1)
 }
 
-/// The largest finite half: what [`finite_texel`] makes of `+Inf`.
-const FINITE_TEXEL_MAX: f32 = 65504.0;
-
-/// `x` made finite: `NaN` gives 0, and the rest is clamped to ±[`FINITE_TEXEL_MAX`]
-/// (`select(x == x, min(max(x, -M), M), 0)`; `max` and `min` give their other operand for a
-/// NaN, so the clamp alone is finite as well).
-pub(crate) fn finite_texel(s: &mut Shader, c: usize, x: V) -> V {
-    let f32t = s.t.f32;
-    let (lo, hi) = (
-        s.m.f32((-FINITE_TEXEL_MAX).to_bits()),
-        s.m.f32(FINITE_TEXEL_MAX.to_bits()),
-    );
-    // (`Shader::op` puts the opcode first itself.)
-    let up = s.op(c, "binary.f32", Attr::ReadNone, f32t, 35, &[x, lo]);
-    let clamped = s.op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[up, hi]);
-    let ordered = s.m.cmp(c, pred::ORD, x, x);
-    let zero = s.m.f32(0);
-    s.m.select(c, ordered, clamped, zero)
-}
-
 #[cfg(test)]
 thread_local! {
-    /// For tests on this thread: the finite-math switches forced to these values (`None`:
+    /// For tests on this thread: `LARP_DECAL_FINITE_MATH` forced to this value (`None`:
     /// read the environment, as a run does).
-    static TEST_FINITE_BLOOM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_DECAL_FINITE_MATH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Runs `f` with the finite-math switches forced on this thread (`None`: the environment).
+/// Runs `f` with `LARP_DECAL_FINITE_MATH` forced on this thread (`None`: the environment).
 #[cfg(test)]
-fn with_test_finite_math<R>(bloom: Option<bool>, decal: Option<bool>, f: impl FnOnce() -> R) -> R {
-    struct Restore((Option<bool>, Option<bool>));
+fn with_test_decal_finite_math<R>(decal: Option<bool>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            TEST_FINITE_BLOOM.set(self.0.0);
-            TEST_DECAL_FINITE_MATH.set(self.0.1);
+            TEST_DECAL_FINITE_MATH.set(self.0);
         }
     }
-    let old = (
-        TEST_FINITE_BLOOM.replace(bloom),
-        TEST_DECAL_FINITE_MATH.replace(decal),
-    );
+    let old = TEST_DECAL_FINITE_MATH.replace(decal);
     let _restore = Restore(old);
     f()
 }
@@ -561,6 +501,10 @@ struct Lower<'a> {
     /// half (32 threads or fewer), and per IR block whether every lane runs it (exchanges need
     /// both halves there).
     exchange: Option<(u32, bool, Vec<bool>)>,
+    /// Whether this lowering actually allocated 4 dwords per console wave for
+    /// double-buffered exchange banks (false when disabled or TGSM would exceed
+    /// D3D12's 32 KiB / 8192-dword limit).
+    exchange_banked: bool,
     /// Double-buffered exchange bank liveness (`LARP_EXCHANGE_BANKS`): bit 0 = bank 0 loaded
     /// since the last barrier, bit 1 = bank 1 loaded since the last barrier.
     xpending: u8,
@@ -583,8 +527,10 @@ struct Lower<'a> {
     /// Per IR block whether every lane runs it ([`all_lane_blocks`]); None with an indirect
     /// exit. Computed lazily on the first descriptor join so programs without descriptor phis
     /// pay zero post-dominator cost.
+    #[allow(dead_code)]
     whole_blocks: std::cell::OnceCell<Option<Vec<bool>>>,
     /// Memoized [`Self::joined_alike`] results by `Source` pointer so shared DAG nodes are O(1).
+    #[allow(dead_code)]
     joined_alike_memo: std::cell::RefCell<HashMap<*const Source, bool>>,
     /// Set by [`Self::split_join`] when at least one widenable descriptor join was recorded via
     /// [`need`]; checked after lowering all blocks (before `self.s.finish()`) so every split-join
@@ -672,8 +618,6 @@ struct Lower<'a> {
     latch_next: HashMap<usize, V>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
-    /// [`FINITE_BLOOM`] for this program.
-    finite_bloom: bool,
     /// [`DECAL_FINITE_MATH`] for this program.
     decal_finite_math: u8,
     /// What is overridden for this one program ([`super::by_hash`]).
@@ -1231,6 +1175,7 @@ thread_local! {
 /// each lane's own, a non-uniform handle ([`Lower::split_join`]), not asked of the retry that
 /// takes the branch wave-wide: the form after that retry failed. The setting before is back
 /// when `f` returns or unwinds (a compile worker that catches a panic goes on with it).
+#[allow(dead_code)]
 pub(super) fn with_split_joins<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
@@ -2486,9 +2431,17 @@ fn point_rounds(word0: u32, word2: u32) -> bool {
     word0 & (1 << 27) == 0 && word2 >> 20 & 0xF == 0 && word2 >> 26 & 3 <= 1
 }
 
+/// D3D12 threadsafe group shared memory limit: 32 KiB = 8192 dwords.
+const MAX_TGSM_DWORDS: u32 = 8192;
+
+/// Whether double-buffered exchange banks fit within D3D12's 32 KiB TGSM limit.
+fn exchange_banks_fit(asked: bool, lds_dwords: u32, waves: u32) -> bool {
+    asked && waves.checked_mul(4).and_then(|need| lds_dwords.checked_add(need)).is_some_and(|total| total <= MAX_TGSM_DWORDS)
+}
+
 #[cfg(test)]
 mod point_round_tests {
-    use super::{exchange_banks_switch, point_rounds};
+    use super::{MAX_TGSM_DWORDS, exchange_banks_fit, exchange_banks_switch, point_rounds};
 
     #[test]
     fn exchange_banks_default_on_and_can_roll_back() {
@@ -2498,6 +2451,15 @@ mod point_round_tests {
         assert!(!exchange_banks_switch(Some("off")));
         assert!(!exchange_banks_switch(Some("false")));
         assert!(!exchange_banks_switch(Some("no")));
+    }
+
+    #[test]
+    fn exchange_banks_respect_tgsm_32k_limit() {
+        assert!(exchange_banks_fit(true, MAX_TGSM_DWORDS - 8, 2));
+        assert!(!exchange_banks_fit(true, MAX_TGSM_DWORDS - 7, 2));
+        assert!(!exchange_banks_fit(true, MAX_TGSM_DWORDS, 1));
+        assert!(!exchange_banks_fit(false, 0, 1));
+        assert!(!exchange_banks_fit(true, 1, u32::MAX));
     }
 
     #[test]
@@ -2642,6 +2604,7 @@ impl<'a> Lower<'a> {
         let mut lds_left = LdsLeft::default();
         // a console wave64 program in two host waves of 32 (`exchange`)
         let mut exchange: Option<(u32, bool, Vec<bool>)> = None;
+        let mut exchange_banked = false;
         // a console wave64 program in host waves of 32: the LDS dword of `wave_base`'s counter
         let mut halves: Option<u32> = None;
         // by hash: the blocks every lane runs are those the whole console wave reaches together
@@ -2807,10 +2770,16 @@ impl<'a> Lower<'a> {
                                 // numbers go through exchange dwords past the program's LDS
                                 // (4 dwords = 2 alternating banks with `LARP_EXCHANGE_BANKS`,
                                 // else 2; none for host waves on their own, which exchange nothing)
+                                let waves = group.div_ceil(64);
+                                exchange_banked = if own_barriers {
+                                    exchange_banks_on()
+                                } else {
+                                    exchange_banks_fit(exchange_banks_on(), s.lds_dwords, waves)
+                                };
                                 exchange = Some((s.lds_dwords, group <= 32, all));
                                 if !own_barriers {
-                                    let per_wave = if exchange_banks_on() { 4 } else { 2 };
-                                    s.lds_dwords += per_wave * group.div_ceil(64);
+                                    let per_wave = if exchange_banked { 4 } else { 2 };
+                                    s.lds_dwords += per_wave * waves;
                                 }
                                 // by hash: a dword for each lane read of the block that has
                                 // the most, per console wave
@@ -3009,6 +2978,7 @@ impl<'a> Lower<'a> {
             lane_batch: HashMap::new(),
             own_bits,
             exchange,
+            exchange_banked,
             xpending: 0,
             xentry: vec![0u8; p.blocks.len()],
             xlowered: vec![false; p.blocks.len()],
@@ -3059,7 +3029,6 @@ impl<'a> Lower<'a> {
             counters: HashMap::new(),
             latch_next: HashMap::new(),
             abort: None,
-            finite_bloom: finite_bloom_of(super::by_hash::current_hash(), finite_bloom_enabled()),
             decal_finite_math: decal_finite_math_of(super::by_hash::current_hash(), decal_finite_math_enabled()),
             rules: super::by_hash::current(),
             raw: rr_raw::Sites::current(),
@@ -5950,7 +5919,7 @@ impl<'a> Lower<'a> {
         let lds = self.s.lds();
         let one = self.s.m.i32(1);
 
-        if exchange_banks_on() && at == self.cur {
+        if self.exchange_banked && at == self.cur {
             let bank: u32 = if self.xpending & 1 == 0 {
                 0
             } else if self.xpending & 2 == 0 {
@@ -5995,7 +5964,7 @@ impl<'a> Lower<'a> {
 
     /// Flush or propagate pending double-buffered exchange banks before exiting IR block `b`.
     fn flush_exchange_exit(&mut self, b: usize) {
-        if !exchange_banks_on() || self.xpending == 0 {
+        if !self.exchange_banked || self.xpending == 0 {
             return;
         }
         let Some((_, false, all)) = self.exchange.as_ref() else {
@@ -6033,7 +6002,7 @@ impl<'a> Lower<'a> {
         let thread = self.console_thread();
         let six = self.s.m.i32(6);
         let wave = self.s.m.bin(e, Bin::LShr, thread, six);
-        let shift = self.s.m.i32(if exchange_banks_on() { 2 } else { 1 });
+        let shift = self.s.m.i32(if self.exchange_banked { 2 } else { 1 });
         let stride = self.s.m.bin(e, Bin::Shl, wave, shift);
         let base = self.s.m.i32(slot);
         let v = self.s.m.bin(e, Bin::Add, base, stride);
@@ -9935,10 +9904,12 @@ impl<'a> Lower<'a> {
     /// host wave on its own; a program with an indirect exit, whose per-lane regions are not
     /// known), or where the retry failed ([`with_split_joins`]), each lane keeps its own
     /// descriptor and the handle is non-uniform (`NonUniformResourceIndex`).
+    #[allow(dead_code)]
     fn whole_blocks(&self) -> Option<&[bool]> {
         self.whole_blocks.get_or_init(|| all_lane_blocks(self.x.st)).as_deref()
     }
 
+    #[allow(dead_code)]
     fn split_join(&self, src: &Source) -> Result<bool, Why> {
         if self.joined_alike(src) {
             return Ok(false);
@@ -9996,6 +9967,7 @@ impl<'a> Lower<'a> {
     /// lanes run (as for [`lane_uniform`]). The choice of a select is SCC,
     /// the same in every lane. A handle made from a descriptor that is not
     /// alike is marked non-uniform (`NonUniformResourceIndex`).
+    #[allow(dead_code)]
     fn joined_alike(&self, src: &Source) -> bool {
         let key = src as *const Source;
         if let Some(&cached) = self.joined_alike_memo.borrow().get(&key) {
@@ -14572,8 +14544,6 @@ impl<'a> Lower<'a> {
                     x
                 }
             };
-            // [`FINITE_BLOOM`]: a texel read as NaN or ±Inf is made finite before the blur.
-            let x = if self.finite_bloom { finite_texel(&mut self.s, c, x) } else { x };
             xs.push(if *d16 {
                 // shortcut: d16 results are taken as floats, rounded to nearest even by
                 // the memory unit (not by MODE, untested); integer formats would keep 16 bits.
@@ -16800,8 +16770,6 @@ mod finite_math_tests {
     use crate::{io, ir, resource, structure};
 
     const S_ENDPGM: u32 = 0xBF81_0000;
-    const BLOOM_A: u64 = 0x7c64_9c42_2f62_08e4; // PS_Composite
-    const BLOOM_B: u64 = 0x6318_f669_e4f1_7d65; // PS_CompositeNMB
     const DECAL_1: u64 = 0xb968_8048_2a17_f632; // CS_ProjDecalReduceClassification_Vectorized
     const DECAL_2: u64 = 0xc418_3d3c_bee2_8e8e; // CS_ProjDecalResolve_Vectorized
 
@@ -17049,26 +17017,6 @@ mod finite_math_tests {
     }
 
     #[test]
-    fn finite_bloom_switch_is_opt_in_default_off() {
-        for off in [
-            None,
-            Some(""),
-            Some("0"),
-            Some("off"),
-            Some("OFF"),
-            Some("false"),
-            Some("False"),
-            Some("2"),
-            Some("no"),
-        ] {
-            assert!(!finite_bloom_switch(off), "{off:?}");
-        }
-        for on in ["1", "on", "ON", "true", "TRUE", "yes", " YES ", " yes "] {
-            assert!(finite_bloom_switch(Some(on)), "{on}");
-        }
-    }
-
-    #[test]
     fn decal_finite_math_switch_defaults_on_and_reads_off_values() {
         assert!(env_switch_value(None));
         assert!(env_switch_value(Some("1")));
@@ -17077,95 +17025,21 @@ mod finite_math_tests {
         for off in ["0", "off", "OFF", "false", "FALSE", " false "] {
             assert!(!env_switch_value(Some(off)), "{off}");
         }
-        let bloom_env = std::env::var("LARP_FINITE_BLOOM").ok();
-        assert_eq!(
-            finite_bloom_enabled(),
-            finite_bloom_switch(bloom_env.as_deref())
-        );
         let decal_env = std::env::var("LARP_DECAL_FINITE_MATH").ok();
         assert_eq!(
             decal_finite_math_enabled(),
             env_switch_value(decal_env.as_deref())
         );
-        assert!(crate::SWITCHES.contains(&"LARP_FINITE_BLOOM"));
         assert!(crate::SWITCHES.contains(&"LARP_DECAL_FINITE_MATH"));
     }
 
     #[test]
-    fn finite_bloom_and_decal_tables() {
-        for h in [BLOOM_A, BLOOM_B] {
-            assert!(finite_bloom_of(h, true), "{h:016x}");
-            assert!(!finite_bloom_of(h, false), "{h:016x} with the switch off");
-            assert_eq!(decal_finite_math_of(h, true), 0);
-        }
-        for h in [DECAL_1, DECAL_2] {
-            assert!(!finite_bloom_of(h, true), "{h:016x}");
-            assert!(!finite_bloom_of(h, false), "{h:016x}");
-        }
-        assert!(!finite_bloom_of(0, true));
+    fn decal_finite_math_table() {
         assert_eq!(decal_finite_math_of(DECAL_1, true), 1);
         assert_eq!(decal_finite_math_of(DECAL_1, false), 0);
         assert_eq!(decal_finite_math_of(DECAL_2, true), 2);
         assert_eq!(decal_finite_math_of(DECAL_2, false), 0);
-        assert_eq!(decal_finite_math_of(BLOOM_A, true), 0);
         assert_eq!(decal_finite_math_of(0, true), 0);
-        // The largest half: a finite half-float or R11G11B10 texel is never clamped.
-        assert_eq!(FINITE_TEXEL_MAX, 65504.0);
-        assert_eq!(FINITE_TEXEL_MAX.to_bits(), 0x477f_e000);
-    }
-
-    #[test]
-    fn finite_texel_clamps_and_zeroes_non_finite_texels() {
-        let model = |x: f32| {
-            if x == x {
-                x.clamp(-FINITE_TEXEL_MAX, FINITE_TEXEL_MAX)
-            } else {
-                0.0
-            }
-        };
-        assert_eq!(model(f32::NAN), 0.0);
-        assert_eq!(model(f32::INFINITY), 65504.0);
-        assert_eq!(model(f32::NEG_INFINITY), -65504.0);
-        assert_eq!(model(1.5), 1.5);
-        for x in [0.0f32, -0.0, 1.0, -2.5, 65024.0, 65504.0, -65504.0] {
-            assert_eq!(model(x), x, "{x}");
-        }
-        // The emitted form is a select over an ordered compare and the two FMax/FMin clamps.
-        let mut s = Shader::new(false);
-        let e = s.entry;
-        let x = s.m.undef(s.t.f32);
-        let finite = finite_texel(&mut s, e, x);
-        assert_ne!(finite, x);
-    }
-
-    #[test]
-    fn finite_bloom_is_opt_in_by_default_while_table_matches_6318f669_and_7c649c42() {
-        // v_mov_b32 v0, v5: the image load's texel goes to the store as it was read.
-        let body = [vop1(0x001, 0, 256 + 5)];
-        let plain = emitted(0, &body);
-        assert!(!calls(&plain, "dx.op.binary.f32"), "{plain:?}");
-        // Default off: native translation leaves image reads untouched so non-bloom
-        // textures in 7c649c42 are never clamped.
-        for h in [BLOOM_A, BLOOM_B] {
-            let names = with_test_finite_math(Some(false), Some(true), || emitted(h, &body));
-            assert!(
-                !calls(&names, "dx.op.binary.f32"),
-                "{h:016x}: default off must not clamp every texel: {names:?}"
-            );
-        }
-        // Opt-in on: every float image read of the two bloom programs is clamped.
-        for h in [BLOOM_A, BLOOM_B] {
-            let names = with_test_finite_math(Some(true), Some(true), || emitted(h, &body));
-            assert!(
-                calls(&names, "dx.op.binary.f32"),
-                "{h:016x}: LARP_FINITE_BLOOM=1 must clamp the texel: {names:?}"
-            );
-        }
-        // Another program reads its texels as they are, even with the switch on.
-        for h in [DECAL_1, DECAL_2, 0] {
-            let names = with_test_finite_math(Some(true), Some(false), || emitted(h, &body));
-            assert!(!calls(&names, "dx.op.binary.f32"), "{h:016x}: {names:?}");
-        }
     }
 
     #[test]
@@ -17176,18 +17050,18 @@ mod finite_math_tests {
         assert!(!special(&emitted(0, &body)), "default lowering emits no decal guard");
         // LARP_DECAL_FINITE_MATH=0 disables the guards on both decal programs.
         for h in [DECAL_1, DECAL_2] {
-            let names = with_test_finite_math(Some(false), Some(false), || emitted(h, &body));
+            let names = with_test_decal_finite_math(Some(false), || emitted(h, &body));
             assert!(!special(&names), "{h:016x}: switch off: {names:?}");
         }
         // Default on: level 1 guards rsq and sqrt, level 2 also rcp.
-        for (h, want) in [(DECAL_1, true), (DECAL_2, true), (BLOOM_A, false)] {
-            let names = with_test_finite_math(Some(false), Some(true), || emitted(h, &body));
+        for (h, want) in [(DECAL_1, true), (DECAL_2, true), (0, false)] {
+            let names = with_test_decal_finite_math(Some(true), || emitted(h, &body));
             assert_eq!(special(&names), want, "{h:016x}: {names:?}");
         }
         // Only rcp: level 1 leaves it alone, level 2 guards it.
         let rcp = [vop1(0x2a, 0, 256 + 5)];
         let names = |h, body: &[u32]| {
-            with_test_finite_math(Some(false), Some(true), || emitted(h, body))
+            with_test_decal_finite_math(Some(true), || emitted(h, body))
         };
         assert!(!special(&names(DECAL_1, &rcp)));
         assert!(special(&names(DECAL_2, &rcp)));

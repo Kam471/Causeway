@@ -123,7 +123,7 @@ import { buildCommandIndex, isPaletteShortcut, moveSelection, paletteCurrentValu
 import type { CommandItem, SwitchCommandSource } from './command.ts'
 import type { Density } from './density.ts'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
-import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reofferHtml } from './autoset'
+import { autosetSectionHtml, autosetTourHtml, checkReoffer, detectedGpu, initAutoset, reofferHtml } from './autoset'
 import type { TourAction } from './onboarding'
 import { isKeySwitch, isTypingTarget, keyValue, MODIFIER_KEYS, mouseValue, padIgnoredWhileTyping } from './keybind'
 import { newsSince, readSeen, installedHighlights, recentHighlights, SEEN_KEY } from './whatsnew'
@@ -194,7 +194,12 @@ import './welcome.css'
 import { coastArt } from './coast'
 import './play-choices.css'
 import './play-look.css'
+import './glass-coast.css'
 import { LOOK_KEY, playLook, lookPicker, shortcutIcon, artFor } from './play-look'
+import { evaluateSwitchGuard } from './switch-guard'
+import { estimateVramBudget } from './vram-budget'
+import { diagnoseHitches } from './hitch-coach'
+import { DUALSENSE_PRESETS, activePresetId, dsSwitchBool, dsSwitchInt, filterPresetOps, padConnectionBadge, type PadStatus } from './dualsense-deck'
 import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
 import { frameReport } from './frame-report.ts'
 import { previewFrameReport } from './frame-report-image.ts'
@@ -259,7 +264,6 @@ const QUICK: Record<string, QuickToggle[]> = {
     { name: 'LARP_KEEP_AWAKE', label: 'Keep PC awake', hint: 'The PC and screen never sleep while the game runs' },
     { name: 'LARP_KEYBOARD_DRIVING', label: 'Keyboard driving', hint: 'WASD drives, space handbrake' },
     { name: 'LARP_FLIGHT_KEYS', label: 'Keyboard flying', hint: 'Keyboard controls in the pilot seat' },
-    { name: 'LARP_MENU', label: 'Quick settings', hint: 'Open the in-game settings menu, including live mouse speed' },
     { name: 'LARP_FLIGHT_MOUSE', label: 'Mouse flying', hint: 'The mouse pitches and rolls planes and helis' },
     { name: 'LARP_LMB_MELEE', label: 'Click to punch', hint: 'Left click melees when unarmed' },
     { name: 'LARP_MOUSE_SWIPE', label: 'Fast swipes', hint: 'Quick mouse flicks are no longer dropped' },
@@ -270,40 +274,9 @@ const QUICK: Record<string, QuickToggle[]> = {
     { name: 'LARP_DS_BT_HAPTICS', label: 'Bluetooth', hint: 'Play DualSense haptics over Bluetooth when Haptics and rumble are on. USB takes priority.' },
     { name: 'LARP_DS_TRIGGERS', label: 'Triggers', hint: "The game's DualSense trigger effects" },
     { name: 'LARP_PAD_HIDES_CURSOR', label: 'Hide pointer', hint: 'The mouse pointer hides while a pad is used' },
-    { name: 'LARP_MENU_PAD', label: 'View + Menu', hint: 'Open quick settings with both buttons on one pad. The first press can reach the game.' },
     { name: 'LARP_PERF_PAD', label: 'L3 + R3', hint: 'Hold both stick buttons for one second to cycle F9. The game also sees these presses.' },
   ],
 }
-
-/* ---------------------------------------------------------------------------
- * easy mode: speed or looks. Three stops; each is a list of switches of the daily script.
- * A switch the script does not have at that moment is left out (the backend ignores it too),
- * and every value here is one the script itself names. "daily" puts these switches back.
- * ------------------------------------------------------------------------ */
-
-type SpeedId = 'faster' | 'daily' | 'prettier'
-
-const SPEED_OPS: Record<Exclude<SpeedId, 'daily'>, Op[]> = {
-  faster: [
-    { name: 'LARP_RAY_TRACING', on: true, val: '"reduced"' },
-    { name: 'LARP_UPSCALER_SCALE', on: true, val: '"0.45"' },
-    { name: 'LARP_DEPTH_PSO_WAIT', on: false },
-    { name: 'LARP_TWIN_SKIP', on: true },
-  ],
-  prettier: [
-    { name: 'LARP_RAY_TRACING', on: false },
-    { name: 'LARP_UPSCALER_SCALE', on: true, val: '"0.5"' },
-    { name: 'LARP_DEPTH_PSO_WAIT', on: true },
-    { name: 'LARP_TWIN_SKIP', on: false },
-    { name: 'LARP_HDR_METADATA', on: true },
-  ],
-}
-
-const SPEED_STOPS: { id: SpeedId; label: string; hint: string; icon: string }[] = [
-  { id: 'faster', label: 'Faster', hint: 'More frames, a softer picture', icon: icons.bolt },
-  { id: 'daily', label: 'Usual', hint: 'The tested everyday setup', icon: icons.road },
-  { id: 'prettier', label: 'Prettier', hint: 'Sharper shadows, fewer frames', icon: icons.gem },
-]
 
 const MAX_HISTORY_LINES = 80000
 const MODE_KEY = 'causeway.mode'
@@ -354,6 +327,7 @@ let colorSaveTimer: number | undefined
 let copyFeedbackTimer: number | undefined
 let switchSearch = ''
 let changedOnly = false
+let showDev = false
 let logLines: LogLine[] = []
 let logFilter: LogFilter = 'all'
 let logOffset: number | null = null
@@ -1400,6 +1374,24 @@ function pageMeta(): string {
   }
 }
 
+function refreshRailGpuBadge(): void {
+  const gpuBadge = el('rail-gpu-badge')
+  if (!gpuBadge) return
+  const gpu = detectedGpu() ?? iniAuditDetected?.gpu ?? null
+  if (gpu?.name) {
+    const vram = gpu.vramMb >= 1024 ? ` · ${Math.round(gpu.vramMb / 1024)} GB` : ''
+    const drvCheck = pcChecks?.find(c => c.id === 'driver')?.detail ?? ''
+    const drvMatch = /\b\d{3}\.\d{2}\b/.exec(drvCheck)
+    const driver = drvMatch ? ` · ${drvMatch[0]}` : ''
+    gpuBadge.hidden = false
+    const text = gpuBadge.querySelector<HTMLElement>('.gc-rail-gpu-text')
+    if (text) text.textContent = gpu.name.replace(/^NVIDIA GeForce\s+/i, '').replace(/^AMD Radeon\s+/i, '') + vram + driver
+    gpuBadge.title = `${gpu.name}${vram}${driver}`
+  } else {
+    gpuBadge.hidden = true
+  }
+}
+
 function updateChrome(): void {
   syncGameFocus()
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
@@ -1429,6 +1421,7 @@ function updateChrome(): void {
     const n = overrides().length
     pill.hidden = n === 0
     pill.textContent = String(n)
+    pill.title = `${plural(n, 'switch')} changed from usual`
   }
   const setupPill = el('nav-badge-setup')
   if (setupPill) {
@@ -1477,6 +1470,8 @@ function updateChrome(): void {
 
   const ver = el('rail-ver')
   if (ver && snap?.version) ver.textContent = `v${snap.version}`
+
+  refreshRailGpuBadge()
 
   const title = el('topbar-title')
   const meta = el('topbar-meta')
@@ -1553,6 +1548,7 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
   return `<label class="switch">
       <input type="checkbox"${id ? ` id="${esc(id)}"` : ''} ${attr}${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}>
       <span class="switch-track"></span>
+      <span class="switch-state" aria-hidden="true"></span>
     </label>`
 }
 
@@ -1560,13 +1556,13 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
 function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string; review?: string; savedHint?: string } = {}): string {
   const key = opts.review ?? opts.info
   const priority = key && gameChoice(key)
-  const link = priority ? `<button type="button" class="cw-ini-link" data-action="ini-focus" data-ini-focus="${esc(priority.row)}" aria-label="Review ${esc(label)} in F10 settings">Review</button>` : ''
+  const link = priority ? `<button type="button" class="cw-ini-link" data-action="ini-focus" data-ini-focus="${esc(priority.row)}" aria-label="Review ${esc(label)} in in-game settings">Review</button>` : ''
   const message = priority
     ? opts.savedHint ?? (priority.var === 'LARP_FRAME_GENERATOR'
       ? generatorNotice(frameSetup().current, priority.iniValue)
-      : `F10 uses ${priority.iniValue}.`)
+      : `In-game uses ${priority.iniValue}.`)
     : hint
-  const mod = `<span class="cw-mod" title="Changed from usual"></span>`
+  const mod = `<span class="cw-mod" title="Changed from launch script default"></span>`
   const head = opts.info && sw(opts.info)
     ? `<button type="button" class="quick-label cw-label-btn" data-info="${esc(opts.info)}" title="What this does">${esc(label)}${mod}</button>`
     : `<span class="quick-label">${esc(label)}${mod}</span>`
@@ -1717,12 +1713,12 @@ function valueRow(name: string, label: string, hint: string, pills: [string, str
 
 /** Common graphics options. Results depend on GPU, resolution and scene. */
 const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, string][]; unset: [string, string] }[] = [
-  { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Off forces base frames only. In game leaves control to F10.', pills: [['0', 'Off'], ['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
+  { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Off forces base frames only. In game leaves control to native settings.', pills: [['0', 'Off'], ['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['in-game', 'In game'] },
   { name: 'LARP_ANISOTROPY', label: 'Texture filtering', hint: 'Minimum anisotropy for surfaces viewed at an angle', pills: [['2', '2x'], ['4', '4x'], ['8', '8x'], ['16', '16x']], unset: ['original', 'Original'] },
   { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast trades some ray tracing detail for speed', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
   { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Adaptive waits with a frame queued. Skip can add input lag.', pills: [['depth', 'Adaptive'], ['0', 'Skip']], unset: ['on', 'On'] },
   { name: 'LARP_DLSS_PRESET', label: 'DLSS model', hint: 'Compare detail and frame rate on your GPU', pills: [['K', 'Model K']], unset: ['m', 'Model M'] },
-  { name: 'LARP_DLSS_RR_PRESET', label: 'Ray Reconstruction model', hint: 'Used only with Ray Reconstruction. Keeps your regular DLSS model.', pills: [['D', 'D'], ['E', 'E'], ['F', 'F']], unset: ['default', 'Default'] },
+  { name: 'LARP_DLSS_RR_PRESET', label: 'Ray Reconstruction model', hint: 'Used only with Ray Reconstruction. Keeps your regular DLSS model.', pills: [['D', 'D'], ['E', 'E'], ['F', 'F']], unset: ['auto', 'Auto'] },
 ]
 
 /** Show the frame multiplier before the other graphics controls */
@@ -1830,14 +1826,14 @@ function displayRow() {
   const desktop = primaryScreen && primaryScreen.width + 'x' + primaryScreen.height
   const option = (v: string, label: string, readOnly = false) =>
     `<option value="${esc(v)}"${v === chosen ? ' selected' : ''}${readOnly ? ' disabled' : ''}>${esc(label)}</option>`
-  const options = option('', 'Game / F10') +
+  const options = option('', 'In-game choice') +
     (chosen && !list.includes(chosen) ? option(chosen, 'Custom · ' + chosen, true) : '') +
     list.map(v => option(v, v.replace('x', ' × ') + (v === desktop ? ' · Desktop' : ''))).join('')
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Output size" data-display-mode${running() || starting ? ' disabled' : ''}>${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
   const saved = selectedValue(name)
   return quickRow('Output size', screenInfo(primaryScreen, chosen), control, {
     info: name, mod: !!s.overridden,
-    savedHint: list.includes(saved) ? `F10 · ${saved.replace('x', ' × ')} · ${screenInfo(primaryScreen, saved)}` : undefined,
+    savedHint: list.includes(saved) ? `In-game · ${saved.replace('x', ' × ')} · ${screenInfo(primaryScreen, saved)}` : undefined,
   })
 }
 
@@ -1865,10 +1861,10 @@ function scaleRow() {
   }).join('')
   const custom = value && !current ? `<option selected disabled>Custom · ${esc(value)}</option>` : ''
   const control = `<div class="select-wrap cw-val cw-wide"><select class="select-native" aria-label="Render scale" data-render-scale${running() || starting ? ' disabled' : ''}>
-    <option value=""${value ? '' : ' selected'}>Game / F10</option>${custom}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
+    <option value=""${value ? '' : ' selected'}>In-game choice</option>${custom}${options}</select><span class="select-chevron">${icons.chevron}</span></div>`
   return quickRow('Render scale', hint, control, {
     info: name, mod: !!s.overridden,
-    savedHint: saved && asked != null ? `F10 · ${saved.iniValue} · ${hint}` : undefined,
+    savedHint: saved && asked != null ? `In-game · ${saved.iniValue} · ${hint}` : undefined,
   })
 }
 
@@ -1897,27 +1893,7 @@ function capRow(): string {
     'Frame cap',
     budget,
     segmented('fps', fps, [['30', '30'], ['40', '40'], ['60', '60']], running()),
-    { review: 'LARP_FRAME_RATE', savedHint: saved && validProfileCap(saved) ? `F10 · ${saved} FPS · ${budget}` : undefined },
-  )
-}
-
-function speedRow(): string {
-  const state = speedState()
-  const usable = SPEED_NAMES.some(n => sw(n))
-  const lock = running() || !usable
-  const hint = !usable
-    ? ABSENT
-    : state === 'custom'
-      ? 'Your own mix, set in switches'
-      : (SPEED_STOPS.find(st => st.id === state)?.hint ?? '')
-  return quickRow(
-    'Speed or looks',
-    hint,
-    `<div class="segmented" role="radiogroup" aria-label="Speed or looks">${SPEED_STOPS.map(
-      st =>
-        `<button type="button" class="seg-btn" data-speed="${st.id}" aria-pressed="${st.id === state}" title="${esc(st.hint)}"${lock ? ' disabled' : ''}>${st.label}</button>`,
-    ).join('')}</div>`,
-    { dim: !usable, mod: state !== 'daily' },
+    { review: 'LARP_FRAME_RATE', savedHint: saved && validProfileCap(saved) ? `In-game · ${saved} FPS · ${budget}` : undefined },
   )
 }
 
@@ -2109,16 +2085,9 @@ function promptsRow(): string {
   )
 }
 
-function profileRow(plain: boolean): string {
+function profileRow(_plain: boolean): string {
   const list = snap?.profiles ?? []
-  if (!list.length) {
-    if (plain) return ''
-    return quickRow(
-      'Profile',
-      'No profile yet. A profile is a named set of choices',
-      `<button type="button" class="link-btn" data-tab="profiles"><span>Make one</span>${icons.arrowRight}</button>`,
-    )
-  }
+  if (list.length < 2 && !trialProfile) return ''
   const active = list.find(p => p.active)
   const lock = running() || starting
   const label = trialProfile ? 'Next start' : 'Profile'
@@ -2169,7 +2138,7 @@ function hardwarePresetRow(): string {
   if (!presets.length) return ''
   const lock = hardwareLock()
   const controls = `<div class="hw-preset-controls">${presetButtonsHtml(presets, esc, lock, hwBusyId)}${presetReviewButtonHtml(hwPreviewOpen, lock)}${snap?.presetRestore ? presetRestoreButtonHtml(snap.presetRestore, esc, lock) : ''}</div>`
-  return quickRow('Hardware presets', presetHint(snap!), controls)
+  return quickRow('Graphics preset', presetHint(snap!), controls)
 }
 
 function hardwarePreviewPanel(): string {
@@ -2344,6 +2313,7 @@ const COOP_RECAP_COLLAPSED_KEY = 'causeway.coopRecapCollapsed'
 const COOP_WARN_DISMISS_KEY = 'causeway.coopWarnDismissed'
 const INI_WARN_DISMISS_KEY = 'causeway.iniWarnDismissed'
 const INI_AUDIT_DISMISS_KEY = 'causeway.iniAuditDismissed'
+const SAFE_DISMISS_KEY = 'causeway.safeDismissed'
 
 /** cached autoset_detect for the ini audit's VRAM gate: one lazy read, only when the snapshot
  * has risky overrides; unknown/failed reads fail open (no risky line) */
@@ -2364,6 +2334,7 @@ function kickIniAuditDetect(): void {
       } catch {
         iniAuditDetected = null
       }
+      refreshRailGpuBadge()
       redrawPreservingFocus()
     })()
   })
@@ -2388,9 +2359,9 @@ function f10EditorEnabled(): boolean {
 function f10Row(): string {
   if (!f10EditorEnabled()) return ''
   const off = running() || starting || busy || !!prep || preparing || layerBusyNow()
-  const label = off ? 'Close the game or wait for preparation to finish.' : 'Adjust the same choices you see in the game. Review changes before saving.'
-  const undo = snap?.iniShadows.canUndo ? `<button type="button" class="btn sm ghost" data-action="f10-revert"${off ? ' disabled' : ''}>Undo last F10 edit</button>` : ''
-  return quickRow('In-game settings', label, `${undo}<button type="button" class="btn sm" data-action="open-f10"${off ? ' disabled' : ''}>Edit F10 settings</button>`)
+  const label = off ? 'Close the game or wait for preparation to finish.' : 'Adjust the same choices shown in native in-game Settings. Review changes before saving.'
+  const undo = snap?.iniShadows.canUndo ? `<button type="button" class="btn sm ghost" data-action="f10-revert"${off ? ' disabled' : ''}>Undo last edit</button>` : ''
+  return quickRow('In-game settings', label, `${undo}<button type="button" class="btn sm" data-action="open-f10"${off ? ' disabled' : ''}>Edit in-game settings</button>`)
 }
 
 async function editF10(button: HTMLElement): Promise<void> {
@@ -2408,7 +2379,7 @@ async function editF10(button: HTMLElement): Promise<void> {
     const fallback = document.querySelector<HTMLButtonElement>('[data-action="open-f10"]') ?? el('play-btn')
     const target = button.isConnected && button.offsetParent ? button : fallback
     target?.focus({ preventScroll: true })
-    if (saved) setNotice('F10 settings saved. A backup is beside settings.ini.')
+    if (saved) setNotice('In-game settings saved. A backup is beside settings.ini.')
   }
   try {
     const rows = await invoke<MenuChoice[]>('f10_rows', args)
@@ -2487,12 +2458,12 @@ function iniShadowHtml(): string {
     const path = r.var === 'LARP_FRAME_GENERATOR' ? frameSetup().current : null
     const active = r.var === 'LARP_FRAME_GENERATOR' ? savedGenerator(r.iniValue) ?? r.iniValue : r.iniValue
     const value = path ? frameLabels[path] : r.var === 'LARP_FRAME_RATE' && r.launcherVal?.includes('$opt') && snap?.frameRate
-      ? snap.frameRate : r.launcherVal ? showVal(r.launcherVal) : 'Default'
+      ? snap.frameRate : r.launcherVal ? showVal(r.launcherVal) : 'Game default'
     return `<label class="ini-row"><input type="checkbox" data-ini-row="${esc(r.row)}"${picked.has(r.row) ? ' checked' : ''}${disable}>
       <span class="ini-key" title="${esc(r.var)}">${esc(title)}</span><span>${esc(active)}</span><span>${esc(value)}</span></label>`
   }).join('') : ''
   const options = show ? `<div id="ini-options"${open ? '' : ' hidden'}>
-    <p>Choose which settings the launcher should control. Unchecked rows stay with F10.</p>
+    <p>Choose which settings the launcher should control. Unchecked rows stay with in-game settings.</p>
     <div class="ini-row ini-header"><input type="checkbox" aria-label="Select all in-game overrides" data-ini-all${picked.size === count ? ' checked' : ''}${disable}>
       <span>Setting</span><span>In game</span><span>Launcher</span></div>
     ${rows}
@@ -2987,12 +2958,17 @@ function safeOfferHtml(): string {
     </section>`
   }
   if (!runsLoaded || running() || starting || !twoCrashes(runs)) return ''
+  const crashKey = `${runs[0].summary.started}|${runs[1].summary.started}`
+  if (store(SAFE_DISMISS_KEY) === crashKey) return ''
   return `
     <section class="cw-safe-offer" aria-label="Safe start">
       <span class="dot warn" aria-hidden="true"></span>
       <span class="cw-safe-text">Two crashes in a row. Try safer settings for one session. Your profile stays unchanged.</span>
-      <button type="button" class="btn sm primary" data-action="safe-start">${icons.play}<span>Safe start</span></button>
-      <button type="button" class="btn sm" data-action="report">${icons.copy}<span>Support report</span></button>
+      <div class="cw-safe-actions">
+        <button type="button" class="btn sm primary" data-action="safe-start">${icons.play}<span>Safe start</span></button>
+        <button type="button" class="btn sm ghost" data-action="report">${icons.copy}<span>Support report</span></button>
+        <button type="button" class="btn sm ghost" data-action="safe-dismiss">Dismiss</button>
+      </div>
     </section>`
 }
 
@@ -3254,6 +3230,153 @@ function recapToolsHtml(withSummary = true): string {
   return `<span class="cw-recap-tools">${densityToggleHtml()}<button type="button" class="btn sm ghost" data-action="recap-refresh" title="Read the newest session log again"${recapLoading ? ' disabled' : ''}>${recapLoading ? 'Reading...' : 'Refresh'}</button>${withSummary ? '<button type="button" class="btn sm ghost" data-action="recap-copy" title="Copy a plain summary (paths and codes scrubbed)">Copy summary</button><button type="button" class="btn sm ghost" data-action="recap-export" title="Download the summary as a text file">Export</button>' : ''}</span>`
 }
 
+/* ---- Glass Coast live helpers: Flight-Check, VRAM bar, Hitch Coach, DualSense Deck ---- */
+
+let livePadStatus: PadStatus | null = null
+let padStatusBusy = false
+
+async function refreshPadStatus(): Promise<void> {
+  if (padStatusBusy) return
+  padStatusBusy = true
+  try {
+    const next = await invoke<PadStatus | null>('pad_status')
+    livePadStatus = next ?? null
+  } catch {
+    livePadStatus = null
+  } finally {
+    padStatusBusy = false
+  }
+  const host = el('gc-ds-deck')
+  if (host && snap) host.outerHTML = dualSenseDeckHtml()
+}
+
+function gpuInfoNow(): { name?: string | null; vramMb?: number | null } | null {
+  const g = detectedGpu() ?? iniAuditDetected?.gpu ?? null
+  return g ? { name: g.name, vramMb: g.vramMb } : null
+}
+
+function vramBudgetHtml(): string {
+  if (!snap) return ''
+  const gpu = gpuInfoNow()
+  const b = estimateVramBudget(snap.switches, gpu?.vramMb ?? null, primaryScreen)
+  const label = b.status === 'over' ? 'Over budget' : b.status === 'tight' ? 'Tight' : 'Headroom OK'
+  const capNote = b.detected ? `${b.budgetGb.toFixed(1)} GB usable` : `~${b.budgetGb.toFixed(0)} GB est.`
+  const colors: Record<string, string> = {
+    base: '#60a5fa',
+    rtRr: '#a78bfa',
+    fg: '#34d399',
+    keptMips: b.status === 'over' ? 'var(--danger)' : '#fbbf24',
+    free: 'color-mix(in srgb, var(--fg) 10%, transparent)',
+  }
+  return `<div class="gc-vram is-${b.status}" data-vram-bar>
+    <div class="gc-vram-head">
+      <span class="gc-vram-title">Estimated VRAM headroom · ${label}</span>
+      <span class="gc-vram-stats">${b.usedGb.toFixed(1)} / ${capNote}</span>
+    </div>
+    <div class="gc-vram-track" role="img" aria-label="Estimated VRAM ${b.usedGb.toFixed(1)} of ${b.budgetGb.toFixed(1)} GB">
+      ${b.segments.map(seg => seg.pct > 0 ? `<span class="gc-vram-seg seg-${seg.id}" style="width:${seg.pct}%" title="${esc(seg.label)}: ${seg.gb.toFixed(2)} GB"></span>` : '').join('')}
+    </div>
+    <div class="gc-vram-legend">
+      ${b.segments.map(seg => `<span class="gc-vram-key"><span class="gc-vram-swatch" style="background:${colors[seg.id]}"></span>${esc(seg.label)} ${seg.gb.toFixed(1)} GB</span>`).join('')}
+    </div>
+  </div>`
+}
+
+function flightCheckHtml(): string {
+  if (!snap) return ''
+  const gpu = gpuInfoNow()
+  const report = evaluateSwitchGuard(snap.switches, { gpuName: gpu?.name ?? null, vramMb: gpu?.vramMb ?? null })
+  const vram = estimateVramBudget(snap.switches, gpu?.vramMb ?? null, primaryScreen)
+  const vramTone = vram.status === 'over' ? 'is-conflict' : vram.status === 'tight' ? 'is-warn' : 'is-ok'
+  const vramLabel = `VRAM ${vram.usedGb.toFixed(1)}/${vram.budgetGb.toFixed(0)} GB`
+  const vramTitle = `Estimated VRAM footprint (${vram.detected ? 'detected GPU' : '16 GB estimate'})`
+  const lock = running() || starting
+  const actionable = report.findings.filter(f => f.severity === 'conflict' || f.severity === 'warn')
+  const synergyTip = report.synergies.length
+    ? `\nActive: ${report.synergies.map(s => s.label).join(' · ')}`
+    : ''
+  const infoTip = report.findings.filter(f => f.severity === 'info').length
+    ? `\nNotes: ${report.findings.filter(f => f.severity === 'info').map(n => n.title).join(' · ')}`
+    : ''
+  if (!actionable.length) {
+    return `<div class="gc-flight is-clear" id="gc-flight" aria-label="Pre-launch check" title="${esc(vramTitle + synergyTip + infoTip)}">
+      <span class="gc-flight-dot is-ok" aria-hidden="true"></span>
+      <span>Flight check clear</span>
+      <span class="gc-flight-sep" aria-hidden="true">·</span>
+      <span class="gc-num ${vramTone}">${vramLabel}</span>
+    </div>`
+  }
+  const cls = report.conflictCount > 0 ? 'has-conflict' : 'has-warn'
+  const rows = actionable.map(f => `<div class="gc-flight-row is-${f.severity}">
+    <div class="gc-flight-copy">
+      <span class="gc-flight-title">${esc(f.title)}</span>
+      <span class="gc-flight-detail">${esc(f.detail)}</span>
+    </div>
+    ${f.fix ? `<button type="button" class="btn sm gc-flight-fix" data-action="guard-fix" data-guard-id="${esc(f.id)}"${lock ? ' disabled' : ''}>${esc(f.fix.label)}</button>` : ''}
+  </div>`).join('')
+  return `<div class="gc-flight ${cls}" id="gc-flight" aria-label="Pre-launch check" title="${esc(vramTitle + synergyTip)}">
+    <div class="gc-flight-head">
+      <span class="gc-flight-dot ${report.conflictCount > 0 ? 'is-conflict' : 'is-warn'}" aria-hidden="true"></span>
+      <span>${report.conflictCount ? `${report.conflictCount} conflict${report.conflictCount === 1 ? '' : 's'}` : `${report.warnCount} warning${report.warnCount === 1 ? '' : 's'}`}</span>
+      <span class="gc-flight-sep" aria-hidden="true">·</span>
+      <span class="gc-num ${vramTone}">${vramLabel}</span>
+    </div>
+    <div class="gc-flight-rows">${rows}</div>
+  </div>`
+}
+
+function hitchCoachHtml(r: SessionRecap): string {
+  const copySlabs = sw('LARP_COPY_SLABS')
+  const copySlabsVerify = !!copySlabs?.eff.on && unq(copySlabs.eff.val).trim().toLowerCase() === 'verify'
+  const cards = diagnoseHitches({ recap: r, pad: latestPad, copySlabsVerify })
+  if (!cards.length) return ''
+  return `<div class="gc-coach" aria-label="Why did it hitch">
+    <span class="gc-coach-head">Why did it hitch?</span>
+    ${cards.map(c => `<div class="gc-coach-card is-${c.confidence.toLowerCase()}">
+      <div class="gc-coach-copy">
+        <span class="gc-coach-title"><span class="gc-coach-badge">${esc(c.confidence)}</span>${esc(c.title)}</span>
+        <span class="gc-coach-detail">${esc(c.detail)}</span>
+      </div>
+      ${c.action ? `<button type="button" class="btn sm" data-action="coach-action" data-coach-kind="${esc(c.action.kind)}" data-coach-target="${esc(c.action.target)}">${esc(c.action.label)}</button>` : ''}
+    </div>`).join('')}
+  </div>`
+}
+
+function dualSenseDeckHtml(): string {
+  if (!snap) return ''
+  const lock = running() || starting
+  const badge = padConnectionBadge(livePadStatus)
+  const active = activePresetId(snap.switches)
+  const hasAny = (names: string[]) => names.some(n => !!sw(n))
+  const btBuf = dsSwitchInt(snap.switches, 'LARP_DS_BT_BUFFER_MS', 64)
+  const rumbleSynth = dsSwitchBool(snap.switches, 'LARP_DS_RUMBLE_SYNTH', false)
+  const idleMin = dsSwitchInt(snap.switches, 'LARP_DS_IDLE_MINUTES', 0)
+  const lowPulse = dsSwitchBool(snap.switches, 'LARP_DS_LOW_BATTERY_PULSE', true)
+  const hasV72Controls = hasAny(['LARP_DS_BT_BUFFER_MS', 'LARP_DS_RUMBLE_SYNTH', 'LARP_DS_IDLE_MINUTES', 'LARP_DS_LOW_BATTERY_PULSE'])
+  return `<section class="gc-ds-deck" id="gc-ds-deck" aria-label="DualSense Live Deck">
+    <div class="gc-ds-top">
+      <span class="gc-ds-title">DualSense Live Deck</span>
+      <div class="gc-ds-meta">
+        <span class="gc-pill is-${badge.tone === 'muted' ? 'info' : badge.tone === 'warn' ? 'warn' : badge.tone === 'ok' ? 'ok' : 'synergy'}"><span class="gc-pill-dot"></span>${esc(badge.label)}</span>
+        <span>Battery ${esc(badge.batteryText)}</span>
+        <span>· ${esc(badge.rateText)}</span>
+      </div>
+    </div>
+    <div class="gc-ds-presets">
+      ${DUALSENSE_PRESETS.map(p => `<button type="button" class="gc-ds-preset" data-action="ds-preset" data-ds-preset="${esc(p.id)}" aria-pressed="${active === p.id}"${lock ? ' disabled' : ''}>
+        <span class="gc-ds-preset-label">${esc(p.label)}</span>
+        <span class="gc-ds-preset-sub">${esc(p.tagline)}</span>
+      </button>`).join('')}
+    </div>
+    ${hasV72Controls ? `<div class="gc-ds-controls">
+      ${sw('LARP_DS_BT_BUFFER_MS') ? `<div class="gc-ds-ctl"><label for="gc-ds-bt-buf">BT buffer (ms)</label><input id="gc-ds-bt-buf" class="input" type="number" min="8" max="255" step="4" value="${btBuf}" data-ds-num="LARP_DS_BT_BUFFER_MS"${lock ? ' disabled' : ''}></div>` : ''}
+      ${sw('LARP_DS_IDLE_MINUTES') ? `<div class="gc-ds-ctl"><label for="gc-ds-idle">Idle off (min)</label><input id="gc-ds-idle" class="input" type="number" min="0" max="240" step="5" value="${idleMin}" data-ds-num="LARP_DS_IDLE_MINUTES"${lock ? ' disabled' : ''}></div>` : ''}
+      ${sw('LARP_DS_RUMBLE_SYNTH') ? `<div class="gc-ds-ctl"><label for="gc-ds-synth">Ducked rumble synth</label>${toggle('id="gc-ds-synth" data-ds-bool="LARP_DS_RUMBLE_SYNTH"', rumbleSynth, lock)}</div>` : ''}
+      ${sw('LARP_DS_LOW_BATTERY_PULSE') ? `<div class="gc-ds-ctl"><label for="gc-ds-pulse">Low-battery pulse</label>${toggle('id="gc-ds-pulse" data-ds-bool="LARP_DS_LOW_BATTERY_PULSE" data-ds-inv="1"', lowPulse, lock)}</div>` : ''}
+    </div>` : ''}
+  </section>`
+}
+
 function recapCardHtml(): string {
   const r = recapShown()
   if (!r) {
@@ -3297,6 +3420,7 @@ function recapCardHtml(): string {
     ${runHealth(r.perf, -1, r.frameCap)}
     ${monitorHint(r)}
     ${memoryTrail(r.memoryTrail)}
+    ${hitchCoachHtml(r)}
     ${primaryHtml}
     ${panel}
   </section>`
@@ -3429,7 +3553,9 @@ function jumpToSwitch(name: string): void {
     setNotice('That switch is not in this script: ' + name, true)
     return
   }
-  closedGroups.delete(featureOf(s).group)
+  const feat = featureOf(s)
+  closedGroups.delete(feat.group)
+  if (feat.tier === 'dev') showDev = true
   newOnly = false
   changedOnly = false
   switchSearch = ''
@@ -3489,9 +3615,9 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       showGameSection(item.tag as GameSection)
     } else if (item.action === 'f10-edit') {
       if (!f10EditorEnabled()) {
-        setNotice('F10 editing needs a settings file, layer v56 or later, and a supported launch script with in-game choices enabled.')
+        setNotice('In-game settings editing needs a settings file, layer v56 or later, and a supported launch script with in-game choices enabled.')
       } else if (running() || starting || prep || busy || layerBusyNow()) {
-        setNotice('Close the game and wait for preparation or updates to finish before editing F10 settings.')
+        setNotice('Close the game and wait for preparation or updates to finish before editing in-game settings.')
       } else {
         await editF10(ret ?? dummy)
       }
@@ -3565,6 +3691,7 @@ function showGameSection(next: GameSection): void {
   else redrawPreservingFocus()
   el('game-' + next)?.focus({ preventScroll: true })
   if (next === 'graphics' && !running() && !starting) void loadRecap()
+  if (next === 'input') void refreshPadStatus()
   document.querySelector('[data-action="home-more"]')?.scrollIntoView({ block: 'start' })
 }
 
@@ -3595,8 +3722,9 @@ function renderAdjustments(plain: boolean): string {
       case 'graphics': {
         const picture = plain ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING') : QUICK.picture
         return [
-          speedRow(), seriesRow(), displayRow(), scaleRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
+          seriesRow(), displayRow(), scaleRow(), fgRowHtml(plain), valueRowsHtml(true), plain ? '' : framePairRow(), frameWarpRowHtml(),
           '<div data-graphics-memory>' + graphicsMemory() + '</div>',
+          vramBudgetHtml(),
           pillRow('Picture', 'Right-click an option for details', picture, plain),
           valueRowsHtml(false), shaderRow(plain),
           f10Row(),
@@ -3605,6 +3733,7 @@ function renderAdjustments(plain: boolean): string {
       }
       case 'input':
         return [
+          dualSenseDeckHtml(),
           inputRow(),
           quickRow('Controller test', 'Check both sticks, triggers and face buttons before playing.', testButton()),
           dpadRow(), triggerKeysRow(), throttleRow(), gameKeys(), promptsRow(),
@@ -3662,7 +3791,6 @@ function renderPlay(): string {
     <div class="play-stack cw-home">
       <div class="coast-status">
         <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
-        <button type="button" class="btn sm ghost" data-action="open-addons">${icons.down}<span>Optional runtimes</span></button>
       </div>
       ${snap.payloadNote ? `<div class="cw-last cw-home-last"><span class="cw-ro">${esc(snap.payloadNote)}</span></div>` : ''}
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
@@ -3671,6 +3799,7 @@ function renderPlay(): string {
       ${fgWarnHtml()}
       ${coopWarnHtml()}
       ${iniShadowHtml()}
+      ${flightCheckHtml()}
       <div class="quick-grid play-basics">${everyday}</div>
       ${hardwarePreviewPanel()}
       <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Game settings">
@@ -3689,41 +3818,6 @@ function renderPlay(): string {
       <nav class="cw-tiles" id="play-tiles" aria-label="More places">${tilesHtml()}</nav>
       <footer class="facts-bar" id="play-facts">${factsBarHtml()}</footer>
     </div>`
-}
-
-/* ============================================================================
- * speed or looks: the three stops of the home row
- * ============================================================================ */
-
-const SPEED_NAMES = [...new Set([...SPEED_OPS.faster, ...SPEED_OPS.prettier].map(o => o.name))]
-
-function opMatches(o: Op): boolean {
-  const s = sw(o.name)
-  if (!s) return true
-  if (s.eff.on !== o.on) return false
-  return !o.on || !o.val || s.eff.val.toLowerCase() === o.val.toLowerCase()
-}
-
-/** the ops of a stop: its own, and the daily value for every other switch the stops handle */
-function speedOps(id: SpeedId): Op[] {
-  const own = id === 'daily' ? [] : SPEED_OPS[id]
-  const ops: Op[] = []
-  for (const name of SPEED_NAMES) {
-    const s = sw(name)
-    if (!s) continue
-    ops.push(own.find(o => o.name === name) ?? { name, on: s.def.on, val: s.def.val })
-  }
-  return ops
-}
-
-function speedState(): SpeedId | 'custom' {
-  if (!SPEED_NAMES.some(n => sw(n)?.overridden)) return 'daily'
-  for (const id of ['faster', 'prettier'] as const) if (speedOps(id).every(opMatches)) return id
-  return 'custom'
-}
-
-async function applySpeed(id: SpeedId): Promise<void> {
-  await setSwitches(speedOps(id))
 }
 
 /* ============================================================================
@@ -3869,10 +3963,9 @@ function switchRowHtml(s: SwitchView, f = featureOf(s)): string {
         <div class="setting-label-row">
           <label class="setting-label" for="${esc(id)}">${esc(f.label)}</label>
           ${chips}
-          <span class="mod-dot" title="Changed from usual"></span>
-          ${s.overridden ? `<span class="cw-was">Usual: ${esc(dailyText(s, f))}</span>` : ''}
+          <span class="mod-dot" title="Changed from launch script default"></span>
+          ${s.overridden ? `<span class="cw-was">Script default: ${esc(dailyText(s, f))}</span>` : ''}
           <button type="button" class="cw-info-link" data-info="${esc(s.name)}">Details</button>
-          <button type="button" class="cw-info-link" data-action="sw-open" data-name="${esc(s.name)}" aria-expanded="${openRows.has(s.name)}">${openRows.has(s.name) ? 'Less' : 'More'}</button>
         </div>
         <p class="setting-desc">${overridden ? 'Controller dead zones take priority. Choose Use Pad dead zone there to use this value.' : esc(f.hint)}${tuneLink ? ' <button type="button" class="cw-info-link" data-action="pad-test">Test and tune</button>' : ''}</p>
         <div class="cw-sw-more">
@@ -4009,7 +4102,16 @@ function currentMatches(): Matches {
   const last = lastNews()
   const names = last && last.build === snap?.build
     ? last.names : layerRelease(layerBuildNumber(snap?.build))?.addedSwitches
-  return switchMatches(snap?.switches ?? [], switchSearch, changedOnly, newOnly, names && new Set(names))
+  return switchMatches(snap?.switches ?? [], switchSearch, changedOnly, newOnly, names && new Set(names), showDev)
+}
+
+function switchSummaryText(m: Matches): string {
+  const devPart = m.devHidden > 0
+    ? `${m.devHidden} developer switch${m.devHidden === 1 ? '' : 'es'} hidden`
+    : m.devTotal > 0
+      ? `${m.devTotal} developer switch${m.devTotal === 1 ? '' : 'es'} shown`
+      : ''
+  return [`${m.playerTotal} setting${m.playerTotal === 1 ? '' : 's'}`, devPart].filter(Boolean).join(' · ')
 }
 
 function switchListHtml({ rows, words, filtering }: Matches = currentMatches()): string {
@@ -4046,6 +4148,7 @@ function switchListHtml({ rows, words, filtering }: Matches = currentMatches()):
 function renderSwitches(): string {
   if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
   const n = overrides().length
+  const m = currentMatches()
   return `
     <div class="settings-shell">
       <div class="adv-search-row cw-sticky-tools">
@@ -4060,22 +4163,30 @@ function renderSwitches(): string {
             <span>Changed</span><span class="filter-pill-count" id="changed-count">${n}</span>
           </button>
           <button type="button" class="filter-pill" data-action="new-only" aria-pressed="${newOnly}" title="Switches added with the latest update"><span>New</span></button>
+          <button type="button" class="filter-pill" data-action="show-dev" aria-pressed="${showDev}" title="Show internal rollback, diagnostic and engineering switches">
+            <span>Developer</span><span class="filter-pill-count" id="dev-count">${m.devTotal}</span>
+          </button>
           <button type="button" class="filter-pill" data-action="toggle-grouped" aria-pressed="${grouped}" title="Group the switches by what they are for"><span>Grouped</span></button>
           <button type="button" class="btn sm ghost" id="switches-reset" data-action="reset-all"${n && !running() ? '' : ' disabled'}>${icons.revert}<span>Back to usual</span></button>
         </div>
       </div>
-      <div id="switch-list">${switchListHtml()}</div>
+      <p class="cw-ro cw-switches-summary" id="switches-summary">${esc(switchSummaryText(m))}</p>
+      <div id="switch-list">${switchListHtml(m)}</div>
     </div>`
 }
 
 function drawSwitchList(typing = false): void {
   const host = el('switch-list')
+  const next = currentMatches()
   if (host) {
-    const next = currentMatches()
     if (typing && sameNonemptyResults(drawnMatches.get(host), next)) return
     host.innerHTML = switchListHtml(next)
     drawnMatches.set(host, next)
   }
+  const summary = el('switches-summary')
+  if (summary) summary.textContent = switchSummaryText(next)
+  const devCount = el('dev-count')
+  if (devCount) devCount.textContent = String(next.devTotal)
   const count = el('changed-count')
   if (count) count.textContent = String(overrides().length)
   const reset = el<HTMLButtonElement>('switches-reset')
@@ -5470,6 +5581,7 @@ async function loadPcChecks(force = false): Promise<void> {
     pcLoading = false
   }
   drawPcChecks()
+  refreshRailGpuBadge()
 }
 
 async function pcFix(id: string): Promise<void> {
@@ -6163,6 +6275,7 @@ async function gatherDetected(): Promise<Detected | null> {
     const d = await invoke<Detected>('autoset_detect')
     iniAuditDetected = d
     if (ramMb === null) ramMb = d.ramMb
+    refreshRailGpuBadge()
     return d
   } catch {
     return null
@@ -6339,7 +6452,7 @@ function playMenuHtml(): string {
     item('menu-safe', icons.shield, 'Safe start (this time only)', lock || !!prep),
     item('menu-solo', icons.play, 'Play once without VISE or native mods', lock || !!prep),
     '<div class="cw-menu-sep" role="separator"></div>',
-    f10EditorEnabled() ? item('open-f10', icons.settings, 'Edit F10 settings', lock || !!prep) : '',
+    f10EditorEnabled() ? item('open-f10', icons.settings, 'Edit in-game settings', lock || !!prep) : '',
     item('menu-backup', icons.copy, 'Back up saves now', lock),
     item('menu-log', icons.console, 'Open the log', false),
     // only while the game runs, apart and in red; the first click arms, the second closes
@@ -6414,7 +6527,7 @@ function mfgSectionHtml(): string {
       <div class="flat-rows">
         ${settingRow(
           'External MFG Unlocker',
-          `Optional third-party DLL for multi-frame generation on supported RTX cards. Not bundled. The F10 MFG Unlocker setting still controls whether the layer allows it.${warning ? ` <strong class="cw-warn">${esc(warning)}</strong>` : ''}<br><code class="cw-ro">${esc(mfgStatus(installed))}</code>`,
+          `Layer v64+ includes built-in MFG, so you do not need an external DLL unless overriding. Optional third-party DLL for multi-frame generation on supported RTX cards (not bundled). The F10 MFG Unlocker setting still controls whether the layer allows it.${warning ? ` <strong class="cw-warn">${esc(warning)}</strong>` : ''}<br><code class="cw-ro">${esc(mfgStatus(installed))}</code>`,
           buttons,
         )}
       </div>
@@ -6608,6 +6721,7 @@ function renderSettings(): string {
         </div>
       </div>
       ${cacheCardHtml()}
+      ${prepSectionHtml()}
       <div class="adv-section">
         <h3 class="adv-section-title">Folders</h3>
         <div class="flat-rows">
@@ -6626,7 +6740,9 @@ function renderSettings(): string {
           ${KEYS.map(([k, what]) => `<div class="cw-key"><kbd>${k}</kbd><span>${what}</span></div>`).join('')}
         </div>
       </div>
-      ${prepSectionHtml()}
+      <div class="adv-section">
+        ${dualSenseDeckHtml()}
+      </div>
       <div class="adv-section">
         <h3 class="adv-section-title">Controller check</h3>
         <div class="flat-rows">
@@ -7404,7 +7520,10 @@ function renderPane(): void {
         void loadCache()
         void loadCacheCard()
       }
-      if (settingsSection === 'controls') startPadCheck()
+      if (settingsSection === 'controls') {
+        startPadCheck()
+        void refreshPadStatus()
+      }
       break
   }
   updateChrome()
@@ -7737,6 +7856,41 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'pad-test':
       testController(btn)
       break
+    case 'guard-fix': {
+      if (!snap || running() || starting) break
+      const gpu = gpuInfoNow()
+      const finding = evaluateSwitchGuard(snap.switches, { gpuName: gpu?.name ?? null, vramMb: gpu?.vramMb ?? null }).findings.find(f => f.id === btn.dataset.guardId)
+      if (!finding?.fix?.ops.length) break
+      await setSwitches(finding.fix.ops, () => setNotice(`Fixed: ${finding.fix!.label}`))
+      break
+    }
+    case 'coach-action': {
+      const kind = btn.dataset.coachKind
+      const target = btn.dataset.coachTarget ?? ''
+      if (kind === 'prepare-shaders') {
+        showSettings('storage')
+      } else if (kind === 'check-gpu-apps') {
+        selectTab('setup', true)
+      } else if (kind === 'open-controls') {
+        showGameSection('input')
+        void refreshPadStatus()
+      } else if (kind === 'switch-search' && target) {
+        openSwitchesSearch(target)
+      }
+      break
+    }
+    case 'ds-preset': {
+      if (!snap || running() || starting) break
+      const preset = DUALSENSE_PRESETS.find(p => p.id === btn.dataset.dsPreset)
+      if (!preset) break
+      const ops = filterPresetOps(preset, snap.switches)
+      if (!ops.length) {
+        setNotice('Those DualSense switches are not in this script.')
+        break
+      }
+      await setSwitches(ops, () => setNotice(`Applied DualSense feel: ${preset.label}`))
+      break
+    }
     case 'ini-focus': {
       const s = snap?.iniShadows
       const row = s?.rows.find(r => r.row === btn.dataset.iniFocus)
@@ -8112,6 +8266,11 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       btn.setAttribute('aria-pressed', String(newOnly))
       drawSwitchList()
       break
+    case 'show-dev':
+      showDev = !showDev
+      btn.setAttribute('aria-pressed', String(showDev))
+      drawSwitchList()
+      break
     case 'news-close':
       closeNews(true)
       break
@@ -8310,6 +8469,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         storeSet(PREP_DRIVER_KEY, null)
         prepNote = prepOrigin = ''
         invalidateCounts()
+        redrawPreservingFocus()
         setNotice(`Shader cache cleared (${bytesText(freed)}). The next play makes it again.`)
       } catch (error) {
         setNotice(`Not cleared: ${friendly(error)}`, true)
@@ -8390,6 +8550,10 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'safe-start':
       if (!running()) await launch('safe')
+      break
+    case 'safe-dismiss':
+      if (runs.length >= 2) storeSet(SAFE_DISMISS_KEY, `${runs[0].summary.started}|${runs[1].summary.started}`)
+      drawFacts()
       break
     case 'report':
       await openReport()
@@ -8634,8 +8798,6 @@ function wireEvents(): void {
         selectTab(d.tab as Tab)
       } else if (d.mode) {
         setMode(d.mode as Mode)
-      } else if (d.speed) {
-        if (button.getAttribute('aria-pressed') !== 'true') await applySpeed(d.speed as SpeedId)
       } else if (d.pill) {
         const s = sw(d.pill)
         const ctl = s ? featureOf(s).control : undefined
@@ -8824,6 +8986,25 @@ function wireEvents(): void {
         expected: snap.reviewKey, frameCap: { expected: snap.frameRate, fps: pair.base },
         ops: [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"' + pair.mult + '"' }],
       }, () => setNotice(`Set a ${pair.base} FPS base cap and ${pair.mult}× generation for the next run. Undo restores both.`))
+      return
+    }
+    if (t.hasAttribute('data-ds-num')) {
+      const name = t.dataset.dsNum!
+      if (!sw(name) || running() || starting || busy) return
+      const min = Number((t as HTMLInputElement).min || '0')
+      const max = Number((t as HTMLInputElement).max || '255')
+      const val = Math.round(Math.min(max, Math.max(min, Number(t.value) || 0)))
+      void setSwitches([{ name, on: true, val: quote(String(val)) }])
+      return
+    }
+    if (t.hasAttribute('data-ds-bool')) {
+      const name = t.dataset.dsBool!
+      if (!sw(name) || running() || starting || busy) return
+      const inv = t.dataset.dsInv === '1'
+      const op = inv
+        ? (checked ? { name, on: false } : { name, on: true, val: '"0"' })
+        : (checked ? { name, on: true, val: '"1"' } : { name, on: false })
+      void setSwitches([op])
       return
     }
     if (t.hasAttribute('data-render-scale')) {
@@ -9316,6 +9497,7 @@ function mountShell(): void {
               ).join('')}
             </div>
           </div>
+          <div class="gc-rail-gpu" id="rail-gpu-badge" hidden><span class="gc-rail-gpu-dot" aria-hidden="true"></span><span class="gc-rail-gpu-text"></span></div>
           <div class="rail-footer cw-rail-foot">
             <button type="button" class="cw-foot-link" data-action="older-builds" title="About Causeway, in settings"><span id="rail-ver">Causeway</span> · About</button>
             <button type="button" class="cw-foot-link cw-collapse" id="rail-collapse" data-action="rail-collapse" aria-pressed="${railCollapsed}">${icons.collapse}<span>Collapse</span></button>
@@ -9450,6 +9632,11 @@ async function main(): Promise<void> {
   }
   renderPane()
   playEnter()
+  void gatherDetected().then(d => {
+    if (!d) return
+    refreshRailGpuBadge()
+    if (tab === 'play') redrawPreservingFocus()
+  })
   void pollLog()
   void loadRuns()
   // the pc checks feed the rail badge and the status line; they only read

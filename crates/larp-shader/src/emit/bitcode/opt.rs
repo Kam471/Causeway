@@ -52,6 +52,11 @@ use super::{
 };
 use crate::emit::shader::{ROOT_CBV_SPACE, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES};
 
+mod certain_loads;
+mod cbv_remat;
+mod phi_forwarders;
+mod pressure;
+
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
 /// Constants folded, identities removed.
@@ -658,6 +663,9 @@ impl Module {
         if passes & LICM != 0 {
             self.licm();
         }
+        if passes & FOLD != 0 && super::passes::phi_forwarders_on() {
+            self.fold_phi_forwarders();
+        }
         if passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DOM_LOADS | INT_RANGE) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
@@ -666,6 +674,9 @@ impl Module {
                 let mut changed = self.merge(passes);
                 if passes & FOLD != 0 {
                     changed |= self.prune();
+                }
+                if passes & (REUSE | FIXED) != 0 && super::passes::fuse_cbv_rows_on() {
+                    changed |= self.fuse_cbuffer_rows(passes & FIXED != 0);
                 }
                 if passes & WIDE != 0 {
                     changed |= self.coalesce_raw_loads();
@@ -693,6 +704,9 @@ impl Module {
                 if passes & FOLD != 0 {
                     changed |= self.prune();
                 }
+                if passes & (REUSE | FIXED) != 0 && super::passes::fuse_cbv_rows_on() {
+                    changed |= self.fuse_cbuffer_rows(passes & FIXED != 0);
+                }
                 if passes & WIDE != 0 {
                     changed |= self.coalesce_raw_loads();
                 }
@@ -701,17 +715,33 @@ impl Module {
                 }
             }
         }
+        if passes & LOADS != 0 && super::passes::load_vec_on() {
+            self.optimize_raw_loads_and_alignment(passes);
+        }
         if passes & (GUARDS | DEAD) == (GUARDS | DEAD) && !self.blocks.is_empty() {
             self.drop_dead();
             if self.remove_guarded_selects() {
                 self.merge(passes);
             }
         }
+        if passes & FOLD != 0 && super::passes::phi_forwarders_on() {
+            self.fold_phi_forwarders();
+        }
         if passes & DEAD != 0 {
             self.drop_dead();
         }
-        if passes & REG_OPT != 0 && self.relieve_register_pressure() && passes & DEAD != 0 {
-            self.drop_dead();
+        if passes & REG_OPT != 0 {
+            let mut reg_changed = self.relieve_register_pressure();
+            if super::passes::cbv_remat_on() {
+                reg_changed |= self.pass_w32_cbv_remat();
+            }
+            if reg_changed && passes & DEAD != 0 {
+                self.drop_dead();
+            }
+        }
+        if passes & LOADS != 0 && super::passes::local_sched_on() {
+            self.local_loads(8);
+            self.local_arithmetic(0);
         }
         if passes & INT_RANGE != 0 && passes & DEAD == 0 && !self.fast_fp {
             // As below: a fold can remove the last call to an intrinsic.
@@ -1848,7 +1878,7 @@ impl Module {
 
     /// [`FOLD`], [`REUSE`], [`FACTS`], [`LOADS`] and [`FIXED`]: one walk over the
     /// dominator tree. Returns whether anything changed.
-    fn merge(&mut self, passes: u32) -> bool {
+    pub(super) fn merge(&mut self, passes: u32) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
@@ -2937,11 +2967,72 @@ impl Module {
     }
 
     /// Whether instruction `i` must stay whatever reads it.
-    fn has_effect(&self, effects: &[Effect], i: u32) -> bool {
+    pub(super) fn has_effect(&self, effects: &[Effect], i: u32) -> bool {
         match &self.insts[i as usize].op {
             Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => true,
             Op::Call(f, _) => effects[*f as usize] == Effect::Writes,
             _ => false,
+        }
+    }
+
+    /// Operand reference counts across all blocks (body, PHIs, and branch conditions).
+    pub(super) fn operand_use_counts(&self) -> Vec<u32> {
+        let mut uses = vec![0u32; self.insts.len()];
+        for blk in &self.blocks {
+            for &i in blk.phis.iter().chain(&blk.body) {
+                for_each_operand(&self.insts[i as usize].op, |v| {
+                    if let V::Inst(id) = v {
+                        uses[id as usize] += 1;
+                    }
+                });
+            }
+            if let Some(Term::CondBr(V::Inst(id), ..)) = blk.term {
+                uses[id as usize] += 1;
+            }
+        }
+        uses
+    }
+
+    /// Drops unreachable and dead instructions without removing function/table declarations.
+    pub(super) fn drop_dead_insts(&mut self) {
+        let effects = self.effects();
+        let reached = self.reached();
+        let mut live = vec![false; self.insts.len()];
+        let mut work: Vec<u32> = Vec::new();
+        let mark = |live: &mut [bool], work: &mut Vec<u32>, v: V| {
+            if let V::Inst(i) = v
+                && !live[i as usize]
+            {
+                live[i as usize] = true;
+                work.push(i);
+            }
+        };
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &i in &blk.body {
+                if self.has_effect(&effects, i) {
+                    mark(&mut live, &mut work, V::Inst(i));
+                }
+            }
+            if let Some(Term::CondBr(c, ..)) = blk.term {
+                mark(&mut live, &mut work, c);
+            }
+        }
+        while let Some(i) = work.pop() {
+            for_each_operand(&self.insts[i as usize].op, |v| {
+                mark(&mut live, &mut work, v)
+            });
+        }
+        for (b, blk) in self.blocks.iter_mut().enumerate() {
+            if reached[b] {
+                blk.body.retain(|&i| live[i as usize]);
+                blk.phis.retain(|&i| live[i as usize]);
+            } else {
+                blk.body.clear();
+                blk.phis.clear();
+            }
         }
     }
 
@@ -3803,7 +3894,7 @@ mod fast_int_range_tests {
 /// `crates/larp-shader/src/emit/bitcode/opt.rs` `mod tests`), adapted to
 /// this tree's module builder.
 #[cfg(test)]
-mod vodka_tests {
+pub(super) mod vodka_tests {
     use super::*;
     use crate::emit::shader::Shader;
 
@@ -4136,7 +4227,7 @@ mod vodka_tests {
 
     /// Runs `m` on `inputs`: the stores it makes, in order (and how it ended). Reads a value
     /// before its definition ran: a panic.
-    fn run(m: &Module, inputs: &[u32]) -> Vec<(String, Vec<u64>)> {
+    pub(super) fn run(m: &Module, inputs: &[u32]) -> Vec<(String, Vec<u64>)> {
         let mut vals: Vec<Option<u64>> = vec![None; m.insts.len()];
         let mut memory = [0u64; 16];
         let mut trace = Vec::new();

@@ -95,6 +95,7 @@ pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
 const SYNC_DRAW: u32 = 0x2;
 const SYNC_INDEX_INPUT: u32 = 0x4;
+#[allow(dead_code)]
 const SYNC_VERTEX_SHADING: u32 = 0x8;
 const SYNC_PIXEL_SHADING: u32 = 0x10;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
@@ -163,15 +164,19 @@ const LAYOUT_DIRECT_UNORDERED_ACCESS: u32 = 20;
 const LAYOUT_DIRECT_SHADER_RESOURCE: u32 = 21;
 const LAYOUT_DIRECT_COPY_SOURCE: u32 = 22;
 const LAYOUT_DIRECT_COPY_DEST: u32 = 23;
+#[allow(dead_code)]
 const LAYOUT_COMPUTE_GENERIC_READ: u32 = 25;
 const LAYOUT_COMPUTE_UNORDERED_ACCESS: u32 = 26;
+#[allow(dead_code)]
 const LAYOUT_COMPUTE_SHADER_RESOURCE: u32 = 27;
+#[allow(dead_code)]
 const LAYOUT_COMPUTE_COPY_SOURCE: u32 = 28;
 const LAYOUT_COMPUTE_COPY_DEST: u32 = 29;
 const LAYOUT_DISPLAYED: u32 = 31;
 
 /// The layout a texture barrier leaves behind (ported from LMB v0.8.1): `KEEP` for an undefined
 /// before-and-after pair, else the barrier's after layout.
+#[allow(dead_code)]
 pub(crate) fn stated_layout(layout: [u32; 2]) -> u32 {
     if layout == [LAYOUT_UNDEFINED, LAYOUT_UNDEFINED] { LAYOUT_KEEP } else { layout[1] }
 }
@@ -287,6 +292,7 @@ pub(crate) struct Texture {
 
 impl Texture {
     /// The raw resource pointer this barrier names.
+    #[allow(dead_code)]
     pub(crate) fn resource(&self) -> *mut core::ffi::c_void {
         self.resource
     }

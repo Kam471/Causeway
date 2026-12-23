@@ -261,7 +261,8 @@ fn parse_stall_s(value: Option<&str>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_stall_s, stacks_at};
+    use super::{asks_device, ends_run, parse_stall_s, stacks_at};
+    use std::time::Duration;
 
     #[test]
     fn stacks_come_at_the_first_report_unless_off() {
@@ -278,6 +279,53 @@ mod tests {
         assert_eq!(parse_stall_s(Some("soon")), 20);
         assert_eq!(parse_stall_s(Some("-1")), 20);
     }
+
+    /// Ticks of 100 ms with no frame: the device is left alone for 3 s,
+    /// then asked once a second. (Mothercore `2ed3694e`.)
+    #[test]
+    fn the_device_is_asked_once_a_second_after_three_without_a_frame() {
+        let mut asked = None;
+        let mut at = Vec::new();
+        for tick in 0..=60u64 {
+            let still = Duration::from_millis(100 * tick);
+            if asks_device(still, asked) {
+                asked = Some(still);
+                at.push(still.as_millis());
+            }
+        }
+        assert_eq!(at, [3000, 4000, 5000, 6000]);
+    }
+
+    /// A removal found here ends the run only once other threads had their
+    /// chance, only if none is already reporting, and well inside the 30 s
+    /// title watchdog. (Mothercore `2ed3694e`.)
+    #[test]
+    fn a_removal_is_left_to_the_other_threads_first() {
+        let s = Duration::from_secs;
+        assert!(!ends_run(s(25), None, false), "a healthy device never ends the run");
+        assert!(!ends_run(s(3), Some(s(3)), false));
+        assert!(!ends_run(s(5), Some(s(3)), false));
+        assert!(ends_run(s(6), Some(s(3)), false));
+        assert!(!ends_run(s(6), Some(s(3)), true), "another thread's report under way");
+        assert!(!ends_run(s(29), Some(s(3)), true));
+    }
+}
+
+/// No frame for this long, and the device is asked whether it was removed.
+const ASK_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// The time from one asking to the next.
+const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+/// Grace period for other threads to report removal with full breadcrumb context.
+const LEFT_TO_OTHERS: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether to probe `GetDeviceRemovedReason` now.
+fn asks_device(still: std::time::Duration, asked: Option<std::time::Duration>) -> bool {
+    still >= ASK_AFTER && asked.is_none_or(|at| still.saturating_sub(at) >= ASK_EVERY)
+}
+
+/// Whether the stall thread should fail the run on a detected device removal.
+fn ends_run(still: std::time::Duration, removed: Option<std::time::Duration>, reporting: bool) -> bool {
+    !reporting && removed.is_some_and(|at| still.saturating_sub(at) >= LEFT_TO_OTHERS)
 }
 
 /// The report (1 first, 2 second) at which the stacks are dumped.
@@ -309,16 +357,26 @@ pub(crate) fn start() {
             // Said at the time, and once more at three times it (what
             // moved between the two tells a slow wait from a stuck one).
             let mut said = 0;
+            let mut asked = None;
+            let mut removed = None;
+            let mut overlay_ticks = 0u32;
+            crate::host::overlay_probe::heartbeat();
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
+                overlay_ticks = overlay_ticks.wrapping_add(1);
+                if overlay_ticks.is_multiple_of(50) {
+                    crate::host::overlay_probe::heartbeat();
+                }
                 COARSE.store(now_ms(), Relaxed);
                 crate::host::tick();
                 let now = crate::frame::current();
                 if now != frame {
                     (frame, since, said) = (now, std::time::Instant::now(), 0);
+                    (asked, removed) = (None, None);
                     continue;
                 }
-                let s = since.elapsed().as_secs();
+                let still = since.elapsed();
+                let s = still.as_secs();
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
                     said += 1;
                     say(&format!("no frame begun for {s} s (frame {frame})"));
@@ -328,6 +386,19 @@ pub(crate) fn start() {
                     if said == stacks_at(stacks_early()) {
                         stacks(if said == 1 { "no frame begun" } else { "still no frame" });
                     }
+                }
+                if removed.is_none() && asks_device(still, asked) {
+                    asked = Some(still);
+                    if crate::host::device_removed() {
+                        removed = Some(still);
+                        tracing::error!("stall: no frame begun for {s} s (frame {frame}), and the host device is removed");
+                    }
+                }
+                if ends_run(still, removed, crate::host::reporting()) {
+                    crate::host::fail(format_args!(
+                        "host GPU device removed with no frame begun for {s} s (frame {frame}), and no other thread \
+                         reported it"
+                    ));
                 }
             }
         });

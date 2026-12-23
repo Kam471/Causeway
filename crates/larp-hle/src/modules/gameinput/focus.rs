@@ -300,16 +300,20 @@ pub(crate) fn verify_input() -> std::io::Result<()> {
             "New controls were blocked while an old key was held",
         ));
     }
+    let t0 = std::time::Instant::now();
+    let t_gone = t0 + std::time::Duration::from_millis(drop_pause::GONE_MS + 10);
     pads[0] = None;
     keys.clear();
     guard.update(true, &mut pads, &mut keys);
-    if !connections.poll(present(&pads)) {
+    // Debounce absorbs brief USB<->BT swaps at t0, then holds once gone past GONE_MS.
+    let _ = connections.poll_at(present(&pads), t0);
+    if !connections.poll_at(present(&pads), t_gone) {
         return Err(Error::other("Disconnected controller remained active"));
     }
     pads[0] = Some(pad);
     keys = vec![key(0x79)];
     guard.update(true, &mut pads, &mut keys);
-    if connections.poll(present(&pads)) || pads[0] != Some(pad) || keys != [key(0x79)] {
+    if connections.poll_at(present(&pads), t_gone) || pads[0] != Some(pad) || keys != [key(0x79)] {
         return Err(Error::other(
             "Reconnected controller or fresh key was blocked",
         ));

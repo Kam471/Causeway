@@ -67,10 +67,9 @@
     intro: true,
     profiles: [{ name: 'daily', count: 38, missing: 0, seriesS: false, intro: true, active: true, names: [], frameRate: null, revision: 'daily-id' }],
     hardwarePresets: [
-      { id: 'ps5_pro', label: 'PS5 Pro', tag: '12-16 GB · Ray Reconstruction', summary: 'DLSS Ray Reconstruction, 2x frame generation, Reflex boost and fast RT.', active: false },
-      { id: 'high_end', label: 'High End PC', tag: '16-32 GB RTX 4080 class and up', summary: 'Ultra quality tiers with DLSS Ray Reconstruction and Reflex boost.', active: false },
-      { id: 'low_end', label: 'Low End', tag: '6 GB · 1080p Series S · 30 FPS', summary: 'Series S at 30 FPS with DLSS Performance and frame generation off.', active: false },
-      { id: 'beer-rr', label: 'Beer RR', tag: 'RTX · Raw reflections', summary: 'Beer RR raw reflections with DLSS Ray Reconstruction', active: false },
+      { id: 'low_end', label: 'Low', tag: '6–8 GB GPUs · Series S · 30 FPS · Lighter RT', summary: 'Series S at 30 FPS with Auto upscaler and frame generation off.', active: false },
+      { id: 'ps5_pro', label: 'Balanced', tag: '12–16 GB GPUs · High RT · Beer RR crisp reflections', summary: 'High ray-traced detail, 0.67x Quality upscaling and Beer RR.', active: false },
+      { id: 'high_end', label: 'Ultra', tag: '16 GB+ GPUs · Ultra shadows & volumetrics · Beer RR crisp reflections', summary: 'Ultra quality tiers with 0.67x Quality upscaling and Beer RR.', active: false },
     ],
     presetRestore: null,
     iniShadows: { path: 'settings.ini', stamp: 'ini-1', rows: [] },

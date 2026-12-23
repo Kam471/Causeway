@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { category, caution, changed, edits, menuLabel, pick, ratePreview, visible, type MenuChoice } from '../src/f10-choices.ts'
+import { category, caution, changed, edits, isBoolChoice, menuLabel, pick, ratePreview, resolveDefault, visible, type MenuChoice } from '../src/f10-choices.ts'
 
 const cap: MenuChoice = { key: 'frame_rate', label: 'Frame-rate cap', variable: 'LARP_FRAME_RATE', choices: ['30','40','60'], selected: '40', repeated: false }
 const mouse: MenuChoice = { key: 'mouse_speed', label: 'Mouse speed', variable: null, choices: ['50%', '100%'], selected: 'default', repeated: false }
@@ -37,6 +37,7 @@ test('F10 search covers names, menu choices and groups while preserving the pend
   assert.equal(category('reflex'),'Display')
   assert.equal(menuLabel('resolution','5120x1440'),'5120 × 1440')
   assert.equal(menuLabel('frame_generation','4x'),'4×')
+  assert.equal(menuLabel('reflex','default'),'Game default')
   assert.match(caution('upscaler_mode','native'),/memory/)
   assert.match(caution('mouse_speed',null),/outside/)
   assert.equal(caution('mouse_speed','default'),'')
@@ -61,4 +62,17 @@ test('base and generated targets follow edits and resets, never guess unknowns',
   assert.equal(ratePreview([{...cap, selected:null}], new Map(), output).budget, '')
   assert.equal(visible(rows, new Map(), 'All', 'base fps')[0], cap)
   assert.match(menuLabel('frame_generator','dlss'), /Direct NGX/)
+})
+
+test('resolveDefault turns opaque defaults into explicit On/Off or launcher labels', () => {
+  const boolRow: MenuChoice = { key: 'first_person', label: 'First person', variable: 'LARP_FIRST_PERSON', defaultVal: 'off', choices: ['off', 'on'], selected: 'default', repeated: false }
+  assert.equal(isBoolChoice(boolRow), true)
+  assert.deepEqual(resolveDefault(boolRow, ''), { token: 'off', label: 'Off (default)', source: 'layer' })
+  assert.deepEqual(resolveDefault(boolRow, '1'), { token: 'on', label: 'On (launcher)', source: 'launcher' })
+  const multiRow: MenuChoice = { key: 'ray_tracing', label: 'Ray tracing', variable: 'LARP_RAY_TRACING', defaultVal: 'full', choices: ['off', 'reduced', 'full'], selected: 'default', repeated: false }
+  assert.equal(isBoolChoice(multiRow), false)
+  assert.deepEqual(resolveDefault(multiRow, ''), { token: 'full', label: 'Full (default)', source: 'layer' })
+  assert.deepEqual(resolveDefault(multiRow, 'reduced'), { token: 'reduced', label: 'Reduced (launcher)', source: 'launcher' })
+  const fieldRow: MenuChoice = { key: 'motion_blur', label: 'Motion blur', variable: null, defaultVal: null, choices: ['off', 'on'], selected: 'default', repeated: false }
+  assert.deepEqual(resolveDefault(fieldRow, ''), { token: null, label: 'Game default', source: 'game' })
 })

@@ -416,6 +416,10 @@ pub(crate) struct HostHeap {
     /// released the resource may still be read, and a freed host resource
     /// read there is a GPU page fault (the console reads stale memory).
     kept: Arc<Vec<Mutex<Option<ID3D12Resource>>>>,
+    /// Exact `directslab` slice lease backing each slot (if any), held
+    /// alongside `kept` and retired via `crate::host::retire` on replacement
+    /// or release so persistent descriptor slots never mark slices exported.
+    kept_leases: Arc<Vec<Mutex<Option<Arc<crate::directslab::DirectLease>>>>>,
     buffer_users: Arc<BufferUsers>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset).
@@ -697,11 +701,19 @@ pub(crate) fn probe_view_limit() {
 /// UAVs' one-view tables and the runs of title memory's copies
 /// (`crate::memory`). A list holds the slots it took until its submissions
 /// have run, or it is reset or released.
-const SINGLES: u32 = 1 << 17;
+///
+/// High-draw-count scenes across concurrent deferred lists can exhaust
+/// 131,072 single slots while staged views stay well under 196,608. Expanding
+/// `SINGLES` inside the fixed dynamic reservation preserves total heap size
+/// and leaves the shader-baked title clamp untouched (ported from VIctory-MA
+/// `d6e5ab1f`).
+const SINGLES: u32 = 196_608;
 
 /// The slots of the view heap made first that hold the staged views
 /// (`super::stage`), past the single slots.
-const STAGED: u32 = 1 << 18;
+const STAGED: u32 = 196_608;
+
+const _: () = assert!(SINGLES == 196_608 && STAGED == 196_608 && SINGLES + STAGED == (1 << 17) + (1 << 18));
 
 /// Where the title's slots end in a host view heap of
 /// `size` slots whose last one is null. The slot there is null too, what
@@ -900,6 +912,7 @@ impl HostHeap {
                 .map(|_| std::sync::atomic::AtomicU8::new(if sampler { NULL_KIND_OTHER } else { NULL_KIND_DEFAULT_SRV }))
                 .collect(),
             kept: Arc::new((0..slots_end).map(|_| Mutex::new(None)).collect()),
+            kept_leases: Arc::new((0..slots_end).map(|_| Mutex::new(None)).collect()),
             buffer_users: Arc::default(),
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
@@ -1944,6 +1957,13 @@ impl HostHeap {
         for old in old {
             crate::host::retire(old);
         }
+        for i in first..first.saturating_add(n) {
+            if let Some(slot) = self.kept_leases.get(i as usize)
+                && let Some(old_lease) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                crate::host::retire(old_lease);
+            }
+        }
     }
 
     /// Why slot `index` reads nothing although made from a placed texture
@@ -2060,6 +2080,18 @@ impl HostHeap {
 
     /// Slot `index` now views `resource` (or nothing of the host's).
     fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
+        self.keep_with_lease(index, resource, None);
+    }
+
+    /// Slot `index` now views `resource` with optional `directslab` slice
+    /// `lease`. Both old resource and old lease are retired after any
+    /// in-flight submission finishes.
+    fn keep_with_lease(
+        &self,
+        index: u32,
+        resource: Option<ID3D12Resource>,
+        lease: Option<Arc<crate::directslab::DirectLease>>,
+    ) {
         #[cfg(feature = "diagnostics")]
         if let Some(resource) = &resource {
             crate::host::shown_after_let_go(resource, index, "kept by the slot");
@@ -2070,6 +2102,12 @@ impl HostHeap {
             // this slot.
             if let Some(old) = old {
                 crate::host::retire(old);
+            }
+        }
+        if let Some(slot) = self.kept_leases.get(index as usize) {
+            let old_lease = std::mem::replace(&mut *slot.lock().unwrap_or_else(|e| e.into_inner()), lease);
+            if let Some(old_lease) = old_lease {
+                crate::host::retire(old_lease);
             }
         }
     }
@@ -2083,6 +2121,11 @@ impl HostHeap {
         use windows::core::Interface;
         #[cfg(feature = "diagnostics")]
         crate::host::shown_after_let_go(resource, index, "kept by the slot");
+        if let Some(slot) = self.kept_leases.get(index as usize)
+            && let Some(old_lease) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            crate::host::retire(old_lease);
+        }
         if let Some(slot) = self.kept.get(index as usize) {
             let mut kept = slot.lock().unwrap_or_else(|e| e.into_inner());
             if kept.as_ref().is_some_and(|k| k.as_raw() == resource.as_raw()) {
@@ -2257,6 +2300,7 @@ impl HostHeap {
         }
         list.hold_buffers(self.buffer_users.read());
         list.hold(Box::new(self.kept.clone()));
+        list.hold(Box::new(self.kept_leases.clone()));
         Some(BufferPass(self))
     }
 
@@ -2691,6 +2735,7 @@ impl HostHeap {
             // With the bytes a raw buffer view begins early by.
             let mut shown = None;
             let mut failure = None;
+            let mut captured_lease = None;
             let kept = if later {
                 None
             } else if let Some(title) = super::structure_address(&view) {
@@ -2729,17 +2774,20 @@ impl HostHeap {
                 };
                 let extent = drain_watch.or(pick_watch).and_then(|w| w.extent);
                 let selected_backing = selected.is_some();
-                let kept = make_with(&view, self.cpu(index), extent, &mut failure, |address, len| {
-                    let shadow = match selected {
-                        Some(wanted) => wanted.map(crate::shadow::Found::Shared),
-                        None => find_in_list(address, len),
-                    }?;
-                    if want_watched && !selected_backing {
-                        made_found = Some((std::sync::Arc::clone(&*shadow), address, len));
-                    }
-                    shown = Some((*shadow).clone());
-                    Some(shadow)
+                let (kept, lease) = crate::directslab::capture_view_lease(|| {
+                    make_with(&view, self.cpu(index), extent, &mut failure, |address, len| {
+                        let shadow = match selected {
+                            Some(wanted) => wanted.map(crate::shadow::Found::Shared),
+                            None => find_in_list(address, len),
+                        }?;
+                        if want_watched && !selected_backing {
+                            made_found = Some((std::sync::Arc::clone(&*shadow), address, len));
+                        }
+                        shown = Some((*shadow).clone());
+                        Some(shadow)
+                    })
                 });
+                captured_lease = lease;
                 kept
             };
             let mut skip_keep_none = false;
@@ -2775,7 +2823,7 @@ impl HostHeap {
             #[cfg(feature = "diagnostics")]
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
             if !skip_keep_none {
-                self.keep(index, kept.flatten());
+                self.keep_with_lease(index, kept.flatten(), captured_lease);
             }
             // A null slot shows no copy. Only a validation failure is stable
             // for this record and backing. Another slot may place the alias
@@ -2853,7 +2901,7 @@ impl HostHeap {
         let view = view_at(key as u32, (key >> 32) as u32)?;
         let mut text: String = format!("{view:?}").chars().take(120).collect();
         if let Some((address, len)) = buffer_range(&view) {
-            let host = crate::shadow::find(address, len.max(1)).map(|s| s.gpu(address));
+            let host = crate::shadow::find(address, len.max(1)).map(|s| s.gpu_untracked(address));
             text.push_str(&format!(" title {address:#x}+{len:#x} host {host:#x?}"));
         }
         Some(text)
@@ -6913,5 +6961,12 @@ mod view_slack_tests {
         assert!(!parse_slack(Some(" 0 ")));
         assert!(!parse_slack(Some("off")));
         assert!(!parse_slack(Some("OFF")));
+    }
+
+    #[test]
+    fn singles_and_staged_preserve_total_dynamic_slots() {
+        use crate::descriptor::host::{SINGLES, STAGED};
+        assert_eq!((SINGLES, STAGED), (196_608, 196_608));
+        assert_eq!(SINGLES + STAGED, (1 << 17) + (1 << 18));
     }
 }

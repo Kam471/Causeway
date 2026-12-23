@@ -802,7 +802,29 @@ dd {
   position: relative;
   display: inline-flex;
   align-items: center;
+  gap: 7px;
   cursor: pointer;
+}
+
+.switch-state {
+  min-width: 24px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.switch-state::before {
+  content: "Off";
+}
+
+.switch input:checked ~ .switch-state {
+  color: var(--fg);
+}
+
+.switch input:checked ~ .switch-state::before {
+  content: "On";
 }
 
 .switch input {

@@ -748,13 +748,19 @@ struct BeerPasses {
     siblings: u8,
     rays: bool,
     energy: u32,
+    /// `Energy` dispatches observed before their paired `Rays` arrived on a
+    /// sibling command list in the same frame. Promoted to `energy` once `Rays`
+    /// arrives so out-of-order sibling submissions never drop a frame.
+    energy_pending: u32,
     layers: u32,
     layer_attempts: u32,
 }
 
 impl BeerPasses {
     fn ready(self) -> bool {
-        self.energy == 1 && EVERY_FRAME.into_iter().all(|program| self.siblings & program_bit(program) != 0)
+        self.energy == 1
+            && self.energy_pending == 0
+            && EVERY_FRAME.into_iter().all(|program| self.siblings & program_bit(program) != 0)
     }
 
     fn note(&mut self, note: BootNote) -> Option<Taint> {
@@ -767,10 +773,19 @@ impl BeerPasses {
                 }
                 self.siblings |= bit;
             }
-            BootNote::Producer(Producer::Rays) => self.rays = true,
-            BootNote::Producer(Producer::Energy) if self.rays => self.energy += 1,
+            BootNote::Producer(Producer::Rays) => {
+                self.rays = true;
+                if self.energy_pending != 0 {
+                    self.energy += self.energy_pending;
+                    self.energy_pending = 0;
+                }
+            }
             BootNote::Producer(Producer::Energy) => {
-                return Some(Taint::Refused("opaque ray words did not submit before the energy resolve"));
+                if self.rays {
+                    self.energy += 1;
+                } else {
+                    self.energy_pending += 1;
+                }
             }
             BootNote::Producer(Producer::Layer { recorded }) => {
                 self.layer_attempts += 1;
@@ -845,15 +860,58 @@ impl BeerWork {
             if self.stamp_logged.replace(verdict) == Some(verdict) {
                 return;
             }
-            tracing::info!(
-                frame = self.frame.sequence, generation = self.frame.generation,
-                serial = self.frame.id, matched, raw, energy = self.completed.energy,
-                layers_ok, layers_attempted,
-                hit = self.hit, reconstructed = self.reconstructed, siblings = self.completed.siblings,
-                "LARP_RR_RAW_STAMP_VERDICT"
-            );
+            static LAST_VERDICT: std::sync::Mutex<Option<StampVerdictKey>> = std::sync::Mutex::new(None);
+            let key = StampVerdictKey {
+                matched,
+                raw,
+                hit: self.hit,
+                reconstructed: self.reconstructed,
+                layers_ok,
+                generation: self.frame.generation,
+            };
+            let failure_or_mismatch = !matched || self.failure.is_some();
+            let emit_info = {
+                let mut last = LAST_VERDICT.lock().unwrap_or_else(|e| e.into_inner());
+                stamp_verdict_needs_info(&mut last, key, failure_or_mismatch)
+            };
+            if emit_info {
+                tracing::info!(
+                    frame = self.frame.sequence, generation = self.frame.generation,
+                    serial = self.frame.id, matched, raw, energy = self.completed.energy,
+                    layers_ok, layers_attempted,
+                    hit = self.hit, reconstructed = self.reconstructed, siblings = self.completed.siblings,
+                    "LARP_RR_RAW_STAMP_VERDICT"
+                );
+            } else {
+                tracing::debug!(
+                    frame = self.frame.sequence, generation = self.frame.generation,
+                    serial = self.frame.id, matched, raw, energy = self.completed.energy,
+                    layers_ok, layers_attempted,
+                    hit = self.hit, reconstructed = self.reconstructed, siblings = self.completed.siblings,
+                    "LARP_RR_RAW_STAMP_VERDICT"
+                );
+            }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StampVerdictKey {
+    matched: bool,
+    raw: bool,
+    hit: bool,
+    reconstructed: bool,
+    layers_ok: u32,
+    generation: u64,
+}
+
+fn stamp_verdict_needs_info(
+    last: &mut Option<StampVerdictKey>,
+    now: StampVerdictKey,
+    failure_or_mismatch: bool,
+) -> bool {
+    let changed = last.replace(now) != Some(now);
+    changed || failure_or_mismatch
 }
 
 struct Beer {
@@ -862,6 +920,16 @@ struct Beer {
     reset_pending: bool,
     frames: std::collections::VecDeque<BeerWork>,
     reports: std::collections::VecDeque<BootReport>,
+    /// Anchors each recorded `BootFrame.id` to the single submitted `BootFrame`
+    /// it resolved to on its first submission, so a `Present` landing between
+    /// sibling command lists / evaluate / stamp never splits one frame in two.
+    anchors: std::collections::VecDeque<(u64, BootFrame)>,
+    /// The active recording `BootFrame`, kept constant from Prepass through
+    /// Water / WaterResolve / AlphaResolve / DLSS evaluate even when
+    /// `queue::presented()` advances mid-frame at GPU queue depth > 1.
+    active_boot: Option<BootFrame>,
+    /// Last monotonic sequence assigned to `active_boot`.
+    last_boot_seq: u64,
 }
 
 struct BootReport {
@@ -878,7 +946,58 @@ pub(crate) enum BootNote {
 
 impl Beer {
     const fn new() -> Self {
-        Self { generation: 1, next_id: 0, reset_pending: true, frames: std::collections::VecDeque::new(), reports: std::collections::VecDeque::new() }
+        Self {
+            generation: 1,
+            next_id: 0,
+            reset_pending: true,
+            frames: std::collections::VecDeque::new(),
+            reports: std::collections::VecDeque::new(),
+            anchors: std::collections::VecDeque::new(),
+            active_boot: None,
+            last_boot_seq: 0,
+        }
+    }
+
+    /// Returns the active recording `BootFrame`, creating one only when none is
+    /// open (or after a generation reset). Prevents a mid-frame `Present` tick
+    /// from splitting water / water_owners / glass / DLSS eval across keys.
+    fn active_frame(&mut self, presented_plus_one: u64, knobs: Knobs) -> BootFrame {
+        if let Some(frame) = self.active_boot
+            && frame.generation == self.generation
+        {
+            return frame;
+        }
+        let sequence = presented_plus_one.max(self.last_boot_seq.saturating_add(1));
+        self.last_boot_seq = sequence;
+        let frame = self.frame(sequence, knobs);
+        self.active_boot = Some(frame);
+        frame
+    }
+
+    fn finish_active(&mut self, frame: BootFrame) {
+        if self
+            .active_boot
+            .is_some_and(|active| active.id == frame.id && active.generation == frame.generation)
+        {
+            self.active_boot = None;
+        }
+    }
+
+    fn anchor_submitted(&mut self, frame: BootFrame, presented_plus_one: u64) -> BootFrame {
+        if let Some(&(_, anchored)) = self
+            .anchors
+            .iter()
+            .rev()
+            .find(|&&(id, target)| id == frame.id && target.generation == frame.generation)
+        {
+            return anchored;
+        }
+        let target = self.frame_in(frame.generation, presented_plus_one, frame.token.knobs);
+        self.anchors.push_back((frame.id, target));
+        while self.anchors.len() > 128 {
+            self.anchors.pop_front();
+        }
+        target
     }
 
     fn frame(&mut self, sequence: u64, knobs: Knobs) -> BootFrame {
@@ -961,7 +1080,7 @@ pub(crate) fn boot_surfaces() -> bool {
 }
 
 pub(crate) fn boot_frame() -> Option<BootFrame> {
-    boot_mode().then(|| beer().frame(crate::queue::presented() + 1, boot_knobs()))
+    boot_mode().then(|| beer().active_frame(crate::queue::presented() + 1, boot_knobs()))
 }
 
 pub(crate) fn boot_generation() -> u64 {
@@ -972,6 +1091,7 @@ pub(crate) fn reset_boot_generation() {
     if boot_mode() {
         let mut beer = beer();
         beer.generation += 1;
+        beer.active_boot = None;
         beer.reset_pending = true;
         super::guides::surfaces::clear();
     }
@@ -982,7 +1102,7 @@ pub(crate) fn boot_eval_reset() -> bool {
 }
 
 fn submitted_boot_frame(beer: &mut Beer, frame: BootFrame) -> BootFrame {
-    beer.frame_in(frame.generation, crate::queue::presented() + 1, frame.token.knobs)
+    beer.anchor_submitted(frame, crate::queue::presented() + 1)
 }
 
 #[derive(Clone, Copy)]
@@ -1029,6 +1149,8 @@ pub(crate) fn boot_refused(frame: BootFrame, why: &'static str) {
 
 pub(crate) fn boot_evaluated(frame: BootFrame, hit: bool, reconstructed: bool, submitted: bool) {
     let mut beer = beer();
+    let original = frame;
+    beer.finish_active(original);
     let frame = if submitted { submitted_boot_frame(&mut beer, frame) } else { frame };
     if let Some(work) = beer.work(frame) {
         work.hit = hit;
@@ -2199,13 +2321,24 @@ pub fn note_host_pso(pass: HostPass, made: bool) {
 }
 
 /// Keeps the boot stock because the capture stamps need the host's own acceleration structure compaction, which is off.
+/// In `TitleMode::Beer`, this fork runs without own compaction, so avoid poisoning the Beer ledger or emitting false
+/// `not_ready:own_compaction_off` arm logs.
+fn apply_own_compaction_off(chain: &mut Chain) -> bool {
+    if chain.title == TitleMode::Beer {
+        return false;
+    }
+    chain.ledger.unavailable(Piece::OwnCompactionOff);
+    true
+}
+
 pub fn note_own_compaction_off() {
     if !preparing() {
         return;
     }
     let mut chain = chain();
-    chain.ledger.unavailable(Piece::OwnCompactionOff);
-    say_readiness(&chain);
+    if apply_own_compaction_off(&mut chain) {
+        say_readiness(&chain);
+    }
 }
 
 /// Records that a program bound its raw sibling under this token, for the row of the present that shows it.
@@ -2868,6 +3001,33 @@ mod tests {
     }
 
     #[test]
+    fn stamp_verdict_info_emits_on_first_change_or_failure_only() {
+        let mut last = None;
+        let ok = StampVerdictKey {
+            matched: true,
+            raw: true,
+            hit: true,
+            reconstructed: true,
+            layers_ok: 2,
+            generation: 1,
+        };
+        assert!(stamp_verdict_needs_info(&mut last, ok, false), "first verdict logs info");
+        assert!(!stamp_verdict_needs_info(&mut last, ok, false), "steady repeat logs debug");
+        assert!(stamp_verdict_needs_info(&mut last, ok, true), "failure/mismatch always logs info");
+        for changed in [
+            StampVerdictKey { matched: false, ..ok },
+            StampVerdictKey { raw: false, ..ok },
+            StampVerdictKey { hit: false, ..ok },
+            StampVerdictKey { reconstructed: false, ..ok },
+            StampVerdictKey { layers_ok: 1, ..ok },
+            StampVerdictKey { generation: 2, ..ok },
+        ] {
+            let mut state = Some(ok);
+            assert!(stamp_verdict_needs_info(&mut state, changed, false), "change logs info: {changed:?}");
+        }
+    }
+
+    #[test]
     fn rr_raw_beer_frame_collects_inverted_reports_without_early_credit() {
         let mut beer = Beer::new();
         let frame = beer.frame(123, Knobs::BOOT);
@@ -2879,6 +3039,92 @@ mod tests {
         work.completed.siblings = program_bit(OPAQUE) | program_bit(MATERIAL);
         assert!(!work.raw());
         assert!(beer.completed_stamp(frame.id, true).unwrap().raw());
+    }
+
+    #[test]
+    fn rr_raw_beer_energy_and_rays_are_order_independent_within_a_frame() {
+        let mut beer = Beer::new();
+        let frame = beer.frame(200, Knobs::BOOT);
+        let work = beer.work(frame).unwrap();
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Energy)), None);
+        // Energy alone without Rays must not report ready or raw.
+        assert_eq!(work.completed.energy, 0);
+        assert_eq!(work.completed.energy_pending, 1);
+        assert!(!work.completed.ready());
+        // Paired Rays arriving second on a sibling list promotes pending Energy cleanly.
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Rays)), None);
+        assert_eq!(work.completed.energy, 1);
+        assert_eq!(work.completed.energy_pending, 0);
+        assert_eq!(work.completed.note(BootNote::Dispatch { program: OPAQUE, sibling: true }), None);
+        assert_eq!(work.completed.note(BootNote::Dispatch { program: MATERIAL, sibling: true }), None);
+        work.hit = true;
+        work.reconstructed = true;
+        work.stamp = Some(true);
+        assert!(work.failure.is_none());
+        assert!(work.raw());
+        // A second Energy dispatch still fails ready() even when arriving out of order.
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Energy)), None);
+        assert_eq!(work.completed.energy, 2);
+        assert!(!work.completed.ready());
+        assert!(!work.raw());
+    }
+
+    #[test]
+    fn rr_raw_beer_present_boundary_keeps_siblings_evaluate_and_stamp_anchored() {
+        let mut beer = Beer::new();
+        let recorded = beer.frame(300, Knobs::BOOT);
+        // First sibling (Rays) submits after Present already moved to 301.
+        let anchored = beer.anchor_submitted(recorded, 301);
+        assert_eq!(anchored.sequence, 301);
+        // Another Present lands (302) before Energy, dispatches, evaluate, and stamp.
+        let after_present_energy = beer.anchor_submitted(recorded, 302);
+        let after_present_eval = beer.anchor_submitted(recorded, 303);
+        let after_present_stamp = beer.anchor_submitted(recorded, 304);
+        assert_eq!(after_present_energy, anchored);
+        assert_eq!(after_present_eval, anchored);
+        assert_eq!(after_present_stamp, anchored);
+
+        // Drive all notes against the anchored frame and confirm raw() == true.
+        let work = beer.work(anchored).unwrap();
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Energy)), None);
+        assert_eq!(work.completed.note(BootNote::Producer(Producer::Rays)), None);
+        assert_eq!(work.completed.note(BootNote::Dispatch { program: OPAQUE, sibling: true }), None);
+        assert_eq!(work.completed.note(BootNote::Dispatch { program: MATERIAL, sibling: true }), None);
+        work.hit = true;
+        work.reconstructed = true;
+        assert!(beer.completed_stamp(after_present_stamp.id, true).unwrap().raw());
+    }
+
+    #[test]
+    fn rr_raw_beer_active_frame_survives_mid_frame_present_ticks() {
+        let mut beer = Beer::new();
+        let f_water = beer.active_frame(500, Knobs::BOOT);
+        // Simulate Present ticking twice while recording the same frame.
+        let f_owners = beer.active_frame(501, Knobs::BOOT);
+        let f_glass = beer.active_frame(502, Knobs::BOOT);
+        let f_eval = beer.active_frame(503, Knobs::BOOT);
+        assert_eq!(f_water, f_owners);
+        assert_eq!(f_water, f_glass);
+        assert_eq!(f_water, f_eval);
+        assert_eq!(f_water.sequence, 500);
+
+        // Finishing the wrong id does not drop the active frame.
+        let wrong = BootFrame { id: f_water.id + 99, ..f_water };
+        beer.finish_active(wrong);
+        assert_eq!(beer.active_frame(504, Knobs::BOOT), f_water);
+
+        // Finishing the matching frame advances monotonically on the next frame,
+        // even if `presented() + 1` has not moved yet.
+        beer.finish_active(f_eval);
+        let next = beer.active_frame(500, Knobs::BOOT);
+        assert_ne!(next.id, f_water.id);
+        assert_eq!(next.sequence, 501);
+
+        // Generation reset drops the active frame immediately.
+        beer.generation += 1;
+        let reset = beer.active_frame(510, Knobs::BOOT);
+        assert_eq!(reset.generation, beer.generation);
+        assert_eq!(reset.sequence, 510);
     }
 
     #[test]
@@ -3153,7 +3399,7 @@ mod tests {
     fn rr_raw_own_compaction_off_stands_down_with_its_own_reason() {
         let mut chain = armed_chain(true);
         ready_ledger(&mut chain);
-        chain.ledger.unavailable(Piece::OwnCompactionOff);
+        assert!(apply_own_compaction_off(&mut chain));
         for frame in 0..300 {
             assert!(!chain.issue(frame, at(u64::from(frame))).raw, "frame {frame}");
             assert!(!chain.asked, "the title is never asked for the raw state");
@@ -3165,6 +3411,15 @@ mod tests {
         let mut with_compaction = armed_chain(true);
         ready_ledger(&mut with_compaction);
         assert!(with_compaction.issue(0, STEADY).raw, "positive control: the same ledger with own compaction on is ready");
+    }
+
+    #[test]
+    fn rr_raw_own_compaction_off_is_ignored_in_beer_mode() {
+        let mut beer = armed_chain(true);
+        beer.title = TitleMode::Beer;
+        ready_ledger(&mut beer);
+        assert!(!apply_own_compaction_off(&mut beer));
+        assert_eq!(beer.ledger.readiness(beer.knobs.keep), Reason::None);
     }
 
     #[test]

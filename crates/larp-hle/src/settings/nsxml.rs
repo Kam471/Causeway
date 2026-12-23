@@ -62,35 +62,124 @@ fn cut(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+/// Whether `s` is a plain boolean switch (`off` and `on`).
+fn is_bool_setting(s: &Setting) -> bool {
+    s.choices.len() == 2
+        && s.choices.iter().any(|c| c.text.eq_ignore_ascii_case("off"))
+        && s.choices.iter().any(|c| c.text.eq_ignore_ascii_case("on"))
+}
+
+/// Human-friendly label for a setting choice or resolved default.
+fn display_choice(text: &str) -> String {
+    let t = text.trim();
+    match t.to_ascii_lowercase().as_str() {
+        "on" => "On".to_owned(),
+        "off" => "Off".to_owned(),
+        "auto" => "Auto".to_owned(),
+        "dlss" => "DLSS".to_owned(),
+        "dlss-rr" => "DLSS Ray Reconstruction".to_owned(),
+        "fsr" => "FSR".to_owned(),
+        "mvfg" => "MVFG".to_owned(),
+        "streamline" => "Streamline".to_owned(),
+        "default" => "Game default".to_owned(),
+        _ => {
+            let mut chars = t.chars();
+            match chars.next() {
+                Some(first) if first.is_ascii_lowercase() => {
+                    let mut out = String::with_capacity(t.len());
+                    out.push(first.to_ascii_uppercase());
+                    out.push_str(chars.as_str());
+                    out
+                }
+                _ => t.to_owned(),
+            }
+        }
+    }
+}
+
+/// Resolve the true label for a row's `"default"` choice from the current
+/// launcher environment (`env_override`) or the layer's static default.
+/// Returns `(short_default_label, choice_label)`.
+fn resolve_default(s: &Setting, env_override: Option<&str>) -> (String, String) {
+    if let Some(raw) = env_override.map(str::trim).filter(|v| !v.is_empty()) {
+        let short = if is_bool_setting(s) {
+            match raw.to_ascii_lowercase().as_str() {
+                "1" | "on" | "true" | "yes" => "On".to_owned(),
+                "0" | "off" | "false" | "no" => "Off".to_owned(),
+                _ => display_choice(raw),
+            }
+        } else if let Some(c) = s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(raw)) {
+            display_choice(c.text)
+        } else if let Ok(n) = raw.parse::<f64>()
+            && let Some(c) = s.choices.iter().find(|c| (c.value - n).abs() < 1e-4)
+        {
+            display_choice(c.text)
+        } else {
+            display_choice(raw)
+        };
+        let choice = format!("{short} (launcher)");
+        return (short, choice);
+    }
+    let layer_default = if s.key == "ds_bt_buffer" {
+        Some("64")
+    } else {
+        s.target.layer_default()
+    };
+    match layer_default {
+        Some(raw) if !raw.eq_ignore_ascii_case("default") => {
+            let short = display_choice(raw);
+            let choice = format!("{short} (default)");
+            (short, choice)
+        }
+        _ => ("Game default".to_owned(), "Game default".to_owned()),
+    }
+}
+
 /// The row's help: what it does, when it takes effect, the variable that wins.
+#[cfg(test)]
 fn help(s: &Setting) -> String {
+    help_with_env(s, s.env.and_then(|var| std::env::var(var).ok()).as_deref())
+}
+
+fn help_with_env(s: &Setting, env_override: Option<&str>) -> String {
     let mut help = s.about.to_owned();
+    let (_, default_choice) = resolve_default(s, env_override);
     // Written to the file by the game's screen: read by the layer at the next start.
-    help.push_str(match (s.target, s.when) {
+    help.push_str(&match (s.target, s.when) {
         (Target::MouseSpeed { .. }, When::Now) if larp_core::switch_on("LARP_NS_LIVE") =>
-            " Applies within a second. Choose Default for your original speed.",
-        _ => " Takes effect at the next start.",
+            " Applies within a second. Choose 100% (default) for your original speed.".to_owned(),
+        _ => " Takes effect at the next start.".to_owned(),
     });
     if let Some(var) = s.env {
-        help.push_str(&format!(" Default keeps the launcher's value ({var}); any other choice here wins over it at the next start."));
+        help.push_str(&format!(" {default_choice} keeps the launcher's value ({var}); any other choice here wins over it at the next start."));
     }
     cut(&help, MAX_HELP).to_owned()
 }
 
 /// One option's row, or `None` for one native-settings could not take.
 fn row(s: &Setting) -> Option<String> {
+    let env_val = s.env.and_then(|var| std::env::var(var).ok());
+    row_with_env(s, env_val.as_deref())
+}
+
+fn row_with_env(s: &Setting, env_override: Option<&str>) -> Option<String> {
     if !plain_key(s.key) {
         return None;
     }
+    let (default_label, default_choice_label) = resolve_default(s, env_override);
     let mut seen = vec!["default".to_owned()];
-    let mut choices = String::from("        <choice value=\"default\" label=\"Default\" />\n");
+    let mut choices = format!("        <choice value=\"default\" label=\"{}\" />\n", escape(&default_choice_label));
     for c in s.choices.iter().take(MAX_CHOICES - 1) {
         let lower = c.text.to_ascii_lowercase();
         if !plain_value(c.text) || seen.contains(&lower) {
             continue;
         }
         seen.push(lower);
-        choices.push_str(&format!("        <choice value=\"{0}\" label=\"{0}\" />\n", escape(c.text)));
+        choices.push_str(&format!(
+            "        <choice value=\"{}\" label=\"{}\" />\n",
+            escape(c.text),
+            escape(&display_choice(c.text)),
+        ));
     }
     if seen.len() < 2 {
         return None;
@@ -99,10 +188,11 @@ fn row(s: &Setting) -> Option<String> {
     // them. The launch script drops its variable for a row the player set here instead.
     let env = "";
     Some(format!(
-        "      <row label=\"{}\" help=\"{}\" mode=\"restart\" file=\"settings\" key=\"{}\"{env} kind=\"choice\" default=\"default\" default-label=\"Default\">\n{choices}      </row>\n",
+        "      <row label=\"{}\" help=\"{}\" mode=\"restart\" file=\"settings\" key=\"{}\"{env} kind=\"choice\" default=\"default\" default-label=\"{}\">\n{choices}      </row>\n",
         escape(s.label),
-        escape(&help(s)),
+        escape(&help_with_env(s, env_override)),
         s.key,
+        escape(&default_label),
     ))
 }
 
@@ -340,13 +430,30 @@ mod tests {
     }
 
     #[test]
-    fn each_row_takes_default_and_its_choices() {
+    fn each_row_takes_resolved_default_and_its_choices() {
         let s = SETTINGS.iter().find(|s| s.key == "reflex").expect("reflex");
-        let r = row(s).expect("a row");
-        assert!(r.contains("<choice value=\"default\" label=\"Default\" />"));
+        let r = row_with_env(s, None).expect("a row");
+        assert!(r.contains("default-label=\"On\""), "{r}");
+        assert!(r.contains("<choice value=\"default\" label=\"On (default)\" />"), "{r}");
+        let over = row_with_env(s, Some("boost")).expect("a row");
+        assert!(over.contains("default-label=\"Boost\""), "{over}");
+        assert!(over.contains("<choice value=\"default\" label=\"Boost (launcher)\" />"), "{over}");
         for c in s.choices {
             assert!(r.contains(&format!("<choice value=\"{}\"", c.text)));
         }
+        let bool_s = SETTINGS.iter().find(|s| s.key == "first_person").expect("first_person");
+        let bool_def = row_with_env(bool_s, None).expect("a bool row");
+        assert!(bool_def.contains("default-label=\"Off\""), "{bool_def}");
+        assert!(bool_def.contains("<choice value=\"default\" label=\"Off (default)\" />"), "{bool_def}");
+        let bool_on = row_with_env(bool_s, Some("1")).expect("a bool row");
+        assert!(bool_on.contains("default-label=\"On\""), "{bool_on}");
+        assert!(bool_on.contains("<choice value=\"default\" label=\"On (launcher)\" />"), "{bool_on}");
+        let field_s = SETTINGS.iter().find(|s| matches!(s.target, Target::Field { .. })).expect("field setting");
+        let field_row = row_with_env(field_s, None).expect("a field row");
+        assert!(field_row.contains("default-label=\"Game default\""), "{field_row}");
+        assert!(field_row.contains("<choice value=\"default\" label=\"Game default\" />"), "{field_row}");
+        assert!(!xml(None).contains("default-label=\"Default\""));
+        assert!(!xml(None).contains("label=\"Default\""));
         assert!(help(s).len() <= MAX_HELP);
     }
 

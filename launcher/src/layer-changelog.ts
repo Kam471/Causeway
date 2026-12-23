@@ -25,6 +25,82 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 73,
+    addedSwitches: [
+      'LARP_PRELUDE_COPIES',
+      'LARP_GLOBAL_TABLE_STRIPES',
+    ],
+    name: 'v73 performance switches, copy-slabs default fix, zero warnings and launcher polish',
+    summary: 'Causeway 2.19.0 / layer v73 switches the default LARP_COPY_SLABS mode from "verify" to "1" to drop sampled zero-check and double-read CPU overhead, registers opt-in inline prelude buffer copies and 64-stripe global descriptor-table locking, flags broken Intel Arc A750/A770 driver 32.0.101.9261, polishes the Glass Coast launcher, and clears all launcher compiler warnings.',
+    groups: [
+      { title: 'Layer v73 performance switches', items: ['Switch default LARP_COPY_SLABS from "verify" to "1" to remove sampled zero-check and double-read CPU overhead.', 'Register opt-in LARP_PRELUDE_COPIES for inline plain buffer drains (<2 MiB; <32 MiB on NVIDIA) on the graphics submission.', 'Register opt-in LARP_GLOBAL_TABLE_STRIPES for a 64-stripe per-block global descriptor-table lock.'] },
+      { title: 'Glass Coast launcher polish', items: ['Gate the ReBAR + Buffer Radix synergy on VRAM under 16 GiB when LARP_FED_DIRECT is auto/unset, and warn with a 1-click fix when LARP_COPY_SLABS="verify".', 'Account for LARP_COPY_SLABS_CARD_MB (default 1024 MiB) and 64 MiB directslab slabs in VRAM headroom, using the detected primary screen resolution as fallback.', 'Keep PS5 Native highlighted when LARP_DS_BT_BUFFER_MS is unset (default 64 ms), eagerly populate the rail GPU/VRAM badge on boot, and add Hitch Coach tips for copy-slab verify mode and frequent FG continuity resets.'] },
+      { title: 'PC Setup and build health', items: ['Flag Intel Arc A750/A770 driver 32.0.101.9261 as a known broken driver warning in PC Setup.', 'Eliminate all 11 compiler warnings in launcher/src-tauri.'] },
+    ],
+  },
+  {
+    version: 72,
+    addedSwitches: [
+      'LARP_GPU_COUNTERS',
+      'LARP_DS_BT_BUFFER_MS',
+      'LARP_DS_BT_MIN_RATE',
+      'LARP_DS_RUMBLE_SYNTH',
+      'LARP_DS_LOW_BATTERY_PULSE',
+      'LARP_DS_IDLE_MINUTES',
+    ],
+    name: 'Glass Coast launcher, DualSense Live Deck, GPU counter guard and BT haptics polish',
+    summary: 'Causeway 2.18.0 redesigns the launcher with the translucent Glass Coast aesthetic, adds a live Pre-Launch Flight-Check Guard, stacked VRAM Headroom Bar, Post-Session Hitch Coach, DualSense Live Deck with live USB/BT/battery telemetry, and registers Layer v72 switches for Windows GPU VRAM counter polling and low-latency wireless DualSense controls.',
+    groups: [
+      { title: 'DualSense wireless and haptics', items: ['Lower default Bluetooth haptics buffer from 255 ms to 64 ms (LARP_DS_BT_BUFFER_MS) with a minimum report-rate guard and 10 s recovery (LARP_DS_BT_MIN_RATE).', 'Add opt-in ducked USB/BT rumble synthesis (LARP_DS_RUMBLE_SYNTH), default-on low-battery lightbar pulse at <= 15% (LARP_DS_LOW_BATTERY_PULSE), and opt-in wireless idle auto-power-off ignoring gyro noise (LARP_DS_IDLE_MINUTES).'] },
+      { title: 'Performance diagnostics and overlay detection', items: ['Add opt-in 10 s Windows GPU counter polling that warns when other apps consume >=300 MiB VRAM (LARP_GPU_COUNTERS).', 'Expand PC Setup overlay detection to flag Discord, Steam, OBS and NVIDIA overlays alongside RTSS and MSI Afterburner.'] },
+      { title: 'Glass Coast launcher innovations', items: ['Refresh the Vodka-derived UI with dark-glass elevated surfaces, tabular numerals, pill rail active indicator and GPU/driver footer badge.', 'Add Pre-Launch Flight-Check Guard with 1-click conflict fixes, live stacked VRAM Headroom Bar, Post-Session Hitch Coach and DualSense Live Deck with 1-click feel presets.'] },
+    ],
+  },
+  {
+    version: 71,
+    addedSwitches: ['LARP_TITLE_PRIORITY_MAX'],
+    name: 'Directslab black-screen fix, Blackwell RT guard, PSO first-bind lock and UI polish',
+    summary: 'Fix v70 directslab non-zero slab offset and slice room bugs causing black screens and constant aliasing, silence per-frame raw-stamp log spam, disable RT BLAS compaction by default on RTX 50 Blackwell GPUs with a pinned-reader guard, port a 64-stripe FirstBind PSO lock and expanded 196,608 dynamic descriptor SINGLES, cap title job thread priority on <=12-thread pools, disable the legacy F10 overlay by default, and polish Native Settings XML and Launcher UI toggles.',
+    groups: [
+      { title: 'Rendering, ray tracing and stability', items: ['Fix v70 directslab non-zero slab offset and slice room bugs across copy and capture paths (eliminating black screen and constant aliasing).', 'Silence per-frame LARP_RR_RAW_STAMP_VERDICT log spam during steady play.', 'Default RT BLAS compaction off on RTX 50 Blackwell GPUs and add a pinned-reader safety guard for compacted BLAS handles.', 'Port 64-stripe FirstBind PSO lock (prevents NVIDIA concurrent first-bind crashes under deferred command lists) and expand dynamic descriptor SINGLES from 131,072 to 196,608 while keeping total heap size unchanged.'] },
+      { title: 'CPU scheduling, upscaling and mods', items: ['Cap title job thread priority at Normal on <=12-thread pools while keeping audio threads time-critical (LARP_TITLE_PRIORITY_MAX).', 'Use exact integer DLSS jitter phase counts and wire the mods.rs library loader.'] },
+      { title: 'Overlays, Native Settings and Launcher UI', items: ['Disable the legacy F10 overlay by default (VISE and Native Settings stay active; opt back in with LARP_MENU=1).', 'Show true On/Off toggles and resolved default labels in both Native Settings XML and the Launcher UI, with Play-page grid and declutter fixes.'] },
+    ],
+  },
+  {
+    version: 70,
+    addedSwitches: ['LARP_LOAD_VEC', 'LARP_PHI_FORWARDERS', 'LARP_CBV_REMAT', 'LARP_LOCAL_SCHED', 'LARP_FUSE_CBV_ROWS', 'LARP_BUFFER_RADIX', 'LARP_FED_DIRECT', 'LARP_REBAR_UPLOADED', 'LARP_RAM_TRIM', 'LARP_CAS_SHARPEN', 'LARP_HDR_AUTO', 'LARP_DLSS_REACTIVE'],
+    name: 'DXIL shader optimizer, lock-free buffer radix, ReBAR directslab, CAS and auto-HDR',
+    summary: 'Port five generic DXIL bitcode optimizer passes for higher GPU throughput, lock-free 64 KiB buffer radix lookup, ReBAR 4 MiB direct-slab uploads, opt-in cold shader-cache RAM trimming, AMD FidelityFX CAS default sharpening, Windows HDR auto-toggle, and decoupled DLSS-SR reactive mask support from larp-more-better v0.8.1. First launch rebuilds translated shaders once.',
+    groups: [
+      { title: 'DXIL shader optimizer (rebuilds shader cache once)', items: ['Vectorize contiguous scalar raw-buffer loads and propagate proven 8/16-byte alignment (LARP_LOAD_VEC) and fuse adjacent scalar constant-buffer rows (LARP_FUSE_CBV_ROWS).', 'Reduce register spills and GPU latency with 0-ULP PHI-forwarder folding (LARP_PHI_FORWARDERS), high-pressure host-CBV rematerialization (LARP_CBV_REMAT), and latency-aware intra-block load/ALU scheduling (LARP_LOCAL_SCHED).'] },
+      { title: 'CPU draw path and memory efficiency', items: ['Replace contended GPU buffer-table map locks with a lock-free 2-level 64 KiB radix page table and thread-local cache (LARP_BUFFER_RADIX).', 'Sub-allocate small fed buffers in 4 MiB ReBAR GPU_UPLOAD slabs on cards under 16 GiB VRAM (LARP_FED_DIRECT) and add opt-in incremental VirtualUnlock trimming for cold mapped shader-cache pages (LARP_RAM_TRIM).'] },
+      { title: 'Picture quality and HDR', items: ['Default upscaler sharpening to AMD FidelityFX CAS when LARP_SHARPEN_MODE is unset (LARP_CAS_SHARPEN) while keeping HDR safety and idle trimming.', 'Automatically turn Windows HDR on for the chosen monitor when LARP_HDR=1 and restore it on exit only if this run enabled it (LARP_HDR_AUTO).', 'Decouple opt-in DLSS Super Resolution reactive/transparency mask binding (LARP_DLSS_REACTIVE) from Ray Reconstruction masks and accept LARP_RR_PRESET as an alias for LARP_DLSS_RR_PRESET.'] },
+    ],
+  },
+  {
+    version: 69,
+    addedSwitches: ['LARP_VRAM_TRIM', 'LARP_MID_TIER_COMPACT', 'LARP_COMMIT_GIVE_BACK', 'LARP_CARD_POOL', 'LARP_UPSCALER_ROOM_MB', 'LARP_DLSS_SR_IDLE_RELEASE', 'LARP_LOW_MEMORY', 'LARP_KEPT_FLOOR_MB', 'LARP_KEPT_RAM_GATE', 'LARP_RT_OWN_COMPACTION', 'LARP_RT_SPARE_SLABS', 'LARP_RT_TRANSIENT_POOL', 'LARP_GATHER_BARRIERS'],
+    name: 'Beer RR motion fix, VRAM leak fix and Streamline FG recovery',
+    summary: 'Fix Beer RR stale surface-guide correlation during camera motion, fix a monotonic fed-CBV prelude slab VRAM leak, port larp-more-better v0.8.1 VRAM trimming, live texture-heap compaction and RT optimizations, stop Streamline result-39 frame-gen storms, and fix preset conflicts.',
+    groups: [
+      { title: 'Beer RR and Ray Reconstruction', items: ['Match Beer RR glass and water surface captures by exact BootFrame key instead of a 4-frame lag window so moving cameras and cars never reuse stale glass guides.', 'Keep multi-frame prepass ray bindings across concurrent recording threads, wire opt-in MotionVectorsReflection (LARP_RR_RAW_SPECMV), require exact render size for RR feature reuse, run mask_combine before guide decode, and stop transient secondary G-buffer binds from hijacking the main G-buffer.'] },
+      { title: 'VRAM leak fix and LMB v0.8.1 optimizations', items: ['Fix an unbounded VRAM leak in fed-CBV prelude snapshots that orphaned 64 KiB device-local slabs across command-list resets during long sessions.', 'Port live 32 MiB texture-heap compaction (LARP_MID_TIER_COMPACT), full age-tiered background VRAM trimming of cold textures, shadow buffers, kept mips and empty heaps (LARP_VRAM_TRIM), OOM reclaim and retry (LARP_COMMIT_GIVE_BACK), small device-local buffer pooling (LARP_CARD_POOL), idle DLSS-SR release and 512 MiB FG placement headroom (LARP_UPSCALER_ROOM_MB).', 'Port static ray-tracing BLAS compaction (LARP_RT_OWN_COMPACTION), RT optimization and scratch reuse passes, bounded RT spare slabs and transient pool, and fix RT staging slot retention and over-budget mip hole-crediting on 16 GB cards.'] },
+      { title: 'Frame generation and launcher presets', items: ['Back off repeated Streamline result-39 refusals, stop same-frame multi-call step-down spam, release FG buffers on sustained VRAM exhaustion, and restore full FG multiplier once VRAM headroom returns.', 'Remove LARP_RT_PRESET=fast and LARP_RT_ULTRA=crisp conflicts from Balanced and Ultra presets and cap kept mip presets to 512 MiB (256 MiB on Low with LARP_ALIAS_SHARE=1).'] },
+    ],
+  },
+  {
+    version: 68,
+    addedSwitches: ['LARP_RR_SANITIZE_COLOR', 'LARP_DLSS_RR_MASK', 'LARP_DLSS_JITTER_32'],
+    name: 'Beer RR 1:1 fix, shader compiler correctness and launcher cleanup',
+    summary: 'Fix Beer RR descriptor alignment, Environment BRDF, reactive/firefly mask combine, NGX exposure/Preset F and surface guides; fix shader WAR barrier and uniform promotion bugs; simplify launcher presets and hide developer rollback switches by default.',
+    groups: [
+      { title: 'Beer RR and Ray Reconstruction', items: ['Fix RR guide decode descriptor slot alignment (VIEWS=11, UAVs at slots 6..10) so albedo, normals/roughness, specular and hit distance land in the right outputs.', 'Port Environment BRDF specular albedo (new default), InColor NaN/Inf sanitization (LARP_RR_SANITIZE_COLOR), reactive/transparency/firefly bias mask (LARP_DLSS_RR_MASK), RR exposure contract, driver-gated Preset F, 32-phase jitter floor (LARP_DLSS_JITTER_32), G-buffer depth pairing and water/glass surface guide recovery from larp-more-better v0.8.1.', 'Guard Full-detail reflections so it skips table patching when Beer RR raw is requested instead of breaking raw arming.'] },
+      { title: 'Shader compiler and stability', items: ['Fix WAR TGSM barrier elimination and non-uniform cbuffer/handle promotion in the shader optimizer, guard exchange bank TGSM size, and remove broken LARP_FINITE_BLOOM and LARP_SHARPEN_HDR_HIGHLIGHTS.', 'Default LARP_SAMPLER_UPSCALER_BIAS off to avoid unvalidated aggressive LOD bias shimmer; fix Streamline start-skip, cold PSO TOCTOU race, DXCache probe/retrim locking, FSR early-exit reset, external MFG cap, waits headroom hook and DirectStorage priority parsing.'] },
+      { title: 'Launcher presets and switches', items: ['Replace overlapping preset controls with three clean tiers (Low, Balanced, Ultra) with Beer RR built into Balanced and Ultra (preserving Streamline/FG and enforcing LARP_ALIAS_SHARE=0) and fix bright Windows 11 border lines on the launcher frame.', 'Hide ~370 internal developer/rollback switches behind a Developer filter pill while keeping all switches searchable via Search and Ctrl+K.'] },
+    ],
+  },
+  {
     version: 67,
     addedSwitches: ['LARP_FULL_REFLECTIONS', 'LARP_MNK_TOLERANT', 'LARP_SAMPLER_UPSCALER_BIAS', 'LARP_RR_CAMERA_RH', 'LARP_RR_DECODE_RING', 'LARP_VRAM_PRESSURE'],
     name: 'Morning upstream fixes, RR guide ring and streaming pressure',

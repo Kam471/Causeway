@@ -888,9 +888,9 @@ export const layerNotes: Record<string, Impact> = {
     "Turn off for the old strict parser.",
   ),
   LARP_SAMPLER_UPSCALER_BIAS: note(
-    "Keep the title upscaler LOD bias on material textures.",
-    "On by default. Adds the title's second LOD bias word to material samplers so fine texture detail stays when upscaling. Turn off to ignore that word and restore the softer old sampling.",
-    "Default on; affects dynamic sampler bias only.",
+    "Add the title's extra upscaler LOD bias to material textures.",
+    "Off by default. Adds the title's second LOD bias word to dynamic samplers. Can sharpen distant textures under upscaling, or add shimmer and moire with DLSS Ray Reconstruction.",
+    "Default off; opt in if you want sharper mip selection.",
   ),
   LARP_RR_CAMERA_RH: note(
     "Use a right-handed RR camera matrix sanity check.",
@@ -906,5 +906,190 @@ export const layerNotes: Record<string, Impact> = {
     "Lower streamed texture detail under sustained VRAM pressure.",
     "On by default. Adapts streamed texture detail under sustained allocation refusals, over-target or over-budget card use, with hysteresis and recovery.",
     "Not measured on this rig yet; turn off to keep fixed texture detail.",
+  ),
+  LARP_RR_SANITIZE_COLOR: note(
+    "Clamp NaN, Inf and extreme HDR pixels before DLSS Ray Reconstruction.",
+    "On by default. Sanitizes the HDR color buffer before NGX so invalid raw-reflection pixels cannot poison temporal history into bright noisy blobs.",
+    "Turn off only for A/B debugging.",
+  ),
+  LARP_DLSS_RR_MASK: note(
+    "Feed combined reactive, transparency and HDR firefly masks to DLSS Ray Reconstruction.",
+    "Defaults to bias mode. Combines the title's reactive and transparency masks with a 3x3 HDR firefly guard into DLSS-RR's bias mask.",
+    "Set off to disable the mask pass, or responsivity for alternate binding.",
+  ),
+  LARP_DLSS_JITTER_32: note(
+    "Use at least 32 jitter phases for DLSS Ray Reconstruction.",
+    "On by default. Keeps a 32-phase minimum jitter sequence for Ray Reconstruction even at higher render scales.",
+    "Turn off to restore the older 8-phase minimum.",
+  ),
+  LARP_VRAM_TRIM: note(
+    "Trim idle video memory proactively in the background.",
+    "Age-tiered background trimmer releases stale caches, cold shadow buffers, cold textures and spare ray tracing slabs before VRAM reaches hard budget limits.",
+    "Reduces spikes during long sessions on 12 to 16 GB cards; turn off to compare older eviction timing.",
+  ),
+  LARP_MID_TIER_COMPACT: note(
+    "Compact fragmented 32 MiB streamed texture heaps on cards under 16 GiB.",
+    "On by default on 8 to 16 GB cards. Relocates textures out of sparse 32 MiB heaps into fuller ones so emptied heaps return to the driver.",
+    "Reclaims hundreds of megabytes of stranded texture-heap holes during long drives; turn off to compare.",
+  ),
+  LARP_COMMIT_GIVE_BACK: note(
+    "Reclaim spare pools and retry once after an out-of-memory refusal.",
+    "When a GPU heap allocation is refused, the layer reclaims spare cached memory once and retries the allocation before failing.",
+    "Helps avoid spurious out-of-memory refusals under transient spikes; turn off to fail immediately.",
+  ),
+  LARP_CARD_POOL: note(
+    "Pack small device-local buffers into shared 4 MiB heaps.",
+    "On by default. Places small overwrite-before-read UAV buffers into shared 4 MiB heaps so individual allocations do not waste VRAM or kernel handles.",
+    "Turn off to fall back to individual committed buffers for comparison.",
+  ),
+  LARP_UPSCALER_ROOM_MB: note(
+    "Reserve VRAM headroom for upscaler and frame generation under the placement cap.",
+    "Sets how many megabytes of headroom to keep below the card placement cap for frame generation and upscaler working sets.",
+    "Auto reserves room on smaller budgets under 16 GiB; set explicitly to tune headroom on any card.",
+  ),
+  LARP_DLSS_SR_IDLE_RELEASE: note(
+    "Release the idle DLSS Super Resolution feature while Ray Reconstruction runs.",
+    "Frees the unused Super Resolution working set when Ray Reconstruction is active so both denoisers do not sit in VRAM together.",
+    "Saves VRAM under DLSS-RR; turn off to keep SR allocated for faster toggling.",
+  ),
+  LARP_LOW_MEMORY: note(
+    "Enable low-memory VRAM guards and tighter feature retention.",
+    "Treats the session as memory-constrained so optional upscaler and cache headroom checks act conservatively.",
+    "Leave off unless diagnosing or playing on a tight VRAM budget.",
+  ),
+  LARP_KEPT_FLOOR_MB: note(
+    "Keep a small retained mip cache floor even over the VRAM budget.",
+    "Sets the minimum megabytes of kept texture mips preserved during over-budget eviction. Default 0 allows full eviction under pressure.",
+    "Raising the floor trades VRAM headroom against repeated texture reloads.",
+  ),
+  LARP_KEPT_RAM_GATE: note(
+    "Gate the large kept texture mip cache on free system RAM and commit.",
+    "On by default. Scales down or skips large kept-mip caches when system RAM or commit headroom is tight.",
+    "Turn off to ignore host RAM headroom when sizing the kept mip cache.",
+  ),
+  LARP_RT_OWN_COMPACTION: note(
+    "Compact static ray-tracing BLAS structures to save VRAM.",
+    "On by default on supported GPUs. Compacts static acceleration structures after build, reducing BLAS VRAM substantially.",
+    "Turn off to keep uncompacted static BLAS allocations for comparison.",
+  ),
+  LARP_RT_SPARE_SLABS: note(
+    "Cap how many spare ray-tracing slabs stay pooled.",
+    "Limits retained spare RT slabs and lets the VRAM trimmer release idle ones when pressure rises. Default 4, capped at 32.",
+    "Lower values save VRAM; higher values reduce slab reallocations during heavy streaming.",
+  ),
+  LARP_RT_TRANSIENT_POOL: note(
+    "Reuse transient UAV scratch buffers across ray-tracing recording calls.",
+    "Pools temporary ray-tracing UAV buffers between recording passes instead of creating and dropping them each frame.",
+    "Reduces allocation churn and transient VRAM spikes.",
+  ),
+  LARP_GATHER_BARRIERS: note(
+    "Choose barrier grouping for BVH gather dispatches.",
+    "Accepts auto, on or off. Auto enables extra gather barriers on non-NVIDIA GPUs for safe synchronization.",
+    "Leave on auto unless comparing synchronization behavior on your GPU.",
+  ),
+  LARP_LOAD_VEC: note(
+    "Align and coalesce scalar raw-buffer shader loads.",
+    "On by default. Propagates proven 8/16-byte alignment and coalesces contiguous float raw-buffer loads into v2/v3/v4 vectors during DXIL translation.",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_PHI_FORWARDERS: note(
+    "Fold trivial empty PHI forwarders during DXIL optimization.",
+    "On by default. Removes 0-ULP empty pass-through PHI blocks to simplify control flow and shrink translated shaders.",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_CBV_REMAT: note(
+    "Rematerialize host CBV loads in high-register-pressure shaders.",
+    "On by default. Reduces register spills in heavy shaders (>= 120 live registers) by rematerializing host constant-buffer reads near their uses.",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_LOCAL_SCHED: note(
+    "Schedule intra-block loads and ALU work for lower GPU latency.",
+    "On by default. Runs latency-aware local instruction scheduling and narrowing sinks on large DXIL blocks (>= 64 instructions).",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_FUSE_CBV_ROWS: note(
+    "Fuse adjacent scalar constant-buffer rows into vector reads.",
+    "On by default. Combines matching scalar cbuffer row reads during DXIL optimization across all shaders.",
+    "Turn off for A/B testing; changing this switch rebuilds the shader cache once.",
+  ),
+  LARP_BUFFER_RADIX: note(
+    "Use a lock-free 2-level radix page table for GPU buffer lookups.",
+    "On by default. Replaces contended map locks on the draw/compute hot path with an atomic 64 KiB page table and thread-local cache.",
+    "Turn off to fall back to the legacy locked buffer map.",
+  ),
+  LARP_FED_DIRECT: note(
+    "Sub-allocate small fed buffers in ReBAR GPU_UPLOAD slabs.",
+    "Auto (default) enables 4 MiB GPU_UPLOAD slabs on cards under 16 GiB VRAM (including 16 GB GPUs reporting just under 16 GiB) to reduce copy-slab traffic and VRAM overhead.",
+    "Set to all to force on 24 GB+ GPUs, or 0 to disable.",
+  ),
+  LARP_REBAR_UPLOADED: note(
+    "Back uploaded buffers directly in ReBAR GPU_UPLOAD memory.",
+    "Off by default. Experimental opt-in for resizable-BAR GPUs to place uploaded buffers directly in GPU_UPLOAD heaps.",
+    "Leave off unless testing ReBAR upload behavior.",
+  ),
+  LARP_RAM_TRIM: note(
+    "Incrementally trim cold mapped NVIDIA shader-cache pages from RAM.",
+    "Off by default. Periodically unlocks cold shader-cache working-set slices in 4 MiB chunks (<= 2 ms budget) once pipelines finish compiling.",
+    "Turn on to lower system RAM footprint on 16-32 GB PCs.",
+  ),
+  LARP_CAS_SHARPEN: note(
+    "Default upscaler sharpening to AMD FidelityFX CAS.",
+    "On by default when LARP_SHARPEN_MODE is unset. Uses AMD CAS for cleaner edge sharpening with less ringing than NIS.",
+    "Turn off (0) to default back to NVIDIA Image Scaling (NIS). LARP_SHARPEN_MODE always overrides this switch.",
+  ),
+  LARP_HDR_AUTO: note(
+    "Automatically switch Windows HDR on for the game monitor.",
+    "On by default when HDR is enabled (LARP_HDR=1). Turns Windows HDR on for the chosen monitor if supported and restores SDR when the game exits.",
+    "Turn off (0) to leave Windows HDR unchanged.",
+  ),
+  LARP_DLSS_REACTIVE: note(
+    "Bind title reactive and transparency masks on DLSS Super Resolution.",
+    "Off by default. Set to 1 for DLSS Preset F (per NVIDIA Programming Guide §3.15) or force to test on any SR preset. Independent of Ray Reconstruction masks.",
+    "Leave off for modern transformer presets unless A/B testing ghosting.",
+  ),
+  LARP_TITLE_PRIORITY_MAX: note(
+    "Cap title job thread priority on smaller CPU pools.",
+    "Defaults to 0 (Normal) on 6-core/12-thread and smaller pools so layer threads keep headroom; audio threads at TIME_CRITICAL are always preserved. Set to 1 for Above Normal or off/none to unclamp.",
+    "On larger CPUs this is unclamped unless set explicitly.",
+  ),
+  LARP_GPU_COUNTERS: note(
+    "Warn when other apps use substantial video memory during play.",
+    "Off by default. Polls Windows GPU counters every 10 seconds and logs a warning if another process holds 300 MiB or more of VRAM.",
+    "Helpful for spotting browser tabs, recorders or overlays eating headroom.",
+  ),
+  LARP_DS_BT_BUFFER_MS: note(
+    "Set the wireless DualSense Bluetooth haptics buffer size.",
+    "Defaults to 64 ms (range 8 to 255 ms; previously 255 ms). Lower values cut haptics latency over Bluetooth; raise if audio crackles on weak links.",
+    "Applies only when DualSense haptics run over Bluetooth.",
+  ),
+  LARP_DS_BT_MIN_RATE: note(
+    "Pause Bluetooth haptics if the wireless report rate drops too low.",
+    "Defaults to 100 Hz with a 10-second recovery window so a congested Bluetooth radio does not stall input. Set 0 to disable the guard.",
+    "Wired USB connections are unaffected.",
+  ),
+  LARP_DS_RUMBLE_SYNTH: note(
+    "Blend synthesized rumble without muting game audio haptics.",
+    "Off by default. Uses ducked USB/Bluetooth rumble synthesis so standard motor rumble events layer gently under DualSense audio haptics instead of muting them.",
+    "Turn on for richer tactile feedback in games mixing rumble and audio haptics.",
+  ),
+  LARP_DS_LOW_BATTERY_PULSE: note(
+    "Pulse the lightbar gently when wireless DualSense battery is low.",
+    "On by default. Flashes a subtle lightbar pulse when an uncharged Bluetooth DualSense drops to 15% battery or below. Set 0 to turn it off.",
+    "Has no effect while plugged in over USB.",
+  ),
+  LARP_DS_IDLE_MINUTES: note(
+    "Auto-power-off an idle wireless DualSense controller.",
+    "Off by default (0). Powers off a Bluetooth DualSense after N idle minutes (up to 240), ignoring tiny gyro drift.",
+    "Helps preserve battery between sessions.",
+  ),
+  LARP_PRELUDE_COPIES: note(
+    "Record small plain buffer drains inline on the graphics submission.",
+    "Off by default. Opt-in (v73) path that records plain buffer drains under 2 MiB (32 MiB on NVIDIA) inline on the graphics submission instead of a prelude list.",
+    "Experimental CPU-overhead optimization; leave off unless testing.",
+  ),
+  LARP_GLOBAL_TABLE_STRIPES: note(
+    "Use a 64-stripe lock on the global descriptor table.",
+    "Off by default. Opt-in (v73) per-block 64-stripe lock for the global descriptor table to reduce contention across concurrent recording threads.",
+    "Experimental contention optimization; leave off unless testing.",
   ),
 }

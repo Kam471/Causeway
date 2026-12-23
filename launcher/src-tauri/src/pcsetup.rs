@@ -737,7 +737,15 @@ const REMAPPERS: &[(&str, &str)] = &[
     ("joytokey.exe", "JoyToKey"),
     ("antimicrox.exe", "AntiMicroX"),
 ];
-const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner"), ("msiafterburner.exe", "MSI Afterburner")];
+const OVERLAYS: &[(&str, &str)] = &[
+    ("rtss.exe", "RivaTuner"),
+    ("msiafterburner.exe", "MSI Afterburner"),
+    ("discord.exe", "Discord"),
+    ("gameoverlayui.exe", "Steam"),
+    ("obs64.exe", "OBS"),
+    ("nvidia overlay.exe", "NVIDIA"),
+    ("nvcontainer.exe", "NVIDIA"),
+];
 
 fn processes() -> Vec<String> {
     run("tasklist.exe", &["/FO", "CSV", "/NH"])
@@ -986,6 +994,16 @@ pub fn log_gpu(paths: &Paths) -> Option<(u32, String)> {
     text.lines().find_map(|l| gpu_driver_of(&crate::model::strip_ansi(l)))
 }
 
+/// Intel Arc A750 / A770 driver 32.0.101.9261 has a known graphics regression (clancy-larp 56905c6d).
+pub fn intel_arc_known_bad_driver(vendor: u32, gpu_name: &str, driver: &str) -> bool {
+    if vendor != VENDOR_INTEL {
+        return false;
+    }
+    let n = gpu_name.to_ascii_lowercase();
+    let is_alchemist_a7 = n.contains("arc") && (n.contains("a750") || n.contains("a770"));
+    is_alchemist_a7 && driver.trim().starts_with("32.0.101.9261")
+}
+
 fn check_driver(paths: &Paths) -> Check {
     let title = "Graphics driver";
     let Some((vendor, driver)) = log_gpu(paths) else {
@@ -994,6 +1012,17 @@ fn check_driver(paths: &Paths) -> Check {
     let entry = DRIVER_MIN.iter().find(|(v, ..)| *v == vendor);
     let name = entry.map_or("Your", |e| e.1);
     let page = entry.map(|e| e.3);
+    if let Some(probe) = cached_system_probe()
+        && let Some(gpu) = probe.gpus.iter().find(|g| intel_arc_known_bad_driver(vendor, &g.name, &driver))
+    {
+        let check = Check::new(
+            "driver",
+            title,
+            Tone::Warn,
+            format!("{} driver {driver} has a known issue on Intel Arc A750/A770. Roll back or update to a newer driver from Intel.", gpu.name),
+        );
+        return match page { Some(key) => check.link(key), None => check };
+    }
     // AMD/Intel discrete only: a driver date over 180 days old warns (never blocks).
     // NVIDIA keeps driver_verdict below as its only line; no second hard minimum is added.
     let aged = cached_system_probe().and_then(|probe| {
@@ -1675,6 +1704,15 @@ mod tests {
         assert_eq!(driver_age_days(VENDOR_AMD, "AMD Radeon RX 7800 XT", Some(today + chrono::Duration::days(3)), today), None);
         assert_eq!(parse_driver_date("2026-01-02"), chrono::NaiveDate::from_ymd_opt(2026, 1, 2));
         assert_eq!(parse_driver_date("not a date"), None);
+    }
+
+    #[test]
+    fn intel_arc_a750_a770_broken_driver_is_flagged() {
+        assert!(intel_arc_known_bad_driver(VENDOR_INTEL, "Intel(R) Arc(TM) A750 Graphics", "32.0.101.9261"));
+        assert!(intel_arc_known_bad_driver(VENDOR_INTEL, "Intel(R) Arc(TM) A770 Graphics", "32.0.101.9261"));
+        assert!(!intel_arc_known_bad_driver(VENDOR_INTEL, "Intel(R) Arc(TM) A770 Graphics", "32.0.101.9262"));
+        assert!(!intel_arc_known_bad_driver(VENDOR_INTEL, "Intel(R) Arc(TM) B580 Graphics", "32.0.101.9261"));
+        assert!(!intel_arc_known_bad_driver(VENDOR_NVIDIA, "Intel(R) Arc(TM) A770 Graphics", "32.0.101.9261"));
     }
 
     #[test]

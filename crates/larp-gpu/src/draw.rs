@@ -818,9 +818,12 @@ impl IaMirror {
 /// (0 for the index buffer).
 type InputKey = ((u64, u64), u64, u64, u32);
 
-/// The host resource of a view made at a single slot of a list's own
-/// ([`State::held`]).
-struct HeldResource(#[allow(dead_code)] ID3D12Resource);
+/// The host resource (and optional `directslab` slice lease) of a view made
+/// at a single slot of a list's own ([`State::held`]).
+struct HeldResource(
+    #[allow(dead_code)] ID3D12Resource,
+    #[allow(dead_code)] Option<std::sync::Arc<crate::directslab::DirectLease>>,
+);
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for HeldResource {}
 
@@ -2069,6 +2072,7 @@ fn fed_table_constants(
 /// checks a table CBV against the view's size and reads zeros past it; the
 /// title heap raw view and the old 256-byte-rounded raw copy would return
 /// the neighbouring bytes instead (`LARP_PROMOTED_CBV_BOUNDS`).
+#[cfg(test)]
 fn constant_needs_bound(reads: &[(u32, u32, u32)], dword: u32, size: u32) -> bool {
     reads
         .iter()
@@ -2080,14 +2084,15 @@ fn constant_needs_bound(reads: &[(u32, u32, u32)], dword: u32, size: u32) -> boo
 /// or past the view's size.
 fn constant_bounds_for(reads: &[(u32, u32, u32)], view: impl Fn(u32) -> Option<View>) -> Vec<u32> {
     let mut bounds = Vec::new();
-    for &(dword, _, _) in reads {
-        let Some(k) = dword.checked_div(8) else {
+    for &(dword, end, computed) in reads {
+        if dword % 8 != 0 {
             continue;
-        };
+        }
+        let k = dword / 8;
         let Some(View::Constant(_, size)) = view(k) else {
             continue;
         };
-        if constant_needs_bound(reads, dword, size) {
+        if computed > 0 || end > size {
             bounds.push(k);
         }
     }
@@ -2210,9 +2215,13 @@ fn table_constants(
         // buffer where it is, as a root view is; else filled from title
         // memory below.
         if shadow.room(address) >= u64::from(size).next_multiple_of(256)
-            && let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256))
+            && shadow
+                .offset_in(address)
+                .map(|_| shadow.buffer_offset(address))
+                .is_some_and(|at| at.is_multiple_of(256))
         {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
+            let offset = shadow.buffer_offset(address);
             return Some(Constants::At(shadow.buffer.clone(), offset));
         }
         #[cfg(feature = "diagnostics")]
@@ -2231,7 +2240,7 @@ fn table_constants(
     // writes, read on the CPU from its system copy.
     let on_card = |shadow: &std::sync::Arc<crate::shadow::Shadow>, which: usize| {
         shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
-        let gpu = shadow.gpu(address);
+        let gpu = shadow.gpu_untracked(address);
         let reason = if !gpu.is_multiple_of(256) {
             if address.is_multiple_of(256) {
                 count_card_constants(Some(7));
@@ -2251,8 +2260,13 @@ fn table_constants(
         } else if shadow.room(address) < u64::from(size).next_multiple_of(256) {
             count_card_constants(Some(which + 2));
             "no room for the view in the host buffer"
-        } else if let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256)) {
+        } else if shadow
+            .offset_in(address)
+            .map(|_| shadow.buffer_offset(address))
+            .is_some_and(|at| at.is_multiple_of(256))
+        {
             count_card_constants(Some(which));
+            let offset = shadow.buffer_offset(address);
             return Some(Constants::At(shadow.buffer.clone(), offset));
         } else {
             "not on 256 bytes of the host buffer's own bytes"
@@ -2922,6 +2936,7 @@ impl<T> Picks<T> {
 
     /// [`Picks::update`] without its shortcut: the slot is taken and put
     /// again even where nothing changed.
+    #[cfg(test)]
     fn replace_always(&mut self, slot: u32, now: Option<Picked<T>>) {
         self.take(slot);
         if let Some(now) = now {
@@ -3091,11 +3106,14 @@ fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Resul
         return Ok(None);
     };
     let len = shadow.left(address).min(1 << 16);
-    let gpu = shadow.gpu(address);
+    let gpu = shadow.gpu_untracked(address);
     // Who asks: with the engine's size, it is what the reader may read.
     let ask = if size != 0 { Ask::sized(Who::RootCbv, size) } else { Ask::sizeless(Who::RootCbv) };
     if gpu % 256 == 0 {
         shadow.refresh(list, address, len, ask);
+        if shadow.offset_in(address).is_none() {
+            list.hold(Box::new(shadow));
+        }
         return Ok(Some(gpu));
     }
     // Memory the GPU owns: from its host copy, on the card where the list
@@ -4567,7 +4585,7 @@ impl State {
         });
         if watch_gbuffer {
             gbuffer.0[8] = u32::from(self.depth != 0);
-            crate::gbuffer::targets_bound(&gbuffer.0, &gbuffer.1);
+            crate::gbuffer::targets_bound_with_depth(&gbuffer.0, &gbuffer.1, self.depth);
         }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
         // SAFETY: an open list; the views were just made.
@@ -5024,7 +5042,7 @@ impl State {
                 }
                 shadow.refresh(list, v.address, u64::from(size), Ask::sized(Who::Vertex, u64::from(size)));
                 *view = D3D12_VERTEX_BUFFER_VIEW {
-                    BufferLocation: shadow.gpu(v.address),
+                    BufferLocation: shadow.gpu_untracked(v.address),
                     SizeInBytes: size,
                     StrideInBytes: v.stride,
                 };
@@ -5064,7 +5082,7 @@ impl State {
             }
             shadow.refresh(list, v.address, u64::from(size), Ask::sized(Who::Index, u64::from(size)));
             let view = D3D12_INDEX_BUFFER_VIEW {
-                BufferLocation: shadow.gpu(v.address),
+                BufferLocation: shadow.gpu_untracked(v.address),
                 SizeInBytes: size,
                 Format: DXGI_FORMAT(v.format as i32),
             };
@@ -5214,8 +5232,9 @@ impl State {
         // address is another host pipeline (the list keeps the old one).
         let pso = p.bound_pso(raw_token);
         if self.host_pipeline != pso.as_raw() as usize {
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(pso) };
+            // SAFETY: an open list and a live pipeline. A PSO's first bind is
+            // serialized across deferred list threads (`FirstBind`).
+            p.first_bind.run(pso.as_raw() as usize, || unsafe { l.SetPipelineState(pso) });
             self.host_pipeline = pso.as_raw() as usize;
             list.used_pipeline(&p.name);
             // The title may release the pipeline before it submits the list.
@@ -7601,10 +7620,7 @@ impl State {
                 &selected[..]
             };
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
-            // Constant views of this table whose reads leave their descriptor
-            // size (`LARP_PROMOTED_CBV_BOUNDS`): their table-list word must
-            // name a bounded raw view rather than the title heap's offset.
-            let bounds = constant_bounds(&table_plan.constant_reads, |k| crate::descriptor::view(table + u64::from(k) * 32));
+            let mut computed_bounds: Option<Vec<u32>> = None;
             // (`LARP_CPU_WAVE3`, vodka 6ccc959) A list that stands, under the
             // counts it was walked under, with no work owed, read whole by the
             // stage with no twin and no bytes' slot shown as a view: what
@@ -7627,21 +7643,36 @@ impl State {
                 && built.counts == now
                 && built.owed == 0
                 && built.found.is_empty()
-                && built.bounds.as_slice() == bounds.as_slice()
                 && reach as usize <= built.words.len()
                 && (built.bytes.is_empty() || !(table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0)))
             {
-                crate::tablefill::add(crate::tablefill::N::Found, 1);
-                crate::tablefill::add(crate::tablefill::N::Skipped, 1);
-                starts.push(Placed {
-                    slot,
-                    source: Source::Table(at),
-                    len: built.words.len(),
-                    chunk: built.chunk,
-                    offset: built.offset,
-                });
-                continue;
+                let bounds_match = if table_plan.constant_reads.is_empty() && built.bounds.is_empty() {
+                    true
+                } else {
+                    let b = computed_bounds.insert(constant_bounds(&table_plan.constant_reads, |k| {
+                        crate::descriptor::view(table + u64::from(k) * 32)
+                    }));
+                    built.bounds.as_slice() == b.as_slice()
+                };
+                if bounds_match {
+                    crate::tablefill::add(crate::tablefill::N::Found, 1);
+                    crate::tablefill::add(crate::tablefill::N::Skipped, 1);
+                    starts.push(Placed {
+                        slot,
+                        source: Source::Table(at),
+                        len: built.words.len(),
+                        chunk: built.chunk,
+                        offset: built.offset,
+                    });
+                    continue;
+                }
             }
+            // Constant views of this table whose reads leave their descriptor
+            // size (`LARP_PROMOTED_CBV_BOUNDS`): their table-list word must
+            // name a bounded raw view rather than the title heap's offset.
+            let bounds = computed_bounds.unwrap_or_else(|| {
+                constant_bounds(&table_plan.constant_reads, |k| crate::descriptor::view(table + u64::from(k) * 32))
+            });
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
@@ -8591,8 +8622,9 @@ impl State {
                     Some(index) => index,
                     None => {
                         let index = self.single(heap_key, host)?;
-                        if let Some(resource) = host.make_held(index, &view) {
-                            self.held.push(HeldResource(resource));
+                        let (resource, lease) = crate::directslab::capture_view_lease(|| host.make_held(index, &view));
+                        if let Some(resource) = resource {
+                            self.held.push(HeldResource(resource, lease));
                         }
                         index
                     }
@@ -8646,8 +8678,9 @@ impl State {
             return Some(index);
         }
         let index = self.single(heap_key, host)?;
-        if let Some(resource) = host.make_held(index, &view) {
-            self.held.push(HeldResource(resource));
+        let (resource, lease) = crate::directslab::capture_view_lease(|| host.make_held(index, &view));
+        if let Some(resource) = resource {
+            self.held.push(HeldResource(resource, lease));
         }
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
@@ -8672,8 +8705,9 @@ impl State {
         kind: ResourceType,
     ) -> Option<u32> {
         let index = self.single(heap_key, host)?;
-        if let Some(resource) = host.make_held(index, twin) {
-            self.held.push(HeldResource(resource));
+        let (resource, lease) = crate::directslab::capture_view_lease(|| host.make_held(index, twin));
+        if let Some(resource) = resource {
+            self.held.push(HeldResource(resource, lease));
         }
         readable(list, kind, view, None);
         crate::halves::add(crate::halves::N::Twins, 1);

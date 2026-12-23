@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+mod load_vec;
 pub mod opt;
 mod pairs;
 mod passes;
@@ -680,6 +681,7 @@ impl Module {
     /// a `String` or parameter `Vec<Ty>` on hit, verifying its stored signature
     /// matches `(ret, [opcode_ty, args...])` so no type-table side effect is
     /// ever bypassed on a mismatch.
+    #[allow(dead_code)]
     pub(crate) fn existing_dx_op(
         &self,
         name: &str,

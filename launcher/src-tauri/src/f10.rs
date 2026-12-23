@@ -11,6 +11,7 @@ struct OptionSet {
     key: &'static str,
     label: &'static str,
     variable: Option<&'static str>,
+    default_val: Option<&'static str>,
     values: &'static [(&'static str, f64)],
 }
 include!(concat!(env!("OUT_DIR"), "/f10_choices.rs"));
@@ -33,6 +34,7 @@ pub struct Row {
     key: &'static str,
     label: &'static str,
     pub(crate) variable: Option<&'static str>,
+    default_val: Option<&'static str>,
     choices: Vec<&'static str>,
     selected: Option<&'static str>,
     repeated: bool,
@@ -103,6 +105,7 @@ pub fn rows(text: &str) -> Vec<Row> {
                 key: def.key,
                 label: def.label,
                 variable: def.variable,
+                default_val: def.default_val,
                 choices: def
                     .values
                     .iter()
@@ -265,7 +268,7 @@ mod tests {
 
     #[test]
     fn only_picture_and_input_choices_exposed_by_the_layer() {
-        assert_eq!(MENU.len(), 37);
+        assert_eq!(MENU.len(), 38);
         let mut keys = std::collections::BTreeSet::new();
         for def in MENU {
             assert!(keys.insert(def.key));

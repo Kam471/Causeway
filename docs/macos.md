@@ -1,5 +1,12 @@
 # Causeway on macOS
 
+> **v73 Rebase & CrossArch / macOS 26+ Update (`work/macos-v73-crossarch`)**:
+> This branch rebases PR #19 onto **Causeway `2.19.1` / Layer `v73`** (bringing full `directslab` persistent slice reuse, Beer RR zero-dropout reflections, `mothercore` readback/stall/Reflex fixes, `tequila` staged-view pressure fixes, and low-latency DualSense wireless haptics) while preserving every macOS PR #19 fix (`LARP_VIEW_JOIN`, TLS unload restore, `mesh_replay_forced`, native Apple Silicon launcher). It also adds clean-room `apple_runtime` policy helpers for:
+> - **macOS 26/27 (Tahoe+) guards**: Non-`.app` D3DMetal 4.0b4 overlay guidance (preserving CrossOver notarization) and compute mesh replay default (`LARP_METAL_MESH_NATIVE=0`).
+> - **Unified-memory auto-presets (`8 / 16 / 24–32 / 48+ GB`)**: `MacMemoryTier` & `LARP_MAC_MEMORY_TIER` scaling card/stream budgets, pipeline workers, present caps, and Bluetooth haptics minimum buffer floors (`>= 96 ms` on 16–32 GB Wine/CoreAudio to prevent HID stalls).
+> - **D3DMetal queue fault diagnostics**: Clear `play.log` recovery hints on `DXGI_ERROR_DEVICE_REMOVED` / `MTLCompilerService` XPC interruptions.
+> - **ARM64EC / CrossArch runtime detection (`LARP_MAC_CROSSARCH`)**: Prepares the native ARM64 host-thunking path (the ~+23% FPS path demonstrated in GPL-3.0 `vodka-macos`/`WinMac`/`macbox-gdk` research once CrossOver/Wine ARM64EC matures).
+
 **Developer preview.** The Rust launcher, offline tools and Metal graphics checks run on Apple Silicon.
 Playing still requires the Windows layer. The real x64 guest can check its CPU, runtime and
 graphics path without a game. Setup/UI has been exercised on a physical M2 Air and a 16 GB

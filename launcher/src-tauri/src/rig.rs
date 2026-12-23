@@ -472,6 +472,7 @@ pub const ROW_VARS: &[(&str, &str)] = &[
     ("mfg_unlocker", "LARP_MFG_UNLOCKER_SETTING"),
     ("keyboard_prompts", "LARP_KEY_PROMPTS"),
     ("ds_haptics", "LARP_DS_HAPTICS"),
+    ("ds_bt_buffer", "LARP_DS_BT_BUFFER_MS"),
     ("haptics_gain", "LARP_HAPTICS_GAIN_DB"),
     ("ds_trigger_rumble", "LARP_DS_TRIGGER_RUMBLE"),
     ("pad_rumble", "LARP_RUMBLE"),
@@ -526,7 +527,7 @@ pub struct IniShadows {
 pub const KNOWN_PICTURE: &[&str] = &[
     "resolution", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
     "frame_generator", "frame_warp", "fullscreen", "mfg_unlocker", "keyboard_prompts", "ds_lightbar",
-    "ds_haptics", "haptics_gain", "ds_trigger_rumble", "pad_rumble", "mouse_speed", "mouse_aim_speed",
+    "ds_haptics", "ds_bt_buffer", "haptics_gain", "ds_trigger_rumble", "pad_rumble", "mouse_speed", "mouse_aim_speed",
     "vehicle_camera", "ray_tracing",
     "graphics", "reflex", "texture_detail", "first_person", "first_person_fov", "exposure",
     "ultrawide_hud", "exit_game", "pad_hides_cursor", "scaling_mode", "taa", "motion_blur",
@@ -689,6 +690,7 @@ pub fn ini_audit_in(text: &str) -> IniAudit {
 /// The settings.ini rows that differ from "default", in file order, duplicates last-wins:
 /// (row name as ROW_VARS has it, value without quotes or trailing comment). Rows that are not
 /// in ROW_VARS, and "default" (any case, quoted or not), are left out.
+#[cfg(test)]
 pub fn ini_shadows_in(text: &str) -> Vec<(String, String)> {
     ini_shadows_with(text, true)
 }
@@ -1325,6 +1327,7 @@ fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
 }
 
 /// Err unless `copy` holds exactly the bytes of `original` (the message names the original only).
+#[cfg(test)]
 fn verify_copy(original: &Path, copy: &Path) -> Result<()> {
     if !same_bytes(original, copy)? {
         bail!("{} does not match its copy", original.display());
@@ -1335,6 +1338,7 @@ fn verify_copy(original: &Path, copy: &Path) -> Result<()> {
 /// Copy one file, sync it, then byte-verify the copy before it is relied on. On a verify
 /// failure the unverified copy is deleted (best-effort) and an error returned. A copy that
 /// cannot be made at all (for example the destination is a folder) leaves the destination alone.
+#[cfg(test)]
 fn copy_verified(src: &Path, dst: &Path) -> Result<()> {
     fs::copy(src, dst).with_context(|| format!("Saving a copy of {}", src.display()))?;
     fs::OpenOptions::new()
@@ -2816,7 +2820,7 @@ mod tests {
         let mut ours: Vec<(String, String)> = ROW_VARS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         from_script.sort();
         ours.sort();
-        assert_eq!(from_script.len(), 26);
+        assert_eq!(from_script.len(), 27);
         assert_eq!(from_script, ours, "ROW_VARS mirrors launch.ps1's $rowVars");
     }
 

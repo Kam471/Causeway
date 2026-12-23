@@ -1654,6 +1654,7 @@ fn walk_stick(x: f32, y: f32, scale: f32) -> (f32, f32) {
 
 /// Whether the weapon-aware extras are asked for (`LARP_LMB_MELEE`,
 /// `LARP_ADS_SENS`): `crate::vehicle` then reads the equipped weapon.
+#[allow(dead_code)]
 pub(crate) fn weapon_extras_wanted() -> bool {
     config().is_some_and(|b| b.lmb_melee || super::tuning::scale(b.ads_sens).aim != 1.0)
 }

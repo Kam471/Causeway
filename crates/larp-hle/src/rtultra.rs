@@ -297,6 +297,7 @@ static STOCK_OK: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static TUNING: AtomicBool = AtomicBool::new(false);
 static WROTE: AtomicU32 = AtomicU32::new(0);
+static WARNED_RR_CONFLICT: AtomicBool = AtomicBool::new(false);
 static LIVE_FIXES: AtomicU32 = AtomicU32::new(0);
 static DOUBLE_FREES: AtomicU32 = AtomicU32::new(0);
 
@@ -588,6 +589,21 @@ fn half_grids(table: &[u8]) -> Option<[usize; 3]> {
         .then_some([at(0), at(1), at(2)])
 }
 
+/// Whether Beer RR raw mode is requested from the environment (in which case
+/// patching the quality table's half-grid bytes breaks the raw-reflection
+/// table check).
+fn beer_raw_requested_from(raw: Option<&str>, title: Option<&str>) -> bool {
+    larp_gpu::rrraw::state::parse_mode(raw) != larp_gpu::rrraw::state::Mode::Off
+        && crate::rrtitle::parse_title_mode(title) == crate::rrtitle::TitleMode::Beer
+}
+
+fn beer_raw_requested() -> bool {
+    beer_raw_requested_from(
+        std::env::var("LARP_RR_RAW").ok().as_deref(),
+        std::env::var("LARP_RR_RAW_TITLE").ok().as_deref(),
+    )
+}
+
 /// Has reflections traced on the full grid at every quality level when asked
 /// (`LARP_FULL_REFLECTIONS`), if the title's table is the one we know.
 ///
@@ -595,6 +611,12 @@ fn half_grids(table: &[u8]) -> Option<[usize; 3]> {
 /// `base` is the mapped title image, before any title thread runs.
 pub unsafe fn full_reflections(base: usize) {
     if !full_reflections_on() {
+        return;
+    }
+    if beer_raw_requested() {
+        tracing::warn!(
+            "reflections: LARP_FULL_REFLECTIONS skipped because Beer RR raw mode is requested (patching the quality table would break the raw table check)"
+        );
         return;
     }
     let size = 4 * ROW_STRIDE;
@@ -700,6 +722,10 @@ fn install_tuning(base: usize, guarded: u32, hooks_in: bool) {
         TUNING.store(true, Relaxed);
         tracing::info!(preset = NAMES[m as usize], "RT Ultra: live denoiser preset enabled (LARP_RT_ULTRA)");
     }
+}
+
+fn warns_rr_conflict(explicit_mode: u32, which: u32, beer_armed: bool, rr_denoising: bool) -> bool {
+    explicit_mode != 0 && matches!(which, 1 | 2) && (beer_armed || rr_denoising)
 }
 
 fn tune_for_mode(m: u32) -> (u32, Tune) {
@@ -918,6 +944,18 @@ pub fn frame() {
     match effective_tune(mode(), explicit_mode_configured(), rr_denoiser(), larp_gpu::dlss::rr_denoising()) {
         Some((which, t)) => {
             unsafe { apply_tune(base, t) };
+            let beer_armed = crate::rrtitle::armed();
+            let rr_denoising = larp_gpu::dlss::rr_denoising();
+            if warns_rr_conflict(mode(), which, beer_armed, rr_denoising)
+                && !WARNED_RR_CONFLICT.swap(true, Relaxed)
+            {
+                tracing::warn!(
+                    preset = ["", "crisp", "max"][which as usize],
+                    beer_rr_armed = beer_armed,
+                    dlss_rr_denoising = rr_denoising,
+                    "RT Ultra: explicit LARP_RT_ULTRA preset lowers GI hysteresis (and modifies reflections when Beer RR is not holding them) while DLSS Ray Reconstruction is active; unset LARP_RT_ULTRA or set LARP_RT_ULTRA=off to avoid fighting RR"
+                );
+            }
             if WROTE.swap(which, Relaxed) != which {
                 if q3_ready() {
                     unsafe { write_q3_row(base, false) };
@@ -1393,5 +1431,26 @@ mod tests {
             other[row * ROW_STRIDE + HALF_GRID + 4] ^= 1;
             assert_eq!(half_grids(&other), None, "level {row}");
         }
+    }
+
+    #[test]
+    fn full_reflections_skips_when_beer_raw_is_requested() {
+        assert!(!beer_raw_requested_from(None, None));
+        assert!(!beer_raw_requested_from(Some("1"), None));
+        assert!(!beer_raw_requested_from(Some("0"), Some("beer")));
+        assert!(!beer_raw_requested_from(Some("1"), Some("hooks")));
+        assert!(beer_raw_requested_from(Some("1"), Some("beer")));
+        assert!(beer_raw_requested_from(Some("arm"), Some(" BEER ")));
+    }
+
+    #[test]
+    fn rr_conflict_warning_targets_explicit_crisp_and_max_with_rr() {
+        assert!(!warns_rr_conflict(0, 4, true, true));
+        assert!(!warns_rr_conflict(1, 1, false, false));
+        assert!(!warns_rr_conflict(3, 3, true, true));
+        assert!(warns_rr_conflict(1, 1, true, false));
+        assert!(warns_rr_conflict(1, 1, false, true));
+        assert!(warns_rr_conflict(2, 2, false, true));
+        assert!(warns_rr_conflict(4, 1, true, true));
     }
 }

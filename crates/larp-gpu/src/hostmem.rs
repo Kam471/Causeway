@@ -173,63 +173,27 @@ static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 /// reported by the account lines and the performance panel). Kept separate
 /// from [`Pool`] so adding attribution never double-counts or shifts existing
 /// budget/recovery thresholds. From Tequila v0.5.2 (aa28067, e62f0c2).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum NoPoolKind {
-    /// Driver-owned compiled shader code and state for live PSOs.
-    Pipelines = 0,
-    /// Third-party upscaler / denoiser / FG runtimes whose allocations are
-    /// opaque to the layer.
-    ExternalRuntime,
     /// Shader-visible CBV/SRV/UAV & sampler heaps and CPU shadow heaps.
-    DescriptorHeaps,
-    /// D3D12 command allocator backing slabs.
-    CommandAllocators,
+    DescriptorHeaps = 0,
     /// Timestamp and occlusion query heaps.
     QueryHeaps,
-    /// DXGI swap chain backbuffers.
-    SwapChain,
-    /// Reserved for overlay allocations outside the diagnostics pool.
-    Overlay,
-    /// Reserved. Published Frame Warp fields are charged to Pool::FrameGen.
-    FrameWarpField,
-    /// Fallback 1x1 neutral texture.
-    NeutralTexture,
-    /// Other untagged runtime / WDDM metadata allocations.
-    Other,
 }
 
 /// Every [`NoPoolKind`], in discriminant order.
-#[allow(dead_code)]
-pub(crate) const NO_POOL_KINDS: [NoPoolKind; 10] = [
-    NoPoolKind::Pipelines,
-    NoPoolKind::ExternalRuntime,
+pub(crate) const NO_POOL_KINDS: [NoPoolKind; 2] = [
     NoPoolKind::DescriptorHeaps,
-    NoPoolKind::CommandAllocators,
     NoPoolKind::QueryHeaps,
-    NoPoolKind::SwapChain,
-    NoPoolKind::Overlay,
-    NoPoolKind::FrameWarpField,
-    NoPoolKind::NeutralTexture,
-    NoPoolKind::Other,
 ];
 const NO_POOL_N: usize = NO_POOL_KINDS.len();
 
 impl NoPoolKind {
-    #[allow(dead_code)]
     pub(crate) fn name(self) -> &'static str {
         match self {
-            NoPoolKind::Pipelines => "pipelines/PSO",
-            NoPoolKind::ExternalRuntime => "DLSS/FSR/XeSS",
             NoPoolKind::DescriptorHeaps => "descriptor heaps",
-            NoPoolKind::CommandAllocators => "cmd allocators",
             NoPoolKind::QueryHeaps => "query heaps",
-            NoPoolKind::SwapChain => "swap chain",
-            NoPoolKind::Overlay => "overlay VRAM",
-            NoPoolKind::FrameWarpField => "framewarp field",
-            NoPoolKind::NeutralTexture => "neutral texture",
-            NoPoolKind::Other => "other untagged",
         }
     }
 }
@@ -788,9 +752,11 @@ fn card_report(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             )
         },
     );
+    let ds = crate::directslab::summary_line();
+    let ds_part = if ds.is_empty() { String::new() } else { format!("; {ds}") };
     tracing::info!(
         "card memory account{}: on the card {} MB (kept mip textures {} MB, free in the layer's heaps there {} MB), in the \
-         PC's memory {} MB (free in its heaps {} MB); {system};{}",
+         PC's memory {} MB (free in its heaps {} MB); {system}{ds_part}{}",
         if passed { " (the card's use passes its budget)" } else { "" },
         mb(card),
         mb(kept),
@@ -839,9 +805,12 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             )
         },
     );
+    let ds = crate::directslab::summary_line();
+    let ds_part = if ds.is_empty() { String::new() } else { format!("; {ds}") };
+    let ap_part = format!("; {}", crate::poolheap::held_line());
     tracing::debug!(
         "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
-         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}",
+         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}{}{}",
         if passed { ", as the card's use passes its budget" } else { "" },
         mb(card),
         list(Place::Card),
@@ -874,6 +843,8 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             0 => String::new(),
             n => format!("; {n} objects not counted (they took no private data)"),
         },
+        ds_part,
+        ap_part,
         crate::cardmem::line(&a, kept)
     );
 }

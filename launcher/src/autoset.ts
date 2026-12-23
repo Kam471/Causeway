@@ -34,6 +34,10 @@ type Phase = 'idle' | 'looking' | 'ready' | 'error' | 'applied' | 'kept'
 let host: AutosetHost | null = null
 let phase: Phase = 'idle'
 let found: Detected | null = null
+/** Last detected GPU info, or null before detection completes. */
+export function detectedGpu(): Detected['gpu'] | null {
+  return found?.gpu ?? null
+}
 let error = ''
 let applying = false
 let appliedCap = 0

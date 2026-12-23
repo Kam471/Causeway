@@ -61,6 +61,7 @@ function setup() {
         { key: 'resolution', label: 'Resolution', variable: 'LARP_RESOLUTION', choices: ['3840x1080', '5120x1440'], selected: null },
         { key: 'mouse_speed', label: 'Mouse speed', variable: null, choices: ['50%', '100%', '125%'], selected: 'default' },
         { key: 'ds_lightbar', label: 'Light bar', variable: null, choices: ['off', 'dynamic', 'blue', 'red', 'magenta'], selected: 'default' },
+        { key: 'ds_haptics', label: 'DualSense haptics', variable: 'LARP_DS_HAPTICS', defaultVal: 'on', choices: ['off', 'on'], selected: 'default' },
         { key: 'graphics', label: 'Graphics', variable: 'LARP_GRAPHICS', choices: ['ultra'], selected: 'default' },
       ]
       return menu.map(m => ({ repeated: false, ...m }))
@@ -138,7 +139,7 @@ export async function verifyIniReview(browser, url, mock) {
   await page.goto(saved.href)
   const cap = page.locator('.quick-hint:has([data-ini-focus="frame_rate"])').first()
   await cap.waitFor()
-  assert.match(await cap.innerText(), /F10 · 40 FPS · 25\.0 ms per base frame · Up to 120 FPS at 3×/)
+  assert.match(await cap.innerText(), /In-game · 40 FPS · 25\.0 ms per base frame · Up to 120 FPS at 3×/)
   assert.equal(await page.locator('[data-frame-pair]').count(), 0)
   assert.deepEqual(await page.evaluate(() => window.iniEdits), [])
   await page.click('[data-action="home-more"]')
@@ -199,6 +200,19 @@ export async function verifyIniReview(browser, url, mock) {
   assert.deepEqual(await page.evaluate(() => window.requestedRows),
     { stamp: 'first', expected: 'test-revision', expectedFrameRate: '30' })
   assert.equal(await editor.locator('select').count(), 6)
+  // Boolean On/Off segmented toggle row coverage (no extra <select>)
+  const hapticsRow = editor.locator('.f10-item', { hasText: 'DualSense haptics' })
+  assert.equal(await hapticsRow.locator('.f10-bool button').count(), 2)
+  assert.equal(await hapticsRow.locator('[data-f10-val="on"]').getAttribute('aria-pressed'), 'true')
+  assert.equal(await hapticsRow.locator('.f10-reset').count(), 0)
+  await hapticsRow.locator('[data-f10-val="off"]').click()
+  assert.equal(await hapticsRow.locator('[data-f10-val="off"]').getAttribute('aria-pressed'), 'true')
+  assert.equal(await hapticsRow.locator('.f10-reset').count(), 1)
+  assert.ok(!await editor.locator('[data-f10=next]').isDisabled())
+  await hapticsRow.locator('.f10-reset').click()
+  assert.equal(await hapticsRow.locator('[data-f10-val="on"]').getAttribute('aria-pressed'), 'true')
+  assert.equal(await hapticsRow.locator('.f10-reset').count(), 0)
+  assert.ok(await editor.locator('[data-f10=next]').isDisabled())
   const bar = editor.getByLabel('Light bar')
   await bar.selectOption('magenta')
   assert.ok(await editor.locator('.f10-light-magenta').isVisible())
@@ -217,7 +231,7 @@ export async function verifyIniReview(browser, url, mock) {
   assert.equal(await editor.locator('select').count(), 1)
   await editor.getByLabel('Mouse speed').selectOption('125%')
   await editor.locator('[data-f10=next]').click()
-  assert.match(await editor.innerText(), /Review F10 changes/)
+  assert.match(await editor.innerText(), /Review in-game changes/)
   assert.equal(await editor.locator('.f10-impact').count(), 1)
   assert.match(await editor.locator('.f10-impact').innerText(), /Saved.*25\.0[\s\S]*Next start.*16\.7/s)
   assert.match(await editor.innerText(), /60 FPS/)
@@ -277,6 +291,7 @@ export async function verifyIniReview(browser, url, mock) {
       await status.click()
     } else {
       await page.waitForFunction(() => !!window.completeOldCheck)
+      await page.locator('#tab-support').click()
       await page.locator('[data-action=open-addons]').first().click()
     }
     await verify.click()

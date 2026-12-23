@@ -159,6 +159,7 @@ try {
     assert.ok(overflow <= 1, 'horizontal scrolling in launcher')
   }
   assert.ok(!await page.evaluate(() => window.__MOCK_CALLS.includes('session_history')))
+  await tab('support')
   await action('open-addons').click()
   await page.waitForSelector('#cw-addons-section h3:focus')
   // The local package review stays intact over list refreshes. Never touch
@@ -785,8 +786,18 @@ try {
   await full.click('[data-action="new-only"]')
   await full.click('[data-action="toggle-grouped"]')
   const allRows = full.locator('#switch-list [data-row-key]')
-  assert.deepEqual(await allRows.evaluateAll(rows => rows.map(r => r.dataset.rowKey)), shipped.map(s => s.name))
+  const playerCount = await allRows.count()
+  assert.ok(playerCount >= 65 && playerCount <= 95, `playerCount=${playerCount}`)
+  assert.match(await full.innerText('#switches-summary'), /developer switches hidden/)
+  // Search always surfaces dev switches even when Developer filter is off.
   const search = full.locator('#switch-search')
+  await search.fill('LARP_RR_SANITIZE_COLOR')
+  assert.equal(await allRows.count(), 1)
+  await search.clear()
+  // Toggling Developer reveals every shipped switch.
+  await full.click('[data-action="show-dev"]')
+  assert.match(await full.innerText('#switches-summary'), /developer switches shown/)
+  assert.deepEqual(await allRows.evaluateAll(rows => rows.map(r => r.dataset.rowKey)), shipped.map(s => s.name))
   await search.fill('LARP')
   const firstRow = await allRows.first().elementHandle()
   await search.fill('LARP_')
@@ -796,6 +807,7 @@ try {
   assert.equal(await allRows.first().getAttribute('data-row-key'), 'LARP_ANISOTROPY')
   await search.clear()
   assert.equal(await allRows.count(), shipped.length)
+  await full.click('[data-action="show-dev"]')
   await full.click('[data-action="toggle-grouped"]')
   await full.click('[data-action="changed-only"]')
   await search.fill('no results')

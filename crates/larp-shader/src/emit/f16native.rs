@@ -32,6 +32,7 @@ pub enum F16Native {
 
 impl F16Native {
     /// The switch's value for this mode.
+    #[allow(dead_code)]
     pub fn name(self) -> &'static str {
         match self {
             F16Native::Off => "0",

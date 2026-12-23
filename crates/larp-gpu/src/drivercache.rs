@@ -58,15 +58,10 @@ const RAM_MARGIN: u64 = 512 << 20;
 // Advisory only. The startup hold has its own deadline and never waits for
 // this idle thread to finish or assumes a trim freed any RAM.
 static PROBING: AtomicBool = AtomicBool::new(false);
-static WARM_MAPPED: AtomicBool = AtomicBool::new(false);
 static LAST_MAPPED_MB: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn is_probing() -> bool {
     PROBING.load(Ordering::Acquire)
-}
-
-fn warm_mapped() -> bool {
-    WARM_MAPPED.load(Ordering::Acquire) && !is_probing()
 }
 
 /// Seconds between looks, 0 for none.
@@ -161,6 +156,31 @@ fn retrims_on_pressure(was: bool, now: bool, headroom: Option<(u64, u64)>, secon
 static LOW_RAM: AtomicBool = AtomicBool::new(false);
 /// A pressure-triggered trim thread is in flight.
 static PRESSURE_TRIM_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Seconds a pressure-triggered burst trim has been deferred while pipelines compile.
+static PRESSURE_TRIM_DEFERRED_S: AtomicU32 = AtomicU32::new(0);
+/// Whether a pressure-triggered burst trim is waiting for pipeline builds to drain.
+static PRESSURE_TRIM_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn should_defer_burst_trim(making: u64, waiting: u64, deferred_s: u32, max_wait_s: u32) -> bool {
+    (making > 0 || waiting > 0) && deferred_s < max_wait_s
+}
+
+fn defer_if_busy(due: bool, making: u64, waiting: u64, pending: &mut bool, deferred_s: &mut u32, max_wait_s: u32) -> bool {
+    if due {
+        *pending = true;
+    }
+    if !*pending {
+        *deferred_s = 0;
+        return false;
+    }
+    if should_defer_burst_trim(making, waiting, *deferred_s, max_wait_s) {
+        *deferred_s = deferred_s.saturating_add(1);
+        return false;
+    }
+    *pending = false;
+    *deferred_s = 0;
+    true
+}
 
 /// Samples physical RAM headroom once a second (the frame line) and asks
 /// the driver cache to trim once on the onset of physical RAM pressure.
@@ -178,7 +198,17 @@ fn pressure_second() {
         PRESSURE_SECONDS.store(0, Ordering::Relaxed);
         0
     };
-    if retrims_on_pressure(was, now, headroom, seconds) {
+    let due = retrims_on_pressure(was, now, headroom, seconds);
+    let [_, _, making, waiting] = crate::pipeline::host_counts();
+    let mut pending = PRESSURE_TRIM_PENDING.load(Ordering::Relaxed);
+    let mut deferred_s = PRESSURE_TRIM_DEFERRED_S.load(Ordering::Relaxed);
+    let run = defer_if_busy(due, making, waiting, &mut pending, &mut deferred_s, DEFAULT_EVERY as u32);
+    PRESSURE_TRIM_PENDING.store(pending, Ordering::Relaxed);
+    PRESSURE_TRIM_DEFERRED_S.store(deferred_s, Ordering::Relaxed);
+    if pending && due {
+        tracing::debug!(making, waiting, deferred_s, "driver shader cache: deferring burst trim while pipelines compile");
+    }
+    if run {
         retrim_under_pressure();
     }
 }
@@ -201,8 +231,14 @@ fn retrim_under_pressure() {
     }
 }
 
-/// Takes all driver-cache views `find` returns out of the working set once.
+/// Takes all driver-cache views `find` returns out of the working set,
+/// skipping when a startup CRC probe is active so pages are never unlocked
+/// under it.
 fn retrim_all() {
+    let Some(_state) = lock_for_trim() else {
+        tracing::debug!("driver shader cache: skipping pressure trim while startup probe is active");
+        return;
+    };
     let views = find();
     if views.is_empty() {
         return;
@@ -215,7 +251,7 @@ fn retrim_all() {
     let after = working_set();
     let mb = |b: u64| b >> 20;
     tracing::info!(
-        "driver shader cache: physical RAM low, {} views of {} MB taken out of the working set once; the working set {} -> {} MB",
+        "driver shader cache: physical RAM low, {} views of {} MB taken out of the working set; the working set {} -> {} MB",
         views.len(),
         mb(mapped),
         mb(before),
@@ -283,26 +319,17 @@ fn unmapped_large_bytes(files: &[(String, u64)], views: &[CacheView]) -> u64 {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WarmMode {
-    Off,
     On,
     Auto,
 }
 
 impl WarmMode {
-    fn parse(value: Option<&str>) -> Self {
+    fn parse(value: Option<&str>) -> Option<Self> {
         match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-            "0" | "off" | "false" | "no" => Self::Off,
-            "1" | "on" | "true" | "yes" => Self::On,
-            _ => Self::Auto,
+            "0" | "off" | "false" | "no" => None,
+            "1" | "on" | "true" | "yes" => Some(Self::On),
+            _ => Some(Self::Auto),
         }
-    }
-}
-
-fn decide_warm(asked: Option<&str>, nvidia: bool, wine: bool) -> bool {
-    match asked.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("1" | "on" | "true" | "yes") => true,
-        Some("0" | "off" | "false" | "no") => false,
-        _ => nvidia && !wine,
     }
 }
 
@@ -310,7 +337,10 @@ fn decide_warm(asked: Option<&str>, nvidia: bool, wine: bool) -> bool {
 /// leaves the old startup path (off explicitly, or auto on another vendor or
 /// under Wine).
 fn effective_warm_mode(asked: Option<&str>, nvidia: bool, wine: bool) -> Option<WarmMode> {
-    decide_warm(asked, nvidia, wine).then(|| WarmMode::parse(asked))
+    match WarmMode::parse(asked)? {
+        WarmMode::On => Some(WarmMode::On),
+        WarmMode::Auto => (nvidia && !wine).then_some(WarmMode::Auto),
+    }
 }
 
 fn fits_in_ram(available: Option<u64>, cache: Option<u64>) -> bool {
@@ -388,12 +418,9 @@ struct CacheView {
 // other thread just trimmed. Never hold this lock across a driver compile.
 struct TrimState {
     done: Vec<CacheView>,
-    // Only a successful startup check permits later trims to open the
-    // inline compilation gate. A skipped probe keeps bounded worker waits.
-    allow_inline: bool,
 }
 
-static STATE: Mutex<TrimState> = Mutex::new(TrimState { done: Vec::new(), allow_inline: false });
+static STATE: Mutex<TrimState> = Mutex::new(TrimState { done: Vec::new() });
 
 #[derive(Debug, PartialEq, Eq)]
 enum WarmAction {
@@ -401,25 +428,18 @@ enum WarmAction {
     Probe,
     ProbeMapped,
     Clamp,
-    ClampOnWorkers,
-    Trim,
 }
 
 impl TrimState {
     fn begin_warm(
-        &mut self,
+        &self,
         mode: WarmMode,
         views: &[CacheView],
         unmapped: Option<u64>,
         has_headroom: impl FnOnce(Option<u64>) -> bool,
     ) -> WarmAction {
-        // Off still permits trimming existing views. Do not enable inline
-        // compiles until all requested startup work has succeeded.
-        self.allow_inline = false;
         match mode {
             WarmMode::On => WarmAction::Probe,
-            WarmMode::Off if !needs_probe(views) => WarmAction::Trim,
-            WarmMode::Off => WarmAction::Skip,
             WarmMode::Auto if needs_probe(views) => {
                 if has_headroom(None) { WarmAction::Probe } else { WarmAction::Skip }
             }
@@ -427,16 +447,10 @@ impl TrimState {
                 Some(0) => WarmAction::Clamp,
                 None => WarmAction::ProbeMapped,
                 Some(bytes) => {
-                    if has_headroom(Some(bytes)) { WarmAction::ProbeMapped } else { WarmAction::ClampOnWorkers }
+                    if has_headroom(Some(bytes)) { WarmAction::ProbeMapped } else { WarmAction::Skip }
                 }
             },
         }
-    }
-
-    fn publish_warm(&self) -> bool {
-        let mapped = self.allow_inline && !is_probing() && !needs_probe(&self.done);
-        WARM_MAPPED.store(mapped, Ordering::Release);
-        mapped
     }
 }
 
@@ -469,21 +483,14 @@ fn needs_probe(views: &[CacheView]) -> bool {
 fn trim_views(
     done: &mut Vec<CacheView>,
     fresh: &[&CacheView],
-    retrim: bool,
     mut trim: impl FnMut(&CacheView) -> u64,
 ) -> u64 {
-    let earlier = done.len();
     let mut skipped = 0;
     for &view in fresh {
         let missed = trim(view);
         skipped += missed;
         if missed == 0 {
             done.push(view.clone());
-        }
-    }
-    if retrim {
-        for view in &done[..earlier] {
-            skipped += trim(view);
         }
     }
     skipped
@@ -576,9 +583,9 @@ fn probe(
 
 /// Whether the cache warm's effective gate is open on this host and setting:
 /// NVIDIA on native Windows unless `LARP_DRIVER_CACHE_WARM` disables it, or
-/// forced on by `1`/`on`.
+/// forced on by `1`/`on`. Respects `LARP_DRIVER_CACHE_TRIM=0`.
 pub(crate) fn adaptive() -> bool {
-    if crate::host::host().is_none() {
+    if crate::host::host().is_none() || every() == 0 {
         return false;
     }
     let asked = std::env::var("LARP_DRIVER_CACHE_WARM").ok();
@@ -605,6 +612,10 @@ pub(crate) fn warm_at_startup(warm_clamp: impl FnOnce() -> bool + Send + 'static
     if crate::host::host().is_none() {
         return;
     }
+    if every() == 0 {
+        tracing::info!("driver shader cache: startup warm skipped (LARP_DRIVER_CACHE_TRIM=0)");
+        return;
+    }
     let asked = std::env::var("LARP_DRIVER_CACHE_WARM").ok();
     let nvidia = crate::vendor::vendor() == crate::vendor::NVIDIA;
     let wine = crate::host::on_wine();
@@ -622,6 +633,7 @@ pub(crate) fn warm_at_startup(warm_clamp: impl FnOnce() -> bool + Send + 'static
     );
     let _ = warm_views(
         mode,
+        true,
         find,
         || cache_inventory(&cache_dir()?),
         startup_headroom,
@@ -647,9 +659,10 @@ fn startup_headroom(bytes_override: Option<u64>) -> bool {
     false
 }
 
-// Returns whether the caller should wake pipeline workers after releasing STATE.
+// Returns whether any fresh views were trimmed after releasing STATE.
 fn warm_views(
     mode: WarmMode,
+    trim_enabled: bool,
     mut scan: impl FnMut() -> Vec<CacheView>,
     inventory: impl FnOnce() -> Option<Vec<(String, u64)>>,
     has_headroom: impl FnOnce(Option<u64>) -> bool,
@@ -657,10 +670,10 @@ fn warm_views(
     warm_clamp: impl FnOnce() -> bool + Send + 'static,
     trim: impl FnMut(&CacheView) -> u64,
 ) -> bool {
-    let started = Instant::now();
-    if mode == WarmMode::Off {
-        tracing::info!(status = "disabled", "driver shader cache: startup warm-map disabled");
+    if !trim_enabled {
+        return false;
     }
+    let started = Instant::now();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut views = scan();
     let unmapped = if mode == WarmMode::Auto && !needs_probe(&views) {
@@ -677,35 +690,28 @@ fn warm_views(
         return false;
     }
     let run_probe = matches!(action, WarmAction::Probe | WarmAction::ProbeMapped);
-    let status = if action == WarmAction::Trim {
-        "already mapped"
-    } else {
-        let guard = ProbeGuard::begin(&PROBING);
-        drop(state);
-        let before = Instant::now();
-        let result = probe(guard, move || startup_shaders(|| !run_probe || compile(), warm_clamp));
-        let elapsed = before.elapsed();
-        state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let previous = views;
-        views = scan();
-        if run_probe && elapsed > Duration::from_secs(10) && views.iter().any(|v| !previous.contains(v)) {
-            tracing::info!(
-                elapsed_ms = elapsed.as_millis(),
-                "driver shader cache: mapping new views can cost this time on every launch. Clearing NVIDIA's shader cache removes duplicate files."
-            );
-        }
-        state.allow_inline = result.is_ok() && action != WarmAction::ClampOnWorkers;
-        result.err().unwrap_or(if run_probe { "compiled" } else { "clamp warmed" })
-    };
+    let guard = ProbeGuard::begin(&PROBING);
+    drop(state);
+    let before = Instant::now();
+    let result = probe(guard, move || startup_shaders(|| !run_probe || compile(), warm_clamp));
+    let elapsed = before.elapsed();
+    state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = views;
+    views = scan();
+    if run_probe && elapsed > Duration::from_secs(10) && views.iter().any(|v| !previous.contains(v)) {
+        tracing::info!(
+            elapsed_ms = elapsed.as_millis(),
+            "driver shader cache: mapping new views can cost this time on every launch. Clearing NVIDIA's shader cache removes duplicate files."
+        );
+    }
+    let status = result.err().unwrap_or(if run_probe { "compiled" } else { "clamp warmed" });
     let done = &mut state.done;
     done.retain(|view| views.contains(view));
     let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
-    let skipped = trim_views(done, &fresh, false, trim);
-    let mapped = state.publish_warm();
-    debug_assert_eq!(mapped, warm_mapped());
+    let skipped = trim_views(done, &fresh, trim);
     tracing::info!(
         probe = run_probe, unmapped_mb = unmapped.map(|n| n >> 20), status,
-        views = views.len(), mapped_mb = LAST_MAPPED_MB.load(Ordering::Relaxed), warm_mapped = mapped,
+        views = views.len(), mapped_mb = LAST_MAPPED_MB.load(Ordering::Relaxed),
         skipped, elapsed_ms = started.elapsed().as_millis(),
         "driver shader cache: startup warm-map"
     );
@@ -719,20 +725,6 @@ fn warm_views(
 /// set however low the PC's free RAM gets. The pages stay in the system's
 /// file cache and come back when the driver reads them. On its own idle
 /// thread; returns at once, and a pass already running is not doubled.
-/// Shiraz 2.8: once the title's render phases are built with every queued
-/// pipeline made, one pass takes the driver's shader cache out of the
-/// process's working set before the world's streaming burst. The pages stay
-/// in Windows' file cache and return on a soft fault if the driver reads
-/// them. `LARP_DRIVER_CACHE_TRIM=0` keeps them in, restoring the old
-/// use-spare-RAM path exactly.
-pub(crate) fn settle_after_pipelines() {
-    if every() == 0 || crate::host::on_wine() || crate::vendor::vendor() != crate::vendor::NVIDIA {
-        return;
-    }
-    let free_mb = crate::host::available_physical_ram().map_or(0, |b| b >> 20);
-    trim_for(free_mb, "once every pipeline is made (Shiraz 2.8; LARP_DRIVER_CACHE_TRIM=0 keeps it in)");
-}
-
 pub(crate) fn trim_now(free_mb: u64) {
     trim_for(free_mb, "for low free RAM (low RAM guard)");
 }
@@ -745,10 +737,21 @@ fn trim_for(free_mb: u64, why: &'static str) {
     }
     let started = std::thread::Builder::new().name("larp-driver-cache-trim".into()).spawn(move || {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE};
+        struct Done(&'static AtomicBool);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _done = Done(&RUNNING);
         // SAFETY: this thread's own priority.
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
         }
+        let Some(_state) = lock_for_trim() else {
+            tracing::debug!("driver shader cache: skipping trim while startup probe is active");
+            return;
+        };
         let t0 = std::time::Instant::now();
         let views = find();
         let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
@@ -764,7 +767,6 @@ fn trim_for(free_mb: u64, why: &'static str) {
             elapsed_ms = t0.elapsed().as_millis(),
             "driver shader cache: taken out of the working set {why}"
         );
-        RUNNING.store(false, Ordering::Release);
     });
     if started.is_err() {
         RUNNING.store(false, Ordering::Release);
@@ -783,12 +785,10 @@ fn run(every: u64) {
         done.retain(|view| views.contains(view));
         let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
         if fresh.is_empty() {
-            state.publish_warm();
             continue;
         }
         let before = working_set();
-        let skipped = trim_views(done, &fresh, false, |view| take_out(view, || {}));
-        state.publish_warm();
+        let skipped = trim_views(done, &fresh, |view| take_out(view, || {}));
         let after = working_set();
         let mb = |b: u64| b >> 20;
         tracing::info!(
@@ -1134,13 +1134,13 @@ mod tests {
     #[test]
     fn startup_warm_modes_default_to_auto() {
         for value in ["0", " off ", "FALSE", "no"] {
-            assert_eq!(WarmMode::parse(Some(value)), WarmMode::Off);
+            assert_eq!(WarmMode::parse(Some(value)), None);
         }
         for value in ["1", "ON", " true ", "yes"] {
-            assert_eq!(WarmMode::parse(Some(value)), WarmMode::On);
+            assert_eq!(WarmMode::parse(Some(value)), Some(WarmMode::On));
         }
         for value in [None, Some("auto"), Some(""), Some("2"), Some("invalid")] {
-            assert_eq!(WarmMode::parse(value), WarmMode::Auto);
+            assert_eq!(WarmMode::parse(value), Some(WarmMode::Auto));
         }
     }
 
@@ -1202,14 +1202,37 @@ mod tests {
     }
 
     #[test]
+    fn burst_trim_defers_while_pipelines_compile_until_bound() {
+        let mut pending = false;
+        let mut deferred_s = 0;
+        // Not due, nothing runs.
+        assert!(!defer_if_busy(false, 2, 0, &mut pending, &mut deferred_s, 60));
+        assert!(!pending);
+        assert_eq!(deferred_s, 0);
+        // Due while compiling: deferred, counter advances.
+        assert!(!defer_if_busy(true, 1, 0, &mut pending, &mut deferred_s, 60));
+        assert!(pending);
+        assert_eq!(deferred_s, 1);
+        // Still queued on subsequent tick: stays deferred.
+        assert!(!defer_if_busy(false, 0, 3, &mut pending, &mut deferred_s, 60));
+        assert!(pending);
+        assert_eq!(deferred_s, 2);
+        // Drains while pending: fires immediately and resets state.
+        assert!(defer_if_busy(false, 0, 0, &mut pending, &mut deferred_s, 60));
+        assert!(!pending);
+        assert_eq!(deferred_s, 0);
+        // Hard upper bound at 60 s fires even when pipelines remain busy.
+        for _ in 0..60 {
+            assert!(!defer_if_busy(true, 1, 1, &mut pending, &mut deferred_s, 60));
+        }
+        assert_eq!(deferred_s, 60);
+        assert!(defer_if_busy(false, 1, 1, &mut pending, &mut deferred_s, 60));
+        assert!(!pending);
+        assert_eq!(deferred_s, 0);
+    }
+
+    #[test]
     fn warming_is_on_for_nvidia_on_windows_unless_asked() {
-        assert!(decide_warm(None, true, false));
-        assert!(!decide_warm(None, true, true));
-        assert!(!decide_warm(None, false, false));
-        assert!(!decide_warm(Some("auto"), false, false));
-        assert!(decide_warm(Some(" ON "), false, true));
-        assert!(!decide_warm(Some("0"), true, false));
-        assert!(!decide_warm(Some("no"), true, false));
         assert_eq!(effective_warm_mode(None, true, false), Some(WarmMode::Auto));
         assert_eq!(effective_warm_mode(None, true, true), None);
         assert_eq!(effective_warm_mode(None, false, false), None);
@@ -1244,14 +1267,11 @@ mod tests {
 
     #[test]
     fn startup_actions_check_only_the_ram_needed_for_the_probe() {
-        let mut state = TrimState { done: Vec::new(), allow_inline: true };
+        let state = TrimState { done: Vec::new() };
         let views = [cache_view(LARGE_VIEW)];
         let no_check = |_| panic!("unexpected RAM check");
         let remaining = Some(2u64 << 30);
         assert_eq!(state.begin_warm(WarmMode::Auto, &views, Some(0), no_check), WarmAction::Clamp);
-        assert!(!state.allow_inline);
-        assert_eq!(state.begin_warm(WarmMode::Off, &views, None, no_check), WarmAction::Trim);
-        assert_eq!(state.begin_warm(WarmMode::Off, &[], None, no_check), WarmAction::Skip);
         assert_eq!(state.begin_warm(WarmMode::On, &views, remaining, no_check), WarmAction::Probe);
         assert_eq!(state.begin_warm(WarmMode::On, &[], None, no_check), WarmAction::Probe);
         assert_eq!(state.begin_warm(WarmMode::Auto, &views, None, no_check), WarmAction::ProbeMapped);
@@ -1265,8 +1285,7 @@ mod tests {
                 assert_eq!(bytes, remaining);
                 fits
             });
-            assert_eq!(action, if fits { WarmAction::ProbeMapped } else { WarmAction::ClampOnWorkers });
-            assert!(!state.allow_inline);
+            assert_eq!(action, if fits { WarmAction::ProbeMapped } else { WarmAction::Skip });
         }
     }
 
@@ -1301,50 +1320,27 @@ mod tests {
     }
 
     #[test]
-    fn live_probe_blocks_trimming_and_skipped_probe_keeps_workers() {
+    fn live_probe_blocks_trimming_and_retrim_all() {
         let _serial = STARTUP_TEST.lock().unwrap();
-        let mut state = STATE.lock().unwrap();
         let guard = ProbeGuard::begin(&PROBING);
-        state.done.push(cache_view(1 << 30));
-        state.allow_inline = true;
-        assert!(!state.publish_warm());
-        assert!(!warm_mapped());
-        drop(state);
         assert!(lock_for_trim().is_none(), "no take_out during CRC walk");
+        // Must return immediately without touching working set while probing.
+        retrim_all();
         drop(guard);
-        let mut state = lock_for_trim().unwrap();
-        assert!(state.publish_warm());
-        assert!(warm_mapped());
-        state.allow_inline = false;
-        assert!(!state.publish_warm(), "a later trim cannot override a skipped probe");
-        assert!(!warm_mapped());
-        state.done.clear();
+        assert!(lock_for_trim().is_some());
     }
 
     #[test]
-    fn disabled_and_low_ram_starts_leave_the_clamp_to_the_startup_hold() {
+    fn trim_disabled_and_low_ram_starts_skip_warm_and_trim() {
         let _serial = STARTUP_TEST.lock().unwrap();
-        let off = WarmMode::parse(Some("0"));
-        // A panic on the probe worker would be reported as a failed compile.
-        // Observe any unexpected call on the test thread instead.
         static CALLED: AtomicBool = AtomicBool::new(false);
         let unexpected = || CALLED.swap(true, Ordering::Relaxed);
         let no_trim = |_: &CacheView| panic!("unexpected trim");
         let no_files = || panic!("unexpected inventory");
-        assert!(!warm_views(off, Vec::new, no_files, |_| panic!(), unexpected, unexpected, no_trim));
-        assert!(!warm_views(WarmMode::Auto, Vec::new, no_files, |_| false, unexpected, unexpected, no_trim));
-        // Off still trims existing mappings without opening the inline gate.
-        assert!(warm_views(
-            off,
-            || vec![cache_view(LARGE_VIEW)],
-            no_files,
-            |_| panic!(),
-            unexpected,
-            unexpected,
-            |_| 0,
-        ));
+        let no_scan = || panic!("unexpected scan");
+        assert!(!warm_views(WarmMode::Auto, false, no_scan, no_files, |_| panic!(), unexpected, unexpected, no_trim));
+        assert!(!warm_views(WarmMode::Auto, true, Vec::new, no_files, |_| false, unexpected, unexpected, no_trim));
         assert!(!CALLED.load(Ordering::Relaxed));
-        assert!(!warm_mapped());
         lock_for_trim().unwrap().done.clear();
     }
 
@@ -1374,6 +1370,7 @@ mod tests {
         lock_for_trim().unwrap().done.push(first.clone());
         let changed = warm_views(
             WarmMode::Auto,
+            true,
             || {
                 scans += 1;
                 if second.load(Ordering::Acquire) {
@@ -1390,7 +1387,6 @@ mod tests {
                 assert_ne!(std::thread::current().id(), caller);
                 assert!(STATE.try_lock().is_ok(), "no trim lock across driver calls");
                 assert!(lock_for_trim().is_none(), "no take_out while the clamp maps DXCache");
-                assert!(!warm_mapped());
                 mapped.store(true, Ordering::Release);
                 true
             },
@@ -1402,15 +1398,11 @@ mod tests {
         assert!(changed);
         assert_eq!(scans, 2);
         assert_eq!(trimmed, [16 << 30]);
-        assert!(warm_mapped());
-        let mut state = lock_for_trim().unwrap();
-        state.done.clear();
-        state.allow_inline = false;
-        assert!(!state.publish_warm());
+        lock_for_trim().unwrap().done.clear();
     }
 
     #[test]
-    fn mapped_auto_probes_a_second_file_only_with_headroom_and_keeps_low_ram_on_workers() {
+    fn mapped_auto_probes_a_second_file_only_with_headroom_and_skips_low_ram() {
         let _serial = STARTUP_TEST.lock().unwrap();
         for fits in [false, true] {
             let probed = std::sync::Arc::new(AtomicBool::new(false));
@@ -1421,6 +1413,7 @@ mod tests {
             let mut trimmed = Vec::new();
             let changed = warm_views(
                 WarmMode::Auto,
+                true,
                 || {
                     scans += 1;
                     let mut views = vec![cache_view(LARGE_VIEW)];
@@ -1450,26 +1443,26 @@ mod tests {
                     0
                 },
             );
-            assert!(changed);
-            assert_eq!(scans, 2);
-            assert!(clamped.load(Ordering::Acquire));
+            assert_eq!(changed, fits);
+            assert_eq!(scans, if fits { 2 } else { 1 });
+            assert_eq!(clamped.load(Ordering::Acquire), fits);
             assert_eq!(probed.load(Ordering::Acquire), fits);
             assert!(!is_probing());
-            assert_eq!(trimmed, [LARGE_VIEW, 2 * LARGE_VIEW]);
-            let mut state = lock_for_trim().unwrap();
-            assert_eq!(state.allow_inline, fits);
-            assert_eq!(state.publish_warm(), fits);
-            state.done.clear();
-            state.allow_inline = false;
-            assert!(!state.publish_warm());
+            if fits {
+                assert_eq!(trimmed, [LARGE_VIEW, 2 * LARGE_VIEW]);
+            } else {
+                assert!(trimmed.is_empty());
+            }
+            lock_for_trim().unwrap().done.clear();
         }
     }
 
     #[test]
-    fn failed_clamp_restores_trims_and_keeps_inline_compiles_disabled() {
+    fn failed_clamp_restores_trims() {
         let _serial = STARTUP_TEST.lock().unwrap();
         assert!(warm_views(
             WarmMode::Auto,
+            true,
             || vec![cache_view(LARGE_VIEW)],
             || Some(Vec::new()),
             |_| panic!(),
@@ -1477,9 +1470,8 @@ mod tests {
             || false,
             |_| 0,
         ));
-        let mut state = lock_for_trim().unwrap();
-        assert!(!state.publish_warm());
-        state.done.clear();
+        assert!(lock_for_trim().is_some());
+        lock_for_trim().unwrap().done.clear();
     }
 
     #[test]
@@ -1528,7 +1520,7 @@ mod tests {
         let second = named_view(0x9000_0000, 2 << 30);
         let fresh = [&first, &second];
         let mut seen = Vec::new();
-        assert_eq!(trim_views(&mut done, &fresh, false, |v| {
+        assert_eq!(trim_views(&mut done, &fresh, |v| {
             seen.push(v.base);
             0
         }), 0);
@@ -1536,22 +1528,8 @@ mod tests {
         assert_eq!(done.len(), 2);
         // Already done views are filtered out by the caller.
         assert!(done.contains(&first) && done.contains(&second));
-        let skipped = trim_views(&mut done, &[], false, |_| panic!("already taken out"));
+        let skipped = trim_views(&mut done, &[], |_| panic!("already taken out"));
         assert_eq!(skipped, 0);
-    }
-
-    #[test]
-    fn retrim_visits_earlier_views_after_the_fresh_ones() {
-        let mut done = vec![named_view(0x1000_0000, 8 << 30)];
-        let fresh = named_view(0x9000_0000, 2 << 30);
-        let mut seen = Vec::new();
-        let skipped = trim_views(&mut done, &[&fresh], true, |v| {
-            seen.push(v.len);
-            0
-        });
-        assert_eq!(skipped, 0);
-        assert_eq!(seen, [2 << 30, 8 << 30]);
-        assert_eq!(done.len(), 2);
     }
 
     #[test]

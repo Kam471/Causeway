@@ -204,6 +204,8 @@ pub fn run(
     // Scaleform prompts). Each look is drawn once and the served movie holds
     // all of them; nothing touched yet shows what a start picks today.
     if prompts_live {
+        let (gas, brake) = larp_hle::modules::gameinput::driving_key_caps();
+        let _ = larp_game::prompts::use_driving_key_caps(larp_game::prompts::DrivingKeyCaps { gas, brake });
         use larp_game::prompts::{Style, hook::Pick};
         use larp_hle::modules::gameinput::{LastInput, last_input, playstation_pad_present};
         if let Some(b) = build {
@@ -241,6 +243,8 @@ pub fn run(
         && std::env::var("LARP_PROMPTS").ok().is_none_or(|v| !v.trim().eq_ignore_ascii_case("playstation"))
         && let Some(b) = build
     {
+        let (gas, brake) = larp_hle::modules::gameinput::driving_key_caps();
+        let _ = larp_game::prompts::use_driving_key_caps(larp_game::prompts::DrivingKeyCaps { gas, brake });
         // SAFETY: the mapped image, before any title thread runs.
         match unsafe {
             larp_game::prompts::hook::install(

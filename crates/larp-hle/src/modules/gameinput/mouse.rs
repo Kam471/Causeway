@@ -290,6 +290,26 @@ pub(super) fn release_pointer(hwnd: *mut c_void) {
     }
 }
 
+/// Bound `(gas, brake)` virtual-key lists for keyboard driving trigger prompts.
+pub(super) fn driving_key_caps() -> (Vec<u8>, Vec<u8>) {
+    let cfg = load_config();
+    let mut gas = Vec::new();
+    let mut brake = Vec::new();
+    if cfg.move_up != 0 {
+        gas.push(cfg.move_up);
+    }
+    if cfg.right_trigger_vk != 0 && cfg.right_trigger_vk != cfg.move_up {
+        gas.push(cfg.right_trigger_vk);
+    }
+    if cfg.move_down != 0 {
+        brake.push(cfg.move_down);
+    }
+    if cfg.left_trigger_vk != 0 && cfg.left_trigger_vk != cfg.move_down {
+        brake.push(cfg.left_trigger_vk);
+    }
+    (gas, brake)
+}
+
 /// Raw mouse input for `hwnd`, again each time the focus moves to another
 /// of the process's windows (the title's, or the one the picture is shown in).
 fn register_raw_mouse(hwnd: *mut c_void) {

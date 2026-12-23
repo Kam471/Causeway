@@ -53,14 +53,11 @@ pub(crate) fn f10_open() -> bool {
     mnk::MENU_OPEN.load(Ordering::Relaxed)
 }
 mod gyro;
+mod idle;
 mod pad_tune;
 mod pad_poll;
 mod feel;
 mod haptics;
-// `ps5_feel_choice` normalizes the LARP_DS_PS5_FEEL switch for settings
-// wiring; this tree's settings/overlay modules do not call it yet.
-#[allow(unused_imports)]
-pub(crate) use feel::ps5_feel_choice;
 mod playstation;
 mod ps5_trigger;
 mod script;
@@ -132,6 +129,11 @@ pub fn dualsense_haptics_wireless() -> bool {
 
 pub fn dualsense_bluetooth_enabled() -> bool {
     haptics::bluetooth_enabled()
+}
+
+/// Measured Bluetooth DualSense input-report rate in Hz, if available.
+pub fn dualsense_bt_link_hz() -> Option<u32> {
+    playstation::bt_link_hz()
 }
 
 /// The F10 "Haptics gain" row: the actuator gain in dB, at once.
@@ -418,6 +420,11 @@ pub(crate) fn note_input(input: LastInput) {
 /// The kind of device the player used last; `None` until any input is seen.
 pub fn last_input() -> Option<LastInput> {
     LastInput::from_code(LAST_INPUT.load(Ordering::Relaxed))
+}
+
+/// Bound `(gas, brake)` virtual keys for keyboard driving trigger key-cap prompts.
+pub fn driving_key_caps() -> (Vec<u8>, Vec<u8>) {
+    mouse::driving_key_caps()
 }
 
 /// A pad of the host's (not the script, not the keyboard) has pressed
@@ -1009,13 +1016,13 @@ fn menu_shortcut_for(
     first: Option<u8>,
     photo: Option<u8>,
 ) -> Option<u8> {
-    let choice = choice.trim();
-    if choice.eq_ignore_ascii_case("legacy") {
-        // v55 gave up the cursor even with its own menu turned off.
-        return Some(0x79);
-    }
     if !enabled {
         return None;
+    }
+    let choice = choice.trim();
+    if choice.eq_ignore_ascii_case("legacy") {
+        // Explicit opt-in legacy F10 binding when the menu is enabled.
+        return Some(0x79);
     }
     let free = |vk| first != Some(vk) && photo != Some(vk);
     if choice.eq_ignore_ascii_case("f6") && free(0x75) {
@@ -1035,10 +1042,10 @@ fn the_quick_menu_respects_reserved_bindings_and_releases_unused_keys() {
     assert_eq!(key("f6", true, Some(0x79), Some(0x75)), None);
     assert_eq!(key("f6", true, None, Some(0x79)), Some(0x75));
     assert_eq!(key("", true, Some(0x79), None), None);
-    for option in ["f6", "", "f10"] {
+    assert_eq!(key("legacy", true, None, None), Some(0x79));
+    for option in ["f6", "", "f10", "legacy"] {
         assert_eq!(key(option, false, None, None), None);
     }
-    assert_eq!(key("legacy", false, None, None), Some(0x79));
 }
 
 /// The settings menu's share of a poll (`crate::settings`): the actions

@@ -82,7 +82,7 @@ test('rtx 3060 8 gb at 16:9: no frame generation, fast rt, half scale, 30 fps', 
     LARP_FRAME_GENERATION: 'off',
     LARP_RT_PRESET: '"fast"',
     LARP_UPSCALER_SCALE: '"0.5"',
-    LARP_RAY_TRACING: '"off"',
+    LARP_RAY_TRACING: '"reduced"',
     LARP_KEPT_MIPS_MB: 'off',
   })
   assert.equal(pickFrameCap(d), 30)

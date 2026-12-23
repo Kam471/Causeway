@@ -119,6 +119,14 @@ pub fn size() -> Size {
 
 /// Whether the performance overlay key is held, as last seen.
 static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the F10 settings menu is open (used by [`poll_key`] so Page Up /
+/// Page Down tab navigation never toggles the performance overlay).
+static MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Updates whether the settings menu is open (called by `larp_hle`'s input path).
+pub fn set_menu_open(open: bool) {
+    MENU_OPEN.store(open, Ordering::Relaxed);
+}
 
 /// The edge rule for [`key`] and [`prime`]: `(toggle, new_release_first)`.
 /// A configured key change primes the held state without toggling until the
@@ -136,12 +144,12 @@ pub fn edge_action(enabled: bool, release_first: bool, held_before: bool, held_n
 fn apply_key(held: bool, allow_toggle: bool) {
     let enabled = panel_key() != 0;
     let release_first = RELEASE_FIRST.load(Ordering::Acquire);
-    let before = HELD.load(Ordering::Acquire);
+    let next_held = if enabled { held } else { false };
+    let before = HELD.swap(next_held, Ordering::AcqRel);
     let (mut toggle, next_release) = edge_action(enabled, release_first, before, held);
     if !allow_toggle {
         toggle = false;
     }
-    HELD.store(if enabled { held } else { false }, Ordering::Release);
     RELEASE_FIRST.store(next_release, Ordering::Release);
     if toggle {
         trigger();
@@ -281,7 +289,12 @@ fn poll_key() {
     };
     if ours {
         // SAFETY: as above.
-        key(unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0);
+        let held = unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0;
+        if MENU_OPEN.load(Ordering::Relaxed) && matches!(vk, 0x21 | 0x22) {
+            prime(held);
+        } else {
+            key(held);
+        }
     }
 }
 

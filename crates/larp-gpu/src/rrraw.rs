@@ -50,6 +50,7 @@ const TRACE_VERTEX: u64 = 0x66d4_8483_2187_660b;
 const TRACE_PIXEL: [u64; 2] = [0xb0b1_3939_3368_8a5a, 0x791a_92af_b55b_daf6];
 const TRACES_KEPT: usize = 8;
 const READBACKS_KEPT: usize = 8;
+const PREPASS_RAYS_KEPT: usize = 4;
 
 pub(crate) const SIBLING_ABSENT: &str = "sibling_absent";
 const FRAME_UNREADABLE: &str = "the frame constants are unreadable";
@@ -91,30 +92,51 @@ impl BootView {
 
 struct Seen {
     rays: PerToken<Result<Arc<HostTexture>, &'static str>>,
-    boot_prepass_rays: Option<(BootFrame, Arc<HostTexture>, [u32; 2])>,
+    boot_prepass_rays: Vec<(BootFrame, Arc<HostTexture>, [u32; 2])>,
     boot_rays: Option<(u64, [u32; 2], ID3D12Resource)>,
     boot_views: Vec<BootView>,
     traces: Vec<Traced>,
     readbacks: Vec<energy::WordReadback>,
+    prev_camera: Option<(u64, hit::Camera)>,
 }
 
 impl Seen {
-    fn take_boot_prepass_rays(&mut self, frame: BootFrame) -> Option<(BootFrame, Arc<HostTexture>, [u32; 2])> {
-        if self.boot_prepass_rays.as_ref().is_some_and(|(pending, _, _)| *pending == frame) {
-            self.boot_prepass_rays.take()
-        } else {
-            None
+    fn remember_boot_prepass_rays(&mut self, frame: BootFrame, rays: Arc<HostTexture>, grid: [u32; 2]) {
+        self.boot_prepass_rays.retain(|(pending, _, _)| pending.generation == frame.generation);
+        if let Some(entry) = self.boot_prepass_rays.iter_mut().find(|(pending, _, _)| *pending == frame) {
+            entry.1 = rays;
+            entry.2 = grid;
+            return;
         }
+        while self.boot_prepass_rays.len() >= PREPASS_RAYS_KEPT {
+            self.boot_prepass_rays.remove(0);
+        }
+        self.boot_prepass_rays.push((frame, rays, grid));
+    }
+
+    fn take_boot_prepass_rays(&mut self, frame: BootFrame) -> Option<(BootFrame, Arc<HostTexture>, [u32; 2])> {
+        let at = self.boot_prepass_rays.iter().position(|(pending, _, _)| *pending == frame)?;
+        Some(self.boot_prepass_rays.remove(at))
+    }
+
+    fn swap_prev_camera(&mut self, generation: u64, current: hit::Camera, eval_reset: bool) -> Option<hit::Camera> {
+        let previous = self
+            .prev_camera
+            .filter(|(saved_gen, _)| !eval_reset && *saved_gen == generation)
+            .map(|(_, cam)| cam);
+        self.prev_camera = Some((generation, current));
+        previous
     }
 }
 
 static SEEN: Mutex<Seen> = Mutex::new(Seen {
     rays: PerToken::new(),
-    boot_prepass_rays: None,
+    boot_prepass_rays: Vec::new(),
     boot_rays: None,
     boot_views: Vec::new(),
     traces: Vec::new(),
     readbacks: Vec::new(),
+    prev_camera: None,
 });
 static PREPARED: AtomicBool = AtomicBool::new(false);
 static EVAL_RAW: AtomicBool = AtomicBool::new(false);
@@ -369,7 +391,8 @@ pub(crate) fn resolve_gpu_constant_slice<const N: usize>(
         && (taken || shadow.only_held() || card_written || !matches!(view, View::Constant(..)))
     {
         use crate::askwhy::{Ask, Who};
-        let offset = shadow.offset_in(address)?;
+        shadow.offset_in(address)?;
+        let offset = shadow.buffer_offset(address);
         if !offset.is_multiple_of(4) || shadow.left(address) < len {
             return None;
         }
@@ -433,7 +456,9 @@ fn stable_texture(extent: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resourc
         )
     }
     .map_err(|_| "creating a raw reflection texture failed")?;
-    resource.ok_or("creating a raw reflection texture returned no resource")
+    let resource = resource.ok_or("creating a raw reflection texture returned no resource")?;
+    crate::hostmem::committed(crate::hostmem::Pool::Sharpen, &heap, &resource);
+    Ok(resource)
 }
 
 /// Leaves the reserved texture in its read state between submitted lists.
@@ -572,7 +597,7 @@ fn surface_capture_frame(boot: Option<BootFrame>, lookup: Lookup<'_>) -> Option<
         return None;
     }
     match boot {
-        Some(_) => surfaces::capture_key(),
+        Some(frame) => surfaces::capture_key_for(frame),
         None => Some(surfaces::FrameKey::Legacy(state::frame_of(token))),
     }
 }
@@ -697,7 +722,7 @@ fn remember_boot_prepass(frame: BootFrame, render: [u32; 2], lookup: Lookup<'_>)
     let grid = trace_grid(render);
     let rays = input(lookup, RAYS, "the opaque ray words are unavailable")?;
     // Cull rewrites the ray words in place. Keep the source until that dispatch.
-    seen().boot_prepass_rays = Some((frame, rays.copy, grid));
+    seen().remember_boot_prepass_rays(frame, rays.copy, grid);
     Ok(())
 }
 
@@ -1378,6 +1403,35 @@ fn hit_chain(
     record_surface_chain(list, &trace, depth, diffuse_albedo, targets, jitter, token, Some(surfaces::FrameKey::Legacy(frame)))
 }
 
+/// Motion-vector input for optional `SpecularMotionVectors` generation inside `record_surface_chain_with_motion`.
+pub(crate) struct ChainMotionInput<'a> {
+    pub primary_motion: &'a ID3D12Resource,
+    pub motion_scale_uv: [f32; 2],
+    pub eval_reset: bool,
+    pub generation: u64,
+}
+
+pub(crate) fn parse_specmv_env(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+/// Opt-in via `LARP_RR_RAW_SPECMV=1` (or `token.knobs.specmv` on diagnostics builds).
+/// Defaults OFF until live-game MV sign and NGX `DLSS.Input.SpecularMotionVectors` parameter name are confirmed.
+pub(crate) fn specmv_enabled(token: Token) -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let env_on = *ENV.get_or_init(|| {
+        let on = parse_specmv_env(std::env::var("LARP_RR_RAW_SPECMV").ok().as_deref());
+        if on {
+            tracing::info!("LARP_RR_RAW_SPECMV=1: specular motion vector generation enabled (opt-in)");
+        }
+        on
+    });
+    token.knobs.specmv || env_on
+}
+
 /// Records the optional layers with the matched trace's frame key and keeps their
 /// title-resource transitions active until all guide passes have been recorded.
 pub(crate) fn record_surface_chain(
@@ -1390,16 +1444,52 @@ pub(crate) fn record_surface_chain(
     token: Token,
     key: Option<surfaces::FrameKey>,
 ) -> Result<(), &'static str> {
+    record_surface_chain_with_motion(list, trace, depth, diffuse_albedo, targets, jitter, token, key, None)
+        .map(|_| ())
+}
+
+/// Like [`record_surface_chain`], optionally computing `SpecularMotionVectors`
+/// when `LARP_RR_RAW_SPECMV=1` (or `token.knobs.specmv`) and a previous camera exists.
+pub(crate) fn record_surface_chain_with_motion(
+    list: &HostList,
+    trace: &hit::Matched,
+    depth: &ID3D12Resource,
+    diffuse_albedo: &ID3D12Resource,
+    targets: guides::Targets<'_>,
+    jitter: [f32; 2],
+    token: Token,
+    key: Option<surfaces::FrameKey>,
+    motion_input: Option<ChainMotionInput<'_>>,
+) -> Result<Option<ID3D12Resource>, &'static str> {
     let render = trace.view.render;
     let surface_guides = token.raw && token.knobs.guides;
     let held = key.filter(|_| surface_guides).map(surfaces::take_for_eval).unwrap_or_default();
     let policy = if surface_guides { surfaces::GuidePolicy::Surfaces } else { surfaces::GuidePolicy::Off };
     let mut layers = held.layers(list, surfaces::Scene { depth, render, grid: trace.grid, diffuse_albedo, policy });
-    let inputs = ChainInputs { water: layers.water.take(), glass: layers.glass.take(), motion: None };
+    let prev_camera = motion_input
+        .as_ref()
+        .filter(|_| specmv_enabled(token))
+        .and_then(|input| {
+            guides::specular_motion::prepare().ok()?;
+            seen().swap_prev_camera(input.generation, trace.camera, input.eval_reset)
+        });
+    let motion = motion_input
+        .as_ref()
+        .zip(prev_camera.as_ref())
+        .map(|(input, previous)| guides::ChainMotion {
+            primary_motion: input.primary_motion,
+            previous,
+            motion_scale_uv: input.motion_scale_uv,
+            hit_binding: guides::specular_motion::HitBinding::Keep,
+        });
+    let inputs = ChainInputs { water: layers.water.take(), glass: layers.glass.take(), motion };
     let (water, glass) = (inputs.water.is_some(), inputs.glass.is_some());
     let result = record_chain(list, trace, depth, targets, render, jitter, token.serial, inputs);
     drop(layers);
-    result.map(|_| surfaces::note_recorded(water, glass))
+    result.map(|output| {
+        surfaces::note_recorded(water, glass);
+        output.motion.map(|bindings| bindings.motion)
+    })
 }
 
 /// Optional surface plans share the same trace, scene depth and output textures.
@@ -1459,11 +1549,12 @@ pub(crate) fn clear() {
     guides::clear();
     let mut seen = seen();
     seen.rays.clear();
-    seen.boot_prepass_rays = None;
+    seen.boot_prepass_rays.clear();
     seen.boot_rays = None;
     seen.boot_views.clear();
     seen.traces.clear();
     seen.readbacks.clear();
+    seen.prev_camera = None;
     EVAL_RAW.store(false, Relaxed);
 }
 
@@ -1652,7 +1743,7 @@ mod tests {
         let cull = host.new_list().unwrap();
         assert!(!boot_dispatched(&cull, frame, Role::Cull, &forbidden));
         assert!(!cull.untouched(), "the matching Cull records the copy");
-        assert!(seen().boot_prepass_rays.is_none());
+        assert!(seen().boot_prepass_rays.is_empty());
         let (snapshot, title) = boot_opaque_rays(&cull, frame, render).unwrap();
         assert_ne!(snapshot, source.texture);
         assert!(title.is_none());
@@ -1663,7 +1754,7 @@ mod tests {
         let (live, title) = boot_opaque_rays(&other, next, render).unwrap();
         assert_eq!(live, source.texture);
         assert!(Arc::ptr_eq(&title.unwrap(), &source));
-        assert!(seen().boot_prepass_rays.is_none(), "Resolve consumes the pending source");
+        assert!(seen().boot_prepass_rays.is_empty(), "Resolve consumes the pending source");
         assert!(!boot_dispatched(&other, next, Role::Cull, &forbidden));
         assert!(other.untouched(), "Resolve avoids a snapshot when Cull was skipped");
         cull.close();
@@ -1815,7 +1906,7 @@ mod tests {
         let slice = frame.gpu().unwrap();
         let backing = crate::shadow::find_ahead(address as u64 + 12, FRAME_BYTES as u64).unwrap();
         assert_eq!(slice.resource, &backing.buffer);
-        assert_eq!(slice.offset, backing.offset_in(address as u64 + 12).unwrap());
+        assert_eq!(slice.offset, backing.buffer_offset(address as u64 + 12));
         assert_eq!(slice.size, FRAME_BYTES as u32);
         assert!(resolve_gpu_constant_slice::<FRAME_BYTES>(&list, Some(View::Constant(address as u64 + 1, 0x340))).is_none());
         assert!(resolve_gpu_constant_slice::<FRAME_BYTES>(&list, Some(View::Constant(address as u64, 8))).is_none());
@@ -1855,5 +1946,90 @@ mod tests {
         assert_eq!([float(&bytes, 0x190), float(&bytes, 0x90)], [1.5, 0.25]);
         assert_eq!(float(&bytes, 0x74).to_bits(), 9, "an integer word survives the float carrier bit for bit");
         assert_ne!(word(&bytes, FRAME_VALUE - 4), 0xdead_beef, "the control: the neighbouring word is not the frame value");
+    }
+
+    #[test]
+    fn rr_raw_boot_prepass_rays_keeps_multiple_frames_bounded_at_four() {
+        let tex = stable_texture([2, 2], DXGI_FORMAT_R32_UINT).unwrap();
+        let make = |sequence, generation| BootFrame {
+            sequence,
+            generation,
+            id: sequence,
+            token: Token::STOCK,
+        };
+        let copy = || Arc::new(HostTexture::new_for_test(tex.clone(), crate::barriers::LAYOUT_COMMON));
+        let mut s = Seen {
+            rays: PerToken::new(),
+            boot_prepass_rays: Vec::new(),
+            boot_rays: None,
+            boot_views: Vec::new(),
+            traces: Vec::new(),
+            readbacks: Vec::new(),
+            prev_camera: None,
+        };
+        let f1 = make(1, 1);
+        let f2 = make(2, 1);
+        let f3 = make(3, 1);
+        let f4 = make(4, 1);
+        let f5 = make(5, 1);
+        let c1 = copy();
+        let c2 = copy();
+        s.remember_boot_prepass_rays(f1, c1.clone(), [2, 2]);
+        s.remember_boot_prepass_rays(f2, c2.clone(), [4, 4]);
+        // Concurrent frame f2 must not overwrite f1.
+        assert_eq!(s.boot_prepass_rays.len(), 2);
+        s.remember_boot_prepass_rays(f3, copy(), [2, 2]);
+        s.remember_boot_prepass_rays(f4, copy(), [2, 2]);
+        s.remember_boot_prepass_rays(f5, copy(), [2, 2]);
+        // Bounded at PREPASS_RAYS_KEPT (4); oldest (f1) evicted.
+        assert_eq!(s.boot_prepass_rays.len(), PREPASS_RAYS_KEPT);
+        assert!(s.take_boot_prepass_rays(f1).is_none());
+        let taken = s.take_boot_prepass_rays(f2).expect("f2 preserved");
+        assert!(Arc::ptr_eq(&taken.1, &c2));
+        assert_eq!(taken.2, [4, 4]);
+        // Consuming f2 removes it without disturbing f3..f5.
+        assert!(s.take_boot_prepass_rays(f2).is_none());
+        assert_eq!(s.boot_prepass_rays.len(), 3);
+        // Retired generation pruned on next insert.
+        let next_gen = make(1, 2);
+        s.remember_boot_prepass_rays(next_gen, copy(), [2, 2]);
+        assert_eq!(s.boot_prepass_rays.len(), 1);
+        assert!(s.take_boot_prepass_rays(next_gen).is_some());
+    }
+
+    #[test]
+    fn rr_raw_specmv_defaults_opt_in_and_resets_prev_camera_on_gen_or_reset() {
+        assert!(!parse_specmv_env(None));
+        assert!(!parse_specmv_env(Some("")));
+        assert!(!parse_specmv_env(Some("0")));
+        assert!(!parse_specmv_env(Some("off")));
+        for on in ["1", "on", "ON", " true ", "yes"] {
+            assert!(parse_specmv_env(Some(on)), "{on:?}");
+        }
+        let identity = std::array::from_fn(|r| std::array::from_fn(|c| f32::from(u8::from(r == c))));
+        let cam = |x| hit::Camera {
+            world_to_view: identity,
+            view_to_world: identity,
+            position: [x, 0.0, 0.0],
+            projection: identity,
+            jitter: [0.0; 2],
+        };
+        let mut s = Seen {
+            rays: PerToken::new(),
+            boot_prepass_rays: Vec::new(),
+            boot_rays: None,
+            boot_views: Vec::new(),
+            traces: Vec::new(),
+            readbacks: Vec::new(),
+            prev_camera: None,
+        };
+        assert!(s.swap_prev_camera(1, cam(1.0), false).is_none());
+        assert_eq!(s.swap_prev_camera(1, cam(2.0), false).unwrap().position[0], 1.0);
+        // Eval reset clears previous camera while keeping current for the next frame.
+        assert!(s.swap_prev_camera(1, cam(3.0), true).is_none());
+        assert_eq!(s.swap_prev_camera(1, cam(4.0), false).unwrap().position[0], 3.0);
+        // Generation change resets previous camera.
+        assert!(s.swap_prev_camera(2, cam(5.0), false).is_none());
+        assert_eq!(s.swap_prev_camera(2, cam(6.0), false).unwrap().position[0], 5.0);
     }
 }

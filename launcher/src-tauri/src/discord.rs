@@ -58,6 +58,7 @@ pub fn clean_text(text: &str, max: usize) -> String {
 }
 
 /// A mission name made safe for a status line: no control characters, 64 characters at most.
+#[cfg(test)]
 pub fn clean_mission(mission: &str) -> String {
     clean_text(mission, 64)
 }

@@ -7,7 +7,8 @@
 
 use std::borrow::Cow;
 use std::ffi::{CStr, CString};
-use std::sync::{Arc, LazyLock, OnceLock, RwLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 
 use larp_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -695,6 +696,63 @@ impl Stage {
     }
 }
 
+/// Serializes the first `SetPipelineState` of each host PSO across threads.
+///
+/// With deferred lists several translation threads can bind the same new PSO
+/// at the same moment. On NVIDIA drivers two concurrent first binds of one PSO
+/// can race on internal driver state (`nvwgf2umx.dll` crash or `0xC0000409`
+/// fast-fail). One thread binds first while others for that PSO wait; every
+/// later bind skips the lock after a single acquire load. Striped by PSO
+/// address so unrelated first binds stay parallel (ported from VIctory-MA
+/// `d6e5ab1f`). `LARP_PSO_FIRST_BIND_LOCK=0` disables it.
+#[derive(Default)]
+pub(crate) struct FirstBind(AtomicBool);
+
+const FIRST_BIND_STRIPES: usize = 64;
+
+static FIRST_BIND_LOCKS: [Mutex<()>; FIRST_BIND_STRIPES] =
+    [const { Mutex::new(()) }; FIRST_BIND_STRIPES];
+
+fn first_bind_lock_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        parse_first_bind_lock(std::env::var("LARP_PSO_FIRST_BIND_LOCK").ok().as_deref())
+    })
+}
+
+fn parse_first_bind_lock(raw: Option<&str>) -> bool {
+    !raw.map(str::trim).is_some_and(|v| {
+        ["0", "off", "false", "no"]
+            .iter()
+            .any(|off| v.eq_ignore_ascii_case(off))
+    })
+}
+
+fn first_bind_stripe(key: usize) -> usize {
+    let mixed = (key as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (mixed >> 58) as usize & (FIRST_BIND_STRIPES - 1)
+}
+
+impl FirstBind {
+    pub(crate) fn run<R>(&self, key: usize, bind: impl FnOnce() -> R) -> R {
+        if self.0.load(std::sync::atomic::Ordering::Acquire) || !first_bind_lock_enabled() {
+            return bind();
+        }
+        self.run_locked(key, bind)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn run_locked<R>(&self, key: usize, bind: impl FnOnce() -> R) -> R {
+        let _held = FIRST_BIND_LOCKS[first_bind_stripe(key)]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let result = bind();
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+        result
+    }
+}
+
 pub(crate) struct HostPipeline {
     /// Whether its program is one of the hair colour-table resolves, which
     /// name the two colour textures whose uploads are snapshotted at
@@ -739,6 +797,8 @@ pub(crate) struct HostPipeline {
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
+    /// Whether any thread has finished binding the PSO yet ([`FirstBind`]).
+    pub(crate) first_bind: FirstBind,
 }
 
 /// `LARP_REFUSE_PIPELINES=<hash>[:all],...` (a test switch): the compute programs whose
@@ -1280,6 +1340,7 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
                 card_name: std::sync::OnceLock::new(),
+                first_bind: FirstBind::default(),
             });
         }
         let (root, mut root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
@@ -1371,6 +1432,7 @@ impl HostPipeline {
                 sample_mask: u32::MAX,
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
+                first_bind: FirstBind::default(),
             });
         }
         let Some(g) = g else {
@@ -1440,6 +1502,7 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
                 card_name: std::sync::OnceLock::new(),
+                first_bind: FirstBind::default(),
             });
         }
 
@@ -1579,6 +1642,7 @@ impl HostPipeline {
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
             card_name: std::sync::OnceLock::new(),
+            first_bind: FirstBind::default(),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
@@ -2738,5 +2802,25 @@ mod tests {
         g.inputs.clear();
         g.targets.NumRenderTargets = 0;
         assert!(!g.screen_pass(), "no target: a depth-only pass");
+    }
+
+    #[test]
+    fn first_bind_lock_parses_and_stripes() {
+        assert!(parse_first_bind_lock(None));
+        assert!(parse_first_bind_lock(Some("")));
+        assert!(parse_first_bind_lock(Some("1")));
+        assert!(!parse_first_bind_lock(Some("0")));
+        assert!(!parse_first_bind_lock(Some(" off ")));
+        assert!(!parse_first_bind_lock(Some("FALSE")));
+        assert!(!parse_first_bind_lock(Some("no")));
+        for i in 0..256 {
+            assert!(first_bind_stripe(i * 16) < FIRST_BIND_STRIPES);
+        }
+        let fb = FirstBind::default();
+        assert!(!fb.0.load(std::sync::atomic::Ordering::Acquire));
+        let first = fb.run(0x1000, || 42);
+        assert_eq!(first, 42);
+        assert!(fb.0.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(fb.run(0x1000, || 99), 99);
     }
 }

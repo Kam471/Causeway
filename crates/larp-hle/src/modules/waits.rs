@@ -31,7 +31,7 @@ extern "system" fn sleep_from(ms: u32, caller: usize) {
 // is applied only after HostPolicy permits the import, so a denied DLL stays
 // denied and the import keeps host provenance.
 pub mod spin_floor {
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
     use windows_sys::Win32::System::Threading::{
         CRITICAL_SECTION, EnterCriticalSection, GetCurrentProcess, GetProcessAffinityMask,
@@ -45,7 +45,10 @@ pub mod spin_floor {
     static FLOOR: AtomicU32 = AtomicU32::new(0);
     static AVAILABLE: AtomicU32 = AtomicU32::new(0);
     const RECORDERS: u32 = 8;
-    static TRACKING: AtomicBool = AtomicBool::new(false);
+
+    fn has_headroom(logical: u32) -> bool {
+        logical > UPDATE_RESERVE.saturating_add(RECORDERS)
+    }
 
     pub(super) fn configure() {
         static INIT: std::sync::Once = std::sync::Once::new();
@@ -78,6 +81,13 @@ pub mod spin_floor {
         let logical = mask
             .count_ones()
             .min(crate::modules::placement::effective_title_threads() as u32);
+        if !has_headroom(logical) {
+            tracing::info!(
+                logical_processors = logical,
+                "title critical-section spin floor inactive: not enough logical processors beyond update + recorder reserve"
+            );
+            return;
+        }
         AVAILABLE.store(logical, Relaxed);
         let floor = larp_gpu::cpus::pause_calibrated_spins(floor);
         FLOOR.store(floor, Relaxed);
@@ -111,12 +121,7 @@ pub mod spin_floor {
             return 0;
         }
         // Causeway has no run-phase detour: reserve all eight recorders.
-        let rendering = true;
-        let tracked = TRACKING.load(Relaxed);
-        if rendering && !tracked {
-            TRACKING.store(true, Relaxed);
-        }
-        allowed(floor, original, AVAILABLE.load(Relaxed), RECORDERS, !tracked || rendering)
+        allowed(floor, original, AVAILABLE.load(Relaxed), RECORDERS, true)
     }
 
     /// Apply only after HostPolicy permits the underlying import, preserving
@@ -237,6 +242,8 @@ pub mod spin_floor {
             assert_eq!(allowed(1500, 0, 10, 1, false), 0);
             assert_eq!(allowed(1500, 2, 24, 8, false), 0);
             assert_eq!(allowed(0, 0, 16, 1, true), 0);
+            assert!(!has_headroom(18));
+            assert!(has_headroom(19));
         }
     }
 }

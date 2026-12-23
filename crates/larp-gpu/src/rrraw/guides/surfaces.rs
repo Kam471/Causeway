@@ -507,6 +507,16 @@ pub(crate) fn capture_key() -> Option<FrameKey> {
     SUBMITTED.get().or_else(|| TRANSLATING.get()).or_else(render_key)
 }
 
+/// Resolves the surface capture key for a specific `BootFrame`, falling back
+/// to the frame's own `(generation, sequence)` instead of global `RENDER_SEQUENCE`
+/// on direct-recording lists where TLS `SUBMITTED`/`TRANSLATING` keys are absent.
+pub(crate) fn capture_key_for(frame: state::BootFrame) -> Option<FrameKey> {
+    SUBMITTED.get().or_else(|| TRANSLATING.get()).or(Some(FrameKey::Boot {
+        generation: frame.generation,
+        sequence: frame.sequence,
+    }))
+}
+
 pub(crate) type PrefixLayouts = Vec<(Arc<HostTexture>, Option<u32>)>;
 
 fn prefix_layout0(layouts: &PrefixLayouts, copy: &Arc<HostTexture>) -> Option<u32> {
@@ -514,8 +524,21 @@ fn prefix_layout0(layouts: &PrefixLayouts, copy: &Arc<HostTexture>) -> Option<u3
 }
 
 pub(in crate::rrraw) fn ordered_layout0(list: &HostList, copy: &Arc<HostTexture>) -> Option<u32> {
-    let prefix = PREFIX_LAYOUTS.with(|layouts| layouts.borrow().as_ref().and_then(|layouts| prefix_layout0(layouts, copy)));
-    list.ordered_layout0(copy, prefix)
+    let has_prefix = PREFIX_LAYOUTS.with(|layouts| layouts.borrow().is_some());
+    let prefix = PREFIX_LAYOUTS.with(|layouts| {
+        layouts
+            .borrow()
+            .as_ref()
+            .and_then(|layouts| prefix_layout0(layouts, copy))
+    });
+    let ordered = list.ordered_layout0(copy, prefix);
+    if has_prefix || copy.pooled() {
+        ordered
+    } else {
+        // Causeway's direct-recording lists do not install PREFIX_LAYOUTS via
+        // `submitted()`, so resolve cross-list layouts via `guide_layout_of_now`.
+        ordered.or_else(|| list.guide_layout_of_now(copy, 0))
+    }
 }
 
 pub(crate) fn submitted<T>(key: FrameKey, layouts: Arc<PrefixLayouts>, run: impl FnOnce() -> T) -> T {
@@ -734,7 +757,11 @@ fn lookup_frame(frames: &mut Vec<(FrameKey, Held)>, frame: FrameKey, consume: bo
     let Some(at) = frames.iter().position(|(key, _)| *key == frame) else {
         return Held::default();
     };
-    if consume { frames.remove(at).1 } else { frames[at].1.clone() }
+    if consume {
+        frames.remove(at).1
+    } else {
+        frames[at].1.clone()
+    }
 }
 
 pub(crate) fn take(frame: FrameKey) -> Held {
@@ -751,7 +778,7 @@ pub(crate) fn take(frame: FrameKey) -> Held {
 }
 
 /// A Beer evaluate consumes only the submitted app frame (or earlier passes of
-/// its own list). Captures after this evaluate cannot be charged to it.
+/// its own list). Captures from earlier or later frames are never substituted.
 pub(crate) fn take_for_eval(frame: FrameKey) -> Held {
     if matches!(frame, FrameKey::Legacy(_)) {
         return take(frame);
@@ -1182,6 +1209,168 @@ mod tests {
         });
         producer.close();
         evaluate.close();
+    }
+
+    #[test]
+    fn rrraw_surfaces_ordered_layout_resolves_cross_list_without_prefix() {
+        let host = crate::host::host().unwrap();
+        let producer = host.new_list().unwrap();
+        let evaluate = host.new_list().unwrap();
+        let resource = crate::rrraw::stable_texture([8, 4], DXGI_FORMAT_R16G16_FLOAT).unwrap();
+        let copy = Arc::new(HostTexture::new_for_test(resource, barriers::LAYOUT_UNDEFINED));
+        let [mut barrier, _] =
+            barriers::around(&copy.texture, [0; 6], barriers::LAYOUT_UNDEFINED, barriers::ACCESS_SHADER_RESOURCE);
+        barrier.layout[1] = SHADER_RESOURCE;
+        producer.stated_all(std::slice::from_ref(&copy), &[barrier], &[(0, false)], false);
+        // Without PREFIX_LAYOUTS (Causeway direct-recording lists), ordered_layout0 falls back
+        // to guide_layout_of_now instead of dropping with None.
+        assert_eq!(ordered_layout0(&evaluate, &copy), Some(SHADER_RESOURCE));
+        // Pooled copies still require a local transition.
+        let pooled_res = crate::rrraw::stable_texture([8, 4], DXGI_FORMAT_R16G16_FLOAT).unwrap();
+        let pooled = Arc::new(HostTexture::new_pooled_for_test(pooled_res, SHADER_RESOURCE));
+        assert_eq!(ordered_layout0(&evaluate, &pooled), None);
+        producer.close();
+        evaluate.close();
+    }
+
+    #[test]
+    fn rrraw_surfaces_exact_frame_key_rejects_lag_and_does_not_bridge_owners() {
+        let boot = |sequence| FrameKey::Boot { generation: 1, sequence };
+        let owners_view = || TitleView::of_copy(test_owners_copy(), Kind::Shader);
+        let mut ring = vec![
+            (
+                boot(10),
+                Held {
+                    water_owners_seen: true,
+                    water_owners: Some(owners_view()),
+                    ..Held::default()
+                },
+            ),
+            (
+                boot(11),
+                Held {
+                    water_seen: true,
+                    ..Held::default()
+                },
+            ),
+            (
+                boot(15),
+                Held {
+                    water_seen: true,
+                    ..Held::default()
+                },
+            ),
+        ];
+        // Any lag >= 1 must miss instead of stamping stale captures into moving frames.
+        for missed in [12, 13, 14, 16, 20] {
+            let hit = lookup_frame(&mut ring, boot(missed), true);
+            assert!(hit.is_empty(), "frame {missed} matched stale capture");
+        }
+        assert_eq!(ring.len(), 3);
+        // Different generation never matches.
+        let other_gen = FrameKey::Boot { generation: 2, sequence: 11 };
+        assert!(lookup_frame(&mut ring, other_gen, true).is_empty());
+        // Exact match consumes seq 11 without bridging water_owners from seq 10.
+        let exact = lookup_frame(&mut ring, boot(11), true);
+        assert!(exact.water_seen);
+        assert!(!exact.water_owners_seen && exact.water_owners.is_none());
+        assert_eq!(ring.len(), 2);
+    }
+
+    #[test]
+    fn rrraw_surfaces_capture_key_for_uses_boot_frame_without_tls() {
+        let token = state::Token {
+            title_frame: 9,
+            serial: 3,
+            raw: true,
+            issued: true,
+            knobs: state::Knobs::BOOT,
+        };
+        let frame = state::BootFrame {
+            sequence: 1234,
+            generation: 7,
+            id: 3,
+            token,
+        };
+        // Without SUBMITTED/TRANSLATING TLS keys, capture_key_for uses BootFrame directly
+        // rather than global RENDER_SEQUENCE.
+        render_frame_begins();
+        assert_eq!(
+            capture_key_for(frame),
+            Some(FrameKey::Boot { generation: 7, sequence: 1234 })
+        );
+        // When TRANSLATING is installed, it still takes precedence.
+        let override_key = FrameKey::Boot { generation: 7, sequence: 9999 };
+        assert_eq!(
+            translating(Some(override_key), None, || capture_key_for(frame)),
+            Some(override_key)
+        );
+    }
+
+    #[test]
+    fn rrraw_surfaces_pair_water_owners_and_glass_when_present_advances_mid_frame() {
+        let generation = state::boot_generation();
+        let make_frame = |sequence: u64, id: u64| state::BootFrame {
+            generation,
+            sequence,
+            id,
+            token: state::Token {
+                title_frame: sequence as u32,
+                serial: id as u16,
+                raw: true,
+                issued: true,
+                knobs: state::Knobs::BOOT,
+            },
+        };
+        // Anchor a single stable frame key spanning water -> water_owners -> glass -> eval
+        // while `queue::presented()` advances mid-frame.
+        let base_seq = 0x7000_0000_0001u64;
+        let frame = make_frame(base_seq, 42);
+        let key_water = capture_key_for(frame).unwrap();
+        let surface_view = || TitleView::of_copy(test_owners_copy(), Kind::Shader);
+        let hit_view = || TitleView::of_copy(test_owners_copy(), Kind::Unordered);
+        let noted_water = note_views(
+            key_water,
+            state::WATER,
+            |slot, kind| {
+                if slot == WATER_HIT && kind == Kind::Unordered {
+                    Some(hit_view())
+                } else {
+                    Some(surface_view())
+                }
+            },
+            || Some(Bias::Cpu(0.25)),
+        );
+        assert!(noted_water);
+
+        crate::queue::record_present_for_test();
+        let key_owners = capture_key_for(frame).unwrap();
+        assert_eq!(key_owners, key_water);
+        let noted_owners = note_views(
+            key_owners,
+            state::WATER_RESOLVE,
+            |_, _| Some(surface_view()),
+            || None,
+        );
+        assert!(noted_owners);
+
+        crate::queue::record_present_for_test();
+        let key_glass = capture_key_for(frame).unwrap();
+        assert_eq!(key_glass, key_water);
+        let noted_glass = note_views(
+            key_glass,
+            state::ALPHA_RESOLVE,
+            |_, _| Some(surface_view()),
+            || None,
+        );
+        assert!(noted_glass);
+
+        let before_miss = RING_MISS.load(Relaxed);
+        let held = take_for_eval(key_water);
+        assert_eq!(RING_MISS.load(Relaxed), before_miss);
+        assert!(held.water.is_some());
+        assert!(held.water_owners.is_some());
+        assert!(held.glass.is_some());
     }
 
     #[test]

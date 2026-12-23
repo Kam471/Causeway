@@ -97,7 +97,7 @@ export function addonGuide(a: Addon, state: GuideContext): SetupHint | null {
   switch (a.id) {
     case 'vise': {
       const caution: string[] = []
-      if (state.vise && state.menu === 'F10') caution.push('If the VISE Mods Hub also opens with F10, choose F6 for Quick settings key in Controls.')
+      if (state.vise && state.menu === 'F10') caution.push('If the legacy F10 overlay is enabled and opens with the VISE Mods Hub, choose F6 for Quick settings key in Controls.')
       if (state.vise && state.pointer) caution.push('With the VISE mouse plugin on, F2 can control both mouse modes. Use a single mouse plugin if the cursor jumps.')
       return {
         folder:'bin/vise',

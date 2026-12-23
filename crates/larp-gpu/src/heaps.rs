@@ -263,15 +263,17 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     note_grown(kind);
     let heap_len = heap_size(kind);
     let desc = heap_desc(kind, heap_len);
-    let mut heap: Option<ID3D12Heap> = None;
     let began = (ahead_mode() != 0).then(|| (std::time::Instant::now(), crate::frame::current()));
-    // SAFETY: plain creation.
-    let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+    // SAFETY: plain creation outside `POOLS`, with single OOM reclaim + retry.
+    let made = crate::cardmem::commit::retry_d3d12_oom("buffer heap", heap_len, || {
+        let mut h: Option<ID3D12Heap> = None;
+        unsafe { device.CreateHeap(&desc, &mut h) }.map(|()| h)
+    });
     if let Some((began, frame)) = began {
         ahead_made_on_demand(kind, began.elapsed().as_nanos() as u64);
         make_span(kind, frame);
     }
-    let Some(heap) = made.as_ref().ok().and(heap) else {
+    let Some(heap) = made.as_ref().ok().and_then(|h| h.clone()) else {
         let error = made.err().map(|e| e.code());
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
@@ -1371,6 +1373,18 @@ fn sweep(kind: Kind, keep: usize) -> u64 {
         gb_add(GB_GIVEN, n);
     }
     n
+}
+
+/// Immediately releases empty card-local buffer heaps (`Kind::Card` and
+/// `Kind::CardGeom`) beyond `keep` spares per kind. Returns total bytes
+/// reclaimed so `cardmem::trim` and `cardmem::commit` can report exact savings.
+pub(crate) fn drain_empty_card_heaps(keep: usize) -> u64 {
+    let mut reclaimed = 0u64;
+    for kind in [Kind::Card, Kind::CardGeom] {
+        let n = sweep(kind, keep);
+        reclaimed = reclaimed.saturating_add(n.saturating_mul(heap_size(kind)));
+    }
+    reclaimed
 }
 
 /// The bytes of `n` heaps.

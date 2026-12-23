@@ -23,12 +23,16 @@ pub fn install(window: &tauri::WebviewWindow) {
 #[cfg(windows)]
 mod custom_frame {
     use windows::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::{
-            Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+            Dwm::{
+                DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+            },
             Gdi::{
-                GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-                MonitorFromWindow,
+                ClientToScreen, CreateSolidBrush, DeleteObject, ExcludeClipRect, FillRect,
+                GetMonitorInfoW, GetWindowDC, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+                MonitorFromRect, MonitorFromWindow, ReleaseDC,
             },
         },
         UI::{
@@ -44,6 +48,73 @@ mod custom_frame {
     const EDGE_TOP: u8 = 1 << 1;
     const EDGE_RIGHT: u8 = 1 << 2;
     const EDGE_BOTTOM: u8 = 1 << 3;
+    // Matches the default Coast theme --bg (#0c1220) in Win32 COLORREF (0x00BBGGRR).
+    const DEFAULT_FRAME_COLOR: COLORREF = COLORREF(0x0020_120c);
+
+    unsafe fn apply_dwm_frame(hwnd: HWND) {
+        unsafe {
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&raw const dark).cast(),
+                size_of_val(&dark) as u32,
+            );
+            let corner = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner).cast(),
+                size_of_val(&corner) as u32,
+            );
+            // Suppress Windows 11's bright default DWM border around rounded captionless windows;
+            // WM_NCPAINT fills the remaining 1px non-client ring with DEFAULT_FRAME_COLOR.
+            let border = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&raw const border).cast(),
+                size_of_val(&border) as u32,
+            );
+        }
+    }
+
+    unsafe fn paint_nc_border(hwnd: HWND) {
+        unsafe {
+            let mut wr = RECT::default();
+            let mut cr = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_err() || GetClientRect(hwnd, &mut cr).is_err() {
+                return;
+            }
+            let hdc = GetWindowDC(Some(hwnd));
+            if hdc.0.is_null() {
+                return;
+            }
+            let mut tl = windows::Win32::Foundation::POINT { x: cr.left, y: cr.top };
+            let mut br = windows::Win32::Foundation::POINT { x: cr.right, y: cr.bottom };
+            if ClientToScreen(hwnd, &mut tl).as_bool() && ClientToScreen(hwnd, &mut br).as_bool() {
+                let _ = ExcludeClipRect(
+                    hdc,
+                    tl.x - wr.left,
+                    tl.y - wr.top,
+                    br.x - wr.left,
+                    br.y - wr.top,
+                );
+            }
+            let full = RECT {
+                left: 0,
+                top: 0,
+                right: wr.right - wr.left,
+                bottom: wr.bottom - wr.top,
+            };
+            let brush = CreateSolidBrush(DEFAULT_FRAME_COLOR);
+            if !brush.0.is_null() {
+                let _ = FillRect(hdc, &full, brush);
+                let _ = DeleteObject(brush.into());
+            }
+            let _ = ReleaseDC(Some(hwnd), hdc);
+        }
+    }
 
     fn maximized_work_rect(mon: RECT, mut work: RECT, autohide_edges: u8) -> Option<RECT> {
         // Reserve 1 px on any auto-hide taskbar edge when rcWork fills the
@@ -216,13 +287,40 @@ mod custom_frame {
         // never enters borderless fullscreen; if fullscreen is ever added, skip
         // clamping while fullscreen because tao keeps WS_MAXIMIZE set.
         unsafe {
+            if msg == WM_ERASEBKGND {
+                let hdc = HDC(w.0 as *mut core::ffi::c_void);
+                let mut rc = RECT::default();
+                if !hdc.0.is_null() && GetClientRect(hwnd, &mut rc).is_ok() {
+                    let brush = CreateSolidBrush(DEFAULT_FRAME_COLOR);
+                    if !brush.0.is_null() {
+                        let _ = FillRect(hdc, &rc, brush);
+                        let _ = DeleteObject(brush.into());
+                    }
+                }
+                return LRESULT(1);
+            }
+            // DefWindowProcW paints a classic 1px white/gray 3D edge (COLOR_3DHILIGHT /
+            // COLOR_3DSHADOW) around the client rect when WS_EX_WINDOWEDGE is set and
+            // DWMWA_COLOR_NONE hides DWM's own border. Fill that ring dark instead.
+            if msg == WM_NCPAINT {
+                paint_nc_border(hwnd);
+                return LRESULT(0);
+            }
+            if msg == WM_NCACTIVATE {
+                let res = DefSubclassProc(hwnd, msg, w, LPARAM(-1));
+                paint_nc_border(hwnd);
+                return res;
+            }
             if msg == WM_STYLECHANGING && w.0 as i32 == GWL_STYLE.0 && l.0 != 0 {
                 (*(l.0 as *mut STYLESTRUCT)).styleNew &= !WS_CAPTION.0;
             } else if msg == WM_NCDESTROY {
                 let _ = RemoveWindowSubclass(hwnd, Some(frame), id);
             }
             let res = DefSubclassProc(hwnd, msg, w, l);
-            if msg == WM_WINDOWPOSCHANGING
+            if msg == WM_DPICHANGED || msg == WM_DWMCOLORIZATIONCOLORCHANGED {
+                apply_dwm_frame(hwnd);
+                paint_nc_border(hwnd);
+            } else if msg == WM_WINDOWPOSCHANGING
                 && l.0 != 0
                 && IsZoomed(hwnd).as_bool()
                 && !IsIconic(hwnd).as_bool()
@@ -252,9 +350,10 @@ mod custom_frame {
                 let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
             }
-            let corner = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const corner).cast(), size_of_val(&corner) as u32);
+            apply_dwm_frame(hwnd);
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+            paint_nc_border(hwnd);
         }
     }
 

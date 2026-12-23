@@ -135,6 +135,7 @@ fn build() -> &'static [u8; 32] { // larp-fast-build
         // (`larp_shader::emit::USER_ZERO`).
         hash.update(&[
             u8::from(larp_shader::emit::host_uses_wave32()),
+            u8::from(larp_shader::emit::host_is_amd()),
             u8::from(larp_shader::emit::nv_user_zero()),
             u8::from(larp_shader::emit::bvh_fences()),
             u8::from(larp_shader::emit::loop_exit()),

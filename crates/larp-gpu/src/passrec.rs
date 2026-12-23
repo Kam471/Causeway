@@ -1006,10 +1006,11 @@ fn card_constants(list: &HostList, exec: &Exec, k: usize, address: u64, len: u32
         return Err("no bytes");
     }
     let shadow = crate::heapfeed::holding(address, u64::from(len)).ok_or("not in the fed heap")?;
-    let offset = shadow.offset_in(address).ok_or("not in the fed heap's card buffer")?;
+    shadow.offset_in(address).ok_or("not in the fed heap's card buffer")?;
     if shadow.left(address) < u64::from(len) {
         return Err("past the fed heap's card buffer");
     }
+    let offset = shadow.buffer_offset(address);
     let tail = format!("e{}-c{k}-card.bin", exec.id);
     let (into, at, dest) = with_alloc(|a| alloc(a, u64::from(len), exec.record_frame, tail, None))?;
     if !*waited {

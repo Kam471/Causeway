@@ -46,12 +46,16 @@ export type Control =
   /* not understood: the line's own on/off and value */
   | { kind: 'raw' }
 
+export type SwitchTier = 'player' | 'dev'
+
 export interface Feature {
   name: string
   label: string
   hint: string
   /** the section it is listed in */
   group: GroupId
+  /** player-facing switches show by default; dev switches hide behind the Developer toggle */
+  tier: SwitchTier
   isNew: boolean
   /** false: not in the table below (a switch added to the script after this build) */
   known: boolean
@@ -79,7 +83,101 @@ const pick = (...choices: Choice[]): Control => ({ kind: 'enum', choices })
 const is = (label: string, val: string): Choice => ({ label, on: true, val })
 const unset = (label: string): Choice => ({ label, on: false })
 
-type Meta = [label: string, home: GroupId, hint: string, control: Control]
+type Meta = [label: string, home: GroupId, hint: string, control: Control, tier?: SwitchTier]
+
+/* Curated player-facing settings shown by default on the Switches page.
+ * Everything else (rollback INV switches, diagnostics, probes, A/B experiments
+ * and internal tuning) defaults to tier: 'dev' and stays searchable via
+ * Search, Ctrl+K, Changed, or the Developer filter pill. */
+const PLAYER_SWITCHES: ReadonlySet<string> = new Set([
+  // Display
+  'LARP_RESOLUTION',
+  'LARP_WINDOW_MODE',
+  'LARP_FULLSCREEN',
+  'LARP_MONITOR',
+  'LARP_ULTRAWIDE_HUD',
+  'LARP_NO_TEARING',
+  'LARP_SWAPCHAIN_BUFFERS',
+  // Picture
+  'LARP_HDR',
+  'LARP_HDR_PAPER_WHITE',
+  'LARP_HDR_METADATA',
+  'LARP_RAY_TRACING',
+  'LARP_RT_PRESET',
+  'LARP_UPSCALER',
+  'LARP_UPSCALER_SCALE',
+  'LARP_DLSS_PRESET',
+  'LARP_DLSS_RR_PRESET',
+  'LARP_FSR_VERSION',
+  'LARP_FSR_AUTO_EXPOSURE',
+  'LARP_FSR_PRE_EXPOSURE',
+  'LARP_ANISOTROPY',
+  'LARP_FULL_REFLECTIONS',
+  'LARP_FIRST_PERSON',
+  'LARP_RR_RAW',
+  'LARP_RT_ULTRA',
+  // Frame generation & overlay
+  'LARP_FRAME_GENERATION',
+  'LARP_FRAME_GENERATOR',
+  'LARP_SL_BUFFERS',
+  'LARP_VSYNC',
+  'LARP_REFLEX_SLEEP',
+  'LARP_REFLEX_LIMIT',
+  'LARP_FRAME_WARP',
+  'LARP_PERF_OVERLAY',
+  'LARP_PANEL_KEY',
+  'LARP_PANEL_CORNER',
+  'LARP_PANEL_COLOR',
+  'LARP_PANEL_SCALE',
+  'LARP_PANEL_OPACITY',
+  'LARP_PANEL_ROWS',
+  'LARP_SHADER_REPLACE',
+  // Performance & memory
+  'LARP_KEPT_MIPS_MB',
+  'LARP_CORES',
+  'LARP_WARM',
+  'LARP_PIPELINE_WORKERS',
+  // Input & controller
+  'LARP_KEYBOARD',
+  'LARP_CONTROLS',
+  'LARP_PROMPTS',
+  'LARP_KEY_PROMPTS',
+  'LARP_NATIVE_ACTIONS',
+  'LARP_KEYBOARD_DRIVING',
+  'LARP_FLIGHT_KEYS',
+  'LARP_FLIGHT_MOUSE',
+  'LARP_WALK_KEY',
+  'LARP_ADS_SENS',
+  'LARP_MOUSE_SENS_VEHICLE',
+  'LARP_PAD_DEADZONE',
+  'LARP_PAD_TUNE',
+  'LARP_PAD_FACE',
+  'LARP_PAD_VIBRATION',
+  'LARP_RUMBLE',
+  'LARP_GYRO_AIM',
+  'LARP_DS_TOUCHPAD',
+  'LARP_DS_TRIGGERS',
+  'LARP_DS_HAPTICS',
+  'LARP_DS_PS5_FEEL',
+  'LARP_DS_TRIGGER_RUMBLE',
+  'LARP_DS_TRIGGER_STRENGTH',
+  'LARP_FIRST_PERSON_KEY',
+  'LARP_PAD_HIDES_CURSOR',
+  // Audio
+  'LARP_AUDIO_GAIN',
+  'LARP_AUDIO_REVERB',
+  'LARP_AUDIO_BUFFER_MS',
+  // Game & world
+  'LARP_WEATHER_FIX',
+  'LARP_RAIN_FIX',
+  'LARP_WEATHER_ROWS',
+  'LARP_EXIT_GAME',
+  'LARP_KEEP_AWAKE',
+  'LARP_NATIVE_MODS',
+  'LARP_COOP',
+  'LARP_COOP_NAME',
+  'LARP_PHOTO',
+])
 
 /* every switch of the daily script (launch-200-fix.ps1 as of ab-1220), read from its lines and
  * their comments. A name that is not here gets a generic row and lands in "new". */
@@ -89,7 +187,6 @@ export const META: Record<string, Meta> = {
   LARP_KEPT_HOLE_CREDIT: ['Texture memory accounting', 'performance', 'Exclude unusable gaps when estimating free space on smaller cards.', INV],
   LARP_DROP_HOLD_MS: ['Texture detail hold', 'performance', 'Keep detail for 2 s with at least 15 GiB of VRAM. Zero turns the hold off.', num('ms', { min: 0, step: 100, unset: '' })],
   LARP_TITLE_WINDOW: ['Game window detection', 'display', 'Prefer the game window when more than one window is open.', INV],
-  LARP_SHARPEN_HDR_HIGHLIGHTS: ['Sharpen HDR highlights', 'picture', 'Experimental. May create halos around bright windows in HDR.', B],
   LARP_HDR_UI_PREMULT: ['HDR menu edges', 'picture', 'Correct transparency around text and interface edges in HDR.', INV],
   LARP_MIPS_COMPLETE_REPAIR: ['Repair streamed textures', 'picture', 'Fill missing levels when a texture finishes loading.', INV],
   LARP_WATCH_AFTER_WRITE: ['Texture write order', 'performance', 'Update texture tracking after a write finishes.', INV],
@@ -160,14 +257,13 @@ export const META: Record<string, Meta> = {
   LARP_WATER_CLEAR: ['Clear water targets', 'picture', 'Zeroes the water simulation targets on the card where the title clears them', ZERO],
   LARP_ANISOTROPY: ['Texture filtering', 'picture', 'Minimum anisotropy on angled textures. Higher levels can cost GPU time', pick(is('2x', '2'), is('4x', '4'), is('8x', '8'), is('16x', '16'), unset('Original'))],
   LARP_FULL_REFLECTIONS: ['Full-detail reflections', 'picture', 'Trace reflections on the full grid at every quality level. Costs GPU time', B],
-  LARP_SAMPLER_UPSCALER_BIAS: ['Texture sharpness', 'picture', 'On by default. Keep the title upscaler LOD bias on material textures', INV],
+  LARP_SAMPLER_UPSCALER_BIAS: ['Texture sharpness', 'picture', 'Off by default. Opt in to keep the title upscaler LOD bias on material samplers', B],
   LARP_RR_CAMERA_RH: ['Right-handed RR camera', 'picture', 'Off by default. Right-handed RR camera matrix A/B sanity check', B],
   LARP_RR_DECODE_RING: ['RR guide decode ring', 'picture', 'On by default. Keep several RR guide output sets by VRAM and render size', INV],
   LARP_SAMPLER_POINT_1X: ['One-tap point samplers', 'picture', 'A console point sampler at 1x anisotropy stays a point tap instead of filtering', ZERO],
   LARP_SOFT_RT: ['Software ray tracing', 'picture', 'Skips hardware ray tracing for cards without it (slower). Clear the shader cache', B],
 
   // performance
-  LARP_CARD_RESERVE_MB: ['Video memory reserve', 'performance', 'Old setting: the current build does not read it', num('MB', { step: 256 })],
   LARP_ALIAS_SHARE: ['Pack alias copies', 'performance', 'Share texture copies to save VRAM. Turn off if surfaces look wrong.', ZERO],
   LARP_VIEW_SLACK: ['View slack past buffer copies', 'performance', 'Views reach up to 4096 bytes past their count, still clamped to the host copy', ZERO],
   LARP_KEPT_OVER_DROP: ['Drop kept textures when over target', 'performance', 'Kept mip textures go oldest first while over target, at most 64 MiB a frame', ZERO],
@@ -224,16 +320,20 @@ export const META: Record<string, Meta> = {
   LARP_FSR_VERSION: ['FSR version', 'picture', 'FSR path only. Auto = newest offered (FSR 4 where available, else 3.1)', pick(unset('Auto (newest)'), is('FSR 3.x', '3'), is('FSR 3.1', '3.1'), { label: 'FSR 4.0.2', on: true, val: '4.0.2', warn: 'Only where the card/runtime offers FSR 4; otherwise newest is used' })],
   LARP_FSR_AUTO_EXPOSURE: ['FSR auto exposure', 'picture', 'FSR path only. Off fixes FSR 4 dark shadows; pair with pre-exposure 0.25', pick(is('Off (fixed exposure)', '0'), unset('Auto (title)'))],
   LARP_FSR_PRE_EXPOSURE: ['FSR pre-exposure', 'picture', "FSR path only. Fixed pre-exposure per frame; 0.25 pairs with auto off", num('', { min: 0.05, max: 4, step: 0.05, unset: "Title's" })],
-  LARP_DLSS_RR_PRESET: ['Ray Reconstruction model', 'picture', 'Choose the Ray Reconstruction preset independently of DLSS Super Resolution.', pick(unset('Default'), is('D', 'D'), is('E', 'E'), is('F', 'F'))],
+  LARP_DLSS_RR_PRESET: ['Ray Reconstruction model', 'picture', 'Choose the Ray Reconstruction preset independently of DLSS Super Resolution.', pick(unset('Auto'), is('D', 'D'), is('E', 'E'), is('F', 'F'))],
   LARP_CARD_COPY_INDEX: ['GPU copy planning', 'performance', 'Keep short copy lists inline and index longer lists for faster conflict checks.', INV],
   LARP_DLSS_PRESET: ['DLSS model', 'picture', 'K is faster on RTX 50, M a touch sharper', pick(is('K', 'K'), unset('M'))],
   LARP_DLSS_INPUT_GUARDS: ['DLSS input guards', 'picture', 'On by default. The DLSS feature render size is held to the output size', INV],
   LARP_SHARPEN_UPSCALED: ['Sharpen upscaled picture', 'picture', 'On by default. No sharpening set means a light 0.2; 0 = old off', INV],
   LARP_SHARPEN_HDR_SAFE: ['Guard HDR sharpening', 'picture', 'On by default. No sharpening on DLSS linear-HDR; 0 = old HDR pass', INV],
   LARP_RR_KEEP_LARGER_GBUFFER: ['Keep larger G-buffer', 'picture', 'Off by default. On: a smaller bind keeps the fresh larger G-buffer', ZERO],
-  LARP_RR_SPEC_ALBEDO: ['RR specular albedo', 'picture', 'Ray Reconstruction only. Environment BRDF guide instead of bare F0', pick(unset('Bare F0 (current)'), is('Environment BRDF', 'envbrdf'), is('F0', 'f0'))],
+  LARP_RR_SPEC_ALBEDO: ['RR specular albedo', 'picture', 'Ray Reconstruction only. Env BRDF is default; F0 restores bare decode', pick(unset('Environment BRDF (default)'), is('Bare F0', 'f0'), is('Environment BRDF', 'envbrdf'))],
+  LARP_RR_SANITIZE_COLOR: ['Sanitize RR color input', 'picture', 'On by default. Sanitize non-finite color/guide inputs for Ray Reconstruction', INV, 'dev'],
+  LARP_DLSS_RR_MASK: ['DLSS RR bias mask', 'picture', 'Bias mask on by default. Set off to disable the RR bias mask', pick(unset('Bias (default)'), is('Off', 'off'), is('Bias', 'bias')), 'dev'],
+  LARP_DLSS_JITTER_32: ['DLSS 32-phase jitter', 'picture', 'On by default. Use the 32-phase jitter sequence for DLSS', INV, 'dev'],
   LARP_RR_REACTIVE_MASK: ['RR reactive mask', 'picture', 'Ray Reconstruction only. Mask from bright pixels; off by default', B],
   LARP_RR_MOIRE_FIX: ['RR moire fix', 'picture', 'Ray Reconstruction only, with envbrdf above. Signed angle fix', B],
+  LARP_REFLEX: ['NVIDIA Reflex', 'frames', 'Low latency pacing mode for supported NVIDIA GPUs.', pick(unset('Auto'), is('Off', 'off'), is('On', 'on'), is('On + Boost', 'boost'))],
   LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'Wait every tick or only when frames queue up. Skip can increase latency.', pick(unset('On'), is('Adaptive', 'depth'), is('Skip', '0'))],
   LARP_REFLEX_RESET_DEFER: ['Reflex mode changes', 'frames', 'On by default. Mode changes wait for a pinned frame', INV],
   LARP_REFLEX_SUBMIT_FINAL: ['Reflex submit end at final signal', 'frames', 'Off by default. SubmitEnd waits for the final signal', B],
@@ -279,7 +379,7 @@ export const META: Record<string, Meta> = {
   LARP_READBACK_UPLOAD_SNAPSHOT: ['Consistent readback uploads', 'performance', 'On by default. Readback bytes and hash are taken under the seqlock', INV],
   LARP_THIN_LIST_RELEASE: ['Idle list cleanup', 'performance', 'On by default. A finished list lets go of its card-copy notes (Vodka)', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
-  LARP_SL_BUFFERS: ['Swap chain buffers', 'frames', '2 to 8 on every presentation path. The bundled script uses 2.', num('', { min: 2, max: 8, step: 1, unset: 'Auto' })],
+  LARP_SL_BUFFERS: ['Streamline buffers', 'frames', '2 to 8 on Streamline presentation paths. The bundled script uses 2.', num('', { min: 2, max: 8, step: 1, unset: 'Auto' })],
   LARP_CORES: ['CPU cores', 'performance', 'Split puts layer workers on another CCD; fast restores core binding.', pick(unset('Auto'), is('Split CCDs', 'split'), is('Fast cores', 'fast'), is('Title masks', 'title'), is('Free', 'free'))],
   LARP_SHADER_FAST: ['Fast shaders', 'frames', 'Off: rebuilds the shader cache, not measured', B],
   LARP_HOST_FLOAT: ['Host float math', 'frames', 'Off: rebuilds the shader cache, not measured', B],
@@ -466,11 +566,11 @@ export const META: Record<string, Meta> = {
   LARP_MOUSE_PACKET_ATOMIC: ['Smoother diagonal mouse', 'input', 'Diagonal mouse moves stay in one frame', INV],
   LARP_PS_SLOT_KEEP: ['DualSense keeps its slot', 'input', 'Keeps the slot and rumble when another pad drops', INV],
   LARP_XG_TILING_NULL: ['Tiling query guard', 'performance', 'Crash hardening for a tiling query', INV],
-  // kit 7b: on in the build, a "0" line turns them off
-  LARP_MENU: ['Quick settings', 'game', 'Open the in-game settings overlay, even without VISE. The standard key is F10.', INV],
-  LARP_MENU_COAST: ['High-contrast F10', 'game', 'Larger labels and a marker on the active value. Off restores the plum menu.', INV],
-  LARP_MENU_KEYS: ['F10 reset and pad prompts', 'input', 'Backspace, X or Square resets a row. Press again to undo before closing.', INV],
-  LARP_MENU_PAD: ['View + Menu for settings', 'input', 'Open F10 from one controller. The game can still see the first press.', B],
+  // kit 7b: opt-in legacy overlay (off by default); native Settings tab stays on
+  LARP_MENU: ['Legacy F10 overlay', 'game', 'Off by default. Use the native in-game Settings tab instead.', B],
+  LARP_MENU_COAST: ['High-contrast F10', 'game', 'Larger labels and a marker on the active value (legacy F10 overlay).', INV],
+  LARP_MENU_KEYS: ['F10 reset and pad prompts', 'input', 'Backspace, X or Square resets a row in the legacy F10 overlay.', INV],
+  LARP_MENU_PAD: ['View + Menu (legacy F10)', 'input', 'Open the legacy F10 overlay on a pad. The game may see the first press.', B],
   LARP_PERF_PAD: ['L3 + R3 for performance', 'input', 'Hold both sticks for one second. The game also sees both presses.', INV],
   LARP_PAD_LOST_NOTICE: ['Controller disconnect notice', 'input', 'Show a notice if the active controller disconnects. Play continues.', INV],
   LARP_OVERLAY_DIRECT: ['Lighter overlay updates', 'performance', 'Skip redundant pixel copies and scaling work when redrawing F9 or F10.', INV],
@@ -619,6 +719,42 @@ export const META: Record<string, Meta> = {
   LARP_KEYBOARD: ['PC keyboard layout', 'input', 'Direct mouse look with driving, flight and puzzle keys. F2 frees the cursor.', B],
   LARP_MNK_TOLERANT: ['Keep keys on a bad bindings line', 'input', 'On by default. One unreadable bindings.ini line keeps the rest of the layout on', INV],
   LARP_VRAM_PRESSURE: ['Adaptive texture memory pressure', 'performance', 'On by default. Lower streamed texture detail under sustained VRAM pressure', INV],
+  LARP_VRAM_TRIM: ['Background VRAM trimmer', 'performance', 'On by default. Trim idle caches and empty heaps before VRAM hits budget.', INV, 'dev'],
+  LARP_COMMIT_GIVE_BACK: ['OOM emergency reclaim and retry', 'performance', 'On by default. Reclaim spare pools and retry once after GPU OOM.', INV, 'dev'],
+  LARP_CARD_POOL: ['Small device-local buffer pool', 'performance', 'On by default. Pack small UAV buffers into shared 4 MiB heaps.', INV, 'dev'],
+  LARP_COPY_SLABS_CARD_MB: ['Card copy-slab cap', 'performance', 'Max MB of VRAM used by card copy slabs (default 1024).', num('MB', { min: 0, max: 4096, step: 64, unset: '' }), 'dev'],
+  LARP_UPSCALER_ROOM_MB: ['Frame-gen VRAM headroom', 'performance', 'MB kept under the placement cap for FG (auto 512 MiB under 16 GiB).', num('MB', { min: 0, max: 8192, step: 64, unset: '' }), 'dev'],
+  LARP_DLSS_SR_IDLE_RELEASE: ['Release idle DLSS-SR under RR', 'performance', 'On by default on tight cards. Free idle SR VRAM while RR runs.', INV, 'dev'],
+  LARP_LOW_MEMORY: ['Low-memory VRAM mode', 'performance', 'Off by default. Force tighter VRAM guards and feature retention.', B, 'dev'],
+  LARP_KEPT_FLOOR_MB: ['Over-budget kept mip floor', 'performance', 'Minimum MB of kept mips kept over budget (default 0 evicts all).', num('MB', { min: 0, max: 8192, step: 64, unset: '' }), 'dev'],
+  LARP_KEPT_RAM_GATE: ['RAM-gated kept mip cache', 'performance', 'On by default. Scale kept mips down when free RAM or commit is tight.', INV, 'dev'],
+  LARP_RT_OWN_COMPACTION: ['Static RT BLAS compaction', 'performance', 'On by default on non-AMD GPUs. Compact static BLAS to save VRAM.', INV, 'dev'],
+  LARP_RT_SPARE_SLABS: ['Spare RT slab pool cap', 'performance', 'Max spare ray-tracing slabs kept pooled (0 to 32, default 4).', num('', { min: 0, max: 32, step: 1, unset: '' }), 'dev'],
+  LARP_RT_TRANSIENT_POOL: ['Transient RT scratch pool', 'performance', 'On by default. Reuse temporary RT UAV buffers across passes.', INV, 'dev'],
+  LARP_MID_TIER_COMPACT: ['Texture heap live compaction', 'performance', 'On by default under 16 GiB. Pack sparse 32 MiB texture heaps.', INV, 'dev'],
+  LARP_GATHER_BARRIERS: ['BVH gather barrier mode', 'performance', 'Auto enables extra gather barriers on non-NVIDIA GPUs.', pick(unset('Auto'), is('Auto', 'auto'), is('On', 'on'), is('Off', 'off')), 'dev'],
+  LARP_LOAD_VEC: ['DXIL load/store vectorization', 'frames', 'On by default. Align and vectorize raw-buffer loads. Rebuilds shader cache.', INV, 'dev'],
+  LARP_PHI_FORWARDERS: ['DXIL PHI-forwarder folding', 'frames', 'On by default. Fold empty PHI forwarders. Rebuilds shader cache.', INV, 'dev'],
+  LARP_CBV_REMAT: ['DXIL high-pressure CBV remat', 'frames', 'On by default. Rematerialize CBV loads at high register pressure.', INV, 'dev'],
+  LARP_LOCAL_SCHED: ['DXIL local load scheduling', 'frames', 'On by default. Latency-aware intra-block scheduling. Rebuilds shader cache.', INV, 'dev'],
+  LARP_FUSE_CBV_ROWS: ['DXIL cbuffer-row fusion', 'frames', 'On by default. Fuse scalar cbuffer rows. Rebuilds shader cache.', INV, 'dev'],
+  LARP_BUFFER_RADIX: ['Lock-free buffer radix table', 'performance', 'On by default. 2-level lock-free buffer address lookup.', INV, 'dev'],
+  LARP_FED_DIRECT: ['ReBAR direct-slab uploads', 'performance', 'Auto uses 4 MiB GPU_UPLOAD slabs under 16 GiB VRAM.', pick(unset('Auto (<16 GiB)'), is('Auto (<16 GiB)', 'auto'), is('All GPUs', 'all'), is('Off', '0')), 'dev'],
+  LARP_REBAR_UPLOADED: ['ReBAR uploaded buffers', 'performance', 'Off by default. Back uploaded buffers directly in GPU_UPLOAD memory.', B, 'dev'],
+  LARP_RAM_TRIM: ['Cold shader-cache RAM trimmer', 'performance', 'Off by default. Incrementally unlock cold mapped shader-cache pages.', B, 'dev'],
+  LARP_CAS_SHARPEN: ['AMD CAS sharpener default', 'picture', 'On by default. Use AMD FidelityFX CAS when sharpen mode is unset; 0 = NIS.', INV, 'player'],
+  LARP_HDR_AUTO: ['Auto-toggle Windows HDR', 'display', 'On by default with HDR. Turn Windows HDR on for the game and restore on exit.', INV, 'player'],
+  LARP_DLSS_REACTIVE: ['DLSS SR reactive mask', 'picture', 'Off by default. Bind title reactive masks on DLSS Super Resolution.', pick(unset('Off'), is('Off', 'off'), is('Preset F', '1'), is('Force all', 'force')), 'dev'],
+  LARP_TITLE_PRIORITY_MAX: ['Title thread priority cap', 'performance', 'Cap title job threads at Normal on <=12T pools (audio stays time-critical).', pick(unset('Auto (0 on ≤12T)'), is('Normal (0)', '0'), is('Above normal (1)', '1'), is('Off', 'off')), 'dev'],
+  LARP_PSO_FIRST_BIND_LOCK: ['PSO first-bind lock', 'performance', 'On by default. Serialize first SetPipelineState of each host PSO.', INV, 'dev'],
+  LARP_GPU_COUNTERS: ['GPU VRAM counter warnings', 'diagnostics', 'Poll Windows GPU counters every 10 s; warn if apps use >=300 MiB VRAM.', B, 'dev'],
+  LARP_DS_BT_BUFFER_MS: ['DualSense BT haptics buffer', 'input', 'Wireless DualSense Bluetooth haptics buffer in ms (8-255; default 64).', num('ms', { min: 8, max: 255, step: 4, slider: true, unset: '64' }), 'dev'],
+  LARP_DS_BT_MIN_RATE: ['DualSense BT min report rate', 'input', 'Min BT report rate (Hz) before pausing BT haptics; 0 = off.', num('Hz', { min: 0, max: 1000, step: 10, unset: '100' }), 'dev'],
+  LARP_DS_RUMBLE_SYNTH: ['DualSense ducked rumble synth', 'input', 'Ducked USB/BT rumble synthesis so motors do not mute audio haptics.', B, 'dev'],
+  LARP_DS_LOW_BATTERY_PULSE: ['DualSense low-battery pulse', 'input', 'Gentle low-battery lightbar pulse when wireless DualSense <= 15%.', INV, 'dev'],
+  LARP_DS_IDLE_MINUTES: ['DualSense BT idle power-off', 'input', 'Auto-power-off idle BT DualSense after N min, ignoring gyro (0 = off).', num('min', { min: 0, max: 240, step: 5, unset: '0' }), 'dev'],
+  LARP_PRELUDE_COPIES: ['Inline prelude buffer copies', 'performance', 'Record small plain buffer drains inline on the graphics submission.', B, 'dev'],
+  LARP_GLOBAL_TABLE_STRIPES: ['Striped global table lock', 'performance', 'Use 64-stripe per-block lock on the global descriptor table.', B, 'dev'],
   LARP_LIVE_MOUSE: ['Live mouse speed', 'input', 'Adjust look and aim in F10 or the pause menu. 100% keeps your profile.', INV],
   LARP_GYRO_AIM: ['Gyro aim', 'input', 'Hold L2 or LT on foot to fine-tune aim with a motion pad. Requires SDL3.', pick(unset('Off'), is('Gentle', 'gentle'), is('Normal', 'normal'), is('Quick', 'quick'))],
   LARP_BUILTIN_BINDINGS: ['Built-in PC bindings', 'input', 'Use direct look with Mouse + keys. Turn off for standard controls.ini.', INV],
@@ -727,7 +863,6 @@ export const META: Record<string, Meta> = {
   LARP_FED_CBV_SNAPSHOT: ['Snapshot fed CBVs', 'frames', 'On by default. Snapshot fed frame-heap CBV ranges when lists record.', INV],
   LARP_PROMOTED_CBV_BOUNDS: ['Bound table constant views', 'performance', 'On by default. Bind table constants to their real descriptor size.', INV],
   LARP_DRIVER_CACHE_PRESSURE_TRIM: ['Trim driver cache on RAM pressure', 'performance', 'On by default. Take mapped driver-cache views out when RAM runs low.', INV],
-  LARP_FINITE_BLOOM: ['Finite bloom image reads', 'frames', 'Off by default. Clamp image reads in the bloom and composite programs.', B],
   LARP_DECAL_FINITE_MATH: ['Finite decal roots and reciprocals', 'frames', 'On by default. Guard decal roots and reciprocals against zero or bad input.', INV],
   LARP_HEAP_PASS_PARALLEL: ['Parallel heap pass', 'performance', 'On by default. Build the per-frame GPU heap view pass with a worker pool.', INV],
   LARP_COPY_MEMO: ['Per-list copy memo', 'performance', 'On by default. Remember shadow-copy lookups within a command list.', INV],
@@ -838,6 +973,7 @@ export function featureOf(s: SwitchView, added?: boolean): Feature {
     hint: meta ? meta[2] : hintFrom(s.note) || 'New in the script. No description yet',
     // A release can mark a switch as new without moving it out of its category.
     group: meta ? meta[1] : 'new',
+    tier: meta ? (meta[4] ?? (PLAYER_SWITCHES.has(s.name) ? 'player' : 'dev')) : 'dev',
     isNew: added ?? !meta,
     known: !!meta,
     control: meta ? meta[3] : derive(s),

@@ -11,6 +11,7 @@ pub mod allocator;
 pub mod apple_feedback;
 pub mod apple_pad;
 pub mod apple_pressure;
+pub mod apple_runtime;
 pub mod commit;
 pub mod config;
 pub mod display;

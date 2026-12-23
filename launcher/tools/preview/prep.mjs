@@ -34,15 +34,14 @@ export async function checkPrepStatus(browser, url, mock) {
       }
     })
     await p.click('#tab-settings')
-    const show = () => p.click('#section-controls')
+    const show = () => p.click('#section-storage')
     const read = () => p.innerText('#prep-state')
     const clear = async count => {
-      await p.click('#section-storage')
+      await show()
       const remove = p.locator('#cache-card [data-action="clear-cache"]')
       await remove.click()
       await remove.click()
       await p.waitForFunction(n => window.cleared === n, count)
-      await show()
     }
     await show()
     await p.click('.adv-section [data-action="prep-now"]')
