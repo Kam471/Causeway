@@ -16,7 +16,7 @@ impl Host {
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         state.sent[queue] += 1;
         // SAFETY: our queue and the clock's fence.
-        let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
+        let _ = unsafe { self.queues[queue].current().Signal(&clock.fences[queue], state.sent[queue]) };
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
                 CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -217,7 +217,7 @@ impl Host {
         crate::cardzones::layers_flush_prepended(self, crate::queues::GRAPHICS);
         crate::submitzones::host(|| {
             // SAFETY: closed lists and our live `GRAPHICS` queue.
-            unsafe { crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &prelude.lists) };
+            unsafe { crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &prelude.lists) };
         });
         prelude.lists.clear();
         self.card_sent(crate::queues::GRAPHICS);
@@ -460,7 +460,7 @@ impl Host {
                 Ok(cmd) => {
                     crate::submitzones::host(|| {
                         // SAFETY: a closed list on our live `GRAPHICS` queue.
-                        unsafe { crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(cmd)]) };
+                        unsafe { crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(cmd)]) };
                     });
                 }
                 Err(e) => {
@@ -506,7 +506,7 @@ impl Host {
                 Ok(cmd) => {
                     crate::submitzones::host(|| {
                         // SAFETY: a closed list on our live `GRAPHICS` queue.
-                        unsafe { crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(cmd)]) };
+                        unsafe { crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(cmd)]) };
                     });
                 }
                 Err(e) => {
@@ -530,7 +530,7 @@ impl Host {
                 crate::submitzones::host(|| {
                     // SAFETY: closed lists in order (the send-up, then the copies) on our live
                     // `GRAPHICS` queue.
-                    unsafe { crate::residency::execute(&self.queues[crate::queues::GRAPHICS], lists) };
+                    unsafe { crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), lists) };
                 });
                 self.card_sent(crate::queues::GRAPHICS);
                 from = to;
@@ -796,7 +796,7 @@ impl Host {
                     list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                 }
                 list.Close()?;
-                let graphics = &self.queues[crate::queues::GRAPHICS];
+                let graphics = self.queues[crate::queues::GRAPHICS].current();
                 crate::residency::execute(graphics, &[Some(list.cast::<ID3D12CommandList>()?)]);
                 graphics.Signal(fence, sent)?;
                 self.card_sent(crate::queues::GRAPHICS);
@@ -940,7 +940,7 @@ impl Host {
                 // go behind it ([`Host::behind_fetch`]), so it never reads
                 // a piece a later flight is writing.
                 let order = QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner());
-                let graphics = &self.queues[crate::queues::GRAPHICS];
+                let graphics = self.queues[crate::queues::GRAPHICS].current();
                 self.order(
                     crate::queues::GRAPHICS,
                     self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire),
@@ -1390,7 +1390,7 @@ impl Host {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
-                    crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                    crate::residency::execute(self.queues[crate::queues::GRAPHICS].current(), &[Some(list.cast()?)]);
                     self.card_sent(crate::queues::GRAPHICS);
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;

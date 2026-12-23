@@ -88,7 +88,12 @@ fn allowed() -> bool {
         && crate::mouselook::menu_or_paused().is_none()
 }
 
-pub(super) fn run(hub: &Hub, rate: Rate, mut sample: Activity) -> ! {
+pub(super) fn run(
+    hub: &Hub,
+    rate: Rate,
+    mut sample: Activity,
+    focus: &mut super::focus::Guard,
+) -> ! {
     let mut burst = Burst::default();
     loop {
         let start = Instant::now();
@@ -100,7 +105,7 @@ pub(super) fn run(hub: &Hub, rate: Rate, mut sample: Activity) -> ! {
                     burst.last = None;
                     break;
                 }
-                if !burst.recent(Instant::now(), hub.poll(true)) {
+                if !burst.recent(Instant::now(), hub.poll(focus, true)) {
                     break;
                 }
                 due += rate.step;
@@ -109,7 +114,7 @@ pub(super) fn run(hub: &Hub, rate: Rate, mut sample: Activity) -> ! {
         } else {
             std::thread::sleep(POLL);
         }
-        sample = hub.poll(false);
+        sample = hub.poll(focus, false);
     }
 }
 

@@ -1,0 +1,1108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Causeway</title>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <span id="brand-mark" data-icon="causeway" hidden></span>
+      <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <circle cx="18" cy="18" r="16" fill="currentColor"/>
+        <path d="M1 19h34M1 24h34M3 29h29" stroke="var(--rail)" stroke-width="2.4"/>
+        <path d="M0 23Q17 8 36 20" stroke="var(--rail)" stroke-width="3"/>
+      </svg>
+      <span>Causeway</span>
+    </div>
+    <nav aria-label="Pages">
+      <button data-page="play" aria-current="page"><i data-icon="play"></i>Play</button>
+      <button data-page="mac"><i data-icon="chip"></i>Mac setup</button>
+      <button data-page="checks"><i data-icon="check"></i>Checks</button>
+      <button data-page="saves"><i data-icon="clock"></i>Saves</button>
+      <button data-page="settings"><i data-icon="settings"></i>Settings<kbd>⌘,</kbd></button>
+      <button data-page="profiles" hidden><i data-icon="stack"></i>Profiles</button>
+      <button data-page="console"><i data-icon="console"></i>Console<kbd>⌘L</kbd></button>
+      <button id="fps-monitor" disabled hidden><i data-icon="monitor"></i>FPS monitor</button>
+    </nav>
+    <footer><span>macOS preview</span><span id="version"></span><button id="about-open" class="plain">About Causeway…</button></footer>
+  </aside>
+  <dialog id="about-dialog" aria-labelledby="about-title">
+    <h2 id="about-title">About Causeway</h2>
+    <p id="about-version" class="about-strong"></p>
+    <p id="about-ready"></p>
+    <pre id="about-hardware"></pre>
+    <p id="about-limits"></p>
+    <p id="about-report-note">Support reports include these details, capability flags and the newest log tail with your home folder replaced by ~. Configured paths are left out of the header.</p>
+    <p id="about-report-status" role="status"></p>
+    <div class="below about-actions">
+      <button id="about-show-checklist">Show getting started</button>
+      <button id="about-close" autofocus>Close</button>
+      <button id="about-copy"><i data-icon="copy"></i>Copy report</button>
+      <button id="about-save" class="suggested">Save report…</button>
+    </div>
+  </dialog>
+  <dialog id="search-panel" aria-label="Search Causeway">
+    <div class="heading">
+      <i data-icon="search"></i>
+      <input id="search-query" type="search" maxlength="120" autocomplete="off" spellcheck="false"
+        role="combobox" aria-label="Find a page or setting" placeholder="Find a page, setting or LARP_ key"
+        aria-controls="search-results" aria-autocomplete="list" aria-expanded="true" autofocus>
+      <button id="search-close" class="plain" aria-label="Close search">Esc</button>
+    </div>
+    <div id="search-results" role="listbox" aria-label="Matches"></div>
+    <div class="below">
+      <p id="search-count" role="status"></p><p>↑ ↓ to select · Return to show</p>
+    </div>
+  </dialog>
+  <main>
+    <div id="notice" role="alert" hidden>
+      <span id="message"></span>
+      <button class="plain" id="retry">Retry</button>
+      <button class="plain" id="dismiss" aria-label="Dismiss"><i data-icon="close"></i></button>
+    </div>
+
+    <section id="play" aria-labelledby="play-title">
+      <header class="hero">
+        <button id="home-search" aria-haspopup="dialog" hidden><i data-icon="search"></i>Search<kbd>⌘K</kbd></button>
+        <img id="coast" alt="" draggable="false">
+        <div><div class="eyebrow">GTA VI</div><h1 id="play-title" tabindex="-1">Play</h1></div>
+        <button class="primary" id="launch" aria-describedby="readiness" disabled><i data-icon="play"></i><span>Play</span></button>
+      </header>
+      <div id="setup-checklist" aria-labelledby="checklist-title">
+        <div class="heading">
+          <h2 id="checklist-title">Getting started</h2>
+          <p id="checklist-progress" role="status"></p>
+          <button id="checklist-open" class="plain">Open Mac setup</button>
+          <button id="checklist-dismiss" class="plain">Dismiss</button>
+        </div>
+        <div class="group" id="checklist-steps"></div>
+      </div>
+      <div id="play-home" hidden>
+        <div class="home-status">
+          <strong id="path-status">Paths checked</strong>
+          <span id="wine-profile"></span>
+          <button id="manage-paths" aria-controls="path-controls">Paths and tests</button>
+        </div>
+        <div class="home-quick">
+          <div>
+            <div class="heading"><h2>Profile</h2><button id="profile-open" class="plain">Edit</button></div>
+            <p id="profile-summary"></p>
+          </div>
+          <div>
+            <div class="heading"><h2 id="cap-title">Frame cap</h2>
+              <div id="quick-cap" class="segments" role="group" aria-labelledby="cap-title" aria-describedby="cap-note">
+                <button data-cap="" title="Use the in-game setting">Game</button>
+                <button data-cap="30">30</button><button data-cap="40">40</button><button data-cap="60">60</button>
+              </div>
+            </div>
+            <p id="cap-note" role="status"></p>
+          </div>
+        </div>
+        <div class="play-jump">
+          <h2>Game settings</h2>
+          <div class="play-shortcuts">
+            <button data-jump="resolution" data-section="graphics">Graphics</button>
+            <button data-jump="controls-layout" data-section="input">Controls</button>
+            <button id="home-f10" aria-haspopup="dialog"><i data-icon="toggles"></i>In-game settings</button>
+          </div>
+        </div>
+        <button id="home-history" aria-haspopup="dialog" hidden>
+          <i data-icon="chevron"></i><strong>Session history</strong><span id="history-caption">Compare runs and review FPS</span>
+        </button>
+        <div class="play-cards">
+          <button id="home-session" data-jump="console">
+            <i data-icon="console"></i><strong>Console</strong>
+            <span id="session-note">Review the latest log</span>
+          </button>
+          <button data-jump="saves">
+            <i data-icon="shield"></i><strong>Saves</strong>
+            <span id="home-backup"></span>
+          </button>
+          <button data-jump="checks">
+            <i data-icon="check"></i><strong>Checks</strong>
+            <span>Test and compare Macs</span>
+          </button>
+        </div>
+        <div class="below">
+          <p id="home-note" role="status"></p>
+          <button id="home-prepare" aria-haspopup="dialog">Prepare shaders…</button>
+        </div>
+      </div>
+      <div id="setup-tools">
+        <button class="plain" id="back-to-home" hidden>Back to Play</button>
+        <h2>This Mac</h2>
+        <div class="group">
+          <div class="row">
+            <i data-icon="chip"></i>
+            <div class="detail"><strong>Metal</strong><p id="metal-status" role="status">Check texture transfers and drawing with a test image. No game needed.</p></div>
+            <button id="results" class="plain" hidden>Results</button>
+            <button id="metal">Check Metal</button>
+          </div>
+        </div>
+        <div class="heading">
+          <h2>Windows layer</h2>
+          <button class="plain" id="prepare-open" aria-haspopup="dialog" title="Choose all four paths to prepare shaders" disabled>Prepare shaders…</button>
+          <button class="plain" id="refresh" title="Check paths again (⌘R)"><i data-icon="refresh"></i>Recheck</button>
+        </div>
+      </div>
+      <dialog id="prefix-dialog" aria-labelledby="prefix-title" aria-describedby="prefix-note prefix-wine">
+        <h2 id="prefix-title">Create a Wine prefix?</h2>
+        <p id="prefix-note">Start the selected Wine installation to set up a new 64-bit prefix in Causeway’s Application Support folder. Wine can map your Mac files and macOS may ask for Rosetta. For CrossOver, choose an existing test bottle instead.</p>
+        <p id="prefix-wine"></p>
+        <p id="prefix-result" role="status"></p>
+        <div class="below">
+          <button id="prefix-cancel" autofocus>Cancel</button>
+          <button id="prefix-create" class="suggested">Create prefix</button>
+        </div>
+      </dialog>
+      <dialog id="prepare-dialog" aria-labelledby="prepare-title" aria-describedby="prepare-note prepare-path">
+        <h2 id="prepare-title">Prepare shaders</h2>
+        <p id="prepare-note">Wine will read the selected files and write to the same cache as Play. This needs a working D3D12 device. The game stays closed.</p>
+        <p id="prepare-path"></p>
+        <label for="prepare-mode">What to prepare</label>
+        <select id="prepare-mode" aria-describedby="prepare-detail">
+          <option value="translate">Shaders only</option>
+          <option value="prepareUsed">Used pipelines and compute</option>
+          <option value="prepareAll">All recorded pipelines</option>
+        </select>
+        <p id="prepare-detail" aria-live="polite"></p>
+        <div class="below">
+          <button id="prepare-cancel" autofocus>Cancel</button>
+          <button id="prepare-start" class="suggested" disabled>Start</button>
+        </div>
+      </dialog>
+      <dialog id="preflight-dialog" aria-labelledby="preflight-title" aria-describedby="preflight-note preflight-path">
+        <h2 id="preflight-title">Check game imports?</h2>
+        <p id="preflight-note">Wine will map the selected executable and its libraries and check their imports. This uses temporary data and cache folders. The game won’t start. Keep the local log private.</p>
+        <p id="preflight-path"></p>
+        <div class="below">
+          <button id="preflight-cancel" autofocus>Cancel</button>
+          <button id="preflight-start" class="suggested">Check imports</button>
+        </div>
+      </dialog>
+      <div id="path-controls">
+        <div class="group" id="paths" aria-live="polite">
+          <div class="row">Checking your setup…</div>
+        </div>
+        <div class="below">
+          <p id="readiness" role="status"></p>
+          <select id="test-kind" aria-label="Layer test" aria-describedby="readiness" disabled>
+            <option value="check">Startup &amp; paths</option>
+            <option value="runtime">CPU &amp; threads</option>
+            <option value="loader">Image loader</option>
+            <option value="files">File access</option>
+            <option value="memory">Memory</option>
+            <option value="devices">Audio &amp; input</option>
+            <option value="gamepads">Apple controllers</option>
+            <option value="audio">Silent playback</option>
+            <option value="spatial">Spatial audio</option>
+            <option value="graphics">D3D12 frame</option>
+          </select>
+          <button id="check" aria-describedby="readiness" disabled>Test layer</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="mac" aria-labelledby="mac-title" hidden>
+      <div class="heading">
+        <h1 id="mac-title" tabindex="-1">Mac setup</h1>
+        <div class="mac-checks">
+          <button id="pads-open" aria-haspopup="dialog" disabled>Test controllers…</button>
+          <button id="rosetta" aria-haspopup="dialog" hidden>Check Rosetta…</button>
+        </div>
+      </div>
+      <dialog id="rosetta-dialog" aria-labelledby="rosetta-title" aria-describedby="rosetta-note">
+        <h2 id="rosetta-title">Check Rosetta</h2>
+        <p id="rosetta-note">Run an Intel helper to check the x64 instructions needed by the Windows layer. If Rosetta is missing, macOS may offer to install it. This check uses no Wine or game files.</p>
+        <p id="rosetta-result" role="status"></p>
+        <div class="below">
+          <button id="rosetta-close" autofocus>Close</button>
+          <button id="rosetta-run" class="suggested">Run check</button>
+        </div>
+      </dialog>
+      <div class="heading">
+        <h2>Hardware</h2>
+        <p>Use the D3D12 frame test to check what Wine exposes.</p>
+      </div>
+      <div class="group"><div class="row"><p id="hardware" role="status">Reading this Mac…</p></div></div>
+      <div class="heading">
+        <h2>Compatibility</h2>
+        <p id="mac-saved" role="status"></p>
+      </div>
+      <div class="group" id="mac-options">
+        <div class="row">
+          <div class="detail"><label for="backend">Wine profile</label>
+            <p id="backend-note">Uses your existing graphics libraries.</p></div>
+          <select id="backend" aria-describedby="backend-note">
+            <option value="configured">As configured</option><option value="metal">D3DMetal + Rosetta</option>
+          </select>
+        </div>
+        <div class="row">
+          <div class="detail"><label for="limits">Limit memory and shader workers</label><p id="limits-note"></p></div>
+          <input type="checkbox" role="switch" id="limits" aria-describedby="limits-note">
+        </div>
+        <div class="row">
+          <div class="detail">
+            <label for="resolution">Display resolution</label>
+            <p id="resolution-note">Choose the output size for the next launch.</p>
+          </div>
+          <select id="resolution" aria-describedby="resolution-note" disabled>
+            <option value="">In-game setting</option>
+          </select>
+        </div>
+        <div class="row">
+          <div class="detail">
+            <label for="window-mode">Game window</label>
+            <p id="window-note">Borderless fills the Wine display.</p>
+          </div>
+          <select id="window-mode" aria-describedby="window-note" disabled>
+            <option value="">In-game setting</option>
+            <option value="window">Windowed</option><option value="borderless">Borderless</option>
+          </select>
+        </div>
+        <div class="row">
+          <label for="rays">Ray tracing</label>
+          <select id="rays"><option value="">In-game setting</option><option value="off">Off</option>
+            <option value="reduced">Reduced</option><option value="full">Full</option></select>
+        </div>
+      </div>
+      <div class="below">
+        <p id="preset-note">Try Series S at 720p and 30 FPS with ray tracing off. Keeps your Wine profile.</p>
+        <button id="baseline" aria-describedby="preset-note" disabled>Apply test settings</button>
+      </div>
+    </section>
+
+    <section id="checks" aria-labelledby="checks-title" hidden>
+      <div class="heading">
+        <h1 id="checks-title" tabindex="-1">Checks</h1>
+        <button id="checks-compare" aria-haspopup="dialog">Compare summaries…</button>
+        <button class="suggested" id="checks-run" disabled>Run checks</button>
+        <button id="checks-cancel" hidden>Stop</button>
+      </div>
+      <p class="hint">Test this app and Metal without a game. Include any of the optional checks below.</p>
+      <div class="group" id="checks-options">
+        <div class="row">
+          <div class="detail">
+            <label for="checks-rosetta">Rosetta arithmetic</label>
+            <p id="checks-rosetta-note">Runs the Intel helper. macOS may offer to install Rosetta.</p>
+          </div>
+          <input type="checkbox" role="switch" id="checks-rosetta" aria-describedby="checks-rosetta-note" disabled>
+        </div>
+        <div class="row">
+          <div class="detail">
+            <label for="checks-wine">Wine</label>
+            <p id="checks-wine-note">Choose the package, Wine and a prefix on Play.</p>
+          </div>
+          <input type="checkbox" role="switch" id="checks-wine" aria-describedby="checks-wine-note" disabled>
+        </div>
+        <div id="checks-extra" hidden>
+          <label><input type="checkbox" id="checks-loader">Image loader</label>
+          <label><input type="checkbox" id="checks-audio">Silent and spatial audio</label>
+          <label><input type="checkbox" id="checks-graphics">D3D12 frame</label>
+          <p>The image loader needs the test guest. D3D12 opens a temporary window.</p>
+        </div>
+      </div>
+      <div class="heading" id="checks-heading">
+        <h2 id="checks-state" role="status">Ready to check</h2>
+        <button id="checks-show" class="plain" hidden>Show summary in Finder</button>
+      </div>
+      <progress id="checks-progress" aria-labelledby="checks-state" hidden></progress>
+      <div class="group" id="checks-results" tabindex="0" role="region" aria-label="Check results" hidden></div>
+      <p class="hint" id="checks-note">Each run saves a local summary. Review it before sharing. Keep session logs private.</p>
+    </section>
+
+    <dialog id="run-dialog" aria-labelledby="run-title" aria-describedby="run-help">
+      <div class="compare-title">
+        <h2 id="run-title">Session history</h2>
+        <button class="suggested" id="run-close">Done</button>
+      </div>
+      <p id="run-help">Up to 20 Play sessions on this Mac. Compare the last 60 seconds of monitor data. The frame statistics use foreground intervals only.</p>
+      <p id="run-storage" role="alert" hidden>Storage unavailable. Changes may be lost when you quit.</p>
+      <div class="run-picks">
+        <label>Run A<select id="run-a"></select></label>
+        <label>Run B<select id="run-b"></select></label>
+      </div>
+      <div class="run-tools">
+        <button id="run-copy" aria-controls="run-transfer" aria-expanded="false">Share A…</button>
+        <button id="run-paste" aria-controls="run-transfer" aria-expanded="false">Paste B…</button>
+        <span id="run-message" role="status"></span>
+        <button id="run-forget" class="plain">Forget A</button>
+        <button id="run-clear" class="plain">Clear all</button>
+      </div>
+      <div id="run-transfer" hidden>
+        <p id="run-share"></p>
+        <textarea spellcheck="false" id="run-text" aria-label="Play summary" rows="3"></textarea>
+        <div>
+          <button id="run-cancel">Cancel</button>
+          <button id="run-read" class="suggested">Compare</button>
+        </div>
+      </div>
+      <div id="run-confirm" hidden>
+        <p id="run-question"></p>
+        <button id="run-keep">Cancel</button>
+        <button id="run-remove">Remove</button>
+      </div>
+      <div id="run-empty">Finish a Play session to see a summary here.</div>
+      <div id="run-table" class="compare-table" tabindex="0" role="region" aria-label="Play session results" hidden>
+        <table>
+          <thead><tr><th scope="col">Session</th><th scope="col">Run A</th><th scope="col">Run B</th></tr></thead>
+          <tbody id="run-rows"></tbody>
+        </table>
+      </div>
+      <p id="run-hint"></p>
+    </dialog>
+
+    <dialog id="compare-dialog" aria-labelledby="compare-title" aria-describedby="compare-help">
+      <div class="compare-title">
+        <h2 id="compare-title">Compare Mac checks</h2>
+        <button class="suggested" id="compare-done">Done</button>
+      </div>
+      <p id="compare-help">Choose two summary.json files from the app or test kit. Both stay on this Mac.</p>
+      <div class="compare-files">
+        <div>
+          <span>Mac A</span><strong id="compare-name-a">No summary</strong>
+          <button id="compare-a" aria-label="Choose summary for Mac A">Choose…</button>
+        </div>
+        <button class="plain" id="compare-swap" aria-label="Swap columns" title="Swap columns" disabled>⇄</button>
+        <div>
+          <span>Mac B</span><strong id="compare-name-b">No summary</strong>
+          <button id="compare-b" aria-label="Choose summary for Mac B">Choose…</button>
+        </div>
+      </div>
+      <p id="compare-error" role="alert" hidden></p>
+      <div id="compare-empty">Choose a summary for each column to see results side by side.</div>
+      <div id="compare-panel" hidden>
+        <div class="compare-tools">
+          <div class="segments" role="group" aria-label="Show results">
+            <button data-compare="all" aria-pressed="true">All</button>
+            <button data-compare="different" aria-pressed="false">Differences</button>
+            <button data-compare="failed" aria-pressed="false">Failed</button>
+          </div>
+          <input type="search" id="compare-search" aria-label="Find results" placeholder="Find results">
+        </div>
+        <details id="compare-notes"><summary>Comparison notes</summary><div id="compare-warnings"></div></details>
+        <div class="compare-table" id="compare-scroll" role="region" tabindex="0" aria-label="Comparison results">
+          <table aria-label="Mac check results">
+            <thead><tr><th scope="col">Check</th><th scope="col">Mac A</th><th scope="col">Mac B</th></tr></thead>
+            <tbody id="compare-rows"></tbody>
+          </table>
+          <p id="compare-none" hidden>No matching results</p>
+        </div>
+        <p id="compare-count" role="status"></p>
+      </div>
+    </dialog>
+
+    <section id="saves" aria-labelledby="saves-title" hidden>
+      <div class="heading">
+        <h1 id="saves-title" tabindex="-1">Saves</h1>
+        <button data-folder="backups"><i data-icon="folder"></i>Show Backups in Finder</button>
+      </div>
+      <h2>On this Mac</h2>
+      <div class="group">
+        <div class="row">
+          <div class="detail"><label for="save-slot">Save folder</label>
+            <p id="save-help">Close the game before copying or restoring saves.</p></div>
+          <select id="save-slot" aria-describedby="save-help" disabled></select>
+          <button id="back-up" class="suggested" disabled>Back up</button>
+        </div>
+        <div class="row">
+          <div class="detail"><label for="backup-before-play">Back up before Play</label>
+            <p id="backup-note">Create a verified copy of each changed save folder. Pause launch if a backup fails.</p></div>
+          <input type="checkbox" role="switch" id="backup-before-play" aria-describedby="backup-note" disabled>
+        </div>
+      </div>
+      <p class="hint" id="save-status" role="status"></p>
+      <div class="heading">
+        <h2>Backups</h2>
+        <button class="plain" id="reload-saves"><i data-icon="refresh"></i>Refresh</button>
+      </div>
+      <div class="group" id="backup-list"></div>
+      <p class="hint" id="save-warning" role="alert" hidden></p>
+      <p class="hint">Backups stay on this Mac until you delete them here or in Finder. Each copy includes only save files. Your settings and caches stay separate.</p>
+      <dialog id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-note">
+        <h2 id="restore-title">Restore this backup?</h2>
+        <p id="restore-detail"></p>
+        <p id="restore-note">Causeway will verify the copy and replace this folder’s saves. Any current saves will be kept as a separate backup.</p>
+        <div class="below">
+          <button id="restore-cancel" autofocus>Cancel</button>
+          <button id="restore-confirm" class="suggested">Restore saves</button>
+        </div>
+      </dialog>
+      <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-note">
+        <h2 id="delete-title">Delete this backup?</h2>
+        <p id="delete-detail"></p>
+        <p id="delete-note">This removes only the backup copy on this Mac. Your live saves are not changed. Copies that cannot be removed safely stay in Finder.</p>
+        <div class="below">
+          <button id="delete-cancel" autofocus>Cancel</button>
+          <button id="delete-confirm" class="suggested">Delete backup</button>
+        </div>
+      </dialog>
+    </section>
+
+    <section id="settings" aria-labelledby="settings-title" hidden>
+      <div class="heading">
+        <h1 id="settings-title" tabindex="-1">Settings</h1>
+        <div class="segments" role="group" aria-label="Settings sections">
+          <button id="settings-game" aria-pressed="true" aria-controls="options">Game</button>
+          <button id="settings-wine" aria-pressed="false" aria-controls="wine-options">Wine</button>
+          <button id="settings-rosetta" aria-pressed="false" aria-controls="rosetta-options">Rosetta</button>
+          <button id="settings-metal" aria-pressed="false" aria-controls="metal-options">D3DMetal</button>
+          <button id="settings-appearance" aria-pressed="false" aria-controls="appearance-options" hidden>Appearance</button>
+          <button id="settings-folders" aria-pressed="false" aria-controls="folder-options">Folders</button>
+        </div>
+      </div>
+      <div class="heading" id="launch-heading">
+        <h2>Next launch</h2>
+        <div id="f10-actions" hidden>
+          <span role="status" id="f10-result"></span>
+          <button id="f10-undo" aria-haspopup="dialog" hidden>Undo</button>
+          <button id="f10-open" aria-haspopup="dialog" disabled>In-game settings…</button>
+        </div>
+      </div>
+      <dialog id="f10-prompt" aria-labelledby="f10-prompt-title" aria-describedby="f10-prompt-detail">
+        <h2 id="f10-prompt-title"></h2>
+        <p id="f10-prompt-detail"></p>
+        <select id="f10-slot" aria-label="Settings folder" hidden></select>
+        <form method="dialog" class="below">
+          <button value="cancel" autofocus>Cancel</button>
+          <button value="continue" class="primary">Open</button>
+        </form>
+      </dialog>
+      <dialog id="cache-dialog" aria-labelledby="cache-dialog-title" aria-describedby="cache-dialog-note">
+        <h2 id="cache-dialog-title">Clear shader cache?</h2>
+        <p id="cache-dialog-note"></p>
+        <p id="cache-dialog-status" role="status"></p>
+        <div class="below">
+          <button id="cache-cancel" autofocus>Cancel</button>
+          <button id="cache-confirm" class="suggested">Clear cache</button>
+        </div>
+      </dialog>
+      <div class="group" id="options">
+        <div class="row">
+          <label for="console-model">Console model</label>
+          <select id="console-model"><option value="x">Series X</option><option value="s">Series S</option></select>
+        </div>
+        <div class="row">
+          <label for="rate">Frame rate</label>
+          <select id="rate"><option value="">In-game setting</option><option value="30">30 FPS</option>
+            <option value="40">40 FPS</option><option value="60">60 FPS</option></select>
+        </div>
+        <div class="row">
+          <div class="detail"><label for="upscaler">Upscaler</label><p id="upscaler-note">Choose the upscaler for the next launch.</p></div>
+          <select id="upscaler" aria-describedby="upscaler-note">
+            <option value="layer">Layer default</option>
+            <option value="game">Game upscaler</option>
+            <optgroup label="FSR from this package" disabled>
+              <option value="fsrUltraPerformance">FSR · Ultra Performance</option>
+              <option value="fsrPerformance">FSR · Performance</option>
+              <option value="fsrBalanced">FSR · Balanced</option>
+              <option value="fsrQuality">FSR · Quality</option>
+              <option value="fsrUltraQuality">FSR · Ultra Quality</option>
+              <option value="fsrNative">FSR · Native AA</option>
+            </optgroup>
+          </select>
+        </div>
+        <div class="row">
+          <label for="language">In-game menu language</label>
+          <select id="language"><option value="">Layer default</option></select>
+        </div>
+        <div class="row"><label for="intro">Show intro video</label><input type="checkbox" role="switch" id="intro"></div>
+        <div class="row">
+          <div class="detail"><label for="apple-pressure">Respond to memory pressure</label><p id="apple-pressure-note">Release idle graphics caches when macOS reports low memory.</p></div>
+          <input type="checkbox" role="switch" id="apple-pressure" aria-describedby="apple-pressure-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="apple-budget">Count shared GPU memory</label><p id="apple-budget-note">With memory limits on, count graphics heaps and protect the streaming minimum.</p></div>
+          <input type="checkbox" role="switch" id="apple-budget" aria-describedby="apple-budget-note">
+        </div>
+      </div>
+      <div id="wine-options" hidden>
+        <div class="segments" role="group" aria-label="Wine settings">
+          <button id="wine-devices" aria-pressed="true" aria-controls="device-options">Input and audio</button>
+          <button id="wine-keyboard" aria-pressed="false" aria-controls="keyboard-options">Keyboard</button>
+          <button id="wine-mouse" aria-pressed="false" aria-controls="mouse-options">Mouse</button>
+          <button id="wine-controller" aria-pressed="false" aria-controls="controller-options">Controller</button>
+          <button id="wine-runtime" aria-pressed="false" aria-controls="runtime-options">Runtime</button>
+        </div>
+        <div class="group" id="device-options">
+          <div class="row">
+            <div class="detail"><label for="apple-pads">Apple gamepads</label><p id="apple-pads-note">Use macOS controllers in place of Wine pads during Play. Includes background input.</p></div>
+            <input type="checkbox" role="switch" id="apple-pads" aria-describedby="apple-pads-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="apple-rumble">Controller vibration</label><p id="apple-rumble-note">Send short pulses to supported Apple gamepads during Play.</p></div>
+            <input type="checkbox" role="switch" id="apple-rumble" aria-describedby="apple-rumble-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="spatial-wait">Wait for spatial audio</label><p id="spatial-wait-note">Spatial test only. Allow 250 ms for Wine to free a full buffer.</p></div>
+            <input type="checkbox" role="switch" id="spatial-wait" aria-describedby="spatial-wait-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="spatial-retry">Retry a full spatial buffer</label><p id="spatial-retry-note">Wait once for up to 20 ms in Play and the spatial test.</p></div>
+            <input type="checkbox" role="switch" id="spatial-retry" aria-describedby="spatial-retry-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="stereo-mix">Stereo for spatial audio</label><p id="stereo-note">Try if sound cuts out in Wine. Static objects only. Restart to apply.</p></div>
+            <input type="checkbox" role="switch" id="stereo-mix" aria-describedby="stereo-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="follow-output">Follow default output</label><p id="follow-output-note">With stereo mixing, follow the default device in Wine.</p></div>
+            <input type="checkbox" role="switch" id="follow-output" aria-describedby="follow-output-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="pcm-cushion">Extra audio buffer</label><p id="pcm-cushion-note">Try if stereo crackles. Adds up to 21 ms of queued audio.</p></div>
+            <input type="checkbox" role="switch" id="pcm-cushion" aria-describedby="pcm-cushion-note">
+          </div>
+        </div>
+        <div class="group" id="keyboard-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="controls-layout">Controls</label>
+              <p id="controls-note">Automatic follows the last device in use.</p></div>
+            <select id="controls-layout" aria-describedby="controls-note">
+              <option value="auto">Automatic</option>
+              <option value="controller">Controller first</option>
+              <option value="standard">Mouse + keys</option>
+              <option value="pc">PC layout</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="rosetta-keys">Mac keyboard shortcuts</label><p id="rosetta-keys-note">Left ⌥2 toggles the pointer, ⌥9 cycles the panel and ⌥0 opens settings.</p></div>
+            <input type="checkbox" role="switch" id="rosetta-keys" aria-describedby="rosetta-keys-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="menu-key">Quick settings key</label><p id="menu-key-note">Use F6 to leave F10 free. Left ⌥0 still works with Mac shortcuts.</p></div>
+            <select id="menu-key" aria-describedby="menu-key-note">
+              <option value="f10">F10</option>
+              <option value="f6">F6</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="throttle">Time to full throttle</label>
+              <p id="throttle-note">PC layout only. Let go of W to cut the throttle immediately.</p></div>
+            <select id="throttle" aria-describedby="throttle-note">
+              <option value="">Instant</option><option value="250">0.25 s</option>
+              <option value="500">0.5 s</option><option value="1000">1 s</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="trigger-keys">Adjustable trigger keys</label><p id="trigger-keys-note">In PC layout, hold Z or X and press − or + to adjust pressure.</p></div>
+            <input type="checkbox" role="switch" id="trigger-keys" aria-describedby="trigger-keys-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="flight-mouse">Fly with the mouse</label><p id="flight-mouse-note">In PC layout, use the mouse to pitch and roll while piloting.</p></div>
+            <input type="checkbox" role="switch" id="flight-mouse" aria-describedby="flight-mouse-note">
+          </div>
+        </div>
+        <div class="group" id="mouse-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="rosetta-scroll">Trackpad scrolling</label><p id="rosetta-scroll-note">Wait for a full notch in Automatic and Mouse + keys.</p></div>
+            <input type="checkbox" role="switch" id="rosetta-scroll" aria-describedby="rosetta-scroll-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wheel-release">Separate scroll steps</label><p id="wheel-release-note">Release each scroll press before the next one after a stall.</p></div>
+            <input type="checkbox" role="switch" id="wheel-release" aria-describedby="wheel-release-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="aim-speed">Aim speed</label><p id="aim-speed-note">Mouse speed while aiming on foot. Off in Controller first.</p></div>
+            <select id="aim-speed" aria-describedby="aim-speed-note">
+              <option value="">Default</option>
+              <option value="25">25%</option><option value="50">50%</option><option value="75">75%</option>
+              <option value="100">100%</option><option value="125">125%</option><option value="150">150%</option>
+              <option value="175">175%</option><option value="200">200%</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="vehicle-look">Vehicle look</label><p id="vehicle-look-note">PC layout only. Adjust camera speed in cars.</p></div>
+            <select id="vehicle-look" aria-describedby="vehicle-look-note">
+              <option value="">Default</option>
+              <option value="25">25%</option><option value="50">50%</option><option value="75">75%</option>
+              <option value="100">100%</option><option value="125">125%</option><option value="150">150%</option>
+              <option value="175">175%</option><option value="200">200%</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="map-wheel">Keep pointer captured on map</label><p id="map-wheel-note">PC layout only. Zoom with the wheel and use keys to move.</p></div>
+            <input type="checkbox" role="switch" id="map-wheel" aria-describedby="map-wheel-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="fast-swipe">Keep fast swipes</label><p id="fast-swipe-note">PC layout only. Keep mouse motion across short frame stalls.</p></div>
+            <input type="checkbox" role="switch" id="fast-swipe" aria-describedby="fast-swipe-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="raw-thread">Separate mouse input thread</label><p id="raw-thread-note">PC layout only. Try if Wine misses movement during slow frames.</p></div>
+            <input type="checkbox" role="switch" id="raw-thread" aria-describedby="raw-thread-note">
+          </div>
+        </div>
+        <div class="group" id="controller-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="pad-poll">Controller polling</label><p id="pad-poll-note">Faster readings during active input can use more CPU.</p></div>
+            <select id="pad-poll" aria-describedby="pad-poll-note">
+              <option value="">Standard · 8 ms</option>
+              <option value="4">Quick · 4 ms</option>
+              <option value="2">Fast · 2 ms</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="pad-wake">Ignore resting controllers</label><p id="pad-wake-note">Keep slight stick movement from interrupting mouse and keyboard play.</p></div>
+            <input type="checkbox" role="switch" id="pad-wake" aria-describedby="pad-wake-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="pad-deadzone">Filter stick and trigger drift</label><p id="pad-deadzone-note">Use the standard XInput dead zones for Wine and Apple gamepads.</p></div>
+            <input type="checkbox" role="switch" id="pad-deadzone" aria-describedby="pad-deadzone-note">
+          </div>
+          <div class="row">
+            <div class="detail"><span>Controller tuning</span><p id="pad-tune-note">Adjust both sticks, triggers, face buttons and vibration.</p></div>
+            <button id="pads-settings" aria-describedby="pad-tune-note" aria-haspopup="dialog" disabled>Tune and test…</button>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="pad-hide">Hide pointer when playing</label><p id="pad-hide-note">Hide the cursor during fullscreen controller input.</p></div>
+            <input type="checkbox" role="switch" id="pad-hide" aria-describedby="pad-hide-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="pad-menu">Controller settings shortcut</label><p id="pad-menu-note">Press Menu and View together on one controller to open settings.</p></div>
+            <input type="checkbox" role="switch" id="pad-menu" aria-describedby="pad-menu-note">
+          </div>
+        </div>
+        <div class="group" id="runtime-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="wine-memory">Wine memory checks</label><p id="memory-note">Keep on unless comparing the original Windows allocation checks.</p></div>
+            <input type="checkbox" role="switch" id="wine-memory" aria-describedby="memory-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wine-tls">Restore Wine thread storage</label><p id="wine-tls-note">Protect new workers after unloading a test program.</p></div>
+            <input type="checkbox" role="switch" id="wine-tls" aria-describedby="wine-tls-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wine-shaders">Wine shader helpers</label><p id="shaders-note">Use compatible screen, compute and ray preparation shaders. Turn off to compare the Windows path.</p></div>
+            <input type="checkbox" role="switch" id="wine-shaders" aria-describedby="shaders-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wine-monitor">Frame monitor</label><p id="monitor-note">Show frame times and Mac power state in Console during Play.</p></div>
+            <input type="checkbox" role="switch" id="wine-monitor" aria-describedby="monitor-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="wine-reports">Keep crash reports together</label><p id="wine-reports-note">Keep each header with its report when several threads fail.</p></div>
+            <input type="checkbox" role="switch" id="wine-reports" aria-describedby="wine-reports-note">
+          </div>
+        </div>
+      </div>
+      <div class="group" id="rosetta-options" hidden>
+        <div class="row">
+          <div class="detail"><label for="rosetta-stores">Rosetta memory writes</label><p id="stores-note">Use simpler writes on tracked pages to prevent stalls during loading.</p></div>
+          <input type="checkbox" role="switch" id="rosetta-stores" aria-describedby="stores-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="rosetta-zero">Rosetta memory clearing</label><p id="zero-note">Translate AMD clearing loops before the game starts.</p></div>
+          <input type="checkbox" role="switch" id="rosetta-zero" aria-describedby="zero-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="rosetta-clwb">Rosetta cache write-back</label><p id="rosetta-clwb-note">Handle complete write-back loops before Rosetta runs them.</p></div>
+          <input type="checkbox" role="switch" id="rosetta-clwb" aria-describedby="rosetta-clwb-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="rosetta-wide">Split wide Rosetta writes</label><p id="rosetta-wide-note">Try after a Rosetta write error. Can slow loading.</p></div>
+          <input type="checkbox" role="switch" id="rosetta-wide" aria-describedby="rosetta-wide-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="rosetta-focus">Release input on app switch</label><p id="rosetta-focus-note">Clear held controls and stop rumble when another Mac app is in front.</p></div>
+          <input type="checkbox" role="switch" id="rosetta-focus" aria-describedby="rosetta-focus-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="rosetta-avx">Verify Rosetta AVX</label><p id="avx-note">Test advertised instructions in a separate guest process if Rosetta omits OSXSAVE.</p></div>
+          <input type="checkbox" role="switch" id="rosetta-avx" aria-describedby="avx-note">
+        </div>
+        <div class="row">
+          <div class="detail"><label for="rosetta-translator">Identify the translator</label><p id="rosetta-translator-note">Skip Rosetta-specific fixes when Wine has loaded CrossArch.</p></div>
+          <input type="checkbox" role="switch" id="rosetta-translator" aria-describedby="rosetta-translator-note">
+        </div>
+      </div>
+      <div id="metal-options" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="detail"><strong id="metal-profile-status">D3DMetal profile</strong><p>Select the profile in Mac setup after configuring D3DMetal in Wine.</p></div>
+            <button id="open-mac-setup">Mac setup</button>
+          </div>
+        </div>
+        <div class="segments" role="group" aria-label="D3DMetal settings">
+          <button id="metal-geometry" aria-pressed="true" aria-controls="geometry-options">Meshes and rays</button>
+          <button id="metal-buffers" aria-pressed="false" aria-controls="buffer-options">Buffers and queues</button>
+          <button id="metal-textures" aria-pressed="false" aria-controls="texture-options">Textures</button>
+          <button id="metal-images" aria-pressed="false" aria-controls="image-options">Image atomics</button>
+          <button id="metal-cache" aria-pressed="false" aria-controls="cache-options">Cache</button>
+        </div>
+        <div class="group" id="geometry-options">
+          <div class="row">
+            <div class="detail"><label for="metal-mesh">D3DMetal mesh limit</label><p id="mesh-note">Skip oversized meshes to avoid stalls. Some geometry may disappear.</p></div>
+            <input type="checkbox" role="switch" id="metal-mesh" aria-describedby="mesh-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="mesh-link">Link mesh outputs</label><p id="mesh-link-note">Keep the mesh limit on. Retry large meshes with only the outputs needed for this draw.</p></div>
+            <input type="checkbox" role="switch" id="mesh-link" aria-describedby="mesh-link-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="mesh-replay">Compute mesh fallback</label><p id="mesh-replay-note">Use compute when native mesh draws cannot run. May cost frame time.</p></div>
+            <input type="checkbox" role="switch" id="mesh-replay" aria-describedby="mesh-replay-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="mesh-weights">Mesh triangle weights</label><p id="mesh-weights-note">Supply missing pixel inputs through the compute mesh fallback.</p></div>
+            <input type="checkbox" role="switch" id="mesh-weights" aria-describedby="mesh-weights-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="triangle-weights">Vertex triangle weights</label><p id="triangle-weights-note">Add corner data for triangles from a vertex shader.</p></div>
+            <input type="checkbox" role="switch" id="triangle-weights" aria-describedby="triangle-weights-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="ray-walks">Ray traversal</label><p id="ray-walks-note">Auto uses slower software traversal when DXR 1.1 is missing.</p></div>
+            <select id="ray-walks" aria-describedby="ray-walks-note">
+              <option value="auto">Auto</option>
+              <option value="software">Software</option>
+              <option value="requireDxr">Require DXR 1.1</option>
+            </select>
+          </div>
+        </div>
+        <div class="group" id="buffer-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="metal-views">Protect view heap fills</label><p id="metal-views-note">Keep queue submissions apart from bulk descriptor copies.</p></div>
+            <input type="checkbox" role="switch" id="metal-views" aria-describedby="metal-views-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-rgb32">Three-channel buffers</label><p id="metal-rgb32-note">Keep RGB32 reads and writes aligned. Changing this rebuilds shaders.</p></div>
+            <input type="checkbox" role="switch" id="metal-rgb32" aria-describedby="metal-rgb32-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-queue">Recover stopped queues</label><p id="metal-queue-note">Check GPU copies between frames. Try one replacement per stopped queue.</p></div>
+            <input type="checkbox" role="switch" id="metal-queue" aria-describedby="metal-queue-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-split-unknown">Split wide tile passes</label><p id="metal-split-unknown-note">Split unknown work into smaller commands to cover the last tiles.</p></div>
+            <input type="checkbox" role="switch" id="metal-split-unknown" aria-describedby="metal-split-unknown-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-tiles">Sparse geometry</label><p id="metal-tiles-note">Experimental. Run D3D12 frame before Play. Turn off after a hang.</p></div>
+            <input type="checkbox" role="switch" id="metal-tiles" aria-describedby="metal-tiles-note">
+          </div>
+        </div>
+        <div class="group" id="texture-options" hidden>
+          <div class="row">
+            <div class="detail">
+              <label for="present-max">Presentation limit</label>
+              <p id="present-max-note">Limit the final image to save memory. Text may look softer.</p>
+            </div>
+            <select id="present-max" aria-describedby="present-max-note">
+              <option value="">Off</option><option value="720">1280 × 720</option>
+              <option value="1080">1920 × 1080</option><option value="1440">2560 × 1440</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-volume">Separate 3D texture reads</label><p id="metal-volume-note">Start a separate submission after writes to avoid stale texels.</p></div>
+            <input type="checkbox" role="switch" id="metal-volume" aria-describedby="metal-volume-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-size">Writable texture sizes</label><p id="metal-size-note">Use an explicit mip on D3DMetal. Switching rebuilds shaders on first use.</p></div>
+            <input type="checkbox" role="switch" id="metal-size" aria-describedby="metal-size-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-offsets">Texture sample offsets</label><p id="metal-offsets-note">Allow more samples with signed texel offsets. Switching rebuilds shaders on first use.</p></div>
+            <input type="checkbox" role="switch" id="metal-offsets" aria-describedby="metal-offsets-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-gradients">Texture gradient precision</label><p id="metal-gradients-note">Keep texture coordinates and slopes separate. Switching rebuilds shaders on first use.</p></div>
+            <input type="checkbox" role="switch" id="metal-gradients" aria-describedby="metal-gradients-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-gather">Exact gather positions</label><p id="metal-gather-note">Use the console's exact texel footprint for gathers at a level. Switching rebuilds shaders on first use.</p></div>
+            <input type="checkbox" role="switch" id="metal-gather" aria-describedby="metal-gather-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-light-copy">Copy packed lighting</label><p id="metal-light-copy-note">Try if the packed light copy passes but the direct view fails.</p></div>
+            <input type="checkbox" role="switch" id="metal-light-copy" aria-describedby="metal-light-copy-note">
+          </div>
+        </div>
+        <div class="group" id="image-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="metal-atomics">64-bit image updates</label><p id="metal-atomics-note">Use 32-bit locks on D3DMetal. May slow busy draws and rebuild shaders.</p></div>
+            <input type="checkbox" role="switch" id="metal-atomics" aria-describedby="metal-atomics-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-ballot">Check all waiting lanes</label><p id="metal-ballot-note">Use a full wave mask when retrying 64-bit image updates.</p></div>
+            <input type="checkbox" role="switch" id="metal-ballot" aria-describedby="metal-ballot-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-umax">Combine image maxima</label><p id="metal-umax-note">Group updates to busy pixels. Requires both options above.</p></div>
+            <input type="checkbox" role="switch" id="metal-umax" aria-describedby="metal-umax-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-lock-recovery">Recover abandoned image locks</label><p id="metal-lock-recovery-note">Check both queues before releasing locks left by a stopped shader.</p></div>
+            <input type="checkbox" role="switch" id="metal-lock-recovery" aria-describedby="metal-lock-recovery-note">
+          </div>
+        </div>
+        <div class="group" id="cache-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="metal-index">Read shaders on demand</label><p id="metal-index-note">Use less memory for saved shader lists. Slow drives may take longer.</p></div>
+            <input type="checkbox" role="switch" id="metal-index" aria-describedby="metal-index-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-library">Pipeline libraries</label><p id="metal-library-note">Experimental. Run D3D12 frame first. Uses extra disk space.</p></div>
+            <input type="checkbox" role="switch" id="metal-library" aria-describedby="metal-library-note">
+          </div>
+        </div>
+      </div>
+      <p class="hint" id="saved" role="status">Changes save on this Mac. Your Windows settings stay separate.</p>
+      <div id="appearance-options" hidden>
+        <h2>Colors</h2>
+        <div id="palettes" role="group" aria-label="Color theme"></div>
+        <h2>Play screen</h2>
+        <div id="play-looks"></div>
+        <h2>Accessibility</h2>
+        <div class="group" id="accessibility-options">
+          <div class="row">
+            <div class="detail"><label for="ui-scale">Interface size</label><p id="ui-scale-note">Scale text and controls across the launcher.</p></div>
+            <select id="ui-scale" aria-describedby="ui-scale-note">
+              <option value="default">Standard</option>
+              <option value="large">Large</option>
+              <option value="larger">Extra large</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="ui-density">Spacing</label><p id="ui-density-note">Compact fits more rows on screen.</p></div>
+            <select id="ui-density" aria-describedby="ui-density-note">
+              <option value="comfortable">Comfortable</option>
+              <option value="compact">Compact</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="detail"><label for="ui-motion">Motion</label><p id="ui-motion-note">Reduce turns off interface transitions and smooth scrolling.</p></div>
+            <select id="ui-motion" aria-describedby="ui-motion-note">
+              <option value="system">Follow macOS</option>
+              <option value="reduce">Reduce motion</option>
+            </select>
+          </div>
+        </div>
+        <div class="below">
+          <p id="appearance-result" role="status">Saved in this launcher. Game and Wine settings stay separate.</p>
+          <button id="appearance-reset">Restore defaults</button>
+        </div>
+      </div>
+      <div id="folder-options" hidden>
+        <h2>Shader cache</h2>
+        <div class="group" id="cache-panel">
+          <div class="row">
+            <i data-icon="stack"></i>
+            <div class="detail">
+              <strong id="cache-title">Shader cache</strong>
+              <p id="cache-detail" role="status">Checking the selected profile…</p>
+            </div>
+            <button id="cache-refresh">Check again</button>
+            <button id="cache-clear" aria-haspopup="dialog" disabled>Clear…</button>
+          </div>
+        </div>
+        <p class="hint" id="cache-message" role="status"></p>
+        <h2>Show in Finder</h2>
+        <div class="group folders">
+          <button data-folder="data"><i data-icon="folder"></i>Game saves and settings<i data-icon="chevron"></i></button>
+          <button data-folder="cache"><i data-icon="folder"></i>Shader cache<i data-icon="chevron"></i></button>
+          <button data-folder="logs"><i data-icon="folder"></i>Logs<i data-icon="chevron"></i></button>
+          <button data-folder="settings"><i data-icon="folder"></i>Launcher settings<i data-icon="chevron"></i></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="profiles" aria-labelledby="profiles-title" hidden>
+      <div class="heading">
+        <h1 id="profiles-title" tabindex="-1">Profiles</h1>
+        <button class="plain" id="profiles-reload"><i data-icon="refresh"></i>Reload</button>
+        <button id="profiles-import">Import…</button>
+        <button id="profiles-export">Export…</button>
+        <button class="suggested" id="profiles-new" aria-haspopup="dialog"><i data-icon="plus"></i>Save current…</button>
+      </div>
+      <p class="hint" id="profiles-help">Compare launch settings on this Mac. Folders, the upscaler and automatic backups always keep their current values.</p>
+      <div class="group row" id="profiles-empty" hidden>
+        <i data-icon="stack"></i>
+        <div class="detail">
+          <strong>No saved profiles yet</strong>
+          <p>Choose your settings, then save a copy here. You can switch back to it before another run.</p>
+        </div>
+      </div>
+      <div id="profile-review" hidden>
+        <div class="heading">
+          <select id="profile-picker" aria-label="Saved profile"></select>
+          <button id="profile-rename" aria-haspopup="dialog">Rename…</button>
+          <button id="profile-duplicate" aria-haspopup="dialog">Duplicate…</button>
+          <button id="profile-delete" aria-haspopup="dialog">Delete…</button>
+        </div>
+        <div class="group" id="profile-differences" tabindex="0">
+          <p id="profile-equal" hidden>These settings match your current configuration.</p>
+          <table aria-label="Launch setting changes">
+            <thead><tr><th scope="col">Setting</th><th scope="col">Current</th><th scope="col">Saved</th></tr></thead>
+            <tbody id="profile-rows"></tbody>
+          </table>
+        </div>
+        <div class="below">
+          <p id="profile-count"></p>
+          <button id="profile-replace" aria-haspopup="dialog">Replace with current…</button>
+          <button id="profile-try" aria-haspopup="dialog">Try once…</button>
+          <button class="suggested" id="profile-apply">Apply profile</button>
+        </div>
+      </div>
+      <div class="below">
+        <p id="profile-status" role="status"></p>
+        <button id="profile-undo" hidden><i data-icon="revert"></i>Undo profile change</button>
+      </div>
+      <dialog id="profile-dialog" aria-labelledby="profile-dialog-title" aria-describedby="profile-question">
+        <form method="dialog">
+          <h2 id="profile-dialog-title"></h2>
+          <p id="profile-question"></p>
+          <input id="profile-name" type="text" autocomplete="off" spellcheck="false" maxlength="32" aria-label="Profile name">
+          <p id="profile-warning" role="status"></p>
+          <div class="below">
+            <button value="cancel" type="button" id="profile-cancel">Cancel</button>
+            <button value="confirm" type="submit" id="profile-confirm" class="suggested"></button>
+          </div>
+        </form>
+      </dialog>
+    </section>
+
+    <section id="console" aria-labelledby="console-title" hidden>
+      <div class="heading">
+        <h1 id="console-title" tabindex="-1">Console</h1>
+        <button id="console-history" aria-haspopup="dialog" hidden>Session history</button>
+        <button data-folder="logs"><i data-icon="folder"></i>Show Logs in Finder</button>
+      </div>
+      <div class="heading console-tools">
+        <div class="segments" role="group" aria-label="Output source">
+          <button id="wine-output" aria-pressed="true">Wine</button>
+          <button id="frames-output-tab" aria-controls="frames" aria-pressed="false" hidden>Frames</button>
+          <button id="metal-output" aria-pressed="false">Metal</button>
+        </div>
+        <button id="stop-test" hidden>Stop test</button>
+        <label><input id="follow" type="checkbox" checked>Follow</label>
+      </div>
+      <div class="console-tools console-find" id="console-find">
+        <div class="segments console-levels" id="console-levels" role="group" aria-label="Show lines">
+          <button type="button" data-console-filter="all" aria-pressed="true">All<span class="pill-count" id="console-count-all"></span></button>
+          <button type="button" data-console-filter="info" aria-pressed="false">Info<span class="pill-count" id="console-count-info"></span></button>
+          <button type="button" data-console-filter="warn" aria-pressed="false">Warnings<span class="pill-count" id="console-count-warn"></span></button>
+          <button type="button" data-console-filter="error" aria-pressed="false">Errors<span class="pill-count" id="console-count-error"></span></button>
+        </div>
+        <div class="console-search">
+          <i data-icon="search"></i>
+          <input id="console-search" type="search" maxlength="120" autocomplete="off" spellcheck="false"
+            placeholder="Search log (⌘F)" aria-label="Search the log">
+        </div>
+        <button type="button" id="console-prev-error" class="icon-only" title="Previous error (Shift+F8)" aria-label="Previous error"><i data-icon="up"></i></button>
+        <button type="button" id="console-next-error" title="Next error or warning (F8)"><i data-icon="down"></i>Errors</button>
+        <button type="button" id="console-copy" title="Copy the lines shown"><i data-icon="copy"></i>Copy</button>
+        <span id="console-count" role="status" aria-live="polite"></span>
+      </div>
+      <p id="session" role="status"></p>
+      <progress id="prepare-progress" aria-labelledby="session" hidden></progress>
+      <div id="frames" tabindex="0" role="region" aria-label="Game frame monitor" hidden>
+        <div class="frames-head">
+          <strong id="frames-state"></strong>
+          <span>Frame generation <b id="frames-provider"></b></span>
+        </div>
+        <dl class="frames-metrics">
+          <div><dt>Rendered FPS</dt><dd id="frames-render"></dd></div>
+          <div><dt>Accepted / s</dt><dd id="frames-output"></dd></div>
+          <div><dt>GPU busy</dt><dd id="frames-gpu"></dd></div>
+          <div><dt>DXGI used / budget (MiB)</dt><dd id="frames-memory"></dd></div>
+        </dl>
+        <p id="frames-window" title="Last foreground swap chain and game window size reported by Wine" hidden></p>
+        <p id="frames-gaps" title="Time between successful presentation calls in the latest foreground sequence" hidden></p>
+        <p id="frames-power"></p>
+        <div class="frames-head">
+          <strong>Foreground frame time</strong>
+          <span id="frames-scale"></span>
+        </div>
+        <div class="frames-plot">
+          <svg role="img" id="frames-graph" viewBox="0 0 600 90" preserveAspectRatio="none">
+            <path d="M0 2H600 M0 45H600 M0 88H600" stroke="var(--line)" vector-effect="non-scaling-stroke"/>
+            <path id="frames-trace" stroke="var(--accent)" stroke-width="1.6" stroke-linejoin="round" fill="none" vector-effect="non-scaling-stroke"/>
+          </svg>
+          <span id="frames-empty">No foreground intervals yet</span>
+        </div>
+        <div class="frames-axis"><span>−60 s</span><span id="frames-count"></span><span>Latest</span></div>
+        <dl class="frames-metrics">
+          <div><dt>Mean FPS</dt><dd id="frames-mean"></dd></div>
+          <div><dt>1% low FPS</dt><dd id="frames-low"></dd></div>
+          <div><dt>P99 time</dt><dd id="frames-p99"></dd></div>
+          <div><dt>Frames over 50 ms</dt><dd id="frames-long"></dd></div>
+        </dl>
+      </div>
+      <pre id="output" tabindex="0" aria-label="Console output"></pre>
+      <p class="hint" id="console-hint"></p>
+    </section>
+  </main>
+  <dialog id="pads-dialog" aria-labelledby="pads-title" aria-describedby="pads-status">
+    <div class="pads-top">
+      <h2 id="pads-title">Controller test</h2>
+      <select id="pads-list" aria-label="Controller" hidden></select>
+    </div>
+    <p id="pads-status" role="status"></p>
+    <div class="pads-body">
+      <div>
+        <div id="pads-face" aria-hidden="true" data-active="false">
+          <div class="pads-pair" id="pads-triggers"></div>
+          <div class="pads-keys">
+            <div class="pads-diamond" id="pads-directions"></div>
+            <div class="pads-middle" id="pads-middle"></div>
+            <div class="pads-diamond" id="pads-buttons"></div>
+          </div>
+          <div class="pads-pair" id="pads-sticks"></div>
+        </div>
+        <p id="pads-reading" role="group" aria-live="off"></p>
+      </div>
+      <fieldset id="tune-panel" hidden>
+        <legend>Controller settings for Play</legend>
+        <div class="tune-line">
+          <label><input id="tune-custom" type="checkbox">Custom dead zones</label>
+          <button id="tune-measure" type="button" disabled>Measure drift</button>
+        </div>
+        <div class="tune-scale">
+          <label for="tune-left">Left stick</label>
+          <input id="tune-left" type="range" min="0" max="90">
+          <output for="tune-left" id="tune-left-value"></output>
+          <label for="tune-right">Right stick</label>
+          <input id="tune-right" type="range" min="0" max="90">
+          <output for="tune-right" id="tune-right-value"></output>
+          <label for="tune-trigger">Triggers</label>
+          <input id="tune-trigger" type="range" min="0" max="90">
+          <output for="tune-trigger" id="tune-trigger-value"></output>
+        </div>
+        <label><input id="tune-smooth" type="checkbox">Smooth response past the dead zone</label>
+        <div class="tune-line">
+          <label for="tune-face">Swap buttons</label>
+          <select id="tune-face">
+            <option value="off">None</option>
+            <option value="ab">A and B</option>
+            <option value="xy">X and Y</option>
+            <option value="both">Both pairs</option>
+          </select>
+        </div>
+        <div class="tune-scale">
+          <label for="tune-vibration">Vibration</label>
+          <input id="tune-vibration" type="range" min="0" max="100">
+          <output for="tune-vibration" id="tune-vibration-value"></output>
+        </div>
+        <div class="tune-line">
+          <label><input type="checkbox" id="tune-raw">Show raw input</label>
+          <button type="button" id="tune-reset">Use defaults</button>
+        </div>
+        <progress id="tune-progress" max="100" aria-label="Measuring drift" hidden></progress>
+      </fieldset>
+    </div>
+    <div class="below">
+      <p id="pads-feedback" role="status">No input is recorded.</p>
+      <button id="pads-vibrate" aria-describedby="pads-feedback" disabled>Test vibration</button>
+      <button id="pads-tune">Tune…</button>
+      <p id="tune-note" role="status" hidden></p>
+      <button id="pads-close" class="suggested" autofocus>Done</button>
+      <button id="tune-save" class="suggested" hidden>Save</button>
+    </div>
+  </dialog>
+  <script type="module" src="/src/macos.ts"></script>
+</body>
+</html>

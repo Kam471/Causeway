@@ -959,7 +959,7 @@ fn patches_waits() -> bool {
 /// faults by a jump to the same loop with plain stores ([`clzero_stub`]).
 /// `LARP_PATCH_CLZERO=0`: emulated each time.
 #[cfg(windows)]
-fn patches_clzero() -> bool {
+pub(crate) fn patches_clzero() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LARP_PATCH_CLZERO").is_none_or(|v| v != "0"))
 }

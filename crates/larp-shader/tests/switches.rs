@@ -13,6 +13,42 @@ use std::path::Path;
 /// Switches named in the translator that are deliberately not part of the key.
 const NOT_IN_KEY: &[(&str, &str)] = &[
     (
+        "LARP_D3DMETAL",
+        "the resolved profile and UAV size choice enter shader_cache::build through metal_cache_tag only when they change the emitted program",
+    ),
+    (
+        "LARP_METAL_ATOMIC_UMAX",
+        "keyed separately in shader_cache::build only with D3DMetal image locks and ballot enabled",
+    ),
+    (
+        "LARP_METAL_LOCK_BALLOT",
+        "metal_cache_tag selects the ballot variant only when image locks are in use",
+    ),
+    (
+        "LARP_METAL_ATOMIC_LOCKS",
+        "keyed by metal_cache_tag on D3DMetal when the emulation changes the translated program",
+    ),
+    (
+        "LARP_METAL_GRADIENTS",
+        "the D3DMetal cache tag includes independent G16 and A16 gradient packing",
+    ),
+    (
+        "LARP_METAL_SAMPLE_OFFSETS",
+        "the D3DMetal shader cache tag selects offset samples without changing other translators",
+    ),
+    (
+        "LARP_METAL_GATHER",
+        "keyed separately in shader_cache::build on D3DMetal when exact gather positions change the translated program",
+    ),
+    (
+        "LARP_METAL_RGB32",
+        "keyed separately in shader_cache::build on D3DMetal when raw RGB32 translation is enabled",
+    ),
+    (
+        "LARP_METAL_UAV_SIZE",
+        "keyed by metal_cache_tag on D3DMetal only, preserving native and ordinary Wine translations",
+    ),
+    (
         "LARP_CONSOLE_SAFE",
         "console writes only (a line that cannot be written is dropped, not a panic); no effect on translated output",
     ),

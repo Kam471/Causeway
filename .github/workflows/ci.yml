@@ -19,6 +19,9 @@ jobs:
   # The layer, built with the stubs in crates/larp-title (no title data on CI).
   layer:
     runs-on: windows-latest
+    env:
+      # Use the hosted LLVM to build the same freestanding loader test as Zig.
+      CAUSEWAY_LOADER_PROBE: '1'
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -31,6 +34,27 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked
       - name: Tests
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Exercise guest CPU, threads, image loading, memory and devices without a title
+        run: cargo run --locked -p larp -- guest-check --loader --files --memory --devices
+      - name: Check mesh, image, ray preparation and indirect shaders on WARP
+        shell: pwsh
+        run: |
+          $kit = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $compiler = Get-ChildItem -Path "$kit\10.0.*\x64\dxc.exe" -File |
+            Where-Object { Test-Path (Join-Path $_.DirectoryName 'dxil.dll') } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $compiler) { throw 'Windows SDK with x64 DXC and its validator is required' }
+          $env:CAUSEWAY_HELPER_DXC = $compiler.FullName
+          cargo test --locked -p larp-gpu --lib d3dmetal::shaders -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib warp_checks_translated_mesh -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($parts in @('0', '1')) {
+            $env:LARP_INDIRECT_SPLIT4 = $parts
+            cargo test --locked -p larp-gpu --lib warp_checks_both_indirect_pipelines -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   launcher:
     runs-on: windows-latest
@@ -67,3 +91,96 @@ jobs:
       - name: Tests (backend)
         working-directory: launcher/src-tauri
         run: cargo test --locked
+
+  macos:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: macos-15
+            check: Apple Silicon launcher and offline layer
+          - image: macos-26
+            check: Apple Silicon launcher and offline layer (macOS 26)
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify native Apple Silicon host
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers -productVersion
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.image }}
+          workspaces: |
+            .
+            launcher/src-tauri
+      - name: Check the optional DXC library adapter for both toolkit architectures
+        run: |
+          for arch in arm64 x86_64; do
+            xcrun clang++ -arch "$arch" -std=c++17 -O2 -Wall -Wextra -Werror \
+              tools/macos/dxc-library.cpp -o "$RUNNER_TEMP/dxc-library-$arch"
+          done
+      - name: Build, test and extract the Apple Silicon kit and x64 guest
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          source "$RUNNER_TEMP/zig/bin/activate"
+          echo 'ziglang==0.15.2 --hash=sha256:acae2a9ce67ed249ad68d42c21bc73b5f9d51a33ba5ea42f609f78683e8d9bb7' > "$RUNNER_TEMP/zig.txt"
+          python -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/zig.txt"
+          export ZIG="$(python -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')"
+          bash tools/macos/make-kit.sh --test --debug-guest "$RUNNER_TEMP/Mac kit"
+      - name: Test x64 arithmetic if the runner has Rosetta
+        id: rosetta
+        run: |
+          # The standalone helper includes modules by path. Exercise its
+          # test-only imports even on a runner without the translator.
+          "$(rustup which rustc)" --edition 2024 --test --target x86_64-apple-darwin \
+            -C target-cpu=x86-64 tools/macos/rosetta.rs -o "$RUNNER_TEMP/rosetta-tests"
+          if [[ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]]; then
+            ROSETTA_ADVERTISE_AVX=1 "$RUNNER_TEMP/rosetta-tests"
+            tool="$RUNNER_TEMP/Mac kit/Causeway Mac/Tools/rosetta"
+            status=0
+            ROSETTA_ADVERTISE_AVX=1 "$tool" || status=$?
+            embedded=0
+            "$RUNNER_TEMP/Mac kit/Causeway Mac/Causeway.app/Contents/MacOS/causeway" --test-rosetta || embedded=$?
+            [[ $embedded == "$status" ]] || { echo "Embedded and standalone Rosetta checks disagreed"; exit 1; }
+            # Compare with the standard x86 state check in a clean process.
+            strict=0
+            LARP_ROSETTA_AVX=0 ROSETTA_ADVERTISE_AVX=1 "$tool" || strict=$?
+            if [[ $status == 2 ]]; then
+              [[ $strict == 2 ]]
+              probe=0
+              ROSETTA_ADVERTISE_AVX=1 "$tool" --vector-probe || probe=$?
+              [[ $probe == 2 ]] || { echo "Unexpected failure of the ordinary check on a vector-capable runner"; exit 1; }
+              echo "This runner lacks a required x86-64-v3 feature. Wine checks require another Mac."
+            elif [[ $status == 0 ]]; then
+              [[ $strict == 0 || $strict == 2 ]]
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+            else
+              exit "$status"
+            fi
+          else
+            echo "Rosetta is absent. The kit's x64 tool still needs testing on a Mac with Rosetta."
+          fi
+      - name: Verify the extracted kit when the runner exposes a GPU
+        run: |
+          kit="$RUNNER_TEMP/Mac kit/Causeway Mac"
+          info=$("$kit/Tools/larp" metal-info)
+          if [[ "$info" == *"No default Metal device."* ]]; then
+            echo "No GPU on this runner. Hardware verification still required."
+          else
+            node "$kit/Tools/verify.mjs" --kit
+          fi
+      - name: Check the packaged guest under Rosetta and a private Wine prefix
+        if: steps.rosetta.outputs.ready == 'true'
+        timeout-minutes: 10
+        run: bash tools/macos/ci-wine.sh "$RUNNER_TEMP/Mac kit/Causeway Mac"

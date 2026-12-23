@@ -28,16 +28,7 @@ export function stillCurrent(s: Snapshot | undefined, r: Review): boolean {
     s.profiles.some(p => p.name === q.name && p.revision === q.revision)
 }
 
-export function copyName(name: string, profiles: ProfileView[]): string {
-  const used = new Set(profiles.map(p => p.name.toLowerCase()))
-  for (let n = 1; ; n++) {
-    const suffix = ' copy' + (n > 1 ? ' ' + n : '')
-    // Fit the HTML field's UTF-16 limit without cutting a surrogate pair.
-    const stem = name.slice(0, 32 - suffix.length).replace(/[\ud800-\udbff]$/, '').trimEnd()
-    const next = stem + suffix
-    if (!used.has(next.toLowerCase())) return next
-  }
-}
+export { copyName } from './profile-name.ts'
 
 type Row = { label: string; before: string; after: string; note?: string; name?: string }
 export function profileRows(s: Snapshot, p: ProfileView, data: Preview): Row[] {

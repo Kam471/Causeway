@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { macChanges } from '../src/macos-profile-data.ts'
 import { canTry, copyName, previewHtml, profileRequest, profileRows, stillCurrent } from '../src/profile-review.ts'
 
 const p = { name: 'Rain', frameRate: 40, revision: 'winter', seriesS: true, intro: true }
@@ -48,4 +49,24 @@ test('preview includes launch flags and cap, distinguishes pins, suspended and p
   assert.equal(rows[3].before, 'Hidden')
   assert.match(rows[4].note, /Remove pin.*Inactive/)
   assert.deepEqual(profileRows(snapshot, { ...p, frameRate: null, intro: false, seriesS: false }, { changes: [], skipped: 0 }), [])
+})
+
+test('Mac review explains active menu choices including inverted defaults and tuning', () => {
+  const mac = { controls: { menuF6: true, tune: null }, seriesS: false, legacyGradients: false,
+    frameRate: 60, d3dMetal: false, borderless: null, backupBeforePlay: true, upscaler: 'game' }
+  const saved = {
+    ...mac, frameRate: null, d3dMetal: true, legacyGradients: true, borderless: false, seriesS: true,
+    controls: { menuF6: false, tune: { left: 7, right: 12, trigger: 3, smooth: true } },
+  }
+  assert.deepEqual(macChanges(mac, { ...mac, upscaler: 'layer', backupBeforePlay: false }), [])
+  assert.deepEqual(macChanges(mac, saved), [
+    { id: 'console-model', before: 'x', after: 's' },
+    { id: 'rate', before: '60', after: '' },
+    { id: 'backend', before: 'configured', after: 'metal' },
+    { id: 'metal-gradients', before: 'On', after: 'Off' },
+    { id: 'window-mode', before: '', after: 'window' },
+    { id: 'menu-key', before: 'f6', after: 'f10' },
+    { id: 'tune', before: '', after: '7% left · 12% right · 3% triggers · Smooth' },
+  ])
+  assert.deepEqual(macChanges(saved, saved), [])
 })

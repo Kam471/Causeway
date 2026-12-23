@@ -744,6 +744,12 @@ fn soft_rt_requested(value: Option<&str>) -> bool {
 }
 
 fn soft_rt() -> bool {
+    // larp-fast-key-begin
+    // Paired with the original builder and a distinct shader cache tag.
+    if super::metal_software_bvh() {
+        return true;
+    }
+    // larp-fast-key-end
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = soft_rt_requested(std::env::var("LARP_SOFT_RT").ok().as_deref());

@@ -846,7 +846,9 @@ void NVScaler(NVU2 blockIdx, NVU threadIdx)
 #define kNumPixelsX  (NIS_BLOCK_WIDTH + kSupportSize + 1)
 #define kNumPixelsY  (NIS_BLOCK_HEIGHT + kSupportSize + 1)
 
+#ifndef LARP_NIS_DIRECT
 NVSHARED NVF shPixelsY[kNumPixelsY][kNumPixelsX];
+#endif
 
 NVF CalcLTIFast(const NVF y[5])
 {
@@ -944,6 +946,7 @@ void NVSharpen(NVU2 blockIdx, NVU threadIdx)
     // to compute 2x2 edge map outputs too
     const NVF kShift = 0.5f - kSupportSize / 2;
 
+#ifndef LARP_NIS_DIRECT
     for (NVI i = NVI(threadIdx) * 2; i < kNumPixelsX * kNumPixelsY / 2; i += NIS_THREAD_GROUP_SIZE * 2)
     {
         NVU2 pos = NVU2(NVU(i) % NVU(kNumPixelsX), NVU(i) / NVU(kNumPixelsX) * 2);
@@ -971,6 +974,7 @@ void NVSharpen(NVU2 blockIdx, NVU threadIdx)
     }
 
     GroupMemoryBarrierWithGroupSync();
+#endif
 
     for (NVI k = NVI(threadIdx); k < NIS_BLOCK_WIDTH * NIS_BLOCK_HEIGHT; k += NIS_THREAD_GROUP_SIZE)
     {
@@ -984,7 +988,16 @@ void NVSharpen(NVU2 blockIdx, NVU threadIdx)
             NIS_UNROLL
             for (NVI j = 0; j < 5; ++j)
             {
+#ifdef LARP_NIS_DIRECT
+                // Causeway: full-frame RGB sharpening on Wine compilers
+                // without group synchronization. Sample each tap at the
+                // same centre as the shared tile, with the same edge clamp.
+                const NVF tx = (dstBlockX + pos.x + j + kShift) * kSrcNormX;
+                const NVF ty = (dstBlockY + pos.y + i + kShift) * kSrcNormY;
+                p[i][j] = getY(NVTEX_SAMPLE(in_texture, samplerLinearClamp, NVF2(tx, ty)).xyz);
+#else
                 p[i][j] = shPixelsY[pos.y + i][pos.x + j];
+#endif
             }
         }
 

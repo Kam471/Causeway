@@ -168,7 +168,9 @@ float3 at_scene(float2 uv) { return clean(scene.SampleLevel(stretch, uv, 0)).rgb
 // edges faded into it, and a cutscene's letterbox carried to the edges.
 bool opaque_black(float4 o) { return o.a > 0.98 && max(o.r, max(o.g, o.b)) < 0.02; }
 bool black_row(float y) {
+#ifndef LARP_WINE_HLSL
     [unroll]
+#endif
     for (uint i = 0; i < 5; ++i) {
         float x = lerp(place.x, place.z, (i + 0.5) / 5.0);
         if (!opaque_black(at_plane(float2(x, y)))) return false;
@@ -219,6 +221,11 @@ float edge_distance(float2 uv) {
     return min(uv.y - place.y, place.w - uv.y) * float(height) / max(float(width), 1.0);
 }
 
+#ifdef LARP_WINE_HLSL
+#define LARP_BRANCH
+#else
+#define LARP_BRANCH [branch]
+#endif
 float4 texel_place(Corner c) {
 #if LARP_UI_AREA_FILTER
     // Sampled unconditionally first so screen derivatives are taken at the
@@ -230,15 +237,15 @@ float4 texel_place(Corner c) {
     float4 o = at_plane(c.uv);
 #endif
     static const float FADE = 0.0075;
-    [branch]
+    LARP_BRANCH
     if (sides != 0 && (inset_x() || inset_y())) {
         float d = edge_distance(c.uv);
-        [branch]
+        LARP_BRANCH
         if (d < FADE && menu_open()) {
             float3 under = o.rgb + at_scene(c.uv) * (1.0 - saturate(o.a));
             return float4(lerp(menu_background(c.uv), under, smoothstep(0.0, FADE, d)), 1.0);
         }
-        [branch]
+        LARP_BRANCH
         if (letterbox() && (inset_y() || black_row(c.uv.y))) {
             uint width, height;
             scene.GetDimensions(width, height);
@@ -288,7 +295,7 @@ float4 texel(Corner c) : SV_Target {
 /// converting the straight colour and weighting the PQ result by the plane
 /// alpha for the existing ONE / INV_SRC_ALPHA blend. Source: larpcity #240
 /// (GPL-3.0-or-later), adapted.
-fn hdr_ui_premult_on() -> bool {
+pub(crate) fn hdr_ui_premult_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let text = std::env::var("LARP_HDR_UI_PREMULT").ok();
@@ -313,7 +320,7 @@ fn parse_ui_area_filter(value: Option<&str>) -> bool {
     !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
-fn ui_area_filter_on() -> bool {
+pub(crate) fn ui_area_filter_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = parse_ui_area_filter(std::env::var("LARP_UI_AREA_FILTER").ok().as_deref());
@@ -416,7 +423,7 @@ fn place(plane: [u64; 2], size: [u32; 2]) -> [f32; 4] {
 /// What the planes are drawn with: the heap of their views, the root
 /// signature, and a pipeline for each back buffer format, blending or not
 /// (`None`: the host refused).
-struct Pass {
+pub(crate) struct Pass {
     views: ID3D12DescriptorHeap,
     cpu: usize,
     gpu: u64,
@@ -444,7 +451,7 @@ fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
 }
 
 impl Pass {
-    fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
+    pub(crate) fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -539,8 +546,8 @@ impl Pass {
     fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
         let source = source(hdr_ui_premult_on(), ui_area_filter_on());
-        let vs = crate::host::compile(&source, s!("corner"), s!("vs_5_1"))?;
-        let ps = crate::host::compile(&source, s!("texel"), s!("ps_5_1"))?;
+        let vs = crate::wine_hlsl::compile(&source, s!("corner"), crate::wine_hlsl::Stage::Vertex)?;
+        let ps = crate::wine_hlsl::compile(&source, s!("texel"), crate::wine_hlsl::Stage::Pixel)?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
@@ -611,7 +618,36 @@ pub(crate) fn record(
     under: Option<(&ID3D12Resource, DXGI_FORMAT)>,
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
-    let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
+    record_to(
+        &host.device, pass, list, || host.rtv(0, Some(back), None),
+        Display { size, format, hdr: crate::hdr::hdr_active(), paper_white: crate::hdr::paper_white() },
+        plane, viewed, blend, under,
+    )
+}
+
+/// The diagnostic supplies a private render target and explicit colour mode.
+/// Pipeline creation, descriptor writes, constants and draws stay identical.
+#[derive(Clone, Copy)]
+pub(crate) struct Display {
+    pub size: [u32; 2],
+    pub format: DXGI_FORMAT,
+    pub hdr: bool,
+    pub paper_white: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_to(
+    device: &ID3D12Device,
+    pass: &Pass,
+    list: &ID3D12GraphicsCommandList,
+    target: impl FnOnce() -> D3D12_CPU_DESCRIPTOR_HANDLE,
+    Display { size, format, hdr, paper_white }: Display,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    blend: bool,
+    under: Option<(&ID3D12Resource, DXGI_FORMAT)>,
+) -> bool {
+    let Some(pipeline) = pass.pipeline(device, format, blend) else { return false };
     let slot = (pass.next.fetch_add(1, Ordering::Relaxed) % (VIEWS / 2)) * 2;
     let view = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
@@ -633,19 +669,18 @@ pub(crate) fn record(
     }
     constants[4] = u32::from(sides);
     // Exposure and HDR (GIMZZY): constants 5..8.
-    let hdr = crate::hdr::hdr_active();
     let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
     constants[5] = exposure_mul.to_bits();
-    constants[6] = crate::hdr::paper_white().to_bits();
+    constants[6] = paper_white.to_bits();
     constants[7] = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
     let (below, below_viewed) = under.unwrap_or((plane, viewed));
-    let target = host.rtv(0, Some(back), None);
+    let target = target();
     // SAFETY: an open list; slots of our heap; live resources and objects
-    // (the pass's own live as long as the process).
+    // (the caller retains the pass until the list completes).
     unsafe {
-        host.device.CreateShaderResourceView(plane, Some(&view(viewed)), cpu(0));
+        device.CreateShaderResourceView(plane, Some(&view(viewed)), cpu(0));
         crate::shows::wrote(cpu(0), Some(plane), "as a pass's view of a plane");
-        host.device.CreateShaderResourceView(below, Some(&view(below_viewed)), cpu(1));
+        device.CreateShaderResourceView(below, Some(&view(below_viewed)), cpu(1));
         crate::shows::wrote(cpu(1), Some(below), "as a pass's view of the picture under a plane");
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&pass.root);
@@ -698,8 +733,8 @@ mod tests {
         for premult in [false, true] {
             for filter in [false, true] {
                 let text = source(premult, filter);
-                crate::host::compile(&text, s!("corner"), s!("vs_5_1")).expect("plane vertex shader");
-                crate::host::compile(&text, s!("texel"), s!("ps_5_1")).expect("plane pixel shader");
+                crate::wine_hlsl::compile(&text, s!("corner"), crate::wine_hlsl::Stage::Vertex).expect("plane vertex shader");
+                crate::wine_hlsl::compile(&text, s!("texel"), crate::wine_hlsl::Stage::Pixel).expect("plane pixel shader");
             }
         }
     }

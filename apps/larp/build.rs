@@ -42,6 +42,11 @@ fn main() {
     if std::env::var("DEP_LARP_TITLE_DATA").as_deref() == Ok("1") {
         println!("cargo::rustc-cfg=larp_title_data");
     }
+    // The native tools neither load Agility nor ship D3D12 replacements.
+    // Test the target, not the host building the Windows binary.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");

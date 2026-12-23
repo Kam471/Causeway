@@ -453,7 +453,12 @@ pub fn title_thread_name(name: &str) {
 }
 
 /// Whether this thread has a description (a name) already.
-#[cfg(feature = "tracy")]
+#[cfg(all(feature = "tracy", not(windows)))]
+fn described() -> bool {
+    std::thread::current().name().is_some()
+}
+
+#[cfg(all(feature = "tracy", windows))]
 fn described() -> bool {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadDescription};

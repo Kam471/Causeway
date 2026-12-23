@@ -73,6 +73,17 @@ pub(crate) fn forget_buttons() {
     crate::native_actions::clear_wheel();
 }
 
+/// A Wine app switch can leave queued wheel pulses and relative motion
+/// even when it delivered a key release. Reset these on the poll thread.
+pub(super) fn discard_pending() {
+    forget_buttons();
+    *wheel() = Wheel::default();
+    let mut m = mouse();
+    m.pressure.release();
+    m.reset_motion(0);
+    crate::mouselook::set_captured(std::ptr::null_mut(), false);
+}
+
 /// The settings menu (F10) has the keys and the mouse (`crate::native_actions`
 /// asks, so its actions rest with the pad's).
 pub(crate) fn menu_open() -> bool {
@@ -82,7 +93,7 @@ pub(crate) fn menu_open() -> bool {
 /// Whether mouse button `vk` (`Mouse1`..`Mouse5` are the virtual keys 1, 2, 4,
 /// 5 and 6) is down now: the message loop's latch or the state the host has.
 pub(crate) fn mouse_button_held(vk: u8) -> bool {
-    if !is_mouse_button(vk) {
+    if !is_mouse_button(vk) || super::focus::pointer_free() {
         return false;
     }
     // SAFETY: a plain Win32 query.
@@ -1683,6 +1694,10 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
     // for its next poll; the message goes on as before.
     if MENU_OPEN.load(Relaxed) {
         crate::settings::mouse_message(hwnd, message, wparam, lparam);
+    }
+    if super::focus::pointer_free() {
+        super::mouse::release_pointer(hwnd);
+        return None;
     }
     // The prompts follow the last device used: a button or a notch of the
     // wheel is the mouse's, unless our own menu has it.

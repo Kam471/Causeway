@@ -5,8 +5,18 @@ body:
   - type: markdown
     attributes:
       value: |
-        Search the open issues first; if yours is there, add your log to it instead.
-        Never attach game files, gameplay videos, or links to where to get the game.
+        Search the open issues first. Include only the relevant log lines.
+        Never attach game files, saves, gameplay videos, or links to where to get the game.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - macOS on Apple Silicon
+        - Other development host
+    validations:
+      required: true
   - type: dropdown
     id: area
     attributes:
@@ -14,6 +24,8 @@ body:
       options:
         - Installer or updates
         - Launcher
+        - Native Metal check
+        - Wine guest check
         - Crash or freeze
         - Picture
         - Frame rate or stutter
@@ -39,18 +51,23 @@ body:
   - type: input
     id: pc
     attributes:
-      label: GPU, driver, CPU, RAM, Windows
-      placeholder: RTX 4070 12 GB, driver 581.57, Ryzen 7 5800X, 32 GB, Windows 11 24H2
+      label: Hardware and operating system
+      description: Include CPU, GPU, memory and OS version. For Windows include the driver. For a Mac include the Apple chip.
     validations:
       required: true
+  - type: textarea
+    id: mac_checks
+    attributes:
+      label: Mac checks
+      description: If applicable, give the first failing check and its message. For the x64 guest include the Wine version and graphics runtime.
   - type: textarea
     id: switches
     attributes:
       label: Switches you changed
-      description: From the launcher, or the lines you edited in play\bin\launch.ps1. "none" is fine.
+      description: Include launcher settings, Wine profile, or changes to play\bin\launch.ps1 as applicable.
   - type: textarea
     id: log
     attributes:
       label: Log
-      description: play\logs\play.log (the launcher's console page shows it). Check it for your Windows user name first.
+      description: Copy relevant lines from Console or play\logs\play.log. Remove personal paths, names, addresses and invites first.
       render: text

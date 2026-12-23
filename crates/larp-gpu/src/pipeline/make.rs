@@ -318,6 +318,7 @@ impl Pending {
         // compile of it happens here and not at its first draw in a frame ([`warm_mesh`]).
         if let Some(p) = made.as_ref()
             && p.mesh
+            && p.replay.is_none()
             && mesh_warm()
             && WORKER_THREAD.get()
             && !HOLD.load(Ordering::Relaxed)
@@ -2297,8 +2298,8 @@ fn listed() {
         // Before any listed pipeline is queued: those it names with a blob on
         // disk are passed over undescribed (`Pending::make`).
         super::manifest::load();
-        let bytes = super::created::container_bytes();
-        let mut stored = super::created::ListedShaders::new(&bytes);
+        let mut catalog = super::created::Catalog::open();
+        let mut resolve = catalog.resolver();
         let with_variant = super::created::keys(super::created::QUAD);
         let [mut listed_count, mut queued, mut variants, mut without_shader] = [0u64; 4];
         let mut process = |listed: super::created::Listed| {
@@ -2306,7 +2307,7 @@ fn listed() {
             let shaders: Option<Vec<Arc<Shader>>> = listed
                 .shaders
                 .iter()
-                .map(|(stage, hash)| stored.resolve(stage, hash))
+                .map(|(stage, hash)| resolve(stage, hash))
                 .collect();
             let Some(shaders) = shaders else {
                 without_shader += 1;
@@ -2662,19 +2663,36 @@ fn parse_hide_banner(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
+/// A batch smaller than this after the hold is not shown: a handful made in
+/// play would flash the bar.
+const SHOWN_FROM: u64 = 10;
+
+/// Whether the progress banner should be shown or refreshed: `shown` is the
+/// last count drawn and `dismissed` is the finished count at which the stuck
+/// watchdog hid it until another pipeline finishes.
+fn progress_banner_wanted(
+    hide: bool,
+    hold: bool,
+    of: u64,
+    shown: Option<(u64, u64)>,
+    screen: (u64, u64),
+    dismissed: Option<u64>,
+    finished: u64,
+) -> bool {
+    !hide && (hold || of >= SHOWN_FROM) && shown != Some(screen) && (hold || dismissed != Some(finished))
+}
+
 /// Starts the thread that shows the queue's progress across the top of
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty (while the title is held, and
 /// later for a batch of [`SHOWN_FROM`] or more), and that ends the hold.
 fn progress() {
-    /// A batch smaller than this after the hold is not shown: a handful
-    /// made in play would flash the bar.
-    const SHOWN_FROM: u64 = 10;
     let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
+        let mut dismissed: Option<u64> = None;
         let mut last = (0, Instant::now());
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
@@ -2714,6 +2732,12 @@ fn progress() {
                 last = (finished, Instant::now());
             } else if HOLD.load(Ordering::Relaxed) && is_stuck(waiting, last.1.elapsed(), stuck_any()) {
                 HOLD.store(false, Ordering::Relaxed);
+                // A worker can remain inside a driver compile that never returns:
+                // hide the banner and leave it hidden until another pipeline finishes.
+                if shown.take().is_some() {
+                    crate::overlay::hide_top();
+                }
+                dismissed = Some(finished);
                 tracing::warn!(left = waiting, "pipelines: stuck, the title gets its input without them");
             }
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
@@ -2744,7 +2768,15 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if !hide_pipeline_banner() && (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
+            if progress_banner_wanted(
+                hide_pipeline_banner(),
+                hold,
+                of,
+                shown,
+                (made, of),
+                dismissed,
+                finished,
+            ) {
                 shown = Some((made, of));
                 crate::overlay::show_at_top(progress_panel(made, of));
             }
@@ -4426,6 +4458,24 @@ mod tests {
         assert!(parse_hide_banner(Some("1")));
         assert!(parse_hide_banner(Some(" On ")));
         assert!(parse_hide_banner(Some("TRUE")));
+    }
+
+    #[test]
+    fn stuck_banner_stays_hidden_until_another_pipeline_finishes() {
+        let finished = 100;
+        let screen = (100, 110);
+        // Normal background progress of a batch of ten or more is shown once per count.
+        assert!(progress_banner_wanted(false, false, 110, None, screen, None, finished));
+        assert!(!progress_banner_wanted(false, false, 110, Some(screen), screen, None, finished));
+        // The stuck watchdog hides it at this finished count and leaves it hidden,
+        // even when more pipelines are queued...
+        assert!(!progress_banner_wanted(false, false, 130, None, (100, 130), Some(finished), finished));
+        // ...until another pipeline finishes, or a new held batch asks for it.
+        assert!(progress_banner_wanted(false, false, 110, None, (101, 110), Some(finished), 101));
+        assert!(progress_banner_wanted(false, true, 110, None, screen, Some(finished), finished));
+        assert!(!progress_banner_wanted(true, true, 110, None, screen, Some(finished), finished));
+        // Tiny post-hold batches still do not flash the banner.
+        assert!(!progress_banner_wanted(false, false, 5, None, (5, 5), None, 5));
     }
 
     #[test]

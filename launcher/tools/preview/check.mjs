@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { preview } from 'vite'
+import { REOFFER_KEY } from '../../src/advice.ts'
 import { parse } from '../../tests/switch-fixture.ts'
 import { verifyUpdateFlow } from './updates.mjs'
 import { verifyWelcome } from './welcome.mjs'
@@ -542,14 +543,18 @@ try {
   full.on('pageerror', e => errors.push(e.message))
   await full.route('**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort())
   await full.addInitScript(mock)
-  await full.addInitScript(catalog => {
+  await full.addInitScript(({ catalog, seenKey }) => {
     window.__MOCK_SWITCHES = catalog
     localStorage.setItem('causeway.mode', 'advanced')
     localStorage.setItem('causeway.lastNews', JSON.stringify({ build: 'ab-1230', names: ['LARP_ANISOTROPY'], added: 1, oldBuild: 'v44', oldVersion: '1.4.36' }))
     localStorage.setItem('causeway.onboarded', '1')
     localStorage.setItem('causeway.welcome.v2', '1')
-    localStorage.setItem('causeway.seen', JSON.stringify({ version: '0.1.0', build: 'ab-1230', names: [] }))
-  }, shipped)
+    const current = { version: '0.1.0', build: 'ab-1230' }
+    localStorage.setItem('causeway.seen', JSON.stringify({ ...current, names: [] }))
+    // Exercise a manual scan on a returning profile. Otherwise the delayed
+    // update check can finish mid-click and remove the button under the pointer.
+    localStorage.setItem(seenKey, JSON.stringify({ ...current, sig: '' }))
+  }, { catalog: shipped, seenKey: REOFFER_KEY })
   await full.goto(url)
   await full.waitForSelector('#tab-play')
   assert.equal(await full.locator('.coast-mark title').textContent(), 'Causeway')
@@ -835,7 +840,7 @@ try {
   const active = full.locator('#command-results [aria-selected="true"]')
   assert.match(await active.locator('.cw-command-sub').textContent(), /^LARP_UPSCALER_SCALE · /)
   assert.equal(await full.locator('#command-results [role="option"]').count(), 1)
-  await full.keyboard.press('Control+a')
+  await full.keyboard.press('ControlOrMeta+a')
   assert.equal(await palette.evaluate(e => e.selectionEnd - e.selectionStart), 'LARP_UPSCALER_SCALE'.length)
   // Exercise Ctrl+V dispatch without reading or writing the desktop clipboard.
   assert.ok(await palette.evaluate(e => e.dispatchEvent(new KeyboardEvent('keydown',
@@ -882,11 +887,13 @@ try {
   await full.click('#tab-setup')
   const auto = full.locator('[data-cw-auto-host="setup"]')
   const detect = auto.locator('[data-cw-auto="detect"]')
-  if (await detect.isVisible()) await detect.click()
+  const beforeDetect = await full.evaluate(() => window.__MOCK_CALLS.filter(c => c === 'autoset_detect').length)
+  await detect.click()
   const capChoice = auto.locator('[data-cw-pick="frame_rate"]')
   const runChoice = auto.locator('[data-cw-pick^="LARP_"]').first()
   const saveAuto = auto.locator('[data-cw-auto="apply"]')
   await capChoice.waitFor()
+  assert.equal(await full.evaluate(() => window.__MOCK_CALLS.filter(c => c === 'autoset_detect').length) - beforeDetect, 1)
   assert.equal(await capChoice.isChecked(), false)
   assert.ok(await runChoice.isChecked())
   const toggle = auto.locator('[data-cw-auto="toggle"]')

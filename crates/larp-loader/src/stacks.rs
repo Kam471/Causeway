@@ -87,10 +87,75 @@ struct BasicInfo {
 #[repr(C, align(16))]
 struct Aligned(CONTEXT);
 
+/// The default cap on threads walked by the stall-triggered stack dump
+/// ([`dump_stacks_for_stall`]).
+const STALL_STACKS_MAX_DEFAULT: usize = 128;
+
+/// Wine's `winecoreaudio.so` timer threads: they can pile up by hundreds in a
+/// long session, and unwinding each one in the stall dump freezes the title.
+const AUDIO_CLIENT_TIMER: &str = "audio_client_timer";
+
+/// Parses `LARP_STALL_STACKS_MAX`: trimmed decimal threads, default
+/// [`STALL_STACKS_MAX_DEFAULT`]; `0` means no limit. Invalid values keep the
+/// default.
+fn parse_stall_stacks_max(value: Option<&str>) -> Option<usize> {
+    match value.map(str::trim) {
+        Some("0") => None,
+        Some(v) => v.parse::<usize>().map_or(Some(STALL_STACKS_MAX_DEFAULT), Some),
+        None => Some(STALL_STACKS_MAX_DEFAULT),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StackDumpMode {
+    /// Every thread, unchanged: crash-path and scheduled dumps.
+    All,
+    /// Stall-triggered: skip the `audio_client_timer` flood and cap the walk.
+    Stall { max: Option<usize> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StackChoice {
+    Dump,
+    SkipAudio,
+    SkipLimit,
+}
+
+fn stack_choice(mode: StackDumpMode, name: &str, dumped: usize) -> StackChoice {
+    match mode {
+        StackDumpMode::All => StackChoice::Dump,
+        StackDumpMode::Stall { max } => {
+            if name.trim().eq_ignore_ascii_case(AUDIO_CLIENT_TIMER) {
+                StackChoice::SkipAudio
+            } else if max.is_some_and(|limit| dumped >= limit) {
+                StackChoice::SkipLimit
+            } else {
+                StackChoice::Dump
+            }
+        }
+    }
+}
+
 /// Prints every other thread's stack to stderr. Each thread is suspended
 /// only while its context is read and unwound into a buffer allocated
 /// beforehand (it may hold the heap lock).
+///
+/// The crash-path and scheduled dumps keep this full behaviour; the stall
+/// observer uses [`dump_stacks_for_stall`] instead.
 pub fn dump_stacks() {
+    dump_stacks_impl(StackDumpMode::All);
+}
+
+/// Prints every other thread's stack for the stall observer, skipping wine's
+/// `audio_client_timer` thread flood and capping the walk at
+/// `LARP_STALL_STACKS_MAX` (default 128; `0` = unlimited), reporting skipped
+/// counts. Crash-path dumps call [`dump_stacks`] and are unchanged.
+pub fn dump_stacks_for_stall() {
+    let max = parse_stall_stacks_max(std::env::var("LARP_STALL_STACKS_MAX").ok().as_deref());
+    dump_stacks_impl(StackDumpMode::Stall { max });
+}
+
+fn dump_stacks_impl(mode: StackDumpMode) {
     // SAFETY: plain queries and a snapshot of this process's threads.
     let (me, process, snapshot) = unsafe {
         (
@@ -118,6 +183,9 @@ pub fn dump_stacks() {
     // SAFETY: we opened it.
     unsafe { CloseHandle(snapshot) };
     eprintln!("larp: stacks of {} threads", ids.len());
+    let mut dumped = 0usize;
+    let mut skipped_audio = 0usize;
+    let mut skipped_limit = 0usize;
     for id in ids {
         // SAFETY: opens a thread of our own process.
         let thread = unsafe {
@@ -130,17 +198,43 @@ pub fn dump_stacks() {
         if thread.is_null() {
             continue;
         }
+        let name = name_of(thread);
+        match stack_choice(mode, &name, dumped) {
+            StackChoice::SkipAudio => {
+                skipped_audio += 1;
+                // SAFETY: we opened it.
+                unsafe { CloseHandle(thread) };
+                continue;
+            }
+            StackChoice::SkipLimit => {
+                skipped_limit += 1;
+                // SAFETY: we opened it.
+                unsafe { CloseHandle(thread) };
+                continue;
+            }
+            StackChoice::Dump => {}
+        }
         let (frames, (priority, base)) = frames_of(thread);
         eprintln!(
-            "  thread {id} \"{}\" start {} priority {priority} (base {base})",
-            name_of(thread),
+            "  thread {id} \"{name}\" start {} priority {priority} (base {base})",
             locate(start_of(thread))
         );
         for (i, pc) in frames.into_iter().enumerate() {
             eprintln!("    #{i:<2} {}", locate(pc as usize));
         }
+        dumped += 1;
         // SAFETY: we opened it.
         unsafe { CloseHandle(thread) };
+    }
+    if let StackDumpMode::Stall { max } = mode {
+        let limit = match max {
+            Some(limit) => limit.to_string(),
+            None => "unlimited".to_owned(),
+        };
+        eprintln!(
+            "larp: stall stacks: dumped {dumped}, skipped {skipped_audio} {AUDIO_CLIENT_TIMER}, \
+             {skipped_limit} over limit (LARP_STALL_STACKS_MAX={limit})"
+        );
     }
 }
 
@@ -290,14 +384,44 @@ fn name_of(thread: HANDLE) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CloseHandle, OpenThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
-        THREAD_SUSPEND_RESUME, frames_of, parse_times, read_stack_bounds,
+        CloseHandle, OpenThread, StackChoice, StackDumpMode, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
+        THREAD_SUSPEND_RESUME, frames_of, parse_stall_stacks_max, parse_times, read_stack_bounds,
+        stack_choice,
     };
     use std::sync::{Arc, Condvar, Mutex, mpsc};
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+    #[test]
+    fn parse_stall_stacks_max_defaults_to_128_and_zero_means_unlimited() {
+        assert_eq!(parse_stall_stacks_max(None), Some(128));
+        assert_eq!(parse_stall_stacks_max(Some("")), Some(128));
+        assert_eq!(parse_stall_stacks_max(Some(" 64 ")), Some(64));
+        assert_eq!(parse_stall_stacks_max(Some("0")), None);
+        assert_eq!(parse_stall_stacks_max(Some(" 0 ")), None);
+        assert_eq!(parse_stall_stacks_max(Some("off")), Some(128));
+        assert_eq!(parse_stall_stacks_max(Some("-1")), Some(128));
+    }
+
+    #[test]
+    fn stall_dump_skips_audio_client_timer_and_caps_other_threads() {
+        let mode = StackDumpMode::Stall { max: Some(2) };
+        // Audio timer threads never count toward the cap and are skipped even
+        // when a cap is already full.
+        assert_eq!(stack_choice(mode, "audio_client_timer", 0), StackChoice::SkipAudio);
+        assert_eq!(stack_choice(mode, " Audio_Client_Timer ", 9), StackChoice::SkipAudio);
+        assert_eq!(stack_choice(mode, "worker", 0), StackChoice::Dump);
+        assert_eq!(stack_choice(mode, "worker", 1), StackChoice::Dump);
+        assert_eq!(stack_choice(mode, "worker", 2), StackChoice::SkipLimit);
+        // Zero/unlimited leaves all non-audio threads.
+        let unlimited = StackDumpMode::Stall { max: None };
+        assert_eq!(stack_choice(unlimited, "worker", 9999), StackChoice::Dump);
+        assert_eq!(stack_choice(unlimited, "audio_client_timer", 0), StackChoice::SkipAudio);
+        // Crash/scheduled dumps walk every thread, audio or not, with no cap.
+        assert_eq!(stack_choice(StackDumpMode::All, "audio_client_timer", 9999), StackChoice::Dump);
+    }
 
     /// Valid inputs are unchanged by the clamp: sorted, exact durations.
     #[test]

@@ -120,6 +120,7 @@ pub fn run(
     });
     println!("console        {}", larp_hle::console::current().name());
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
+    larp_hle::modules::gameinput::monitor_apple_memory();
     let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());
@@ -262,8 +263,9 @@ pub fn run(
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::runtime::use_console_timers();
-    // Every thread's stack when the title stops for good (the stall observer).
-    larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
+    // Every thread's stack when the title stops for good (the stall observer;
+    // skips the wine audio_client_timer flood and caps the walk).
+    larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks_for_stall);
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
@@ -379,6 +381,10 @@ pub fn run(
 /// as it was), and nothing builds the title's structures.
 fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
     use larp_hle::bvh;
+    if bvh::original_builder() {
+        tracing::info!("D3DMetal software ray walks: keeping the original builder and its allocator");
+        return Ok(());
+    }
     const DLL: &str = "xboxbvhbuilder";
     const PREBUILD: &str = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@";
     let imports = [

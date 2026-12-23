@@ -32,7 +32,15 @@ pub(crate) const MAX_FRAMES: usize = 40;
 
 /// The file crash reports are appended to, besides being printed.
 static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-static WHOLE_RECORD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub(super) mod wine_append;
+
+#[derive(Default, Clone, Copy)]
+struct RecordMode {
+    whole: bool,
+    wine: bool,
+}
+
+static RECORD_MODE: std::sync::OnceLock<RecordMode> = std::sync::OnceLock::new();
 
 /// Also appends every unhandled-exception report and panic to `file`, so a
 /// crash can be read after the console is gone.
@@ -41,10 +49,11 @@ static WHOLE_RECORD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 pub fn log_crashes_to(file: std::path::PathBuf) {
     // Resolve the switch during setup. Never read the environment or
     // wait on initialization from a failing thread.
-    WHOLE_RECORD.get_or_init(|| {
-        !std::env::var("LARP_CRASH_RECORD").is_ok_and(|v| {
+    RECORD_MODE.get_or_init(|| {
+        let whole = !std::env::var("LARP_CRASH_RECORD").is_ok_and(|v| {
             matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "no" | "false")
-        })
+        });
+        RecordMode { whole, wine: whole && crate::on_wine() }
     });
     if let Some(folder) = file.parent() {
         crate::crash_dump::prepare(folder);
@@ -112,25 +121,38 @@ fn append_to_log(text: &str) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
-        append_record(&mut file, now, std::process::id(), text, WHOLE_RECORD.get() == Some(&true));
+    if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        let mode = RECORD_MODE.get().copied().unwrap_or_default();
+        append_file(&file, now, std::process::id(), text, mode);
     }
 }
 
-/// VODKA #4641. Several threads can fail together after device loss.
-/// Keep the timestamp, process and report in one normal append without
-/// taking a shared lock. If memory is tight, preserve the old best effort.
-fn append_record(out: &mut impl std::io::Write, now: u64, pid: u32, text: &str, whole: bool) {
+fn append_file(mut file: &std::fs::File, now: u64, pid: u32, text: &str, mode: RecordMode) {
+    if mode.whole && mode.wine
+        && let Some(bytes) = record(now, pid, text)
+    {
+        wine_append::write(file, &bytes);
+        return;
+    }
+    append_record(&mut file, now, pid, text, mode.whole && !mode.wine);
+}
+
+fn record(now: u64, pid: u32, text: &str) -> Option<Vec<u8>> {
     use std::io::Write;
-    if whole {
-        let mut record = Vec::<u8>::new();
-        // The decimal header and two newlines need at most 52 bytes.
-        if record.try_reserve_exact(text.len().saturating_add(64)).is_ok()
-            && write!(record, "unix time {now}, process {pid}\n{text}\n").is_ok()
-        {
-            let _ = out.write_all(&record);
-            return;
-        }
+    let mut record = Vec::<u8>::new();
+    // The decimal header and two newlines need at most 52 bytes.
+    record.try_reserve_exact(text.len().saturating_add(64)).ok()?;
+    write!(record, "unix time {now}, process {pid}\n{text}\n").ok()?;
+    Some(record)
+}
+
+/// VODKA #4641. Several threads can fail together after device loss.
+/// Keep the timestamp, process and report in one normal append on Windows.
+/// If memory is tight, preserve the old best effort.
+fn append_record(out: &mut impl std::io::Write, now: u64, pid: u32, text: &str, whole: bool) {
+    if whole && let Some(bytes) = record(now, pid, text) {
+        let _ = out.write_all(&bytes);
+        return;
     }
     let _ = write!(out, "unix time {now}, process {pid}\n{text}\n");
 }
@@ -1229,34 +1251,7 @@ mod crash_record_tests {
 
     #[test]
     fn concurrent_headers_stay_with_their_own_report() {
-        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("causeway-record-{}-{stamp}.log", std::process::id()));
-        let append = |id| {
-            let mut f = fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
-            for tick in 0..32 {
-                append_record(&mut f, tick, id, &format!("worker-{id}-{tick}"), true);
-                std::thread::yield_now();
-            }
-        };
-        std::thread::scope(|scope| {
-            for id in 0..8 {
-                scope.spawn(move || append(id));
-            }
-        });
-        let text = fs::read_to_string(&path).unwrap();
-        fs::remove_file(path).unwrap();
-        let mut lines = text.lines();
-        let mut found = std::collections::BTreeSet::new();
-        while let Some(header) = lines.next() {
-            assert!(found.insert((header.to_owned(), lines.next().unwrap().to_owned())));
-        }
-        assert_eq!(found.len(), 256);
-        for id in 0..8 {
-            for tick in 0..32 {
-                assert!(found.contains(&(format!("unix time {tick}, process {id}"), format!("worker-{id}-{tick}"))));
-            }
-        }
+        super::wine_append::verify_records().unwrap();
     }
 }
 

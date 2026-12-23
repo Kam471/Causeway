@@ -30,6 +30,10 @@ mod rayquery;
 /// Typed buffer accesses that move 16-bit halves, a child module likewise.
 #[path = "halves.rs"]
 mod halves;
+// larp-fast-key-begin
+#[path = "metal/rgb32.rs"]
+mod rgb32;
+// larp-fast-key-end
 /// Translation levers behind `LARP_*` switches, a child module likewise.
 #[path = "levers.rs"]
 mod levers;
@@ -1763,6 +1767,9 @@ pub(super) fn with_lane_pairs<R>(f: impl FnOnce() -> R) -> R {
 /// Whether an instruction of this name samples with implicit derivatives, which the console
 /// takes from the lanes of a quad (in a compute program: [`Lower::quad_lanes`]).
 fn implicit_derivatives(name: &str) -> bool {
+    // larp-fast-key-begin
+    let name = super::metal::offset_sample(name).unwrap_or(name);
+    // larp-fast-key-end
     matches!(name, "image_sample" | "image_sample_o" | "image_sample_cl" | "image_sample_b" | "image_sample_b_cl")
 }
 
@@ -2625,6 +2632,17 @@ impl<'a> Lower<'a> {
             // within one wave, where the console compiler leaves out barriers.
             console_lanes = insts().any(|i| {
                 let n = i.name();
+                // larp-fast-key-begin
+                // SM 6.6 defines 1D compute quads by adjacent thread
+                // indices. A straight-line sample that is the only reason
+                // to pin the wave needs just its four lanes. Leave every
+                // other cross-lane and mask check in place.
+                if super::metal::standalone_quad(n, cs.threads, s.lds_dwords, p.blocks.len())
+                    && !reads_mask_as_data(x.st, i)
+                {
+                    return false;
+                }
+                // larp-fast-key-end
                 implicit_derivatives(n)
                     || n.starts_with("ds_swizzle")
                     || n.contains("permute")
@@ -3651,6 +3669,12 @@ impl<'a> Lower<'a> {
         }
         self.cur = self.s.entry;
         self.find_sections();
+        // larp-fast-key-begin
+        if self.s.mesh.is_some() && super::mesh_replay::requested() {
+            self.s.replay = Some(super::mesh_replay::Writer::begin(&mut self.s)
+                .ok_or_else(|| unsupported(0, "unsupported mesh replay layout"))?);
+        }
+        // larp-fast-key-end
         self.inputs()?;
         if self.s.pixel && QUAD_MASK.get() {
             let position = self.s.inputs.iter().position(|e| e.kind == 3).expect("declared in `Lower::new`");
@@ -3759,6 +3783,14 @@ impl<'a> Lower<'a> {
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
+        // larp-fast-key-begin
+        super::mesh_replay::weights::finish_pixel(&mut self.s)
+            .ok_or_else(|| unsupported(0, "unsupported triangle interpolants"))?;
+        if let Some(replay) = self.s.replay {
+            replay.finish(&mut self.s)
+                .ok_or_else(|| unsupported(0, "unsupported mesh replay outputs"))?;
+        }
+        // larp-fast-key-end
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
@@ -3867,6 +3899,13 @@ impl<'a> Lower<'a> {
                 let Val::I32(g) = self.compute_id("groupId.i32", 94, 0) else {
                     unreachable!()
                 };
+                // larp-fast-key-begin
+                let g = if self.s.replay.is_some() {
+                    super::mesh_replay::absolute_group(&mut self.s, g)
+                } else {
+                    g
+                };
+                // larp-fast-key-end
                 let n = self.s.m.i32(self.x.mesh_stride);
                 return Val::I32(self.s.m.bin(self.s.entry, Bin::Mul, g, n));
             }
@@ -4112,6 +4151,11 @@ impl<'a> Lower<'a> {
         e.row = None;
         e.interp = mode;
         self.s.flags |= flags::BARYCENTRICS;
+        // larp-fast-key-begin
+        if let Some(bits) = super::mesh_replay::weights::screen_weight(&mut self.s, id, index + 1) {
+            return Val::I32(bits);
+        }
+        // larp-fast-key-end
         self.load_any_input(id, index + 1)
     }
 
@@ -6977,6 +7021,16 @@ impl<'a> Lower<'a> {
                 }
             }
         };
+        // larp-fast-key-begin
+        // No fixed-size wave for a standalone 1D quad. Read by the
+        // guaranteed compute quad order, independent of host wave size.
+        if !self.console_lanes {
+            return std::array::from_fn(|k| {
+                let k = self.s.m.i32(k as u32);
+                self.s.op(at, "quadReadLaneAt.i32", Attr::NoUnwind, i32t, 122, &[x, k])
+            });
+        }
+        // larp-fast-key-end
         let lane = self.s.op(at, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
         let not3 = self.s.m.i32(!3);
         let first = self.s.m.bin(at, Bin::And, lane, not3);
@@ -9143,6 +9197,13 @@ impl<'a> Lower<'a> {
         }
         // Measured: the entry is a view of the host's with a size.
         self.note_slot(&src);
+        // larp-fast-key-begin
+        let measured_rgb = if props.0 & 0xff == 10 {
+            self.rgb_measure(&src)?
+        } else {
+            None
+        };
+        // larp-fast-key-end
         let h = self.size_view_handle(site, first, &src, props, image.is_none())?;
         let c = self.cur;
         let i32t = self.s.t.i32;
@@ -9212,6 +9273,14 @@ impl<'a> Lower<'a> {
                 } else {
                     n
                 };
+                // larp-fast-key-begin
+                let n = if let Some(mut join) = measured_rgb {
+                    join.ordinary.push(n);
+                    self.rgb_join(join)[0]
+                } else {
+                    n
+                };
+                // larp-fast-key-end
                 let mut words = vec![(2, n)];
                 // Its address too, where the code computes with it and the
                 // host can tell it.
@@ -10347,6 +10416,25 @@ impl<'a> Lower<'a> {
     /// for root views (their bias is [`Self::root_bias`]) and constant
     /// descriptors.
     fn view_shift(&mut self, src: &Source) -> Result<Option<V>, Why> {
+        // larp-fast-key-begin
+        let word = self.view_word(src)?;
+        if super::metal::rgb32_lowering() {
+            // Keep inline heap offsets, including their high bits.
+            return Ok(word.map(|w| {
+                let mask = self.s.m.i32(super::metal::RGB32_KIND);
+                let tag = self.s.m.bin(self.cur, Bin::And, w, mask);
+                let zero = self.s.m.i32(0);
+                let rgb = self.s.m.cmp(self.cur, pred::NE, tag, zero);
+                let mask = self.s.m.i32(super::metal::RGB32_BIAS);
+                let bias = self.s.m.bin(self.cur, Bin::And, w, mask);
+                self.s.m.select(self.cur, rgb, bias, w)
+            }));
+        }
+        Ok(word)
+    }
+
+    fn view_word(&mut self, src: &Source) -> Result<Option<V>, Why> {
+        // larp-fast-key-end
         let index = match src {
             Source::Built { .. } | Source::Constant(_) => return Ok(None),
             Source::Loaded { load, first } => {
@@ -13455,6 +13543,12 @@ impl<'a> Lower<'a> {
     /// Vertex `k` (0 the provoking vertex, as `barycentric` orders them)
     /// of a constant input element's channel, as a float.
     fn vertex_input(&mut self, id: usize, col: u8, k: u8) -> V {
+        // larp-fast-key-begin
+        if let Some(flat) = super::mesh_replay::weights::corner_input(&mut self.s, id, k) {
+            let Val::I32(raw) = self.load_any_input(flat, col) else { unreachable!() };
+            return self.as_float(raw);
+        }
+        // larp-fast-key-end
         let e = &mut self.s.inputs[id];
         e.usage |= 1 << col;
         let int = e.comp != 9;
@@ -13616,6 +13710,39 @@ impl<'a> Lower<'a> {
             };
             let width = if wide { 2 } else { 1 };
             let vals = self.vgprs(inst, data, if compare { 2 * width } else { width })?;
+            // larp-fast-key-begin
+            // D3DMetal can accept the native op and leave the image at zero.
+            // This lowering has a distinct tag in shader_cache::build.
+            if wide && super::metal_atomic_locks() {
+                use super::metal::locks::{self, Update};
+                let original = self.join64(vals[0], vals[1]);
+                let value = if op == "sub" {
+                    let ty = self.s.m.int(64);
+                    let zero = self.s.m.int_const(ty, 0);
+                    self.s.m.bin(c, Bin::Sub, zero, original)
+                } else {
+                    original
+                };
+                let compare = compare.then(|| self.join64(vals[2], vals[3]));
+                let image = self.handle(site, src, false, locks::properties(kind))?;
+                let at = self.begin_guarded(guard);
+                let update = Update { image, coords: [cs[0], cs[1], cs[2]], kind, code, value, compare };
+                let r = locks::emulate(
+                    &mut self.s, &mut self.cur, locks::metal_lock_slot(), update,
+                    super::metal_lock_ballot(),
+                    !cache.glc && code == 7 && super::metal_atomic_umax(),
+                );
+                if cache.glc {
+                    let old = self.end_guarded(at, &[(r, original)])[0];
+                    let (lo, hi) = self.split64(old);
+                    self.write(inst, Reg::V(reg), lo, None);
+                    self.write(inst, Reg::V(reg + 1), hi, None);
+                } else {
+                    self.end_guarded(at, &[]);
+                }
+                return Ok(());
+            }
+            // larp-fast-key-end
             let (ty, component) = if wide {
                 self.s.flags |= flags::INT64 | flags::ATOMIC_TYPED64 | flags::ATOMIC_HEAP64;
                 (self.s.m.int(64), 0x107) // one uint64_t in an R32G32_UINT view
@@ -13733,6 +13860,16 @@ impl<'a> Lower<'a> {
             self.end_guarded(at, &[]);
             return Ok(());
         }
+        // larp-fast-key-begin
+        // Offset is the first full VGPR. Reuse the non-offset operation
+        // for everything else (clamp, derivatives, bias and comparison).
+        let (name, gradient_half) = super::metal::gradients(name, *a16);
+        let extended_offset = super::metal::offset_sample(name);
+        if extended_offset.is_some() && kind == 5 {
+            return Err("a cube sample with a texel offset");
+        }
+        let name = extended_offset.unwrap_or(name);
+        // larp-fast-key-end
         let has_cl = name.ends_with("_cl");
         let (op, sample) = match name {
             "image_sample" | "image_sample_o" | "image_sample_cl" => (60, true),
@@ -13759,6 +13896,10 @@ impl<'a> Lower<'a> {
             } else {
                 addr_val(self, 0)?
             };
+            // larp-fast-key-begin
+            // A separate cache tag only for the active D3DMetal variant.
+            let mip = super::metal::view_level(&mut self.s, mip, uav, super::metal_uav_size());
+            // larp-fast-key-end
             let i32t = self.s.t.i32;
             let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
             let d = self
@@ -13818,6 +13959,9 @@ impl<'a> Lower<'a> {
             // Texel offsets (`_o`) come first: x in bits 0-5, y in 8-13,
             // signed (programmable offsets: gathers only).
             let offset_word = name.ends_with("_o");
+            // larp-fast-key-begin
+            let offset_word = offset_word || extended_offset.is_some();
+            // larp-fast-key-end
             let first = usize::from(offset_word)
                 + usize::from(name.starts_with("image_sample_b"))
                 + usize::from(cmp);
@@ -13827,6 +13971,10 @@ impl<'a> Lower<'a> {
             // A cube's gradients are the two of its face coordinates.
             let grads = if kind == 5 { 2 } else { spatial };
             let deriv_regs = if op == 63 {
+                // larp-fast-key-begin
+                // Only the size of each derivative vector follows G16.
+                let a16 = &gradient_half;
+                // larp-fast-key-end
                 if *a16 {
                     grads.div_ceil(2)
                 } else {
@@ -13950,6 +14098,13 @@ impl<'a> Lower<'a> {
                         *o = self.s.m.i32(f as u32);
                     }
                 } else {
+                    // larp-fast-key-begin
+                    if extended_offset.is_some() {
+                        // SM 6.6 sample offsets are small immediates. Never
+                        // silently truncate or emit invalid dynamic offsets.
+                        return Err("a nonconstant or out of range sample offset");
+                    }
+                    // larp-fast-key-end
                     for (k, at) in [(0, 26), (1, 18), (2, 10)].into_iter().take(offsets) {
                         // Bits at..at+5 sign-extended: shift up, then down.
                         let left = self.s.m.i32(at);
@@ -14044,6 +14199,33 @@ impl<'a> Lower<'a> {
                     l.as_float(bias)
                 })
             };
+            // larp-fast-key-begin
+            // Coordinates and clamp have been read using A16. Only the
+            // two gradient operands of SampleGrad can differ. All other
+            // operations, including explicit LOD, keep their old readers.
+            let addr_packed = |l: &mut Self, base: usize, k: usize| -> Result<V, Why> {
+                if gradient_half == *a16 {
+                    return addr_packed(l, base, k);
+                }
+                if !gradient_half {
+                    return addr_u32(l, base + k);
+                }
+                let pair = addr_u32(l, base + k / 2)?;
+                let shift = l.s.m.i32(16 * (k as u32 % 2));
+                let bits = l.s.m.bin(l.cur, Bin::LShr, pair, shift);
+                let mask = l.s.m.i32(0xFFFF);
+                Ok(l.s.m.bin(l.cur, Bin::And, bits, mask))
+            };
+            let to_float = |l: &mut Self, x: V| {
+                if gradient_half == *a16 {
+                    to_float(l, x)
+                } else if gradient_half {
+                    l.s.op(l.cur, "legacyF16ToF32", Attr::ReadNone, l.s.t.f32, 131, &[x])
+                } else {
+                    l.as_float(x)
+                }
+            };
+            // larp-fast-key-end
             // The operation and its opcode, or none where the reads are made here (a gather at a
             // level).
             let call: Option<(&'static str, u32)> = match op {
@@ -14057,7 +14239,13 @@ impl<'a> Lower<'a> {
                 // layer). A bias scales both gradients by 2^bias: the level they select is the
                 // one the bias moves to, and their ratio (anisotropy) is kept.
                 60 | 61 if self.s.threads.is_some() && self.s.mesh.is_none() => {
+                    // larp-fast-key-begin
+                    if self.console_lanes {
+                    // larp-fast-key-end
                     self.cross_lane(false)?;
+                    // larp-fast-key-begin
+                    }
+                    // larp-fast-key-end
                     let bias = if op == 61 { Some(read_bias(self)?) } else { None };
                     let mut lanes: [Vec<V>; 3] = Default::default();
                     for (j, &x) in raw.iter().enumerate() {
@@ -14235,6 +14423,25 @@ impl<'a> Lower<'a> {
                         let (mut lo, mut hi) = ([iu; 2], [iu; 2]);
                         for k in 0..2 {
                             let n = self.s.m.extract(c, d, k as u32);
+                            // larp-fast-key-begin
+                            // D3DMetal: exact 32-bit texel footprint with the
+                            // hardware's 1/512-texel rounding. Windows and
+                            // ordinary Wine keep the original f32 path below.
+                            if super::metal::exact_gather() {
+                                let first = super::metal::gather_first(&mut self.s, c, cs[k], n);
+                                let first = self.s.m.bin(c, Bin::Add, first, os[k]);
+                                let one_i = self.s.m.i32(1);
+                                let next = self.s.m.bin(c, Bin::Add, first, one_i);
+                                let last = self.s.m.bin(c, Bin::Sub, n, one_i);
+                                let zero_i = self.s.m.i32(0);
+                                for (slot, x) in [(&mut lo[k], first), (&mut hi[k], next)] {
+                                    let x = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 37, &[x, zero_i]); // IMax
+                                    let x = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 38, &[x, last]); // IMin
+                                    *slot = x;
+                                }
+                                continue;
+                            }
+                            // larp-fast-key-end
                             let n = self.s.m.cast(c, Cast::UiToFp, n, f32t);
                             let last = self.s.m.bin(c, Bin::Sub, n, one);
                             let t = self.s.m.bin(c, Bin::Mul, cs[k], n);
@@ -14786,6 +14993,15 @@ impl<'a> Lower<'a> {
             let regs = if d16 { count.div_ceil(2) } else { count };
             let mut vals =
                 self.vgprs(inst, data.as_ref().ok_or("buffer store data")?, regs as u8)?;
+            // larp-fast-key-begin
+            let rgb = if typed && count == 4 && !*offen && *offset == 0 && format.is_none() {
+                let element = index.unwrap_or_else(|| self.s.m.i32(0));
+                self.rgb_store(site, src, element, &vals, d16, guard)?
+            } else {
+                None
+            };
+            let c = self.cur;
+            // larp-fast-key-end
             if d16 {
                 // Moving halves (`halves`), each 16 bits as they are.
                 // Otherwise d16 data is taken as f16, widened for the 32-bit
@@ -14872,6 +15088,11 @@ impl<'a> Lower<'a> {
             let void = self.s.t.void;
             self.s.op(self.cur, name, Attr::NoUnwind, void, op, &args);
             self.end_guarded(at, &[]);
+            // larp-fast-key-begin
+            if let Some(join) = rgb {
+                self.rgb_join(join);
+            }
+            // larp-fast-key-end
             return Ok(());
         }
         if let Some(f) = *format {
@@ -14887,6 +15108,15 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
+        // larp-fast-key-begin
+        let mut rgb = if typed && !*offen && !matches!(off, V::Inst(_)) && *offset == 0 {
+            let element = index.unwrap_or_else(|| self.s.m.i32(0));
+            self.rgb_load(site, src, u, element, count, d16)?
+        } else {
+            None
+        };
+        let c = self.cur;
+        // larp-fast-key-end
         let r = if typed {
             if *offen || matches!(off, V::Inst(_)) || *offset != 0 {
                 return Err("a typed buffer load at an offset");
@@ -14970,16 +15200,38 @@ impl<'a> Lower<'a> {
                         None => h,
                     });
                 }
+                // larp-fast-key-begin
+                if let Some(join) = &mut rgb {
+                    join.ordinary.push(x.expect("a channel"));
+                    continue;
+                }
+                // larp-fast-key-end
                 self.write(inst, Reg::V(reg + k as u8), x.expect("a channel"), guard);
             }
+            // larp-fast-key-begin
+            if let Some(join) = rgb {
+                self.rgb_result(join, inst, reg, guard);
+            }
+            // larp-fast-key-end
             return Ok(());
         }
         for k in 0..count {
             let x = self.s.m.extract(c, r, k);
             // (Integers already where the load moved halves.)
             let x = if halves { x } else { self.as_int(x) };
+            // larp-fast-key-begin
+            if let Some(join) = &mut rgb {
+                join.ordinary.push(x);
+                continue;
+            }
+            // larp-fast-key-end
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
+        // larp-fast-key-begin
+        if let Some(join) = rgb {
+            self.rgb_result(join, inst, reg, guard);
+        }
+        // larp-fast-key-end
         Ok(())
     }
 

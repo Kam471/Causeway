@@ -9,8 +9,12 @@
 //! `LARP_COOP_TOASTS` (on; `0`/`off` = the log is not read, as before).
 //! Nothing runs when no server is hosted.
 
+#[cfg(windows)]
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
+#[cfg(windows)]
 use std::time::Duration;
 
 /// A player in or out, as sixm's server logs it.
@@ -120,6 +124,7 @@ fn write_status(status: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Starts the log's reading when a server is hosted (`LARP_COOP_SERVER_LOG`).
+#[cfg(windows)]
 pub fn start() {
     let Some(log) = std::env::var_os("LARP_COOP_SERVER_LOG").map(PathBuf::from) else { return };
     if !larp_core::switch_on("LARP_COOP_TOASTS") {

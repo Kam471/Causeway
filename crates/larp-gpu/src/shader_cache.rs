@@ -171,6 +171,26 @@ fn build() -> &'static [u8; 32] { // larp-fast-build
             hash.update(&host_float.to_le_bytes());
             hash.update(&[0]);
         }
+        // Empty on Windows, ordinary Wine and the original lowering.
+        hash.update(larp_shader::emit::metal_cache_tag());
+        if larp_shader::emit::metal_atomic_umax() {
+            hash.update(b"D3DMetal:umax-v1\0");
+        }
+        if larp_shader::emit::metal_gradients() {
+            hash.update(b"D3DMetal:gradient-packing-v1\0");
+        }
+        if larp_shader::emit::metal_gather() {
+            hash.update(b"D3DMetal:gather-positions-v1\0");
+        }
+        if larp_shader::emit::metal_sample_offsets() {
+            hash.update(b"D3DMetal:sample-offsets-v1\0");
+        }
+        if larp_shader::emit::metal_rgb32() {
+            hash.update(b"D3DMetal:rgb32-raw-v1\0");
+        }
+        if larp_shader::emit::metal_software_bvh() {
+            hash.update(b"D3DMetal:software-bvh-v1\0");
+        }
         // larp-fast-key-end
         *hash.finalize().as_bytes()
     })

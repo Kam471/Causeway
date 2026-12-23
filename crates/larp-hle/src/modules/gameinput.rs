@@ -34,7 +34,12 @@ use crate::{HleExport, HleModule};
 pub(crate) mod menumouse;
 pub(crate) mod mnk;
 pub(crate) mod tuning;
+mod apple;
+pub(crate) use apple::check_gamepads;
+pub use apple::{check_apple_memory, monitor_apple_memory};
 mod drop_pause;
+mod focus;
+pub(crate) use focus::verify_input;
 mod mouse;
 mod padcursor;
 mod padwatch;
@@ -399,6 +404,9 @@ impl LastInput {
 }
 
 pub(crate) fn note_input(input: LastInput) {
+    if focus::background() {
+        return;
+    }
     // A resting pad sleeps while the keyboard and mouse play (LARP_PAD_WAKE).
     if input == LastInput::KeyboardMouse {
         note_kbm_activity();
@@ -1395,16 +1403,17 @@ impl Hub {
         }
         larp_gpu::on_every_report(stats::report);
         larp_gpu::queue::on_present(stats::presented);
-        let first = hub.poll(false);
+        let mut focus = focus::Guard::default();
+        let first = hub.poll(&mut focus, false);
         std::thread::spawn(move || {
             larp_tracy::thread_name("gameinput: poll");
             super::placement::title_thread();
             if let Some(rate) = rate {
-                pad_poll::run(hub, rate, first);
+                pad_poll::run(hub, rate, first, &mut focus);
             }
             loop {
                 std::thread::sleep(POLL);
-                hub.poll(false);
+                hub.poll(&mut focus, false);
             }
         });
         std::thread::spawn(move || {
@@ -1424,18 +1433,7 @@ impl Hub {
     fn rumble(&self) {
         let wanted = self.rumble.swap(0, Ordering::Relaxed);
         let mut state = lock(&self.rumble_state);
-        if wanted & RUMBLE_SET != 0 {
-            state.0 = wanted;
-        }
-        let still = !rumble_enabled();
-        // A new set, or the motors just coming back on: the levels last
-        // asked for. Off: stop, once.
-        let send = if still {
-            (!state.1).then_some(0)
-        } else {
-            (wanted & RUMBLE_SET != 0 || state.1).then_some(state.0)
-        };
-        state.1 = still;
+        let send = focus::motors(&mut state, wanted, rumble_enabled(), focus::background());
         if let Some(levels) = send {
             let mut rumbler = lock(&self.rumbler);
             for slot in 0..PADS {
@@ -1449,9 +1447,9 @@ impl Hub {
     }
 
     /// Reads the host once; device callbacks run on the calling thread.
-    fn poll(&self, extra: bool) -> pad_poll::Activity {
+    fn poll(&self, focus: &mut focus::Guard, extra: bool) -> pad_poll::Activity {
         stats::poll_begins();
-        let (mut pads, keys) = {
+        let (mut pads, mut keys) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -1469,6 +1467,10 @@ impl Hub {
         for pad in pads.iter_mut().flatten() {
             *pad = apply_deadzone(*pad);
         }
+        // Keep actual slot presence for disconnect handling. Filter the
+        // readings before hotkeys, merged inputs and the menu see them.
+        focus.poll(&mut pads, &mut keys, &self.rumble);
+        let settings_key = !extra && focus.shortcuts(&mut keys);
         let present = pads.iter().any(Option::is_some);
         let kbm_active = mnk::enabled() || mouse::controls_mode() != mouse::ControlsMode::Pad;
         let typing = !keys.is_empty() || (!extra && take_kbm_activity());
@@ -1486,7 +1488,7 @@ impl Hub {
         // pressing one button each must not accidentally open settings.
         static PAD_MENU: OnceLock<bool> = OnceLock::new();
         let combo = *PAD_MENU.get_or_init(|| std::env::var("LARP_MENU_PAD").as_deref() == Ok("1"));
-        let toggle = combo && keys.is_empty() && pad_menu_chord(&pads);
+        let toggle = settings_key || (combo && keys.is_empty() && pad_menu_chord(&pads));
         let host = pad_tune::face_map(merged(&pads));
         let (pad, keys) = held_at_menu(menu_input(host, photo_keys(perf_key(keys)), toggle));
         let blocked = mnk::MENU_OPEN.load(Ordering::Relaxed) || larp_gpu::pipeline::holding_input();
@@ -1495,7 +1497,7 @@ impl Hub {
             .poll(&self.devices, pad, keys, present, blocked, extra);
         stats::polled();
         self.deliver(events);
-        pad_poll::classify(present, clear && !typing && !blocked, host.pressed())
+        pad_poll::classify(present, clear && !typing && !blocked && focus.allow_extra(), host.pressed())
     }
 
     /// Runs callbacks, never under our lock: they call back into us. One
@@ -1558,7 +1560,7 @@ impl State {
         // A controller-only sample follows a normal one with no held
         // keyboard state. Leave pointer motion and bindings on their usual
         // clock, even if a mouse event just arrived.
-        let typed = if extra {
+        let typed = if extra || focus::background() {
             PadState::default()
         } else {
             match mnk::sample(&keys) {
@@ -1639,9 +1641,12 @@ impl State {
     }
 }
 
-/// The host's input: pads from SDL when it starts, else from XInput; the
-/// keyboard either way.
+/// Optional native Mac pipe, otherwise SDL or XInput. The keyboard
+/// remains attached to the application window in all three modes.
 fn host() -> Box<dyn Source> {
+    if let Some(apple) = apple::start() {
+        return apple;
+    }
     match sdl::start() {
         Ok(sdl) => sdl,
         Err(why) => {
@@ -2064,7 +2069,7 @@ extern "system" fn device_status(this: *const Device) -> u32 {
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
-    if device.index != PAD {
+    if device.index != PAD || focus::background() {
         return;
     }
     let [low, high, left_trigger, right_trigger] = if params.is_null() {

@@ -22,6 +22,7 @@ fn unpack(v: u64) -> (i32, i32) {
     (v as u32 as i32, (v >> 32) as u32 as i32)
 }
 
+#[derive(Default)]
 pub struct RawMotion {
     packed: AtomicU64,
     dx: AtomicI32,

@@ -152,6 +152,15 @@ struct File {
 /// The usable files of the folder, or why the folder was not read.
 static FOLDER: OnceLock<Result<HashMap<(String, &'static str), File>, String>> = OnceLock::new();
 
+/// Synthetic pipeline registration can wake shader workers before a test
+/// returns. Give them an initialized, empty catalog without opening any
+/// files from the environment or changing process-wide environment values.
+#[cfg(test)]
+pub(crate) fn init_empty_for_tests() {
+    let files = FOLDER.get_or_init(|| Ok(HashMap::new()));
+    assert!(files.as_ref().is_ok_and(HashMap::is_empty));
+}
+
 /// Programs replaced; files refused (when the folder was read, or at a
 /// program's first use); files whose program does not translate.
 static REPLACED: AtomicU64 = AtomicU64::new(0);

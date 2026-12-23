@@ -49,62 +49,6 @@
 #app-frame.is-home[data-look="compact"] .play-stack.cw-home { gap: 7px; }
 #app-frame.is-home[data-look="compact"] .cw-adjust .cw-more { min-height: 44px; }
 #app-frame.is-home[data-look="compact"] .cw-home .quick-item { padding-block: 6px; }
-.look-picker, .play-jump, .play-shortcuts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.look-picker button, .play-shortcuts button {
-  color: var(--fg);
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  font-size: 13px;
-  font-weight: 620;
-  background: var(--surface);
-  cursor: pointer;
-}
-.look-picker button {
-  display: grid;
-  gap: 5px;
-  grid-template-rows: 38px auto;
-  width: 98px;
-  min-width: 70px;
-  padding: 3px 3px 6px;
-  flex: 1;
-}
-.look-picker img, .look-lines {
-  width: 100%;
-  height: 38px;
-  object-fit: cover;
-  object-position: 79% 55%;
-  border-radius: 8px;
-}
-.look-lines {
-  background:
-    linear-gradient(var(--accent), var(--accent)) right 8px top 7px/22px 9px no-repeat,
-    linear-gradient(var(--fg), var(--fg)) 8px 9px/30% 4px no-repeat,
-    linear-gradient(var(--border), var(--border)) 8px 24px/77% 3px no-repeat,
-    var(--bg);
-}
-.look-picker button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.look-picker button:hover, .play-shortcuts button:hover {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 70%, var(--surface));
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
-}
-.look-picker button:focus-visible, .play-shortcuts button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-#app-frame .play-jump .cw-more { width: auto; flex: 0 0 auto; padding-right: 10px; }
-.play-jump { justify-content: space-between; gap: 4px; }
-.play-shortcuts { gap: 6px; }
-.play-shortcuts button {
-  min-height: 38px;
-  display: inline-flex;
-  gap: 7px;
-  align-items: center;
-  justify-content: center;
-  padding: 7px 11px;
-}
-.play-shortcuts svg { color: var(--fg-muted); }
-.play-shortcuts button:hover svg { color: inherit; }
 /* Make each tile self-contained, including when a nickname or an error
    needs another line. Four destinations fill two rows in a small window. */
 #app-frame .cw-home .cw-tiles { grid-template-columns: repeat(auto-fit, minmax(min(194px, 100%), 1fr)); gap: 12px; }

@@ -7,6 +7,7 @@
 //! Win32 `HeapAlloc` allocations completely untouched.
 
 use std::alloc::{GlobalAlloc, Layout};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 /// Decided at the first allocation without allocating (reads `LARP_HEAP` into

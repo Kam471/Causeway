@@ -176,7 +176,7 @@ impl PreludeMark {
     pub(super) fn signal(&self, host: &Host) {
         let value = self.sent.load(Ordering::Relaxed) + 1;
         // SAFETY: live graphics queue and fence.
-        if let Err(e) = unsafe { host.queues[crate::queues::GRAPHICS].Signal(&self.fence, value) } {
+        if let Err(e) = unsafe { host.queues[crate::queues::GRAPHICS].current().Signal(&self.fence, value) } {
             fail(format_args!(
                 "inline prelude copies could not be followed by a signal ({e})"
             ));

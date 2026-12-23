@@ -19,9 +19,9 @@ If you share a causeway binary, share this source folder with it.
 
 ## what changed
 
-- every page was rewritten for one job: starting `play\bin\launch-200-fix.ps1` with chosen switches
+- the Windows pages start `play\bin\launch.ps1` with chosen switches
   (play, all switches, console on `play\logs\play.log`, settings with rollbacks)
-- the Rust backend was replaced (`src-tauri/src/model.rs`, `rig.rs`, `main.rs`); its logic is ported
+- the Windows backend (`src-tauri/src/model.rs`, `rig.rs`, `windows.rs`) was ported
   from the owner's `gimzzy-launcher.ps1` prototype
 - removed: the updater and every network call, runtime downloads and installer, the keybind
   editor, settings.ini handling, hardware probing, vodka's own exe and config handling, the
@@ -30,6 +30,11 @@ If you share a causeway binary, share this source folder with it.
 - second pass (2026-12-09): easy and advanced modes, the speed-or-looks stops, profiles (the optional
   `profiles` key of launcher.json), the launch diff, grouped switches, run history and the
   last-session summary, log search and jump to errors, the shader cache size readout
+
+## macOS developer preview
+
+The Mac page reuses Causeway's artwork and branding. Its Rust backend and Metal check are
+new. See the [porting notes](../docs/macos.md#reference-projects) for design references.
 
 ## ideas from other launchers (second pass)
 

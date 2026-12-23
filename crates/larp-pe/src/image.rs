@@ -419,6 +419,121 @@ fn va_to_rva(va: u64, image_base: u64) -> Result<u32, PeError> {
 #[cfg(test)]
 mod tests {
     use super::{SectionInfo, data_at, file_range};
+    use crate::{PeError, layout};
+
+    fn u16_at(bytes: &mut [u8], at: usize, value: u16) {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn u32_at(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn u64_at(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// A hand-built PE32+ image with one section, a TLS callback and
+    /// non-empty relocation, exception and load-config directories. It
+    /// carries no title content and parses on both host platforms.
+    fn synthetic_pe() -> Vec<u8> {
+        let mut b = vec![0u8; 0x400];
+        b[..2].copy_from_slice(b"MZ");
+        let pe = 0x80usize;
+        u32_at(&mut b, layout::DOS_E_LFANEW, pe as u32);
+        b[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        let coff = pe + 4;
+        u16_at(&mut b, coff, crate::MACHINE_AMD64);
+        u16_at(&mut b, coff + 2, 1); // NumberOfSections
+        u32_at(&mut b, coff + 4, 0x1234_5678);
+        u16_at(&mut b, coff + 16, 240); // SizeOfOptionalHeader
+        u16_at(&mut b, coff + 18, 0x0022); // executable | large address aware
+        let opt = coff + 20;
+        u16_at(&mut b, opt, 0x20b); // PE32+
+        u32_at(&mut b, opt + 16, 0x1060); // AddressOfEntryPoint
+        u64_at(&mut b, opt + 24, 0x1_4000_0000); // ImageBase
+        u32_at(&mut b, opt + 32, 0x1000); // SectionAlignment
+        u32_at(&mut b, opt + 36, 0x200); // FileAlignment
+        u32_at(&mut b, opt + 56, 0x2000); // SizeOfImage
+        u32_at(&mut b, opt + 60, 0x200); // SizeOfHeaders
+        u16_at(&mut b, opt + 68, 3); // Windows CUI
+        u16_at(&mut b, opt + 70, 0x8160); // dynamic base, NX, high entropy, CFG
+        u64_at(&mut b, opt + 72, 0x100000);
+        u64_at(&mut b, opt + 80, 0x1000);
+        u32_at(&mut b, opt + 108, 16);
+        let dirs = opt + 112;
+        // Index 0 export, 1 import, 3 exception, 5 base relocations,
+        // 9 TLS and 10 load config.
+        for (index, (rva, size)) in [
+            (0usize, (0u32, 0u32)),
+            (layout::dir::IMPORT, (0, 0)),
+            (layout::dir::EXCEPTION, (0x1180, 8)),
+            (layout::dir::BASERELOC, (0x11a0, 8)),
+            (9usize, (0x1100, 40)),
+            (layout::dir::LOAD_CONFIG, (0x11c0, 8)),
+        ] {
+            u32_at(&mut b, dirs + index * 8, rva);
+            u32_at(&mut b, dirs + index * 8 + 4, size);
+        }
+        let section = opt + 240;
+        b[section..section + 8].copy_from_slice(b".text\0\0\0");
+        u32_at(&mut b, section + 8, 0x200); // VirtualSize
+        u32_at(&mut b, section + 12, 0x1000); // VirtualAddress
+        u32_at(&mut b, section + 16, 0x200); // SizeOfRawData
+        u32_at(&mut b, section + 20, 0x200); // PointerToRawData
+        u32_at(&mut b, section + 36, 0x6000_0020); // code | execute | read
+        let file_at = |rva: u32| 0x200 + (rva - 0x1000) as usize;
+        // TLS directory: callbacks at VA image_base + 0x1140 -> RVA 0x1140.
+        let tls = file_at(0x1100);
+        u64_at(
+            &mut b,
+            tls + layout::TLS64_ADDRESS_OF_CALLBACKS,
+            0x1_4000_1140,
+        );
+        let callbacks = file_at(0x1140);
+        u64_at(&mut b, callbacks, 0x1_4000_1060);
+        u64_at(&mut b, callbacks + 8, 0);
+        b
+    }
+
+    #[test]
+    fn a_synthetic_pe_decodes_headers_sections_flags_and_tls() {
+        let info = super::ImageInfo::parse(&synthetic_pe()).unwrap();
+        assert_eq!(info.machine, crate::MACHINE_AMD64);
+        assert_eq!(info.timestamp, 0x1234_5678);
+        assert_eq!(info.subsystem, 3);
+        assert_eq!(info.subsystem_name(), "windows-cui");
+        assert_eq!(info.image_base, 0x1_4000_0000);
+        assert_eq!(info.entry_rva, 0x1060);
+        assert_eq!(info.size_of_image, 0x2000);
+        assert_eq!(info.stack_reserve, 0x100000);
+        assert_eq!(info.stack_commit, 0x1000);
+        assert_eq!(info.sections.len(), 1);
+        assert_eq!(info.sections[0].name, ".text");
+        assert_eq!(info.sections[0].rva, 0x1000);
+        assert_eq!(info.sections[0].file_offset, 0x200);
+        assert_eq!(info.rva_to_file_offset(0x1000), Some(0x200));
+        assert_eq!(info.rva_to_file_offset(0x11ff), Some(0x3ff));
+        assert_eq!(info.rva_to_file_offset(0x1200), None);
+        assert!(
+            info.imports.is_empty() && info.delay_imports.is_empty() && info.exports.is_empty()
+        );
+        assert!(info.has_relocations && info.has_exception_table && info.has_load_config);
+        let tls = info.tls.as_ref().expect("TLS directory");
+        assert_eq!(tls.directory_rva, 0x1100);
+        assert_eq!(tls.callbacks_va, 0x1_4000_1140);
+        assert_eq!(tls.callback_rvas, vec![0x1060]);
+        assert!(!info.is_dll());
+        let mut wrong = synthetic_pe();
+        u16_at(&mut wrong, 0x84, 0xaa64);
+        assert!(matches!(
+            super::ImageInfo::parse(&wrong),
+            Err(PeError::Unsupported(_))
+        ));
+        let short = synthetic_pe();
+        assert!(matches!(
+            super::ImageInfo::parse(&short[..0x100]),
+            Err(PeError::Malformed(_))
+        ));
+    }
 
     fn section(rva: u32, virtual_size: u32, file_offset: u32, file_size: u32) -> SectionInfo {
         SectionInfo {

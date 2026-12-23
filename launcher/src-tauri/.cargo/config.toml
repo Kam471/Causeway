@@ -2,6 +2,5 @@
 # so it overrides the repo-level -C target-cpu=x86-64-v3 with plain x86-64; PC Setup reports a CPU
 # without those instructions instead of the launcher dying at startup.
 [target.x86_64-pc-windows-msvc]
-# non-empty on purpose: an empty target rustflags list is treated as unset and falls back to
-# the repo-level build.rustflags (-C target-cpu=x86-64-v3)
+# Cargo appends this directory's flags to the root target flags. The last target-cpu wins.
 rustflags = ["-C", "target-cpu=x86-64"]

@@ -33,6 +33,8 @@ fn lookup_fast_on() -> bool {
     })
 }
 
+pub(crate) mod replay;
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -760,6 +762,9 @@ pub(crate) struct HostPipeline {
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
+    /// When present, this guest mesh runs on a compute and a vertex PSO.
+    /// The graphics root still has the original stage parameter numbers.
+    pub(crate) replay: Option<Box<replay::Pipeline>>,
     pub(crate) pso: ID3D12PipelineState,
     pub(crate) root: ID3D12RootSignature,
     /// The raw-reflection sibling PSO of a raw program's compute pipeline
@@ -854,10 +859,13 @@ fn retry_conservative(
     if t.replaced {
         return give_up("its code is a replacement's, which has no conservative form");
     }
-    let again = match crate::shader_cache::host_shader_conservative(&cs.container) {
+    let mut again = match crate::shader_cache::host_shader_conservative(&cs.container) {
         Ok(again) => again,
         Err(e) => return give_up(&format!("the conservative translation failed ({e})")),
     };
+    if let Err(error) = crate::d3dmetal::backend().identify_shader(&mut again.dxil) {
+        return give_up(error);
+    }
     if again.dxil == t.host.dxil {
         return give_up("the conservative translation is the same (no wave-size pin it may leave out)");
     }
@@ -874,9 +882,14 @@ fn retry_conservative(
     let made = match refusal_asked(&cs.hash) {
         Some(true) => Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)),
         // SAFETY: the description points at live data; the cached blob outlives the call.
-        _ => super::blobs::pipeline(&blob, "compute", |cached| unsafe {
-            host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-        }),
+        _ => super::blobs::pipeline(
+            &blob,
+            "compute",
+            |lib, key| unsafe { lib.LoadComputePipeline(key, &desc) },
+            |cached| unsafe {
+                host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+            },
+        ),
     };
     match made {
         Ok(pso) => {
@@ -1014,24 +1027,112 @@ impl HostPipeline {
             stages.extend(quad_stage.as_ref().map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL, false)));
             stages
         };
-        if mesh.is_some() && !host()?.mesh_shaders() {
-            return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
-        }
+        let host = host()?;
+        // What the card lacks (`crate::hostcaps`): said here once a reason, not left to the
+        // driver's refusal of each pipeline.
+        let caps = crate::hostcaps::of(&host.device);
+        let mut replay_mesh = if mesh.is_some() {
+            if !host.mesh_shaders() {
+                if !caps.mesh_replay() {
+                    return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
+                }
+                true
+            } else {
+                caps.mesh_replay_forced()
+            }
+        } else {
+            false
+        };
         fn translation(s: &Shader, quad: bool) -> Option<&Translated> {
             if quad { s.quad_translated() } else { s.translated() }
         }
         for &(s, _, quad) in &stages {
             translation(s, quad)?;
         }
-        let host = host()?;
-        // What the card lacks (`crate::hostcaps`): said here once a reason, not left to the
-        // driver's refusal of each pipeline.
-        let caps = crate::hostcaps::of(&host.device);
-        for &(s, _, quad) in &stages {
-            if let Some(why) = caps.lacks(crate::hostcaps::features(&translation(s, quad)?.host.dxil)) {
-                return refuse(why, shaders);
+        let mut supply_weights = false;
+        let mut geometry_weights = false;
+        for &(s, visibility, quad) in &stages {
+            let features = crate::hostcaps::features(&translation(s, quad)?.host.dxil);
+            if let Some(why) = caps.lacks(features) {
+                if visibility == D3D12_SHADER_VISIBILITY_PIXEL && mesh.is_some()
+                    && caps.needs_weights(features) && caps.mesh_weights()
+                {
+                    // Even a native mesh device may need the vertex stage
+                    // to supply the triangle basis. Recheck the new PS below.
+                    replay_mesh = true;
+                    supply_weights = true;
+                } else if visibility == D3D12_SHADER_VISIBILITY_PIXEL
+                    && mesh.is_none()
+                    && g.is_some_and(|g| g.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE)
+                    && caps.needs_weights(features) && caps.triangle_weights()
+                {
+                    geometry_weights = true;
+                } else {
+                    return refuse(why, shaders);
+                }
             }
         }
+        let triangle = if geometry_weights {
+            let vertex = stages[0].0.translated()?;
+            let &(shader, _, masked) = stages.get(1)?;
+            let pixel = translation(shader, masked)?;
+            if vertex.replaced || pixel.replaced {
+                return refuse("cannot add triangle weights to a replacement shader", shaders);
+            }
+            let Some(pair) = super::catch_translation(shader.stage, &shader.hash, masked, || {
+                Ok(crate::d3dmetal::backend().triangle_pair(
+                    &vertex.host.dxil, &shader.container, &pixel.host, masked,
+                ))
+            }).ok().flatten() else {
+                return refuse("unsupported pass-through geometry or triangle inputs", shaders);
+            };
+            for stage in [&pair.0, &pair.1] {
+                if let Some(why) = caps.lacks(crate::hostcaps::features(stage)) {
+                    return refuse(why, shaders);
+                }
+            }
+            Some(pair)
+        } else {
+            None
+        };
+        // Only a guarded PSO needs a second translation. Its bytecode is
+        // owned for this call, including the blob key. The original
+        // bindings and the shared, single-stage cache remain untouched.
+        let linked = if let Some(ms) = mesh
+            && !replay_mesh
+            && let Some(bytes) = crate::d3dmetal::backend().mesh_overflow(&ms.translated()?.host.dxil)
+        {
+            let original = ms.translated()?;
+            let pixel = match stages.get(1) {
+                Some(&(s, _, quad)) => Some(translation(s, quad)?),
+                None => None,
+            };
+            tracing::debug!(bytes, "D3DMetal: mesh outputs exceed 32 KiB");
+            let retry = || {
+                if original.replaced || pixel.is_some_and(|ps| ps.replaced) {
+                    return None;
+                }
+                super::catch_translation(ms.stage, &ms.hash, false, || {
+                    Ok(crate::d3dmetal::backend().try_mesh_link(
+                        &ms.container, &original.host, pixel.map(|ps| ps.host.dxil.as_slice()),
+                    ))
+                }).ok().flatten()
+            };
+            if let Some(code) = retry() {
+                if let Some(why) = caps.lacks(crate::hostcaps::features(&code)) {
+                    return refuse(why, shaders);
+                }
+                Some(code)
+            } else if caps.mesh_replay() {
+                // The guard still prevents an oversized native dispatch.
+                replay_mesh = true;
+                None
+            } else {
+                return refuse("D3DMetal mesh outputs over 32 KiB can stall the queue, draw skipped", shaders);
+            }
+        } else {
+            None
+        };
         // The root signature the translated shaders' bindings define.
         let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
         // The ranges table parameters point at, alive until the root
@@ -1171,6 +1272,77 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
+        if replay_mesh {
+            let ms = mesh?;
+            let original = ms.translated()?;
+            let g = g?;
+            let pixel = match stages.get(1) {
+                Some(&(s, _, quad)) => Some(translation(s, quad)?),
+                None => None,
+            };
+            if original.replaced || pixel.is_some_and(|ps| ps.replaced) {
+                return refuse("a replacement shader has no matching compute mesh translation", shaders);
+            }
+            let linked_pixel;
+            let (pair, ps) = if supply_weights {
+                let &(shader, _, masked) = stages.get(1)?;
+                let pixel = pixel?;
+                let Some((pair, mut code)) = super::catch_translation(shader.stage, &shader.hash, masked, || {
+                    Ok(larp_shader::emit::mesh_replay_weights(
+                        &ms.container, &original.host, &shader.container, &pixel.host, masked,
+                    ))
+                }).ok().flatten() else {
+                    return refuse("unsupported triangle weights or per-corner inputs", shaders);
+                };
+                if let Some(why) = caps.lacks(crate::hostcaps::features(&code)) {
+                    return refuse(why, shaders);
+                }
+                if crate::d3dmetal::backend().identify_shader(&mut code).is_err() {
+                    return refuse("could not identify triangle weight shader", shaders);
+                }
+                tracing::debug!(?shaders, "D3DMetal: supplying triangle weights through vertex outputs");
+                linked_pixel = code;
+                (pair, linked_pixel.as_slice())
+            } else {
+                let Some(pair) = super::catch_translation(ms.stage, &ms.hash, false, || {
+                    Ok(larp_shader::emit::mesh_replay(&ms.container, &original.host))
+                }).ok().flatten() else {
+                    return refuse("unsupported compute mesh layout or input bindings", shaders);
+                };
+                (pair, pixel.map_or(&[][..], |ps| ps.host.dxil.as_slice()))
+            };
+            let mask = if quad { u32::MAX } else { g.sample_mask };
+            let replay = match replay::Pipeline::new(&host.device, pair, ps, g, mask, &params, &samplers) {
+                Ok(pipeline) => Box::new(pipeline),
+                Err(error) => {
+                    tracing::warn!(%error, ?shaders, "D3DMetal: refused compute mesh pipeline");
+                    host.log_messages();
+                    return None;
+                }
+            };
+            tracing::debug!(?shaders, "D3DMetal: mesh translated to compute and vertex");
+            crate::host::name(&replay.draw, || format!("{shaders:?} mesh replay"));
+            return Some(HostPipeline {
+                hair_resolve: false,
+                compute: false,
+                mesh: true,
+                pso: replay.draw.clone(),
+                root: replay.graphics_root.clone(),
+                replay: Some(replay),
+                sibling: None,
+                stages: bound,
+                name: format!("{shaders:?}"),
+                slots: 0,
+                inputs: Vec::new(),
+                rects: false,
+                state: String::new(),
+                samples: g.samples.Count.max(1),
+                sample_mask: g.sample_mask,
+                quad_stage: quad_stage.is_some(),
+                card_name: std::sync::OnceLock::new(),
+                first_bind: FirstBind::default(),
+            });
+        }
         let (root, mut root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
             Ok(root) => root,
             Err(e) => {
@@ -1183,9 +1355,16 @@ impl HostPipeline {
         let code = |i: usize| {
             stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
                 D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
+                |t| {
+                    let bytes = match (i, &linked, &triangle) {
+                        (0, Some(ms), _) => ms,
+                        (1, _, Some((_, pixel))) => pixel,
+                        _ => &t.host.dxil,
+                    };
+                    D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: bytes.as_ptr().cast(),
+                        BytecodeLength: bytes.len(),
+                    }
                 },
             )
         };
@@ -1203,6 +1382,8 @@ impl HostPipeline {
             let made = super::blobs::pipeline(
                 &name,
                 "compute",
+                // SAFETY: the same live signature and code as for creation.
+                |lib, key| unsafe { lib.LoadComputePipeline(key, &desc) },
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
                 |cached| unsafe {
@@ -1237,6 +1418,7 @@ impl HostPipeline {
                 hair_resolve: crate::hairtables::resolves(&shaders[0].hash),
                 compute: true,
                 mesh: false,
+                replay: None,
                 pso,
                 root,
                 sibling,
@@ -1306,6 +1488,7 @@ impl HostPipeline {
                 hair_resolve: false,
                 compute: false,
                 mesh: true,
+                replay: None,
                 pso,
                 root,
                 sibling: None,
@@ -1332,7 +1515,10 @@ impl HostPipeline {
             let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
             let vs = &stages[0].0.translated()?.host.dxil;
             match larp_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
-                Ok(gs) => rect_gs = Some(gs),
+                Ok(mut gs) => match crate::d3dmetal::backend().identify_shader(&mut gs) {
+                    Ok(()) => rect_gs = Some(gs),
+                    Err(error) => tracing::warn!(error, "rectangle geometry stage: invalid generated shader"),
+                },
                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
             }
         }
@@ -1341,7 +1527,8 @@ impl HostPipeline {
             pRootSignature: unsafe { std::mem::transmute_copy(&root) },
             VS: code(0),
             PS: code(1),
-            GS: rect_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
+            GS: triangle.as_ref().map(|(gs, _)| gs).or(rect_gs.as_ref())
+                .map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
                 D3D12_SHADER_BYTECODE {
                     pShaderBytecode: gs.as_ptr().cast(),
                     BytecodeLength: gs.len(),
@@ -1370,9 +1557,11 @@ impl HostPipeline {
         };
         // A pipeline with the geometry stage has a name of its own on
         // disk; the others keep theirs.
-        let name = |gs: Option<&Vec<u8>>| match gs {
+        // Only a rectangle may fall back to a PSO without its GS below.
+        // The triangle PS requires the GS outputs for every draw.
+        let name = |rect: Option<&Vec<u8>>| match triangle.as_ref().map(|(gs, _)| gs).or(rect) {
             Some(gs) => super::blobs::name(
-                "graphics rectangles",
+                if triangle.is_some() { "graphics triangle weights" } else { "graphics rectangles" },
                 &root_blob,
                 &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
                 &state,
@@ -1391,6 +1580,8 @@ impl HostPipeline {
             super::blobs::pipeline(
                 name,
                 "graphics",
+                // SAFETY: the full descriptor remains live through the call.
+                |lib, key| unsafe { lib.LoadGraphicsPipeline(key, desc) },
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
                 |cached| unsafe {
@@ -1438,6 +1629,7 @@ impl HostPipeline {
             hair_resolve: false,
             compute: false,
             mesh: false,
+            replay: None,
             pso,
             root,
             sibling: None,
@@ -1658,9 +1850,16 @@ fn rr_raw_sibling(
         CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
         ..Default::default()
     };
-    let made = super::blobs::pipeline(&name(code), "compute", |cached| unsafe {
-        device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-    });
+    let made = super::blobs::pipeline(
+        &name(code),
+        "compute",
+        // SAFETY: the same live signature and code as for creation.
+        |lib, key| unsafe { lib.LoadComputePipeline(key, &desc) },
+        // SAFETY: the description points at live data; the cached blob outlives the call.
+        |cached| unsafe {
+            device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+        },
+    );
     match made {
         Ok(pso) => {
             crate::host::name(&pso, || format!("{hash} rr raw {keep:03x}"));
@@ -1722,6 +1921,9 @@ fn stream_pipeline<S>(
     super::blobs::pipeline(
         name,
         kind,
+        // SAFETY: the original descriptor has no cached subobject and its
+        // stream remains live, including for a mesh pipeline.
+        |lib, key| unsafe { lib.cast::<ID3D12PipelineLibrary1>()?.LoadPipeline(key, &desc) },
         |cached| match cached {
             // SAFETY: the stream holds whole subobjects pointing at live data.
             None => unsafe { device.CreatePipelineState(&desc) },
@@ -1804,6 +2006,32 @@ fn graphics_depth_bounds_pipeline(
         };
         stream_pipeline(device, &mut stream, name, "graphics")
     }
+}
+
+fn probe_graphics() -> GraphicsState {
+    let mut g = GraphicsState::default();
+    g.depth.DepthEnable = false.into();
+    g.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    g.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+    g.targets.NumRenderTargets = 1;
+    g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    g
+}
+
+/// Reuse the real mesh pipeline stream in the title-free guest test.
+/// The diagnostic device has no on-disk PSO store.
+pub(crate) fn probe_mesh(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    mesh: &[u8],
+    pixel: &[u8],
+) -> windows::core::Result<ID3D12PipelineState> {
+    let g = probe_graphics();
+    let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
+        pShaderBytecode: bytes.as_ptr().cast(),
+        BytecodeLength: bytes.len(),
+    };
+    mesh_pipeline(device, root, code(mesh), code(pixel), &g, u32::MAX, false, "synthetic mesh")
 }
 
 /// A mesh pipeline from the title's graphics state: the pipeline-state

@@ -65,6 +65,9 @@
 //! made (`crate::made`, a new heap). The submission lock is held around
 //! [`send`] and never taken under [`SPARSE`]; nothing is retired under it.
 
+pub(crate) mod metal;
+mod tiles;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -295,18 +298,44 @@ static REFUSED: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static MAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static UNMAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 
-/// The device's tiled resources tier (0 where it is not known).
-fn tier(device: &ID3D12Device) -> i32 {
-    let known = TIER.load(Ordering::Relaxed);
-    if known >= 0 {
-        return known;
+/// The effective device tier. Geometry can opt into a separate test
+/// without opting either ray-tracing pool into reserved resources.
+fn tier(device: &ID3D12Device, class: Class) -> i32 {
+    if matches!(class, Class::Geometry) && metal::requested() {
+        static CHECKED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+        return *CHECKED.get_or_init(|| match metal::check(device) {
+            Ok(tier) => {
+                tracing::info!(tier, "LARP_METAL_TILES: geometry tile check passed");
+                GEOMETRY_TIER.store(tier, Ordering::Relaxed);
+                tier
+            }
+            Err(error) => {
+                tracing::warn!(%error, "LARP_METAL_TILES: keeping the configured Wine buffer policy");
+                base_tier(device)
+            }
+        });
     }
+    base_tier(device)
+}
+
+static GEOMETRY_TIER: AtomicI32 = AtomicI32::new(-1);
+
+fn raw_tier(device: &ID3D12Device) -> i32 {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
     // SAFETY: a plain query into a struct of its size.
     let asked = unsafe {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
-    let mut tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
+    if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 }
+}
+
+fn base_tier(device: &ID3D12Device) -> i32 {
+    let known = TIER.load(Ordering::Relaxed);
+    if known >= 0 {
+        return known;
+    }
+    let mut tier = raw_tier(device);
+    // The base policy applies to all buffers except independently verified geometry.
     // `LARP_RT_WHOLE`: the buffers are made whole whatever the device has, for a frame
     // capture: a replay builds the structures again in buffers it maps itself, and one of a
     // capture with reserved buffers stopped the card in a structure build (NVIDIA Nsight
@@ -324,8 +353,8 @@ fn tier(device: &ID3D12Device) -> i32 {
     if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && no_sparse {
         tracing::warn!(
             tier,
-            "LARP_WINE_NO_SPARSE: no reserved buffers (NVIDIA GPU VA mapping crash under Wine); ray tracing's \
-             structure memory, positions' pool and streamed geometry's buffers are made whole (LARP_WINE_NO_SPARSE=0 to undo)"
+            "LARP_WINE_NO_SPARSE: guarding against NVIDIA GPU VA mapping crashes under Wine; ray tracing's \
+             structure memory, positions' pool and unverified streamed geometry are made whole (LARP_WINE_NO_SPARSE=0 to undo)"
         );
         tier = 0;
         TIER.store(tier, Ordering::Relaxed);
@@ -370,7 +399,7 @@ impl Sparse {
     /// whole.
     pub(crate) fn new(size: u64, chunk: u64, state: D3D12_RESOURCE_STATES, class: Class) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
-        if tier(&host.device) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) {
+        if tier(&host.device, class) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) {
             return None;
         }
         let width = size.max(1).next_multiple_of(chunk);
@@ -744,7 +773,10 @@ pub(crate) fn counts(class: Class) -> Counts {
     let i = class as usize;
     let get = |a: &[AtomicU64; CLASSES]| a[i].load(Ordering::Relaxed);
     Counts {
-        tier: TIER.load(Ordering::Relaxed).max(0),
+        tier: match class {
+            Class::Geometry => GEOMETRY_TIER.load(Ordering::Relaxed).max(TIER.load(Ordering::Relaxed)),
+            _ => TIER.load(Ordering::Relaxed),
+        }.max(0),
         buffers: get(&BUFFERS),
         reserved: get(&RESERVED),
         held: get(&HELD),

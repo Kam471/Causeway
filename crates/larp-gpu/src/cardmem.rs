@@ -96,12 +96,14 @@ pub(crate) fn class(pool: Pool) -> Class {
 
 /// The budget the launch asked for, in bytes; 0: the system's.
 static ASKED: AtomicU64 = AtomicU64::new(0);
+pub(crate) mod unified;
 
 /// The launch names a budget of the card's memory (`larp run
 /// --card-budget`), in bytes: it takes the place of the system's where it
 /// is lower. Call before the title runs. `LARP_PRETEND_GPU=pascal` holds it
 /// to an 11 GB card's (`crate::hostcaps`).
 pub fn ask(budget: Option<u64>) {
+    unified::configure(budget);
     let pascal = crate::hostcaps::pretend_pascal().then_some(crate::hostcaps::PASCAL_BUDGET_MB << 20);
     let budget = budget.into_iter().chain(pascal).min();
     ASKED.store(budget.unwrap_or(0), Relaxed);
@@ -329,17 +331,26 @@ fn look() -> (Option<Snapshot>, u64) {
         return (l.figures, l.heaps);
     }
     let asked = ASKED.load(Relaxed);
+    let unified = unified::active() && asked != 0;
+    let host = crate::host::host();
+    let values = host.and_then(|h| {
+        if unified { h.video_memory_for_budget(true) } else { h.video_memory() }
+    });
     let prev_system = l.figures.map(|s| s.local.system);
     let prev_pressed = l.figures.is_some_and(Snapshot::is_pressed);
-    l.figures = crate::host::host().and_then(|h| {
-        h.video_memory().map(|v| {
-            Snapshot::from_video_memory(v, asked, h.uma_classification(), nonlocal_pressure())
-        })
+    l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
+    l.figures = host.and_then(|h| {
+        if unified {
+            // This same heap sample is the baseline for growth between looks.
+            let tracked = crate::hostmem::unified_bytes(l.heaps);
+            Some(unified::plan(asked, values, tracked))
+        } else {
+            values.map(|v| Snapshot::from_video_memory(v, asked, h.uma_classification(), nonlocal_pressure()))
+        }
     });
     let next_system = l.figures.map(|s| s.local.system);
     let next_pressed = l.figures.is_some_and(Snapshot::is_pressed);
     let over_target = l.figures.is_some_and(|s| s.local.budget != 0 && s.local.used > s.local.target());
-    l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
@@ -506,21 +517,24 @@ pub fn relieve() -> bool {
     RELIEVE.load(Relaxed)
 }
 
+pub mod apple;
+
 fn note_pressure(snapshot: Option<Snapshot>) {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     let enabled = crate::perf_flags::env_bool(&ENABLED, "LARP_PRESSURE_RELIEF", "release optional caches at the Windows VRAM budget");
     let figures = snapshot.map(|s| s.local);
     let paging = figures.is_some_and(paging_tight) && crate::paging::recent();
     PAGING.store(paging, Relaxed);
-    RELIEVE.store(should_relieve(enabled, figures) || (enabled && paging), Relaxed);
+    let apple = apple::current();
+    RELIEVE.store(should_relieve(enabled, figures) || (enabled && (paging || apple.critical())), Relaxed);
     match snapshot {
         Some(s) => {
-            NEAR.store(s.is_pressed(), Relaxed);
+            NEAR.store(s.is_pressed() || apple.pressed(), Relaxed);
             NEAR_USED.store(s.local.used, Relaxed);
             NEAR_BUDGET.store(s.local.budget, Relaxed);
         }
         None => {
-            NEAR.store(false, Relaxed);
+            NEAR.store(apple.pressed(), Relaxed);
             NEAR_USED.store(0, Relaxed);
             NEAR_BUDGET.store(0, Relaxed);
         }

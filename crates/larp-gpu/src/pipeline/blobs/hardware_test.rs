@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{Interface, s};
 
-use super::{Scope, Store, cached_blob, end, name, path_of, pipeline_in};
+use super::{Scope, Store, end, name, path_of, pipeline_at};
 use crate::host;
 
 const WORDS: usize = 64;
@@ -77,10 +77,24 @@ fn compute_pipeline(
     name: &str,
 ) -> (ID3D12PipelineState, Vec<bool>) {
     let attempts = RefCell::new(Vec::new());
-    let pipeline = pipeline_in(
+    let pipeline = pipeline_at(
         Some(store),
         name,
         "compute",
+        |lib, key| {
+            attempts.borrow_mut().push(true);
+            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                // SAFETY: the descriptor only borrows the signature.
+                pRootSignature: unsafe { std::mem::transmute_copy(root) },
+                CS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: code.as_ptr().cast(),
+                    BytecodeLength: code.len(),
+                },
+                ..Default::default()
+            };
+            // SAFETY: identical signature and code, still live.
+            unsafe { lib.LoadComputePipeline(key, &desc) }
+        },
         |cached| {
             attempts.borrow_mut().push(cached.is_some());
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -102,7 +116,6 @@ fn compute_pipeline(
             drop(ManuallyDrop::into_inner(desc.pRootSignature));
             result
         },
-        cached_blob,
     )
     .expect("create test compute PSO");
     (pipeline, attempts.into_inner())
@@ -271,4 +284,95 @@ fn native_windows_compute_blob_dispatch() {
     std::fs::remove_dir(entry.parent().unwrap()).unwrap();
     std::fs::remove_dir(store.entries.as_ref().unwrap()).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+/// Run on the WARP job where supported and explicitly on a test adapter.
+/// Every pass opens a new store and releases the PSO before the next one.
+pub(crate) fn check_library_disk(device: &ID3D12Device) {
+    use super::{Found, HEADER, metal::Library, read, tests::Scratch};
+    use std::fs;
+
+    let scratch = Scratch::new();
+    let open = || Store::new(&scratch.0, Scope::Metal(Library::new(device).unwrap()));
+    let store = open();
+    let entries = store.entries.as_ref().unwrap();
+    for other in [
+        Scope::Wine {
+            pix: false,
+            vkd3d: None,
+        },
+        Scope::Wine {
+            pix: true,
+            vkd3d: None,
+        },
+        Scope::Wine {
+            pix: false,
+            vkd3d: Some("example"),
+        },
+    ] {
+        assert_ne!(store.entries, Store::new(&scratch.0, other).entries);
+    }
+    let root = host::root_signature_from_params(
+        device,
+        &[host::root_param_descriptor(
+            D3D12_ROOT_PARAMETER_TYPE_UAV,
+            0,
+        )],
+    )
+    .unwrap();
+    let code = host::compile(SHADER, s!("main"), s!("cs_5_0")).unwrap();
+    let key = name("compute", b"u0", &[&code], "");
+    let path = path_of(entries, &key);
+    let run = |hit| {
+        let store = open();
+        let (pso, attempts) = compute_pipeline(device, &root, &code, &store, &key);
+        assert_eq!(attempts, [hit], "unexpected compile or load attempt");
+        let output = buffer(
+            device,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        assert_eq!(
+            dispatch(device, &root, &pso, &output),
+            std::array::from_fn(|i| 3 * i as u32 + 1)
+        );
+        drop(pso);
+        end();
+        assert!(matches!(read(&store, &key), Found::Blob(_)));
+    };
+    run(false);
+    run(true);
+    // An intact library filed under the wrong name is rejected even with
+    // an intact outer checksum. No untrusted bytes reach a driver here.
+    let alternate = name("compute", b"u0", &[&code], "different state");
+    let other = path_of(entries, &alternate);
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::copy(&path, &other).unwrap();
+    assert!(matches!(read(&store, &alternate), Found::Damaged));
+    // Simulate a failed write and then a bad outer checksum. Each next
+    // run repairs one entry. The run after it must hit disk again.
+    for corrupt in [true, false] {
+        let mut bytes = fs::read(&path).unwrap();
+        if corrupt {
+            bytes[HEADER] ^= 1;
+        } else {
+            bytes.truncate(HEADER);
+        }
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(read(&store, &key), Found::Damaged));
+        run(false);
+        run(true);
+    }
+    println!("D3D12: pipeline library disk cache verified 6 dispatches and 2 repairs.");
+}
+
+#[test]
+#[ignore = "requires a D3D12 adapter with pipeline library support"]
+fn library_on_default_device() {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    let mut device = None;
+    // SAFETY: ask the runtime for its default device in a writable slot.
+    unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device) }.unwrap();
+    check_library_disk(&device.unwrap());
 }

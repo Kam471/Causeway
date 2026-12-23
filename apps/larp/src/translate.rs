@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
+#[cfg(windows)]
 use larp_shader::emit::host::{self, Host};
 use larp_shader::emit::{self, validator::Validator};
 use larp_shader::structure::{self, Atom, LaneExit};
@@ -16,6 +17,7 @@ use larp_shader::{
 use larp_shader::{io, resource};
 
 use crate::shader::{MAX_FILE, Source, sources};
+#[cfg(windows)]
 use larp_hle::modules::d3d12x::shader_replace;
 
 #[derive(Default)]
@@ -164,6 +166,7 @@ impl Tally {
 /// The optional checks after emission, one set per thread.
 struct Checks {
     validator: Option<Validator>,
+    #[cfg(windows)]
     host: Option<(Host, emit::HostShader)>,
 }
 
@@ -175,8 +178,15 @@ pub fn run(
     jobs: Option<usize>,
     conservative: bool,
 ) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        anyhow::ensure!(!pipelines, "D3D12 pipeline creation requires Windows");
+        anyhow::ensure!(std::env::var_os("LARP_EMIT_DUMP").is_none(), "LARP_EMIT_DUMP is available only in the Windows tools");
+        println!("Offline DXIL emission without Windows shader replacements");
+    }
     let paths = crate::default_paths(paths)?;
     // As the layer does, with our replacements (`shader_replace`).
+    #[cfg(windows)]
     shader_replace::open().map_err(anyhow::Error::msg)?;
     // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
@@ -188,7 +198,11 @@ pub fn run(
     if let Some(n) = std::env::var("LARP_HOST_MIN_WAVE").ok().and_then(|v| v.parse().ok()) {
         larp_shader::emit::set_host_min_wave(n);
     }
+    #[cfg(unix)]
+    let native = validate.then(Validator::checked).transpose().map_err(anyhow::Error::msg)?;
+    #[cfg(not(unix))]
     let dll = validate.then(Validator::default_path).flatten();
+    #[cfg(not(unix))]
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
         println!(
@@ -197,11 +211,18 @@ pub fn run(
                 .map_or("dxil.dll".into(), |p| p.display().to_string())
         );
     }
+    #[cfg(windows)]
     if pipelines {
         Host::new().map_err(anyhow::Error::msg)?;
     }
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    // Each external validation starts a DXC process. Bound the default
+    // fanout on large machines. An explicit --jobs takes precedence.
+    #[cfg(unix)]
+    let threads = if validate && jobs.is_none() { threads.min(4) } else { threads };
+    #[cfg(unix)]
+    anyhow::ensure!(!validate || threads != 0, "DXIL validation needs at least one worker");
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
     for root in &paths {
@@ -230,9 +251,13 @@ pub fn run(
                             ..Tally::default()
                         };
                         let mut checks = Checks {
+                            #[cfg(unix)]
+                            validator: native.clone(),
+                            #[cfg(not(unix))]
                             validator: validate
                                 .then(|| Validator::load(dll.as_deref()).ok())
                                 .flatten(),
+                            #[cfg(windows)]
                             host: pipelines
                                 .then(|| Host::new().ok().map(|h| (h, host::stub_ps())))
                                 .flatten(),
@@ -310,7 +335,9 @@ pub fn run(
          LDS accesses: {} meetings made, {} left out where no LDS write lies since they met (listed with --list)",
         t.lds_split, t.lds_meetings[0], t.lds_meetings[1]
     );
+    #[cfg(windows)]
     let [_, refused, untranslated] = shader_replace::counts();
+    #[cfg(windows)]
     println!(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
@@ -324,6 +351,13 @@ pub fn run(
     failed.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
     for (reason, (n, example)) in failed {
         println!("  {n:>7}  {reason}  (e.g. {example})");
+    }
+    #[cfg(unix)]
+    if validate {
+        let emitted = t.emitted + t.cs_emitted + t.ms_emitted;
+        let checked = t.validated + t.cs_validated + t.ms_validated;
+        anyhow::ensure!(emitted > 0, "no shaders emitted for validation");
+        anyhow::ensure!(checked == emitted, "only {checked} of {emitted} programs passed DXIL validation");
     }
     Ok(())
 }
@@ -486,7 +520,9 @@ fn translate_program(
                 let label = || format!("{} {:?}", example(), p.stage);
                 *counter(t, p.stage, 0) += 1;
                 match emit::with_program(hash, || emit::emit(container, p, &program, &s, &i, &r)) {
-                    Ok(mut shader) => {
+                    Ok(shader) => {
+                        #[cfg(windows)]
+                        let mut shader = shader;
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
                         // Kills whose killed lanes go on with their quad.
@@ -513,8 +549,10 @@ fn translate_program(
                         }
                         // As the layer does, our own code in place of
                         // the translation's; the checks below are then of it.
+                        #[cfg(windows)]
                         let replaced = shader_replace::stage_name(shader.stage)
                             .and_then(|stage| shader_replace::apply(hash, stage, &mut shader));
+                        #[cfg(windows)]
                         if let Some(file) = replaced {
                             t.replaced += 1;
                             if t.list {
@@ -539,6 +577,7 @@ fn translate_program(
             t.fail(reason, || format!("{} {:?}", example(), p.stage));
         }
     }
+    #[cfg(windows)]
     if !emitted && let Some(stage) = shader_replace::stage_name(p.stage) {
         // As the layer does: a replacement with an interface of its own made from the layout.
         let replaced = shader_replace::without_translation(hash, stage, p).and_then(|mut shader| {
@@ -597,6 +636,7 @@ fn check(
             &shader.dxil,
         );
     }
+    #[cfg(windows)]
     if let Some((h, stub_ps)) = &checks.host {
         let made = match shader.stage {
             HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),

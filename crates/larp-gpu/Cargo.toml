@@ -7,7 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+anyhow.workspace = true
+larp-metal.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-core.workspace = true
+# D3DMetal uses the DXC program identifier when looking up compiled shaders.
+md5 = "0.8.1"
 blake3.workspace = true
 zlib-rs.workspace = true
 tracing.workspace = true
@@ -40,6 +47,13 @@ larp-title.workspace = true
 cc = "1"
 
 [dev-dependencies]
+blake3.workspace = true
+larp-core.workspace = true
+larp-shader.workspace = true
+md5 = "0.8.1"
+zlib-rs.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
 larp-shader = { workspace = true, features = ["host"] }
 
 [features]

@@ -10,6 +10,7 @@
 
 pub mod apu;
 pub mod audio;
+pub(crate) mod spatial;
 pub mod d3d12x;
 pub mod display;
 pub mod dsp;

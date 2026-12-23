@@ -751,8 +751,10 @@ impl HostHeap {
             if !sampler {
                 host.log_video_memory(&format!("right before a view heap of {count} is made"));
             }
-            // SAFETY: plain heap creation.
+            // SAFETY: plain heap creation. Keep logging and descriptor
+            // tracking outside the D3DMetal submission gate.
             let heap = unsafe {
+                let _allocation = crate::d3dmetal::view_batches().fill(sampler);
                 host.device
                     .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                         Type: kind,
@@ -884,7 +886,14 @@ impl HostHeap {
         };
         let slots_end = if sampler { count } else { dynamic_base + SINGLES + STAGED };
         // The dynamic slots that are never handed out.
-        let fixed = if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() { 2 } else { 1 };
+        let lock_images = !sampler && larp_shader::emit::metal_atomic_locks();
+        let fixed = if lock_images {
+            3
+        } else if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() {
+            2
+        } else {
+            1
+        };
         let h = HostHeap {
             heap,
             cpu,
@@ -907,7 +916,8 @@ impl HostHeap {
             buffer_users: Arc::default(),
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
-            // the report's, `crate::loopreport`.)
+            // the report's, `crate::loopreport`. D3DMetal image locks use
+            // the third, reserving the second even without diagnostics.)
             next: Mutex::new((0, (0..dynamic).map(|at| at < fixed).collect())),
             free: std::sync::atomic::AtomicU32::new(dynamic.saturating_sub(fixed)),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
@@ -957,6 +967,10 @@ impl HostHeap {
             tracing::warn!(error = %e, "host descriptor heap: its slots not made null");
         }
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
+        if lock_images {
+            // Never publish a heap whose translated lock slot is unbound.
+            crate::d3dmetal::atomics::bind(&h, dynamic_base)?;
+        }
         if !sampler {
             let shifts = h.shifts.as_ref().map(|s| s.1.clone());
             super::stage::use_region(&h.heap, h.cpu, h.step, dynamic_base + SINGLES, STAGED, shifts);
@@ -997,6 +1011,10 @@ impl HostHeap {
             } else {
                 null_view(start);
             }
+            // The single CPU descriptor above also updates diagnostics.
+            // Keep the gate around the two bulk copy loops only. Closing
+            // it on each individual block would leave gaps mid-fill.
+            let _fill = crate::d3dmetal::view_batches().fill(self.sampler);
             let mut filled = 1;
             while filled < block_size {
                 let n = filled.min(block_size - filled);
@@ -3580,6 +3598,39 @@ fn raw_window(offset: u64, first: u64, count: u32, element: u32) -> Option<(u64,
     Some(((start - shift) / 4, dwords, shift as u32))
 }
 
+/// D3DMetal can read RGB32 buffers with an eight-byte step or abort on
+/// UAV creation (WinMac 9f4adbb9). Keep the original bytes and bind them
+/// through a raw view. Its alignment bias leaves two bits for the format.
+/// Only the SRV path already treats an unflagged typeless view as float.
+pub(crate) fn rgb32_kind(format: DXGI_FORMAT, stride: u32, raw: bool, uav: bool, enabled: bool) -> u32 {
+    use larp_shader::emit::{RGB32_FLOAT, RGB32_SINT, RGB32_UINT};
+    if !enabled || raw || stride != 0 {
+        return 0;
+    }
+    match format {
+        DXGI_FORMAT_R32G32B32_TYPELESS if !uav => RGB32_FLOAT,
+        DXGI_FORMAT_R32G32B32_FLOAT => RGB32_FLOAT,
+        DXGI_FORMAT_R32G32B32_UINT => RGB32_UINT,
+        DXGI_FORMAT_R32G32B32_SINT => RGB32_SINT,
+        _ => 0,
+    }
+}
+
+/// Expose only complete triples, including when the original view
+/// overhangs the buffer. The shader's byte count must fit in one dword.
+/// A malformed window must never fall back to the driver's typed view.
+pub(crate) fn rgb32_window(offset: u64, first: u64, count: u32, width: u64) -> Option<(u64, u32, u32)> {
+    let start = first.checked_mul(12)?.checked_add(offset)?;
+    let room = width.checked_sub(start)? / 12;
+    let count = u64::from(count).min(room);
+    if count == 0 {
+        return None;
+    }
+    let (first, dwords, bias) = raw_window(offset, first, count as u32, 12)?;
+    let word = larp_shader::emit::rgb32_meta(count as u32, bias)?;
+    Some((first, dwords, word))
+}
+
 /// A view heap's table of raw view shifts ([`HostHeap::set_shift`]): the
 /// dwords shaders read, mapped, and what each of them holds, in memory of
 /// ours.
@@ -3595,7 +3646,8 @@ pub(crate) struct Shifts<B = ID3D12Resource> {
     /// long as any `Arc<Shifts>` (including `stage::REGION`) exists.
     buffer: B,
     card: *mut u32,
-    /// The shift each dword holds (0, 4, 8 or 12: `raw_window`).
+    /// A byte is enough to skip repeated shifts and SHIFT_STRUCTURE.
+    /// Tagged RGB32 words also carry the length and always get stored.
     held: Box<[std::sync::atomic::AtomicU8]>,
 }
 // SAFETY: `buffer` owns the mapping for as long as `Shifts` lives; a slot's
@@ -3627,8 +3679,9 @@ pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32)
     let Some((shifts, held)) = shifts.and_then(|s| Some((s, s.held.get(index as usize)?))) else {
         return;
     };
-    // (A shift past a byte never equals what is held, and is stored.)
-    let same = u32::from(held.load(Relaxed)) == shift;
+    // Length changes can leave the low byte identical. The tag in
+    // those bits also stops a subsequent untagged write being skipped.
+    let same = shift & larp_shader::emit::RGB32_KIND == 0 && u32::from(held.load(Relaxed)) == shift;
     #[cfg(feature = "diagnostics")]
     SHIFTS_SET[usize::from(same)].fetch_add(1, Relaxed);
     if same {
@@ -3683,6 +3736,13 @@ fn buffer_view_ok(
         }
         u64::from(stride)
     } else {
+        // On D3DMetal even a positive buffer support bit can precede
+        // an abort inside CreateUnorderedAccessView (WinMac 9f4adbb9).
+        // Refusal here uses the normal channel-correct null buffer path.
+        if uav && !crate::d3dmetal::backend().typed_buffer_uav(f) {
+            once!(format = f, "D3DMetal: unsupported RGB32 buffer UAV, writes will be dropped");
+            return false;
+        }
         // typed: a format with a size that is not typeless
         let typeless = family(f) == f && family(f + 1) == f;
         match crate::resource::element(f) {
@@ -4030,7 +4090,16 @@ fn buffer_srv_on(
         () if desc.Format == DXGI_FORMAT_UNKNOWN => structured.StructureByteStride,
         () => 0,
     };
-    let window = raw_window(offset, structured.FirstElement, structured.NumElements, element);
+    let rgb = rgb32_kind(
+        desc.Format, structured.StructureByteStride, structured.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0,
+        false, larp_shader::emit::metal_rgb32(),
+    );
+    let window = if rgb != 0 {
+        Some(rgb32_window(offset, structured.FirstElement, structured.NumElements, shadow.host_shape().0)
+            .ok_or(BufferFailure::Refused)?)
+    } else {
+        raw_window(offset, structured.FirstElement, structured.NumElements, element)
+    };
     if let Some((first, count, _)) = window {
         desc.Format = DXGI_FORMAT_R32_TYPELESS;
         desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
@@ -4040,7 +4109,7 @@ fn buffer_srv_on(
             Flags: D3D12_BUFFER_SRV_FLAG_RAW,
         };
     }
-    let shift = window.map_or(0, |w| w.2);
+    let shift = window.map_or(0, |w| w.2) | rgb;
     // A typed view of a typeless format: in its float format, if it has one
     // for shaders (`typeless_as_float`).
     // SAFETY: a buffer view's union member.
@@ -4139,7 +4208,7 @@ fn buffer_srv_on(
         false,
         title_format,
         (structured.FirstElement, structured.NumElements, structured.StructureByteStride, title_raw),
-        window.map(|w| w.2),
+        window.map(|w| w.2 & 12),
         offset,
     );
     Ok((on_grid, shift))
@@ -4188,8 +4257,17 @@ fn buffer_uav(
         () if format == DXGI_FORMAT_UNKNOWN => buffer.StructureByteStride,
         () => 0,
     };
-    let window = raw_window(offset, buffer.FirstElement, buffer.NumElements, untyped);
-    let shift = window.map_or(0, |w| w.2);
+    let rgb = rgb32_kind(
+        format, buffer.StructureByteStride, buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0,
+        true, larp_shader::emit::metal_rgb32(),
+    );
+    let window = if rgb != 0 {
+        Some(rgb32_window(offset, buffer.FirstElement, buffer.NumElements, shadow.host_shape().0)
+            .ok_or(BufferFailure::Refused)?)
+    } else {
+        raw_window(offset, buffer.FirstElement, buffer.NumElements, untyped)
+    };
+    let shift = window.map_or(0, |w| w.2) | rgb;
     if let Some((first, count, _)) = window {
         buffer.FirstElement = first;
         buffer.NumElements = count;
@@ -4246,7 +4324,7 @@ fn buffer_uav(
         true,
         title_format,
         (title.FirstElement, title.NumElements, title.StructureByteStride, title_raw),
-        window.map(|w| w.2),
+        window.map(|w| w.2 & 12),
         offset,
     );
     Ok((Some(shadow.buffer.clone()), shift))
@@ -4358,6 +4436,9 @@ fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordere
         format.0 = linear as i32;
     }
     let view = format.as_ref().map_or(0, |f| f.0 as u32);
+    if view == 89 && !crate::d3dmetal::backend().texture(view) {
+        return false;
+    }
     if view == 0 {
         return !typeless && stores(own, unordered);
     }
@@ -6605,10 +6686,27 @@ mod tests {
         let format = DXGI_FORMAT_R32G32B32_FLOAT;
         let Some(support) = format_support(format) else { return };
         assert_ne!(support & D3D12_FORMAT_SUPPORT1_BUFFER.0, 0);
-        let expected_uav = crate::host::on_wine()
-            || support & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0;
+        let expected_uav = crate::d3dmetal::backend() != crate::d3dmetal::Backend::D3DMetal
+            && (crate::host::on_wine() || support & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0);
         assert!(buffer_view_ok(format, 0, 16, 0, false, 4096, false));
         assert_eq!(buffer_view_ok(format, 0, 16, 0, false, 4096, true), expected_uav);
+    }
+
+    #[test]
+    fn rgb32_uav_refusals_keep_the_shader_channel_class_without_the_unsupported_format() {
+        for (format, fallback) in [
+            (DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32_FLOAT),
+            (DXGI_FORMAT_R32G32B32_UINT, DXGI_FORMAT_R32_UINT),
+            (DXGI_FORMAT_R32G32B32_SINT, DXGI_FORMAT_R32_UINT),
+        ] {
+            assert!(!crate::d3dmetal::Backend::D3DMetal.typed_buffer_uav(format.0 as u32));
+            let null = null_uav_buffer_desc(&unordered(format.0 as u32, 1));
+            assert_eq!(null.ViewDimension, D3D12_UAV_DIMENSION_BUFFER);
+            assert_eq!(null.Format, fallback);
+            if crate::d3dmetal::backend() == crate::d3dmetal::Backend::D3DMetal {
+                assert!(!buffer_view_ok(format, 1, 16, 0, false, 4096, true));
+            }
+        }
     }
 
     /// Typed views of formats the device's buffers take stay available, and
@@ -6722,6 +6820,55 @@ mod dynamic_refusal_tests {
 #[cfg(test)]
 mod shifts_tests {
     use super::{Shifts, write_shift};
+
+    #[test]
+    fn rgb32_slots_carry_format_and_bias_until_overwritten() {
+        use super::{rgb32_kind, rgb32_window};
+        use larp_shader::emit::{RGB32_KIND, SHIFT_STRUCTURE};
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+        let mut mem = vec![0u32; larp_shader::emit::SLOT_STRIDES_COUNT as usize];
+        let table = Shifts::new((), mem.as_mut_ptr());
+        for format in 0..=128 {
+            for uav in [false, true] {
+                let dxgi = DXGI_FORMAT(format);
+                for (stride, raw, enabled) in [(0, true, true), (12, false, true), (0, false, false)] {
+                    assert_eq!(rgb32_kind(dxgi, stride, raw, uav, enabled), 0);
+                }
+                let kind = rgb32_kind(dxgi, 0, false, uav, true);
+                assert_eq!(kind, match format {
+                    5 if !uav => 1,
+                    6..=8 => (format - 5) as u32,
+                    _ => 0,
+                });
+                for offset in [0, 4, 8, 12] {
+                    if kind == 0 {
+                        continue;
+                    }
+                    let (start, words, word) = rgb32_window(offset, 2, 100, offset + 24 + 47).unwrap();
+                    let bias = word & 12;
+                    assert_eq!(start * 4 + u64::from(bias), offset + 24);
+                    assert_eq!(words * 4, 36 + bias);
+                    assert_eq!(word, (2 << 4) | bias);
+                    let full = word | kind;
+                    for value in [full | 0x100, full, full | 0x1000, full] {
+                        write_shift(Some(&table), 7, value);
+                        assert_eq!(mem[7], value);
+                        assert_eq!(mem[7] & RGB32_KIND, kind);
+                        assert_eq!(mem[7] & SHIFT_STRUCTURE, 0);
+                    }
+                    write_shift(Some(&table), 7, 0);
+                    assert_eq!(mem[7], 0);
+                }
+            }
+        }
+        assert_eq!(rgb32_window(0, 1, 1, 128), Some((0, 6, 12)));
+        for (offset, first, count, width) in [
+            (1, 0, 1, 64), (0, 0, 0, 32), (0, 1, 1, 23), (0, 4, 1, 8),
+            (0, u64::MAX, 1, 64), (u64::MAX, 1, 1, 64), (0, 0, u32::MAX, u64::MAX),
+        ] {
+            assert_eq!(rgb32_window(offset, first, count, width), None);
+        }
+    }
 
     #[test]
     fn shifts_keeps_backing_buffer_alive_after_heap_handle_drops() {

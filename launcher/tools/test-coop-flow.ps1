@@ -4,7 +4,7 @@
 param([string]$BundleDirectory)
 $ErrorActionPreference = 'Stop'
 $helper = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\package\play\bin\multiplayer.ps1')).ProviderPath
-$temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $fixture = Join-Path $temp ('causeway-flow-' + [Guid]::NewGuid().ToString('N'))
 $play = Join-Path $fixture 'play [A]'
 $bin = Join-Path $play 'bin'

@@ -52,6 +52,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 #[cfg(test)]
 #[path = "blobs/hardware_test.rs"]
 mod hardware_test;
+pub(crate) mod metal;
 #[cfg(test)]
 #[path = "blobs/tests.rs"]
 mod tests;
@@ -95,6 +96,7 @@ pub(crate) fn set_windows_identity(identity: Option<WindowsIdentity>) {
 
 enum Scope<'a> {
     NativeWindows(Option<WindowsIdentity>),
+    Metal(metal::Library),
     Wine { pix: bool, vkd3d: Option<&'a str> },
 }
 
@@ -105,11 +107,18 @@ struct Store {
     /// Entries awaiting the writer, or retained for this process when the
     /// native device's identity could not be established.
     pending: Arc<Pending>,
+    library: Option<metal::Library>,
 }
 
 impl Store {
     fn new(root: &Path, scope: Scope<'_>) -> Self {
+        let mut library = None;
         let entries = match scope {
+            Scope::Metal(active) => {
+                let path = root.join(active.folder());
+                library = Some(active);
+                Some(path)
+            }
             Scope::NativeWindows(Some(identity)) => {
                 let adapter = blake3::Hash::from_bytes(identity.adapter);
                 let mode = if identity.pix { "pix" } else { "plain" };
@@ -120,7 +129,7 @@ impl Store {
             Scope::Wine { pix: false, vkd3d: Some(host) } => Some(root.join(format!("blobs-{host}"))),
             Scope::Wine { pix: false, vkd3d: None } => Some(root.join("blobs")),
         };
-        Self { entries, pending: Arc::default() }
+        Self { entries, pending: Arc::default(), library }
     }
 
     fn on_disk(&self, name: &str) -> bool {
@@ -142,8 +151,19 @@ fn store() -> Option<&'static Store> {
             Some(identity) => Scope::NativeWindows(*identity),
             None => {
                 let pix = crate::pix::capturing();
-                let vkd3d = if pix { None } else { vkd3d_host() };
-                Scope::Wine { pix, vkd3d }
+                let library = if !pix && metal::requested() {
+                    crate::host::host().and_then(|host| {
+                        metal::Library::new(&host.device).inspect_err(|error| {
+                            tracing::warn!(%error, "D3DMetal pipeline libraries unavailable, using regular pipeline blobs");
+                        }).ok()
+                    })
+                } else {
+                    None
+                };
+                match library {
+                    Some(active) => Scope::Metal(active),
+                    None => Scope::Wine { pix, vkd3d: if pix { None } else { vkd3d_host() } },
+                }
             }
         };
         let adopt = matches!(scope, Scope::NativeWindows(Some(WindowsIdentity { pix: false, .. })));
@@ -197,11 +217,16 @@ fn vkd3d_host() -> Option<&'static str> {
         // SAFETY: a live pipeline; the header is copied out before the blob is let go.
         let header = unsafe { pso.GetCachedBlob() }.ok().and_then(|blob| {
             // SAFETY: the blob's own bytes, alive until it is released.
-            let bytes =
-                unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+            let size = unsafe { blob.GetBufferSize() };
+            let ptr = unsafe { blob.GetBufferPointer().cast::<u8>() };
+            if size < 48 || ptr.is_null() {
+                return None;
+            }
+            // SAFETY: read just the fixed header from a nonempty blob.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, 48) };
             // Version, vendor, device (12 bytes), a checksum of the
             // contents (4), then build, interface key and UUID (32).
-            (bytes.len() >= 48).then(|| [&bytes[..12], &bytes[16..48]].concat())
+            Some([&bytes[..12], &bytes[16..48]].concat())
         });
         let Some(header) = header else {
             tracing::warn!("pipeline blobs: no cached blob of our own pipeline to read the host from, the entries are in `blobs`");
@@ -453,7 +478,12 @@ fn read(store: &Store, name: &str) -> Found {
     let Some(dir) = &store.entries else { return Found::Absent };
     let _zone = larp_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
-    let bytes = std::fs::read(path_of(dir, name));
+    let path = path_of(dir, name);
+    let bytes = if store.library.is_some() {
+        metal::entry::read(&path, HEADER)
+    } else {
+        std::fs::read(path)
+    };
     let found = match bytes {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Absent,
         Err(_) => Found::Damaged,
@@ -461,7 +491,8 @@ fn read(store: &Store, name: &str) -> Found {
             let whole = bytes.len() > HEADER
                 && &bytes[..8] == TAG
                 && u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default()) == (bytes.len() - HEADER) as u64
-                && bytes[16..HEADER] == blake3::hash(&bytes[HEADER..]).as_bytes()[..16];
+                && bytes[16..HEADER] == blake3::hash(&bytes[HEADER..]).as_bytes()[..16]
+                && store.library.as_ref().is_none_or(|lib| lib.valid(name, &bytes[HEADER..]));
             if whole { Found::Blob(Arc::from(&bytes[HEADER..])) } else { Found::Damaged }
         }
     };
@@ -553,16 +584,38 @@ pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn pipeline(
     name: &str,
     kind: &str,
+    restore: impl Fn(&ID3D12PipelineLibrary, windows::core::PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    pipeline_in(store(), name, kind, create, cached_blob)
+    pipeline_at(store(), name, kind, restore, create)
+}
+
+fn pipeline_at(
+    store: Option<&Store>,
+    name: &str,
+    kind: &str,
+    restore: impl Fn(&ID3D12PipelineLibrary, windows::core::PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
+    create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
+) -> windows::core::Result<ID3D12PipelineState> {
+    let library = store.and_then(|s| s.library.as_ref());
+    pipeline_in(
+        store, name, kind,
+        |cached| match (library, cached) {
+            (Some(lib), Some(blob)) => lib.load(name, blob, &restore),
+            _ => create(cached.map(AsRef::as_ref)),
+        },
+        |pso| match library {
+            Some(lib) => lib.save(name, pso),
+            None => cached_blob(pso),
+        },
+    )
 }
 
 fn pipeline_in<T>(
     store: Option<&Store>,
     name: &str,
     kind: &str,
-    create: impl Fn(Option<&[u8]>) -> windows::core::Result<T>,
+    create: impl Fn(Option<&Arc<[u8]>>) -> windows::core::Result<T>,
     cached_blob: impl FnOnce(&T) -> windows::core::Result<Arc<[u8]>>,
 ) -> windows::core::Result<T> {
     LAST_NAME.with(|last| *last.borrow_mut() = Some(name.to_owned()));
@@ -663,8 +716,13 @@ fn cached_blob(pso: &ID3D12PipelineState) -> windows::core::Result<Arc<[u8]>> {
     if size == 0 {
         return Ok(Arc::from([]));
     }
+    // SAFETY: a plain query of a live blob.
+    let ptr = unsafe { blob.GetBufferPointer().cast::<u8>() };
+    if ptr.is_null() || size > isize::MAX as usize {
+        return Err(windows::Win32::Foundation::E_FAIL.into());
+    }
     // SAFETY: the nonempty blob owns these bytes until it is released.
-    let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), size) };
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, size) };
     Ok(Arc::from(bytes))
 }
 

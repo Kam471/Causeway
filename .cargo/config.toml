@@ -7,7 +7,7 @@ TRACY_CLIENT_SYS_CXXFLAGS = "-DTRACY_NO_CALLSTACK"
 [alias]
 xtask = "run --quiet --package xtask --"
 
-[build]
-# x86-64-v3 (AVX2, BMI2, FMA; Haswell and Zen and later), portable. The rig's
-# own build, for its Raptor Lake core, is `cargo build --config .cargo/rig.toml`.
+[target.x86_64-pc-windows-msvc]
+# The Windows layer needs AVX2, BMI2 and FMA. Never pass this CPU to a
+# native Apple Silicon compiler. The rig overrides it in .cargo/rig.toml.
 rustflags = ["-C", "target-cpu=x86-64-v3"]

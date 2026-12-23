@@ -8,13 +8,20 @@
 //! * [`out`]: console lines that do not panic when they cannot be written.
 
 pub mod allocator;
+pub mod apple_feedback;
+pub mod apple_pad;
+pub mod apple_pressure;
+pub mod apple_runtime;
 pub mod commit;
 pub mod config;
+pub mod display;
+pub mod file_probe;
 pub mod i18n;
 pub mod logging;
 pub mod out;
 pub mod pad;
 pub mod policy;
+pub mod virtual_cpu;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

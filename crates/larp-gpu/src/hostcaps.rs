@@ -81,6 +81,37 @@ pub(crate) struct Caps {
     pub(crate) typed_uav_loads: bool,
 }
 
+/// `LARP_METAL_MESH_NATIVE` (opt-in, default off on D3DMetal): whether
+/// D3DMetal receives native mesh-shader PSOs. Its mesh descriptor compilation
+/// can crash AGX compiler helpers and leave pipeline workers blocked inside
+/// creation; compute mesh replay uses ordinary compute and vertex PSOs.
+/// `1`/`on`/`true`/`yes` restores native mesh pipelines for A/B.
+fn parse_native_mesh(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+fn native_mesh_on_d3dmetal() -> bool {
+    use crate::d3dmetal::{Backend, backend};
+    static ON: OnceLock<bool> = OnceLock::new();
+    if backend() != Backend::D3DMetal {
+        return true;
+    }
+    *ON.get_or_init(|| {
+        let on = parse_native_mesh(std::env::var("LARP_METAL_MESH_NATIVE").ok().as_deref());
+        if on {
+            tracing::info!("LARP_METAL_MESH_NATIVE=1: native D3DMetal mesh pipelines enabled");
+        } else {
+            tracing::info!(
+                "D3DMetal: native mesh pipelines off; using compute mesh replay when supported (LARP_METAL_MESH_NATIVE=1 restores native mesh)"
+            );
+        }
+        on
+    })
+}
+
 impl Caps {
     /// Everything the layer uses (the card `pretend` hides from).
     #[cfg(test)]
@@ -112,6 +143,49 @@ impl Caps {
             heap_tier: 1,
             ..self
         }
+    }
+
+    /// This does not add a mesh tier to the device. Only the explicit
+    /// D3DMetal profile can opt into translating particular PSOs this way.
+    pub(crate) fn mesh_replay(&self) -> bool {
+        use crate::d3dmetal::{Backend, backend};
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        backend() == Backend::D3DMetal
+            && *ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_MESH_REPLAY"))
+            && self.replay_features()
+    }
+
+    /// Whether D3DMetal replaces native mesh PSOs with compute and vertex
+    /// replay. Only when replay is available and native mesh was not asked
+    /// for with `LARP_METAL_MESH_NATIVE=1`.
+    pub(crate) fn mesh_replay_forced(&self) -> bool {
+        self.mesh_replay() && !native_mesh_on_d3dmetal()
+    }
+
+    /// The replay vertex stage can send the triangle basis and its
+    /// individual corner values even without native SV_Barycentrics.
+    pub(crate) fn mesh_weights(&self) -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        self.mesh_replay()
+            && *ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_MESH_WEIGHTS"))
+    }
+
+    pub(crate) fn triangle_weights(&self) -> bool {
+        use crate::d3dmetal::{Backend, backend};
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        backend() == Backend::D3DMetal
+            && self.replay_features()
+            && *ENABLED.get_or_init(|| crate::portswitch::env_on("LARP_METAL_TRIANGLE_WEIGHTS"))
+    }
+
+    pub(crate) fn needs_weights(&self, features: u64) -> bool {
+        !self.barycentrics
+            && features & SFI0_BARYCENTRICS != 0
+            && self.lacks(features & !SFI0_BARYCENTRICS).is_none()
+    }
+
+    pub(crate) fn replay_features(&self) -> bool {
+        self.shader_model >= D3D_SHADER_MODEL_6_6.0 && self.binding_tier3
     }
 
     /// Why a program whose container declares the `SFI0` bits `features` cannot run on this
@@ -238,15 +312,27 @@ impl Caps {
         let lacks: [(bool, &str); 5] = [
             (
                 self.mesh,
-                "mesh shaders: every mesh draw is dropped, most of the world is not drawn (no fallback yet)",
+                if self.mesh_replay() {
+                    "mesh shaders: using compute and vertex shaders for supported triangle meshes"
+                } else {
+                    "mesh shaders: every mesh draw is dropped, most of the world is not drawn"
+                },
             ),
             (
                 self.rt_tier >= D3D12_RAYTRACING_TIER_1_1.0,
-                "ray tracing tier 1.1: host ray tracing is off, the programs that trace rays are not run",
+                if larp_shader::emit::metal_software_bvh() {
+                    "ray tracing tier 1.1: using the original acceleration structures and software ray walks"
+                } else {
+                    "ray tracing tier 1.1: host ray tracing is off, the programs that trace rays are not run"
+                },
             ),
             (
                 self.barycentrics,
-                "barycentrics: pixel programs that read them are not run",
+                if self.mesh_weights() || self.triangle_weights() {
+                    "barycentrics: using additional pixel inputs for compatible triangle draws"
+                } else {
+                    "barycentrics: pixel programs that read them are not run"
+                },
             ),
             (
                 self.stencil_ref,
@@ -305,6 +391,27 @@ mod tests {
     }
 
     #[test]
+    fn native_mesh_on_d3dmetal_is_opt_in() {
+        for raw in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no"), Some("auto")] {
+            assert!(!parse_native_mesh(raw), "{raw:?}");
+        }
+        for raw in [Some("1"), Some("on"), Some(" TRUE "), Some("yes")] {
+            assert!(parse_native_mesh(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn compute_mesh_inputs_require_heap_indexing_without_a_mesh_tier() {
+        let mut caps = Caps::full().into_pascal();
+        assert!(caps.replay_features());
+        caps.shader_model = D3D_SHADER_MODEL_6_6.0 - 1;
+        assert!(!caps.replay_features());
+        caps.shader_model = D3D_SHADER_MODEL_6_6.0;
+        caps.binding_tier3 = false;
+        assert!(!caps.replay_features());
+    }
+
+    #[test]
     fn pascal_lacks_what_it_should() {
         let p = Caps::full().into_pascal();
         assert!(!p.mesh && !p.barycentrics && !p.stencil_ref && !p.upload_heaps);
@@ -317,6 +424,21 @@ mod tests {
         }
         .into_pascal();
         assert_eq!(none.rt_tier, 0);
+    }
+
+    #[test]
+    fn weights_can_only_substitute_missing_barycentrics() {
+        let mut caps = Caps::full();
+        assert!(!caps.needs_weights(SFI0_BARYCENTRICS));
+        caps.barycentrics = false;
+        assert!(caps.needs_weights(SFI0_BARYCENTRICS));
+        assert!(!caps.needs_weights(0));
+        assert!(caps.needs_weights(SFI0_BARYCENTRICS | SFI0_STENCIL_REF));
+        caps.stencil_ref = false;
+        assert!(!caps.needs_weights(SFI0_BARYCENTRICS | SFI0_STENCIL_REF));
+        caps.rt_tier = 0;
+        assert!(!caps.needs_weights(SFI0_BARYCENTRICS | SFI0_RAYTRACING_1_1));
+        assert!(caps.lacks(SFI0_BARYCENTRICS).is_some());
     }
 
     #[test]

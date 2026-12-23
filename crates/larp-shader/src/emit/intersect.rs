@@ -26,6 +26,11 @@
 use super::{Attr, Bin, Fields, Inst, Lower, Operand, Reg, Term, V, Why, flags, pred};
 use crate::bvh;
 use crate::resource::BvhNodes;
+// larp-fast-key-begin
+// Diagnostics only. The probe calls the node tests below without altering them.
+#[path = "metal/walk.rs"]
+pub(in crate::emit) mod walk;
+// larp-fast-key-end
 
 /// Where the instruction's node is.
 #[derive(Clone, Copy)]

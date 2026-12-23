@@ -16,6 +16,8 @@ blake3.workspace = true
 larp-title.workspace = true
 larp-tracy.workspace = true
 tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
 windows = { workspace = true, optional = true, features = [
     "Win32_Foundation",

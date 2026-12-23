@@ -1,5 +1,6 @@
 import type { GameSection } from './command'
 
+export const LOOK_KEY = 'causeway.playLook'
 const names = { lagoon: 'Lagoon', classic: 'Classic', compact: 'Compact' } as const
 type Look = keyof typeof names
 const lagoon = new URL('./lagoon.webp', import.meta.url).href

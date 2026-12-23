@@ -1,0 +1,35 @@
+/* Readability, spacing and motion preferences. These rules change presentation
+   only; the choices live in localStorage and never reach Wine or the game. */
+:root[data-ui-scale=large] { --ui-scale: 1.16; }
+:root[data-ui-scale=larger] { --ui-scale: 1.32; }
+
+:root[data-density=compact] main { padding-block: 16px; }
+:root[data-density=compact] aside { padding-block: 18px 14px; }
+:root[data-density=compact] .brand { margin-bottom: 16px; }
+:root[data-density=compact] nav button { min-height: 31px; padding-block: 4px; }
+:root[data-density=compact] .row, :root[data-density=compact] .folders button { min-height: 40px; padding: 7px 12px; }
+:root[data-density=compact] #checks-results .row { min-height: 32px; padding-block: 5px; }
+:root[data-density=compact] #checklist-steps .row { min-height: 36px; }
+:root[data-density=compact] .heading:has(h2) { margin-top: 11px; margin-bottom: 5px; }
+:root[data-density=compact] h2 { margin-top: 14px; margin-bottom: 6px; }
+:root[data-density=compact] #profiles-help { margin-block: 8px 10px; }
+:root[data-density=compact] #profile-differences :is(th, td) { padding: 8px 12px; }
+:root[data-density=compact] .home-quick { padding-block: 8px; }
+:root[data-density=compact] .play-cards button { padding: 11px 12px; }
+
+/* Follow the Mac setting by default; the explicit option also covers WebKit
+   builds that do not expose prefers-reduced-motion. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+:root[data-motion=reduce] *, :root[data-motion=reduce] *::before, :root[data-motion=reduce] *::after {
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
+  scroll-behavior: auto !important;
+}

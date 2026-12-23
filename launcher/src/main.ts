@@ -186,14 +186,16 @@ import type {
 } from './types'
 import './theme.css'
 import './style.css'
+import './archivo.css'
 import './shell.css'
 import './causeway.css'
 import './coast.css'
 import './welcome.css'
 import { coastArt } from './coast'
+import './play-choices.css'
 import './play-look.css'
 import './glass-coast.css'
-import { playLook, lookPicker, shortcutIcon, artFor } from './play-look'
+import { LOOK_KEY, playLook, lookPicker, shortcutIcon, artFor } from './play-look'
 import { evaluateSwitchGuard } from './switch-guard'
 import { estimateVramBudget } from './vram-budget'
 import { diagnoseHitches } from './hitch-coach'
@@ -280,7 +282,6 @@ const MAX_HISTORY_LINES = 80000
 const MODE_KEY = 'causeway.mode'
 const GROUPED_KEY = 'causeway.grouped'
 const HOME_MORE_KEY = 'causeway.homeMore'
-const LOOK_KEY = 'causeway.playLook'
 const THEME_KEY = 'causeway.theme'
 const UI_SCALE_KEY = 'causeway.uiScale'
 const RAIL_KEY = 'causeway.railCollapsed'
@@ -1396,9 +1397,15 @@ function updateChrome(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
     if (!btn.classList.contains('nav-item')) continue
     const selected = btn.dataset.tab === tab
+    // A delayed PC check can repaint the rail twice during play. Keep
+    // navigation quiet without suppressing actual selection changes.
+    const title = railCollapsed ? (btn.querySelector('.nav-label')?.textContent ?? '') : ''
+    const index = selected ? 0 : -1
+    if (quietInGame && btn.getAttribute('aria-selected') === String(selected)
+      && btn.tabIndex === index && btn.title === title) continue
     btn.setAttribute('aria-selected', String(selected))
-    btn.tabIndex = selected ? 0 : -1
-    btn.title = railCollapsed ? (btn.querySelector('.nav-label')?.textContent ?? '') : ''
+    btn.tabIndex = index
+    btn.title = title
   }
   const collapse = el('rail-collapse')
   if (collapse) {

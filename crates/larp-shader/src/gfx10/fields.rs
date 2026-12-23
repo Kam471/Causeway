@@ -819,11 +819,19 @@ fn image_addr_dwords(name: &str, dim: u8, a16: bool) -> u8 {
         packed += 1;
     }
     if !crate::emit::port_on!("LARP_IMAGE_G16_ADDR") {
+        // larp-fast-key-begin
+        // Offline synthetic samples check the current address layout even
+        // if the user has reverted it for Play on this thread.
+        if !crate::emit::diagnostic_gradients() {
+        // larp-fast-key-end
         return if a16 {
             whole + 2 * derivs.div_ceil(2) + packed.div_ceil(2)
         } else {
             whole + 2 * derivs + packed
         };
+        // larp-fast-key-begin
+        }
+        // larp-fast-key-end
     }
     // A16 packs the coordinates and LOD/clamp/mip; the G16 opcode independently packs each
     // direction of derivatives two to a dword (`LARP_IMAGE_G16_ADDR`, larpcity 51043419).
