@@ -158,6 +158,7 @@ try {
     assert.ok(overflow <= 1, 'horizontal scrolling in launcher')
   }
   assert.ok(!await page.evaluate(() => window.__MOCK_CALLS.includes('session_history')))
+  await tab('support')
   await action('open-addons').click()
   await page.waitForSelector('#cw-addons-section h3:focus')
   // The local package review stays intact over list refreshes. Never touch
