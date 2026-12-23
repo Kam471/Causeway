@@ -11,6 +11,31 @@ function note(simple: string, detail: string, why: string, risk: Risk = 'safe', 
 }
 
 export const layerNotes: Record<string, Impact> = {
+  LARP_OPT_CFG_CLEAN: note(
+    "Simplify trivial diamond and linear CFG blocks during DXIL translation.",
+    "Removes redundant branches left after shader translation. On by default in layer v74; set to 0 to restore the unsimplified graph.",
+    "Changes translated shader bitcode, so flipping it rebuilds the shader cache once.",
+  ),
+  LARP_OPT_SELECT_TREE: note(
+    "Fold redundant select trees during DXIL translation.",
+    "Simplifies nested identical select chains produced by shader emulation. On by default in layer v74; set to 0 to disable.",
+    "Changes translated shader bitcode, so flipping it rebuilds the shader cache once.",
+  ),
+  LARP_OPT_DEDUP_BARRIERS: note(
+    "Remove consecutive identical barriers in translated DXIL shaders.",
+    "Keeps the first barrier when an identical barrier immediately follows with no intervening side effect. On by default in layer v74; set to 0 to keep every barrier.",
+    "Changes translated shader bitcode, so flipping it rebuilds the shader cache once.",
+  ),
+  LARP_OPT_HOIST_HANDLES: note(
+    "Hoist loop-invariant heap handles out of DXIL shader loops.",
+    "Moves unchanged descriptor handle lookups ahead of hot loops to lower per-iteration overhead. On by default in layer v74; set to 0 to disable.",
+    "Changes translated shader bitcode, so flipping it rebuilds the shader cache once.",
+  ),
+  LARP_MESH_FOLD: note(
+    "Opt-in NVIDIA wave-32 mesh count fold (from larpcity 5c02896c).",
+    "Folds mesh shader vertex and primitive count calculations on NVIDIA wave-32 paths. Off by default in layer v74.",
+    "Experimental opt-in; test visual output and performance on your GPU before leaving on.",
+  ),
   LARP_F10_SETTLE: note(
     "Apply the last F10 choice once you stop adjusting.",
     "Every step is still saved at once. Live changes that need a picture reset wait for 240 ms without another adjustment or until you release the direction keys. Closing F10 applies them immediately.",

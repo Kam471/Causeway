@@ -25,6 +25,22 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 74,
+    addedSwitches: [
+      'LARP_OPT_CFG_CLEAN',
+      'LARP_OPT_SELECT_TREE',
+      'LARP_OPT_DEDUP_BARRIERS',
+      'LARP_OPT_HOIST_HANDLES',
+      'LARP_MESH_FOLD',
+    ],
+    name: 'v74 DXIL shader optimizer pack & Causeway 3.0.0 Clean Slate',
+    summary: 'Causeway 3.0.0 introduces the clean-slate modular V3 launcher with a single tonal design system, zero startup flash, accurate crash-streak detection, and registers Layer v74 DXIL shader optimizer passes plus opt-in NVIDIA wave-32 mesh count folding. First launch rebuilds translated shaders once.',
+    groups: [
+      { title: 'Layer v74 DXIL shader optimizer (rebuilds shader cache once)', items: ['Clean up simple diamond and linear-block control flow graphs (LARP_OPT_CFG_CLEAN).', 'Fold redundant select trees (LARP_OPT_SELECT_TREE) and deduplicate consecutive identical barriers (LARP_OPT_DEDUP_BARRIERS).', 'Hoist loop-invariant heap handles out of shader loops (LARP_OPT_HOIST_HANDLES).', 'Add opt-in NVIDIA wave-32 mesh count fold (LARP_MESH_FOLD, from larpcity 5c02896c).'] },
+      { title: 'Causeway 3.0.0 Clean-Slate Launcher V3', items: ['Replace the 6-layer 284 KB stylesheet pile and 9,200-line monolith with a single crisp tonal design system (v3.css) and modular v3/ TypeScript architecture.', 'Eliminate white startup flash by hiding the window until the first V3 frame paints, while preserving the dark Windows 11 borderless frame fix.', 'Fix false crash-streak banners so Alt+F4 and killed processes are never misclassified as crashes.'] },
+    ],
+  },
+  {
     version: 73,
     addedSwitches: [
       'LARP_PRELUDE_COPIES',

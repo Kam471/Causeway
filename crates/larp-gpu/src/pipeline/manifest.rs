@@ -1907,4 +1907,30 @@ mod tests {
         ));
         assert!(decode(&bytes, &changed.identity()).is_none());
     }
+
+    #[test]
+    fn v74_shader_opt_switches_key_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in [
+            "LARP_OPT_CFG_CLEAN",
+            "LARP_OPT_SELECT_TREE",
+            "LARP_OPT_DEDUP_BARRIERS",
+            "LARP_OPT_HOIST_HANDLES",
+            "LARP_MESH_FOLD",
+        ] {
+            assert!(
+                !RUNTIME_ONLY.contains(&key),
+                "{key} must NOT be RUNTIME_ONLY (must participate in translation cache key)"
+            );
+            let mut toggled = base.clone();
+            toggled.env.extend(blob_env(
+                [(OsString::from(key), OsString::from("0"))].into_iter(),
+            ));
+            assert!(
+                decode(&bytes, &toggled.identity()).is_none(),
+                "toggling {key} must invalidate the warm manifest identity"
+            );
+        }
+    }
 }

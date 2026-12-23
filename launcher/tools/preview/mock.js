@@ -189,7 +189,7 @@
     update_check: () => ({ current: '0.1.0', latest: '0.1.0', available: false, tag: 'v0.1.0', setupName: '', setupSize: 0, note: null }),
     autoset_detect: () => ({ gpu: { name: 'NVIDIA GeForce RTX 5070 Ti', vendor: 'nvidia', vramMb: 16303, series: 'rtx50' }, cores: 8, threads: 16, ramMb: 32768, width: 5120, height: 1440, refresh: 144 }),
     set_switches: snapshot,
-    set_frame_rate: snapshot,
+    set_frame_rate: ({ fps }) => ({ ...snapshot(), frameRate: String(fps ?? '60') }),
     hardware_preset_preview: ({ id }) => {
       const preset = snapshot().hardwarePresets.find(p => p.id === id) ?? snapshot().hardwarePresets[0]
       return {

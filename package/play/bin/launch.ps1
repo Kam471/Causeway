@@ -407,6 +407,12 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # --- Layer v73 ---
 # $env:LARP_PRELUDE_COPIES = "1"  # opt-in (v73): record plain buffer drains (<2 MiB, <32 MiB on NVIDIA) inline on the graphics submission
 # $env:LARP_GLOBAL_TABLE_STRIPES = "1"  # opt-in (v73): 64-stripe per-block global descriptor-table lock
+# --- Layer v74 (DXIL shader optimizer pack; rebuilds shader cache once) ---
+# $env:LARP_OPT_CFG_CLEAN = "0"  # on by default (v74): DXIL simple diamond & linear-block CFG cleanup
+# $env:LARP_OPT_SELECT_TREE = "0"  # on by default (v74): DXIL redundant select-tree folding
+# $env:LARP_OPT_DEDUP_BARRIERS = "0"  # on by default (v74): DXIL consecutive identical barrier deduplication
+# $env:LARP_OPT_HOIST_HANDLES = "0"  # on by default (v74): DXIL loop-invariant heap handle hoisting
+# $env:LARP_MESH_FOLD = "1"  # opt-in (v74): NVIDIA wave-32 mesh count fold (from larpcity 5c02896c)
 # $env:LARP_SAMPLER_UPSCALER_BIAS = "1"  # opt-in (VODKA texture sharpness): off by default; uncomment to keep the title upscaler LOD bias on material samplers
 # $env:LARP_FULL_REFLECTIONS = "1"  # opt-in graphics (vodka 951d0324): trace reflections on the full grid at every quality level, as Ultra does; costs GPU time
 # $env:LARP_RR_CAMERA_RH = "1"  # opt-in A/B (LMB v0.8.1): right-handed DLSS RR camera matrix splice; algebraically equivalent, off by default

@@ -24,6 +24,11 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(74, "LARP_OPT_CFG_CLEAN", r#""0""#),
+    row(74, "LARP_OPT_SELECT_TREE", r#""0""#),
+    row(74, "LARP_OPT_DEDUP_BARRIERS", r#""0""#),
+    row(74, "LARP_OPT_HOIST_HANDLES", r#""0""#),
+    row(74, "LARP_MESH_FOLD", r#""1""#),
     row(73, "LARP_PRELUDE_COPIES", r#""1""#),
     row(73, "LARP_GLOBAL_TABLE_STRIPES", r#""1""#),
     row(72, "LARP_GPU_COUNTERS", r#""1""#),
@@ -491,7 +496,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 225);
+        assert_eq!(names.len(), 230);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

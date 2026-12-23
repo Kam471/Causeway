@@ -46,9 +46,11 @@ export interface RunLike {
   summary: { started: string; cleanEnd: boolean; cause: string; lines: number }
 }
 
-/** the run ended without the game's own "title: ending" line: it crashed or was killed */
+/** the run ended without the game's own "title: ending" line AND recorded a real crash/failure
+ * cause (panic, GPU device removed, access violation, OOM, commit limit, unhandled exception).
+ * Alt+F4, Task Manager and Stop-Process are not treated as crashes. */
 export function crashed(r: RunLike): boolean {
-  return r.summary.lines > 0 && !!r.summary.started && !r.summary.cleanEnd
+  return r.summary.lines > 0 && !!r.summary.started && !r.summary.cleanEnd && r.summary.cause.trim().length > 0
 }
 
 /** the last two runs (newest first, as the backend gives them) both crashed */

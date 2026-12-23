@@ -963,9 +963,9 @@ pub struct RunSummary {
     pub fault: String,
 }
 
-const MEMORY: &str = "it ran out of memory";
-const COMMIT: &str = "Windows reached its memory commit limit";
-const VRAM: &str = "the graphics card ran out of video memory";
+pub(crate) const MEMORY: &str = "it ran out of memory";
+pub(crate) const COMMIT: &str = "Windows reached its memory commit limit";
+pub(crate) const VRAM: &str = "the graphics card ran out of video memory";
 
 /// Known crash signs. A specific fault takes priority over memory
 /// pressure, which the allocator can recover from. The distinction
@@ -985,7 +985,7 @@ const CAUSES: &[(&[&str], &str)] = &[
     (&["out of memory", "out_of_host_memory", "e_outofmemory"], MEMORY),
 ];
 
-fn cause_of(line: &str) -> Option<&'static str> {
+pub(crate) fn cause_of(line: &str) -> Option<&'static str> {
     static RX: LazyLock<regex::RegexSet> = LazyLock::new(|| {
         let patterns = CAUSES.iter().map(|(terms, kind)| {
             let terms = terms.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");

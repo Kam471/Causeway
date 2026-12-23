@@ -298,12 +298,19 @@ impl Module {
                     return Err(MEMORY);
                 }
                 let Some(code) = self.dx_code(i) else { continue };
-                // (whatever else asks which lanes run it)
-                if let Op::Call(f, _) = &inst.op
-                    && super::opt::effect(&self.funcs[*f as usize]) == super::opt::Effect::Lanes
-                    && !matches!(code, WAVE_LANE_INDEX | WAVE_ANY | WAVE_ALL | WAVE_BALLOT..=WAVE_PREFIX_OP)
-                {
-                    return Err(NOT_KNOWN);
+                // (whatever else asks which lanes run it, including DXIL derivatives 83..=86)
+                if let Op::Call(f, args) = &inst.op {
+                    let is_deriv = self.funcs[*f as usize].name.starts_with("dx.op.unary.")
+                        && args
+                            .first()
+                            .and_then(|&v| self.int_value(v))
+                            .is_some_and(|op| matches!(op, 83..=86));
+                    if is_deriv
+                        || (super::opt::effect(&self.funcs[*f as usize]) == super::opt::Effect::Lanes
+                            && !matches!(code, WAVE_LANE_INDEX | WAVE_ANY | WAVE_ALL | WAVE_BALLOT..=WAVE_PREFIX_OP))
+                    {
+                        return Err(NOT_KNOWN);
+                    }
                 }
                 match code {
                     BARRIER => return Err(MEMORY),
@@ -478,7 +485,7 @@ impl Module {
     /// reader, or its predecessor for a phi), every phi names each predecessor once, and every
     /// instruction stands in one block. The rewrite's own check: a module that fails it is
     /// not written.
-    pub(super) fn well_formed(&self) -> Result<(), Why> {
+    pub(crate) fn well_formed(&self) -> Result<(), Why> {
         let (rpo, preds, idom) = self.analyze();
         let mut place: Vec<Option<(usize, usize)>> = vec![None; self.insts.len()];
         for &b in &rpo {
