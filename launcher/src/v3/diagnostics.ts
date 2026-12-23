@@ -263,9 +263,18 @@ export function bindDiagnostics(root: HTMLElement): void {
   const logInput = root.querySelector<HTMLInputElement>('[data-log-search]')
   logInput?.addEventListener('input', () => {
     state.logQuery = logInput.value
-    notify()
-    const next = root.querySelector<HTMLInputElement>('[data-log-search]')
-    if (next) { next.focus(); next.setSelectionRange(state.logQuery.length, state.logQuery.length) }
+    const box = root.querySelector<HTMLElement>('[data-testid="live-console"]')
+    if (box) {
+      const q = state.logQuery.trim().toLowerCase()
+      const lines = state.logLines.filter(l => {
+        if (state.logFilter !== 'all' && l.level !== state.logFilter) return false
+        if (q && !`${l.target} ${l.text}`.toLowerCase().includes(q)) return false
+        return true
+      })
+      box.innerHTML = lines.length
+        ? lines.slice(-400).map(l => `<div class="v3-log-line ${l.level}">${l.time ? `<span class="v3-dim">${esc(l.time)}</span> ` : ''}${l.target ? `<span class="v3-muted">${esc(l.target)}:</span> ` : ''}${esc(l.text)}</div>`).join('')
+        : `<div class="v3-empty">No log lines match the current filter.</div>`
+    }
   })
 
   root.querySelectorAll<HTMLButtonElement>('[data-log-filter]').forEach(btn => {

@@ -1875,7 +1875,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_FSR_PATH: { simple: 'The folder with the FSR files.' },
   LARP_SAVE_WRITER: { risk: 'watch', speed: 'meh', simple: 'Times inline save commits, or writes saves on a layer writer thread. Experimental: back up saves first.' },
   LARP_RT_REFIT_LEASE: { picture: 'good', pictureText: 'RT shadows stay', simple: 'Builds ray-tracing refits that do not fit in place in layer memory, so vehicle RT shadows stay.' },
-  LARP_RR_KEEP_LARGER_GBUFFER: { risk: 'watch', picture: 'good', pictureText: 'RR stays on', simple: 'Stops a brief smaller G-buffer bind (like in a pause menu) from knocking Ray Reconstruction back to Super Resolution for a moment.' },
+  LARP_RR_KEEP_LARGER_GBUFFER: { risk: 'watch', picture: 'good', pictureText: 'RR stays on', simple: 'Stops a brief smaller G-buffer bind (such as a pause menu) from knocking Ray Reconstruction back to SR.' },
   LARP_SMALL_CARD_HEAPS: { simple: 'Uses 32 MiB card heaps and tighter spares to cut memory churn on 8 GB and smaller cards.' },
   LARP_SOFT_RT: { picture: 'good', pictureText: 'ray correct', simple: 'Runs ray walks in software for cards without hardware ray tracing. Slower, but ray correct.' },
   LARP_ALLOW_NO_RT: { simple: 'Runs on a card below ray-tracing tier 1.1 instead of exiting with code 78; ray-traced programs are skipped.' },
@@ -1887,7 +1887,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_TEX_MEDIUM_KB: { simple: 'Textures up to this size get medium heaps of their own. 0 puts them with the large ones.' },
   LARP_FRAME_WARP: {
     risk: 'watch',
-    simple: 'Experimental Reflex 2 Frame Warp: warps the picture to newer look input, also alongside Streamline frame generation (on by default). Needs RTX and your own nvngx_latewarp.dll.',
+    simple: 'Reflex 2 Frame Warp: warps frames to newer look input (works with Streamline FG). Needs RTX and nvngx_latewarp.dll.',
     detail: 'Off by default. Adapted from Vodka v0.7.2 (GPL-3.0-or-later): NVIDIA Reflex 2 Frame Warp through NGX Feature 15 (nvngx_latewarp.dll), with the runtime DLL user-supplied in bin\\dlss, bin\\streamline or LARP_FRAME_WARP_DLL. Runs alongside Streamline frame generation by default; LARP_FRAME_WARP_WITH_FG=0 rolls back to FG-off only, and the layer\'s own NGX/FSR/MVFG generators do not warp. The layer leaves the picture untouched when the file is missing or the switch is off. Camera look latency only, not an FPS gain; NVIDIA RTX cards only, not AMD.',
   },
   LARP_FRAME_WARP_WITH_FG: {
@@ -1902,7 +1902,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   },
   LARP_FRAME_WARP_FG_ALIGN: {
     risk: 'watch',
-    simple: 'On by default: DLSS-G gets the warped camera depth, motion vectors and constants, so generated frames step evenly through the warp.',
+    simple: 'On by default: gives DLSS-G warped depth, motion vectors and camera constants for even generated frames.',
     detail: 'On by default (unset, VODKA pull request 2746 from skuza-oss/vodka, adapted from tomk134/vodka-fw Build 30; GPL-3.0-or-later; read at launch, restart to change): with Streamline DLSS-G and Frame Warp on, the warp is decided before the frame constants (plan_warp) and DLSS-G is given the warped camera: its axes and position, clip matrices against the camera told for the preceding frame, and depth/motion vectors re-projected to that camera by a new compute pass (framewarp/reproject) tagged in place of the title copies, in the same state and extents; no distortion field is tagged on this path and the warp keeps its translation (LARP_FRAME_WARP_ORBIT applies). 0, off, false or no restores the exact old choice: LARP_FRAME_WARP_FG_FIELD decides (rotation field, or the warped picture with unwarped depth, vectors and camera). Unsupported depth/vector formats, pass or texture creation failures fall back to the field path until the next resize (one warning; a busy descriptor slot leaves that frame unwarped). Menus, centred planes, exposure-active and stretched presents stay unwarped, as before. Needs Frame Warp with the FG combo on (LARP_FRAME_WARP_WITH_FG); see LARP_FRAME_WARP. Not measured on this rig yet; no shader-cache change.',
   },
   LARP_FW_UI_PLANE: {
@@ -1927,7 +1927,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   },
   LARP_FRAME_WARP_PREDICTOR: {
     risk: 'watch',
-    simple: 'Adaptive Frame Warp predictor by default. Legacy rolls back to the exact previous predictor, status wording and trace line.',
+    simple: 'Adaptive Frame Warp predictor by default. Set legacy to roll back to the fixed-gain predictor.',
     detail: 'On by default when Frame Warp runs (VODKA 58888e2, adapted from tomk134/vodka-fw Build 21 0ede3b2 and the chasmlol calibrator; GPL-3.0-or-later; read at launch, restart to change): the stick lead follows the title camera\'s own measured turn rate instead of a fixed stick gain, slow mouse pans lead by their rate while flicks lead by their counts, warp timing is normalized to the even frame pace, sub-visible leads fade out, and stick reversals stop the lead at once. LARP_FRAME_WARP_PREDICTOR=legacy (also v1, 0, off, false or no) restores the exact previous fixed-gain predictor with its uneased calibrator weights; unset or unrecognised values keep the adaptive predictor. Frame Warp defaults are unchanged (ORBIT 0, PITCH 0, EDGE_PAD 96, with-FG and FG field on); needs LARP_FRAME_WARP. No shader-cache change.',
   },
   LARP_FSR_VERSION: {

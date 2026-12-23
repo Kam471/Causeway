@@ -330,7 +330,11 @@ export async function loadF10Rows(): Promise<void> {
 export async function pollLog(reset = false): Promise<void> {
   try {
     const chunk = await ipc.readLog(reset ? 0 : state.logOffset, reset ? '' : state.logStamp)
-    if (chunk.reset || reset) state.logLines = []
+    let changed = false
+    if (chunk.reset || reset) {
+      if (state.logLines.length > 0 || reset) changed = true
+      state.logLines = []
+    }
     state.logOffset = chunk.offset
     state.logStamp = chunk.stamp
     if (chunk.lines?.length) {
@@ -340,8 +344,9 @@ export async function pollLog(reset = false): Promise<void> {
       if (state.logLines.length > 2000) {
         state.logLines = state.logLines.slice(-1500)
       }
+      changed = true
     }
-    notify()
+    if (changed) notify()
   } catch {}
 }
 
@@ -358,8 +363,11 @@ export async function pollStatus(): Promise<void> {
       changed = true
     }
     if (pad !== undefined) {
-      state.pad = pad
-      changed = true
+      const nextPad = pad ?? null
+      if (JSON.stringify(nextPad) !== JSON.stringify(state.pad ?? null)) {
+        state.pad = nextPad
+        changed = true
+      }
     }
     if (changed) notify()
   } catch {}
